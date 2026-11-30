@@ -34,7 +34,9 @@ DEFAULT_EXCEPTIONS = ROOT / "tools" / "war-inventory-exceptions.json"
 # standalone Engine JAR (~1.76 MiB compressed) is reintroduced.
 DEFAULT_MAX_WAR_BYTES = 28_500_000
 APPLICATION_JAR_PATTERN = re.compile(r"att-server-[^/]+\.jar")
-ENGINE_COMPARE_EXCEPTIONS = frozenset({"META-INF/MANIFEST.MF"})
+# Manifest and build-properties are rewritten per assembled module (timestamps /
+# Created-By), so content hashes legitimately differ from the standalone Engine JAR.
+ENGINE_COMPARE_EXCEPTIONS = frozenset({"META-INF/MANIFEST.MF", "att-build.properties"})
 
 
 def load_exceptions(path: Path) -> dict:

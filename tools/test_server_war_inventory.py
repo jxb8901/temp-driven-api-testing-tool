@@ -219,6 +219,7 @@ class ServerWarInventoryTest(unittest.TestCase):
             engine.write_bytes(_jar_bytes({
                 "att/load/LoadScenarioLoader.class": b"load",
                 "att-schemas/catalog.yaml": b"schemas: []\n",
+                "att-build.properties": b"att.version=4.6.1\natt.buildTime=engine-time\n",
                 "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\nCreated-By: engine\n",
             }))
             local_archive.write_bytes(b"local")
