@@ -19,6 +19,7 @@ import att.testcase.TestCaseResolutionResult;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -60,7 +61,7 @@ public final class ExecutionSourceClosureResolver {
             addExecutionTarget(roots, selection.target);
             addRunSelectionRoots(roots, packageId, packageRoot, framework, selection);
         }
-        if (loadScenarioPath != null && !loadScenarioPath.isBlank()) {
+        if (!isBlank(loadScenarioPath)) {
             PackageResourceResolver.PackageResource source = new PackageResourceResolver(packageRoot)
                     .resolvePackageRelative(loadScenarioPath, PackageResourceResolver.Kind.FILE);
             addLoadScenarioRoots(roots, new LoadScenarioLoader(packageRoot).load(source.canonicalPath()));
@@ -75,12 +76,12 @@ public final class ExecutionSourceClosureResolver {
     private static void addRunSelectionRoots(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
                                             String packageId, Path packageRoot, FrameworkConfig framework,
                                             WorkerRequest request) throws Exception {
-        if (request.nativeCaseSourcePath != null && !request.nativeCaseSourcePath.isBlank())
+        if (!isBlank(request.nativeCaseSourcePath))
             addNativeDefinitionFlowRoot(roots, packageId, packageRoot, framework, request.nativeCaseSourcePath);
         if (request.nativeSuiteSourcePaths != null && !request.nativeSuiteSourcePaths.isEmpty()) {
             LinkedHashSet<String> selectedDefinitions = selectedNativeSuiteDefinitions(request);
             for (Map.Entry<String, String> entry : request.nativeSuiteSourcePaths.entrySet()) {
-                if (entry.getKey() == null || entry.getValue() == null || entry.getValue().isBlank()) continue;
+                if (entry.getKey() == null || isBlank(entry.getValue())) continue;
                 if (!selectedDefinitions.isEmpty() && !selectedDefinitions.contains(entry.getKey())) continue;
                 addNativeDefinitionFlowRoot(roots, packageId, packageRoot, framework, entry.getValue());
             }
@@ -92,7 +93,7 @@ public final class ExecutionSourceClosureResolver {
     public static LinkedHashSet<String> selectedNativeSuiteDefinitions(WorkerRequest request) {
         LinkedHashSet<String> selected = new LinkedHashSet<>();
         if (request.nativeSuiteQualifiedCaseIds != null) for (String qualified : request.nativeSuiteQualifiedCaseIds) {
-            if (qualified == null || qualified.isBlank()) continue;
+            if (isBlank(qualified)) continue;
             int separator = qualified.lastIndexOf('.');
             if (separator > 0 && separator < qualified.length() - 1) selected.add(qualified.substring(0, separator));
         }
@@ -119,7 +120,7 @@ public final class ExecutionSourceClosureResolver {
                     source.canonicalPath(), packageId, resources.packageRoot(), framework.flowRoot(),
                     framework.templatesRoot(), TestCaseDefinitionResolver.Options.defaults());
             String flowId = resolved.definition().flowId();
-            if (flowId == null || flowId.isBlank())
+            if (isBlank(flowId))
                 throw new SourceCandidateValidator.UnresolvedExecutionRootException("flow", relativePath,
                         "Native Case source '" + relativePath + "' does not declare a Flow");
             addExecutionRoot(roots, "flow", flowId);
@@ -135,7 +136,7 @@ public final class ExecutionSourceClosureResolver {
                                                  Path packageRoot, FrameworkConfig framework,
                                                  WorkerRequest request) throws Exception {
         LinkedHashSet<String> selected = new LinkedHashSet<>();
-        for (String caseId : request.caseIds) if (caseId != null && !caseId.isBlank()) selected.add(caseId.trim());
+        for (String caseId : request.caseIds) if (!isBlank(caseId)) selected.add(caseId.trim());
         if (selected.isEmpty()) return;
         List<Path> workbooks = excelSuiteWorkbooks(packageRoot, framework, request);
         if (workbooks.isEmpty())
@@ -166,8 +167,8 @@ public final class ExecutionSourceClosureResolver {
         List<Path> suites = new ArrayList<>();
         boolean walkDirectory = request.suiteDirectory != null || request.suites == null || request.suites.isEmpty();
         if (walkDirectory) {
-            Path configured = request.suiteDirectory != null && !request.suiteDirectory.isBlank()
-                    ? Path.of(request.suiteDirectory) : framework.testcasesRoot();
+            Path configured = !isBlank(request.suiteDirectory)
+                    ? Paths.get(request.suiteDirectory) : framework.testcasesRoot();
             PackageResourceResolver.PackageResource directory = configured.isAbsolute()
                     ? resources.fromInternalPath(configured, PackageResourceResolver.Kind.DIRECTORY)
                     : resources.resolvePackageRelative(configured.toString().replace('\\', '/'),
@@ -181,7 +182,7 @@ public final class ExecutionSourceClosureResolver {
             }
         } else {
             for (String suite : request.suites) {
-                if (suite == null || suite.isBlank()) continue;
+                if (isBlank(suite)) continue;
                 try {
                     suites.add(resources.resolvePackageRelative(suite, PackageResourceResolver.Kind.FILE).canonicalPath());
                 } catch (Exception unavailable) {
@@ -211,10 +212,14 @@ public final class ExecutionSourceClosureResolver {
 
     private static void addExecutionRoot(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
                                          String type, String id) {
-        if (type == null || type.isBlank() || id == null || id.isBlank()) return;
+        if (isBlank(type) || isBlank(id)) return;
         String normalized = type.trim().toLowerCase(Locale.ROOT);
-        if (Set.of("template", "flow", "tool").contains(normalized))
+        if ("template".equals(normalized) || "flow".equals(normalized) || "tool".equals(normalized))
             roots.add(new SourceCandidateValidator.ExecutionFileRoot(normalized, id.trim()));
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
     }
 
     public static final class Result {

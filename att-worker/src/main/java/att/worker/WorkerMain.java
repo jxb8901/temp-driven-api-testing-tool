@@ -754,7 +754,7 @@ public final class WorkerMain {
             verifyEffectiveResolution(request, result, null, installedSchemaDigest, packagePath);
             resultBytes = mapper.writeValueAsBytes(result);
         } else if ("testcase-snapshot".equals(operation)) {
-            if (request.sourceOperationWorkbookPath == null || request.sourceOperationWorkbookPath.isBlank())
+            if (request.sourceOperationWorkbookPath == null || request.sourceOperationWorkbookPath.trim().isEmpty())
                 throw new IllegalArgumentException("Testcase workbook path is unavailable");
             String workbookPath = request.sourceOperationWorkbookPath;
             Path workbook = packagePath.resolve(workbookPath).normalize();
