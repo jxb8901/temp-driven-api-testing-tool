@@ -240,8 +240,42 @@ class ServerWarInventoryTest(unittest.TestCase):
             self.assertTrue(payload["ok"])
             self.assertIn("entries", payload)
             self.assertTrue(payload["engineCoverage"]["ok"])
+            self.assertEqual(
+                sorted(payload["engineCoverage"]["explicitExceptions"]),
+                ["META-INF/MANIFEST.MF", "att-build.properties"],
+            )
             self.assertEqual(payload["distribution"]["localArchive"]["bytes"], 5)
             self.assertIn("att:att-server:war:4.6.1", payload["dependencyTree"])
+
+    def test_engine_coverage_fails_when_member_missing_or_content_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            war = Path(tmp) / "att-server-4.6.1.war"
+            engine = Path(tmp) / "att-engine-4.6.1.jar"
+            app_entries = _required_application_entries()
+            # Omit att-schemas/extra.yaml and mutate LoadScenarioLoader content.
+            app_entries["att/load/LoadScenarioLoader.class"] = b"mutated"
+            engine.write_bytes(_jar_bytes({
+                "att/load/LoadScenarioLoader.class": b"load",
+                "att-schemas/extra.yaml": b"extra: true\n",
+                "att-build.properties": b"att.version=4.6.1\natt.buildTime=engine-time\n",
+                "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\nCreated-By: engine\n",
+            }))
+            _write_war(war, {"att-server-4.6.1.jar": app_entries})
+            report = inventory.inventory_war(
+                war,
+                self.exceptions,
+                max_bytes=1_000_000,
+                engine_jar=engine,
+            )
+            self.assertFalse(report["ok"])
+            coverage = report["engineCoverage"]
+            self.assertFalse(coverage["ok"])
+            self.assertIn("att-schemas/extra.yaml", coverage["missingFromApplication"])
+            self.assertTrue(
+                any(item["name"] == "att/load/LoadScenarioLoader.class"
+                    for item in coverage["contentMismatches"]),
+                coverage["contentMismatches"],
+            )
 
 
 if __name__ == "__main__":

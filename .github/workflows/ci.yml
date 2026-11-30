@@ -375,6 +375,7 @@ jobs:
           path: |
             target/server-war-inventory.json
             target/server-dependency-tree.txt
+            att-server/target/server-dependency-tree.txt
           if-no-files-found: ignore
           retention-days: 30
 

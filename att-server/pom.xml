@@ -48,6 +48,24 @@
             <packagingExcludes>WEB-INF/classes/**,WEB-INF/lib/att-engine-*.jar,WEB-INF/lib/att-security-*.jar,WEB-INF/lib/att-server-api-*.jar,WEB-INF/lib/att-web-*.jar</packagingExcludes>
             <webResources><resource><directory>${project.build.directory}</directory><targetPath>WEB-INF/lib</targetPath><includes><include>att-server-${project.version}.jar</include></includes></resource></webResources>
         </configuration></plugin>
+        <!-- Emit the Server runtime dependency tree from the same reactor packaging
+             lifecycle that builds the WAR, so inventory evidence does not depend on a
+             second Maven process resolving private att:* artifacts from ~/.m2. -->
+        <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-dependency-plugin</artifactId>
+            <executions>
+                <execution>
+                    <id>server-runtime-dependency-tree</id>
+                    <phase>package</phase>
+                    <goals><goal>tree</goal></goals>
+                    <configuration>
+                        <outputFile>${project.build.directory}/server-dependency-tree.txt</outputFile>
+                        <scope>runtime</scope>
+                    </configuration>
+                </execution>
+            </executions>
+        </plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><skipTests>${att.skipServerUnitTests}</skipTests><workingDirectory>${maven.multiModuleProjectDirectory}</workingDirectory></configuration></plugin>
         <plugin>
             <groupId>org.apache.maven.plugins</groupId><artifactId>maven-failsafe-plugin</artifactId><version>3.2.5</version>

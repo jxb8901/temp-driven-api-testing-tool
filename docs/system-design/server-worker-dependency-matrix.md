@@ -19,11 +19,25 @@ Workers never load `WEB-INF/lib`. `WorkerRuntimeClasspath` builds the Worker cla
 
 ## Phase 1 (implemented)
 
-- Baseline WAR inventory confirmed every Engine class/resource was already present inside `att-server-<version>.jar`; only `META-INF/MANIFEST.MF` differed.
+- Baseline WAR inventory confirmed every Engine class/resource was already present inside `att-server-<version>.jar`. Content hashes matched for all Engine members except two rewritten module metadata files (see below).
 - `att-server` WAR packaging excludes `WEB-INF/lib/att-engine-*.jar` using the same pattern already applied to Security, Server API, and Web.
 - CI/`build.sh` run the WAR inventory gate. The measured budget is independent of the 35 MB Local/Server **tar.gz** archive gate.
+- The Server runtime dependency tree is emitted by a pinned `maven-dependency-plugin` execution bound to `att-server`'s `package` phase in the same reactor that builds the WAR.
 
-### Measured WAR sizes (4.6.1, commit-local rebuild)
+### Engine coverage exceptions
+
+Current-build Engine member/hash coverage compares the standalone `att-engine` JAR produced by the reactor against the combined application JAR. Two metadata files are reviewed exceptions because Maven rewrites them per assembled module:
+
+| Entry | Why content may differ |
+|---|---|
+| `META-INF/MANIFEST.MF` | Archiver/`Created-By` and related headers differ per JAR |
+| `att-build.properties` | Filtered `att.buildTime` (and related) values are module-specific |
+
+These exceptions are not license to drop Engine classes, schemas, SPI descriptors or other resources.
+
+### Measured WAR sizes
+
+Historical before/after sizes below come from a local rebuild of packaging on top of master tip `428245ca` (PR #434 merge) immediately before and after the Phase 1 `packagingExcludes` change. They are not a CI baseline artifact and are not recomputed on every CI run. Current-build Engine coverage in `target/server-war-inventory.json` proves deduplication for the assembled head under test.
 
 | Metric | Before (duplicated Engine JAR) | After (Phase 1) |
 |---|---:|---:|
@@ -68,15 +82,15 @@ Execution of RUN/DEBUG/LOAD Jobs, Tool commands, Helper I/O against live systems
 ## Verification
 
 ```sh
+# Same reactor that packages the WAR also writes att-server/target/server-dependency-tree.txt
 mvn -pl att-server -am package
-mvn -pl att-server dependency:tree -DoutputFile=target/server-dependency-tree.txt
 python3 tools/check_server_war_inventory.py att-server/target/att-server-*.war \
   --report target/server-war-inventory.json \
   --engine-jar att-engine/target/att-engine-*.jar \
-  --dependency-tree target/server-dependency-tree.txt
+  --dependency-tree att-server/target/server-dependency-tree.txt
 python3 -m unittest discover -s tools -p test_server_war_inventory.py
 ```
 
-`build.sh` writes `target/server-war-inventory.json` with build identity, full WAR entry list, Engine member/hash coverage, distribution sizes and the Server dependency tree. CI uploads that report (and the dependency tree) as the `server-war-inventory-*` artifact on success and failure.
+`build.sh` copies the reactor-produced tree to `target/server-dependency-tree.txt` and writes `target/server-war-inventory.json` with build identity, full WAR entry list, Engine member/hash coverage, distribution sizes and the Server dependency tree. CI uploads that report (and both tree paths) as the `server-war-inventory-*` artifact on success and failure.
 
 Preserve packaged WAR Failsafe coverage in `ServerWarUiIT`, including the [#434](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/434) selected-closure and locator-pin regressions.

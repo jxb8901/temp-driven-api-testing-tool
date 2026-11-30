@@ -266,10 +266,18 @@ done
 
 # Measured Server WAR budget and duplicate-class inventory (#435). Independent of the
 # 35 MB Local/Server tar.gz gate above; do not raise that archive limit to hide WAR growth.
+# The runtime dependency tree is produced by att-server's package-phase
+# maven-dependency-plugin execution in the same reactor as the WAR.
 SERVER_WAR="$SERVER_PACKAGE_DIR/server/att-server-${VERSION}.war"
 ENGINE_JAR="$ROOT_DIR/att-engine/target/att-engine-${VERSION}.jar"
+DEPENDENCY_TREE_SRC="$ROOT_DIR/att-server/target/server-dependency-tree.txt"
 DEPENDENCY_TREE="$ROOT_DIR/target/server-dependency-tree.txt"
-(cd "$ROOT_DIR" && mvn -B -ntp -pl att-server dependency:tree "-DoutputFile=$DEPENDENCY_TREE" >/dev/null)
+if [ ! -f "$DEPENDENCY_TREE_SRC" ]; then
+  echo "Server runtime dependency tree was not produced during reactor packaging: $DEPENDENCY_TREE_SRC" >&2
+  exit 2
+fi
+mkdir -p "$ROOT_DIR/target"
+cp "$DEPENDENCY_TREE_SRC" "$DEPENDENCY_TREE"
 python3 "$ROOT_DIR/tools/check_server_war_inventory.py" "$SERVER_WAR" \
   --report "$ROOT_DIR/target/server-war-inventory.json" \
   --engine-jar "$ENGINE_JAR" \
