@@ -1215,8 +1215,11 @@ class ServerWarUiIT {
             assertNull(archive.getJarEntry("WEB-INF/classes/att/server/ApiServlet.class"),
                     "ATT application classes must not be duplicated in WEB-INF/classes");
             assertFalse(archive.stream().map(JarEntry::getName).anyMatch(name ->
-                    name.matches("WEB-INF/lib/att-(engine|security|server-api|web|worker)-[^/]+\\.jar")),
-                    "ATT Engine, Security, Server API, Web, and Worker jars must be combined into the versioned att-server jar (no standalone module JAR copy in WEB-INF/lib)");
+                    name.matches("WEB-INF/lib/att-(engine|security|server-api|web)-[^/]+\\.jar")),
+                    "ATT Engine, Security, Server API, and Web jars must be combined into the versioned att-server jar (no standalone module JAR copy in WEB-INF/lib)");
+            assertFalse(archive.stream().map(JarEntry::getName).anyMatch(name ->
+                    name.matches("WEB-INF/lib/att-worker-[^/]+\\.jar")),
+                    "Worker jars must be absent from WEB-INF/lib; Workers load the matching Local runtime instead");
             JarEntry poiCore=archive.stream().filter(entry->entry.getName().matches("WEB-INF/lib/poi-[0-9][^/]*\\.jar"))
                     .findFirst().orElse(null);
             assertNotNull(poiCore,"Server WAR must ship Apache POI core for Job source-provenance Excel indexing");

@@ -69,9 +69,14 @@ Execution of RUN/DEBUG/LOAD Jobs, Tool commands, Helper I/O against live systems
 
 ```sh
 mvn -pl att-server -am package
+mvn -pl att-server dependency:tree -DoutputFile=target/server-dependency-tree.txt
 python3 tools/check_server_war_inventory.py att-server/target/att-server-*.war \
-  --report target/server-war-inventory.json
+  --report target/server-war-inventory.json \
+  --engine-jar att-engine/target/att-engine-*.jar \
+  --dependency-tree target/server-dependency-tree.txt
 python3 -m unittest discover -s tools -p test_server_war_inventory.py
 ```
+
+`build.sh` writes `target/server-war-inventory.json` with build identity, full WAR entry list, Engine member/hash coverage, distribution sizes and the Server dependency tree. CI uploads that report (and the dependency tree) as the `server-war-inventory-*` artifact on success and failure.
 
 Preserve packaged WAR Failsafe coverage in `ServerWarUiIT`, including the [#434](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/434) selected-closure and locator-pin regressions.

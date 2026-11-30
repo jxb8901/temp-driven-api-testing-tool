@@ -9,7 +9,7 @@ Total output lines: 396
 - Bind File Expression descriptor source scope during runtime-value validation (including nested Flow bodies) so `&{./...}` resolves from the referring descriptor directory, matching static validation and execution (#432).
 - Ship Apache POI (`poi` / `poi-ooxml` and required transitives) on the Server WAR classpath so Job Admission source-provenance/resource indexing no longer fails with `ClassNotFoundException: org.apache.poi.ss.usermodel.DataFormatter` (#433).
 - Return a structured Server error for submission `LinkageError` failures instead of relying on an unhandled container response (#433).
-- Remove the duplicated standalone `att-engine` JAR from the Server WAR `WEB-INF/lib` (Engine remains unpacked inside the combined `att-server` application JAR), add a measured WAR inventory/size gate with reviewed duplicate-entry exceptions, and document the Server versus Worker dependency matrix (#435 Phase 1).
+- Remove the duplicated standalone `att-engine` JAR from the Server WAR `WEB-INF/lib` (Engine remains unpacked inside the combined `att-server` application JAR), add a measured WAR inventory/size gate with reviewed duplicate-entry exceptions, Engine member/hash coverage evidence, and CI inventory artifacts, and document the Server versus Worker dependency matrix (#435 Phase 1).
 
 # ATT 4.6.0 — formal release (2026-11-23)
 

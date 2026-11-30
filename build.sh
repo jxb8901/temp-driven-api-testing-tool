@@ -267,8 +267,15 @@ done
 # Measured Server WAR budget and duplicate-class inventory (#435). Independent of the
 # 35 MB Local/Server tar.gz gate above; do not raise that archive limit to hide WAR growth.
 SERVER_WAR="$SERVER_PACKAGE_DIR/server/att-server-${VERSION}.war"
+ENGINE_JAR="$ROOT_DIR/att-engine/target/att-engine-${VERSION}.jar"
+DEPENDENCY_TREE="$ROOT_DIR/target/server-dependency-tree.txt"
+(cd "$ROOT_DIR" && mvn -B -ntp -pl att-server dependency:tree "-DoutputFile=$DEPENDENCY_TREE" >/dev/null)
 python3 "$ROOT_DIR/tools/check_server_war_inventory.py" "$SERVER_WAR" \
-  --report "$ROOT_DIR/target/server-war-inventory.json"
+  --report "$ROOT_DIR/target/server-war-inventory.json" \
+  --engine-jar "$ENGINE_JAR" \
+  --local-archive "$LOCAL_ARCHIVE" \
+  --server-archive "$SERVER_ARCHIVE" \
+  --dependency-tree "$DEPENDENCY_TREE"
 python3 -m unittest discover -s "$ROOT_DIR/tools" -p test_server_war_inventory.py
 
 python3 - "$LOCAL_ARCHIVE" "$SERVER_ARCHIVE" "$SOURCE_ARCHIVE" <<'PYTIME'

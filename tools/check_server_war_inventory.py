@@ -4,20 +4,27 @@
 Checks:
   - measured WAR byte budget
   - no forbidden standalone ATT module JARs in WEB-INF/lib
-  - no unexpected duplicate classes/resources across embedded JARs
-  - combined att-server application JAR still carries Engine schemas, SPI and build metadata
+  - exactly one combined att-server application JAR
+  - no unexpected WEB-INF/classes payload under the combined-JAR packaging contract
+  - no duplicate WAR/JAR ZIP member names
+  - no unexpected duplicate classes/resources across (or within) classpath owners
+  - combined application JAR still carries Engine schemas, SPI and build metadata
+  - optional Engine member/hash coverage against the standalone Engine JAR
 
-Write a machine-readable report with --report, or print a human summary to stdout.
+Write a machine-readable report with --report. The default report keeps the full
+entry list for auditability; pass --omit-entries only for a compact summary.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import re
+import subprocess
 import sys
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +33,8 @@ DEFAULT_EXCEPTIONS = ROOT / "tools" / "war-inventory-exceptions.json"
 # Budget leaves headroom for small dependency/metadata growth but fails if the
 # standalone Engine JAR (~1.76 MiB compressed) is reintroduced.
 DEFAULT_MAX_WAR_BYTES = 28_500_000
+APPLICATION_JAR_PATTERN = re.compile(r"att-server-[^/]+\.jar")
+ENGINE_COMPARE_EXCEPTIONS = frozenset({"META-INF/MANIFEST.MF"})
 
 
 def load_exceptions(path: Path) -> dict:
@@ -42,22 +51,118 @@ def matches_any(name: str, patterns: list[re.Pattern[str]]) -> bool:
     return any(pattern.fullmatch(name) for pattern in patterns)
 
 
-def inventory_war(war_path: Path, exceptions: dict, max_bytes: int) -> dict:
+def sha256_bytes(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def duplicate_names(names: list[str]) -> list[str]:
+    counts = Counter(names)
+    return sorted(name for name, count in counts.items() if count > 1)
+
+
+def archive_member_bytes(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    """Read the bytes for a specific ZipInfo, not merely the first matching name."""
+    with archive.open(info, "r") as handle:
+        return handle.read()
+
+
+def build_identity(war_path: Path) -> dict:
+    version = None
+    match = re.search(r"att-server-([^/]+)\.war$", war_path.name)
+    if match:
+        version = match.group(1)
+    commit = "unknown"
+    try:
+        commit = subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            universal_newlines=True,
+        ).strip() or "unknown"
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return {
+        "productVersion": version,
+        "gitCommit": commit,
+        "warPath": str(war_path),
+    }
+
+
+def compare_engine_coverage(application_entries: dict[str, bytes], engine_jar: Path) -> dict:
+    engine_entries: dict[str, bytes] = {}
+    with zipfile.ZipFile(engine_jar) as archive:
+        for info in archive.infolist():
+            if info.is_dir() or info.filename.endswith("/"):
+                continue
+            engine_entries[info.filename] = archive_member_bytes(archive, info)
+
+    missing = sorted(name for name in engine_entries if name not in application_entries)
+    mismatched = []
+    matched = 0
+    for name, payload in sorted(engine_entries.items()):
+        if name in ENGINE_COMPARE_EXCEPTIONS:
+            continue
+        if name not in application_entries:
+            continue
+        app_hash = sha256_bytes(application_entries[name])
+        eng_hash = sha256_bytes(payload)
+        if app_hash == eng_hash:
+            matched += 1
+        else:
+            mismatched.append({
+                "name": name,
+                "applicationSha256": app_hash,
+                "engineSha256": eng_hash,
+            })
+    return {
+        "engineJar": str(engine_jar),
+        "engineEntryCount": len(engine_entries),
+        "matchedContentCount": matched,
+        "missingFromApplication": missing,
+        "contentMismatches": mismatched,
+        "explicitExceptions": sorted(ENGINE_COMPARE_EXCEPTIONS),
+        "ok": not missing and not mismatched,
+    }
+
+
+def inventory_war(
+    war_path: Path,
+    exceptions: dict,
+    max_bytes: int,
+    engine_jar: Path | None = None,
+    local_archive: Path | None = None,
+    server_archive: Path | None = None,
+    dependency_tree: Path | None = None,
+) -> dict:
     size = war_path.stat().st_size
     class_owners: dict[str, list[str]] = defaultdict(list)
     resource_owners: dict[str, list[str]] = defaultdict(list)
     jar_rows: list[dict] = []
     entry_rows: list[dict] = []
-    application_entries: set[str] = set()
+    application_entries: dict[str, bytes] = {}
+    application_jars: list[str] = []
     forbidden_present: list[str] = []
+    duplicate_war_members: list[str] = []
+    duplicate_embedded_members: list[dict] = []
+    web_inf_classes_entries: list[str] = []
 
     with zipfile.ZipFile(war_path) as war:
-        for info in sorted(war.infolist(), key=lambda item: item.filename):
+        war_names = [info.filename for info in war.infolist()]
+        duplicate_war_members = duplicate_names(war_names)
+        for info in sorted(war.infolist(), key=lambda item: (item.filename, item.header_offset)):
             entry_rows.append({
                 "name": info.filename,
                 "compressedBytes": info.compress_size,
                 "uncompressedBytes": info.file_size,
+                "headerOffset": info.header_offset,
             })
+            if info.filename.startswith("WEB-INF/classes/") and not info.filename.endswith("/"):
+                web_inf_classes_entries.append(info.filename)
+                owner = "WEB-INF/classes"
+                if info.filename.endswith(".class"):
+                    class_owners[info.filename[len("WEB-INF/classes/"):]].append(owner)
+                else:
+                    resource_owners[info.filename[len("WEB-INF/classes/"):]].append(owner)
+                continue
             if not (info.filename.startswith("WEB-INF/lib/") and info.filename.endswith(".jar")):
                 continue
             jar_name = Path(info.filename).name
@@ -66,37 +171,53 @@ def inventory_war(war_path: Path, exceptions: dict, max_bytes: int) -> dict:
                 "warEntry": info.filename,
                 "compressedBytes": info.compress_size,
                 "uncompressedBytes": info.file_size,
+                "headerOffset": info.header_offset,
             })
             if matches_any(jar_name, exceptions["forbidden_jars"]):
                 forbidden_present.append(jar_name)
-            with zipfile.ZipFile(io.BytesIO(war.read(info.filename))) as embedded:
-                names = [name for name in embedded.namelist() if not name.endswith("/")]
-                if re.fullmatch(r"att-server-[^/]+\.jar", jar_name):
-                    application_entries = set(names)
-                for name in names:
+            jar_bytes = archive_member_bytes(war, info)
+            with zipfile.ZipFile(io.BytesIO(jar_bytes)) as embedded:
+                embedded_infos = [item for item in embedded.infolist() if not item.is_dir() and not item.filename.endswith("/")]
+                embedded_names = [item.filename for item in embedded_infos]
+                embedded_duplicates = duplicate_names(embedded_names)
+                if embedded_duplicates:
+                    duplicate_embedded_members.append({
+                        "jar": jar_name,
+                        "warEntry": info.filename,
+                        "duplicateMembers": embedded_duplicates,
+                    })
+                if APPLICATION_JAR_PATTERN.fullmatch(jar_name):
+                    application_jars.append(jar_name)
+                    application_entries = {
+                        item.filename: archive_member_bytes(embedded, item)
+                        for item in embedded_infos
+                    }
+                for item in embedded_infos:
+                    name = item.filename
                     if name.endswith(".class"):
                         class_owners[name].append(jar_name)
                     else:
                         resource_owners[name].append(jar_name)
 
-    jar_rows.sort(key=lambda row: (-row["compressedBytes"], row["name"]))
-    duplicate_classes = []
-    for name, owners in sorted(class_owners.items()):
-        unique = sorted(set(owners))
-        if len(unique) < 2:
-            continue
-        if matches_any(name, exceptions["class_patterns"]):
-            continue
-        duplicate_classes.append({"name": name, "jars": unique})
+    jar_rows.sort(key=lambda row: (-row["compressedBytes"], row["name"], row["headerOffset"]))
 
-    duplicate_resources = []
-    for name, owners in sorted(resource_owners.items()):
-        unique = sorted(set(owners))
-        if len(unique) < 2:
-            continue
-        if matches_any(name, exceptions["resource_patterns"]):
-            continue
-        duplicate_resources.append({"name": name, "jars": unique})
+    def collect_duplicates(owners_by_name: dict[str, list[str]], patterns: list[re.Pattern[str]]) -> list[dict]:
+        duplicates = []
+        for name, owners in sorted(owners_by_name.items()):
+            if len(owners) < 2:
+                continue
+            if matches_any(name, patterns):
+                continue
+            duplicates.append({
+                "name": name,
+                "owners": owners,
+                "uniqueOwners": sorted(set(owners)),
+                "occurrenceCount": len(owners),
+            })
+        return duplicates
+
+    duplicate_classes = collect_duplicates(class_owners, exceptions["class_patterns"])
+    duplicate_resources = collect_duplicates(resource_owners, exceptions["resource_patterns"])
 
     required_application = [
         "att/server/ApiServlet.class",
@@ -113,8 +234,25 @@ def inventory_war(war_path: Path, exceptions: dict, max_bytes: int) -> dict:
 
     failures: list[str] = []
     if size >= max_bytes:
+        failures.append(f"WAR exceeds measured budget: {size} bytes >= {max_bytes} bytes")
+    if duplicate_war_members:
         failures.append(
-            f"WAR exceeds measured budget: {size} bytes >= {max_bytes} bytes"
+            "Duplicate WAR ZIP member name(s): " + ", ".join(duplicate_war_members[:20])
+        )
+    if duplicate_embedded_members:
+        failures.append(
+            "Duplicate ZIP member name(s) inside embedded JAR(s): "
+            + ", ".join(item["jar"] for item in duplicate_embedded_members)
+        )
+    if web_inf_classes_entries:
+        failures.append(
+            "Unexpected WEB-INF/classes entries under the combined application JAR contract: "
+            + ", ".join(web_inf_classes_entries[:20])
+        )
+    if len(application_jars) != 1:
+        failures.append(
+            "Expected exactly one combined att-server application JAR in WEB-INF/lib; found "
+            + str(application_jars)
         )
     if forbidden_present:
         failures.append(
@@ -123,11 +261,12 @@ def inventory_war(war_path: Path, exceptions: dict, max_bytes: int) -> dict:
         )
     if duplicate_classes:
         failures.append(
-            f"Unexpected duplicate classes across WEB-INF/lib JARs: {len(duplicate_classes)}"
+            "Unexpected duplicate classes across classpath owners: " + str(len(duplicate_classes))
         )
     if duplicate_resources:
         failures.append(
-            f"Unexpected duplicate resources across WEB-INF/lib JARs: {len(duplicate_resources)}"
+            "Unexpected duplicate resources across classpath owners: "
+            + str(len(duplicate_resources))
         )
     if missing_application:
         failures.append(
@@ -139,23 +278,63 @@ def inventory_war(war_path: Path, exceptions: dict, max_bytes: int) -> dict:
     if "att/worker/WorkerMain.class" in application_entries:
         failures.append("Combined att-server application JAR must not contain WorkerMain")
 
+    engine_coverage = None
+    if engine_jar is not None:
+        if not engine_jar.is_file():
+            failures.append(f"Engine JAR for coverage comparison not found: {engine_jar}")
+        else:
+            engine_coverage = compare_engine_coverage(application_entries, engine_jar)
+            if not engine_coverage["ok"]:
+                failures.append(
+                    "Combined application JAR does not fully retain Engine members/content "
+                    "(see engineCoverage)"
+                )
+
+    distribution = {}
+    for label, path in (("localArchive", local_archive), ("serverArchive", server_archive)):
+        if path is None:
+            continue
+        distribution[label] = {
+            "path": str(path),
+            "bytes": path.stat().st_size if path.is_file() else None,
+            "present": path.is_file(),
+        }
+        if not path.is_file():
+            failures.append(f"Distribution archive missing for inventory evidence: {path}")
+
+    dependency_tree_text = None
+    if dependency_tree is not None:
+        if dependency_tree.is_file():
+            dependency_tree_text = dependency_tree.read_text(encoding="utf-8")
+        else:
+            failures.append(f"Dependency tree file missing for inventory evidence: {dependency_tree}")
+
     return {
+        "identity": build_identity(war_path),
         "war": str(war_path),
         "warBytes": size,
         "maxWarBytes": max_bytes,
         "entryCount": len(entry_rows),
         "jars": jar_rows,
         "entries": entry_rows,
+        "duplicateWarMembers": duplicate_war_members,
+        "duplicateEmbeddedMembers": duplicate_embedded_members,
+        "webInfClassesEntries": web_inf_classes_entries,
+        "applicationJars": application_jars,
         "duplicateClasses": duplicate_classes,
         "duplicateResources": duplicate_resources,
         "forbiddenStandaloneAttJars": forbidden_present,
         "applicationJar": {
+            "names": application_jars,
             "entryCount": len(application_entries),
             "schemaEntryCount": schema_count,
             "spiEntries": spi_entries,
             "missingRequiredEntries": missing_application,
             "containsWorkerMain": "att/worker/WorkerMain.class" in application_entries,
         },
+        "engineCoverage": engine_coverage,
+        "distribution": distribution,
+        "dependencyTree": dependency_tree_text,
         "topJarsByCompressedBytes": jar_rows[:15],
         "failures": failures,
         "ok": not failures,
@@ -163,7 +342,12 @@ def inventory_war(war_path: Path, exceptions: dict, max_bytes: int) -> dict:
 
 
 def print_summary(report: dict) -> None:
+    identity = report.get("identity") or {}
     print(f"ATT Server WAR inventory: {report['war']}")
+    print(
+        f"  identity: version={identity.get('productVersion')} "
+        f"commit={identity.get('gitCommit')}"
+    )
     print(f"  size: {report['warBytes']} / {report['maxWarBytes']} bytes")
     print(f"  entries: {report['entryCount']}; embedded JARs: {len(report['jars'])}")
     print("  top JARs by compressed size:")
@@ -174,23 +358,33 @@ def print_summary(report: dict) -> None:
     app = report["applicationJar"]
     print(
         f"  combined application JAR entries={app['entryCount']} "
-        f"schemas={app['schemaEntryCount']} spi={len(app['spiEntries'])}"
+        f"schemas={app['schemaEntryCount']} spi={len(app['spiEntries'])} "
+        f"jars={app['names']}"
     )
     print(
         f"  duplicate classes={len(report['duplicateClasses'])} "
         f"duplicate resources={len(report['duplicateResources'])} "
-        f"forbidden standalone ATT JARs={len(report['forbiddenStandaloneAttJars'])}"
+        f"forbidden standalone ATT JARs={len(report['forbiddenStandaloneAttJars'])} "
+        f"duplicate WAR members={len(report['duplicateWarMembers'])} "
+        f"WEB-INF/classes entries={len(report['webInfClassesEntries'])}"
     )
+    coverage = report.get("engineCoverage")
+    if coverage:
+        print(
+            f"  engine coverage: matched={coverage['matchedContentCount']}/"
+            f"{coverage['engineEntryCount']} missing={len(coverage['missingFromApplication'])} "
+            f"mismatched={len(coverage['contentMismatches'])}"
+        )
     if report["failures"]:
         print("  FAILURES:")
         for failure in report["failures"]:
             print(f"    - {failure}")
             if "duplicate classes" in failure.lower():
                 for item in report["duplicateClasses"][:20]:
-                    print(f"      {item['name']}: {', '.join(item['jars'])}")
+                    print(f"      {item['name']}: {', '.join(item['owners'])}")
             if "duplicate resources" in failure.lower():
                 for item in report["duplicateResources"][:20]:
-                    print(f"      {item['name']}: {', '.join(item['jars'])}")
+                    print(f"      {item['name']}: {', '.join(item['owners'])}")
     else:
         print("  OK")
 
@@ -213,7 +407,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--report",
         type=Path,
-        help="Optional path to write the full JSON inventory report",
+        help="Optional path to write the JSON inventory report",
+    )
+    parser.add_argument(
+        "--omit-entries",
+        action="store_true",
+        help="Omit the full WAR entry list from the on-disk report",
+    )
+    parser.add_argument(
+        "--engine-jar",
+        type=Path,
+        help="Standalone att-engine JAR used for member/hash coverage evidence",
+    )
+    parser.add_argument(
+        "--local-archive",
+        type=Path,
+        help="Local distribution archive path for footprint evidence",
+    )
+    parser.add_argument(
+        "--server-archive",
+        type=Path,
+        help="Server distribution archive path for footprint evidence",
+    )
+    parser.add_argument(
+        "--dependency-tree",
+        type=Path,
+        help="Maven dependency:tree output captured for Server runtime evidence",
     )
     args = parser.parse_args(argv)
     if not args.war.is_file():
@@ -222,14 +441,21 @@ def main(argv: list[str] | None = None) -> int:
     if not args.exceptions.is_file():
         print(f"Exceptions file not found: {args.exceptions}", file=sys.stderr)
         return 2
-    report = inventory_war(args.war, load_exceptions(args.exceptions), args.max_bytes)
+    report = inventory_war(
+        args.war,
+        load_exceptions(args.exceptions),
+        args.max_bytes,
+        engine_jar=args.engine_jar,
+        local_archive=args.local_archive,
+        server_archive=args.server_archive,
+        dependency_tree=args.dependency_tree,
+    )
     print_summary(report)
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
-        # Omit the full entry list from the default on-disk report unless useful;
-        # keep jars + duplicate details for CI artifacts.
         serializable = dict(report)
-        serializable.pop("entries", None)
+        if args.omit_entries:
+            serializable.pop("entries", None)
         args.report.write_text(json.dumps(serializable, indent=2) + "\n", encoding="utf-8")
         print(f"  wrote report: {args.report}")
     return 0 if report["ok"] else 1
