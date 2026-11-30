@@ -12,7 +12,18 @@
         <dependency><groupId>att</groupId><artifactId>att-server-api</artifactId><version>${project.version}</version></dependency>
         <!-- Business metrics and Job source-provenance/resource indexing use Engine PackageResourceInspector,
              which loads Excel via Apache POI. Keep poi-ooxml (and its transitives) on the Server WAR classpath. -->
-        <dependency><groupId>att</groupId><artifactId>att-engine</artifactId><version>${project.version}</version></dependency>
+        <!-- Worker execution adapters run in the matching ATT_HOME/lib runtime. The
+             Server uses Engine validation/indexing APIs, but does not execute these
+             HTTP, JDBC-pool, SSH/SFTP, or optional MQ transports in its control plane. -->
+        <dependency>
+            <groupId>att</groupId><artifactId>att-engine</artifactId><version>${project.version}</version>
+            <exclusions>
+                <exclusion><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></exclusion>
+                <exclusion><groupId>org.apache.httpcomponents</groupId><artifactId>httpclient</artifactId></exclusion>
+                <exclusion><groupId>com.github.mwiede</groupId><artifactId>jsch</artifactId></exclusion>
+                <exclusion><groupId>com.ibm.mq</groupId><artifactId>com.ibm.mq.allclient</artifactId></exclusion>
+            </exclusions>
+        </dependency>
         <!-- Explicit so WAR packaging retains POI even if Engine dependency scope changes. -->
         <dependency><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId></dependency>
         <!-- ServerRuntime directly uses att.metrics/att.security classes, so keep the

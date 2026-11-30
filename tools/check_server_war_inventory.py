@@ -34,6 +34,17 @@ DEFAULT_EXCEPTIONS = ROOT / "tools" / "war-inventory-exceptions.json"
 # standalone Engine JAR (~1.76 MiB compressed) is reintroduced.
 DEFAULT_MAX_WAR_BYTES = 28_500_000
 APPLICATION_JAR_PATTERN = re.compile(r"att-server-[^/]+\.jar")
+DEPENDENCY_COORDINATE_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):(?:jar|war|pom):[^:\s]+:[^:\s]+"
+)
+# These adapters are executed by Worker JVMs using the matching Local runtime;
+# they must not re-enter the Server WAR through another transitive path.
+WORKER_ONLY_RUNTIME_ARTIFACTS = frozenset({
+    ("com.zaxxer", "HikariCP"),
+    ("org.apache.httpcomponents", "httpclient"),
+    ("com.github.mwiede", "jsch"),
+    ("com.ibm.mq", "com.ibm.mq.allclient"),
+})
 # Manifest and build-properties are rewritten per assembled module (timestamps /
 # Created-By), so content hashes legitimately differ from the standalone Engine JAR.
 ENGINE_COMPARE_EXCEPTIONS = frozenset({"META-INF/MANIFEST.MF", "att-build.properties"})
@@ -305,9 +316,21 @@ def inventory_war(
             failures.append(f"Distribution archive missing for inventory evidence: {path}")
 
     dependency_tree_text = None
+    worker_only_dependencies_present: list[str] | None = None
     if dependency_tree is not None:
         if dependency_tree.is_file():
             dependency_tree_text = dependency_tree.read_text(encoding="utf-8")
+            tree_artifacts = set(DEPENDENCY_COORDINATE_PATTERN.findall(dependency_tree_text))
+            worker_only_dependencies_present = sorted(
+                f"{group_id}:{artifact_id}"
+                for group_id, artifact_id in WORKER_ONLY_RUNTIME_ARTIFACTS
+                if (group_id, artifact_id) in tree_artifacts
+            )
+            if worker_only_dependencies_present:
+                failures.append(
+                    "Worker-only artifacts present in the Server runtime dependency tree: "
+                    + ", ".join(worker_only_dependencies_present)
+                )
         else:
             failures.append(f"Dependency tree file missing for inventory evidence: {dependency_tree}")
 
@@ -337,6 +360,14 @@ def inventory_war(
         "engineCoverage": engine_coverage,
         "distribution": distribution,
         "dependencyTree": dependency_tree_text,
+        "workerOnlyRuntimeDependencyContract": None if worker_only_dependencies_present is None else {
+            "expectedAbsent": sorted(
+                f"{group_id}:{artifact_id}"
+                for group_id, artifact_id in WORKER_ONLY_RUNTIME_ARTIFACTS
+            ),
+            "present": worker_only_dependencies_present,
+            "ok": not worker_only_dependencies_present,
+        },
         "topJarsByCompressedBytes": jar_rows[:15],
         "failures": failures,
         "ok": not failures,

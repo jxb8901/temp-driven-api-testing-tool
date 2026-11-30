@@ -19,7 +19,7 @@ Workers never load `WEB-INF/lib`. `WorkerRuntimeClasspath` builds the Worker cla
 
 ## Phase 1 (implemented)
 
-- Baseline WAR inventory confirmed every Engine class/resource was already present inside `att-server-<version>.jar`. Content hashes matched for all Engine members except two rewritten module metadata files (see below).
+- Baseline WAR inventory confirmed every Engine class/resource was already present inside `att-server-<version>.jar`. Content hashes matched for all Engine members except two rewritten module metadata files (see [Engine coverage exceptions](#engine-coverage-exceptions)).
 - `att-server` WAR packaging excludes `WEB-INF/lib/att-engine-*.jar` using the same pattern already applied to Security, Server API, and Web.
 - CI/`build.sh` run the WAR inventory gate. The measured budget is independent of the 35 MB Local/Server **tar.gz** archive gate.
 - The Server runtime dependency tree is emitted by a pinned `maven-dependency-plugin` execution bound to `att-server`'s `package` phase in the same reactor that builds the WAR.
@@ -50,7 +50,7 @@ Total deployed footprint (Local `ATT_HOME` + Server WAR) is separate: Workers co
 
 ## Current Server runtime dependency posture
 
-Keep on the WAR classpath while Server still uses them in-process (direct imports, SPI, Excel indexing, validation, or Helper/metrics paths):
+Keep these dependencies on the WAR classpath while Server uses them in-process (direct imports, SPI, Excel indexing, validation, or persistence paths):
 
 | Dependency | Why Server still needs it |
 |---|---|
@@ -59,18 +59,31 @@ Keep on the WAR classpath while Server still uses them in-process (direct import
 | Jackson / SnakeYAML / JSON Schema Validator | REST payloads, YAML config, schema validation |
 | H2 | Server persistence |
 | Jsoup | HTML report/preview helpers used by Server surfaces |
-| HikariCP, Apache HttpClient, JSch | Still arrive transitively through Engine; treat as **Phase 2 candidates**, not pre-approved removals |
+
+### Worker-only dependencies excluded in Phase 2
+
+These are declared on Engine for CLI/Worker execution but are excluded from the Server runtime graph:
+
+| HikariCP | Excluded from the Server runtime graph in Phase 2; used by `att.load.HikariDbPool` for Worker LOAD database helpers |
+| Apache HttpClient 4 | Excluded from the Server runtime graph in Phase 2; used by Engine `HttpHelperExecutor` for Worker helper I/O. `SutMetricsService` uses Java 17 `java.net.http.HttpClient` |
+| JSch | Excluded from the Server runtime graph in Phase 2; used by Engine SSH/SFTP execution adapters in Worker JVMs |
+| IBM MQ all-client | Explicitly excluded from the Server runtime graph; the optional MQ adapter is a Worker execution path and loads vendor classes reflectively |
 
 ## Worker-only execution runtime
 
 Execution of RUN/DEBUG/LOAD Jobs, Tool commands, Helper I/O against live systems, and OS-enforced source snapshots run in Worker JVMs under `ATT_HOME/lib`. Optional IBM MQ remains a Local/Worker packaging concern (`ibm-mq` profile), not a Server WAR dependency.
 
-## Phase 2 / Phase 3 (not in this change)
+## Phase 2 (implemented)
 
-1. Map actual Server usage of JSch, HikariCP, HttpClient and other Engine transitives (including reflection, SPI, scheduled jobs and error paths).
-2. Move proven Worker-only dependencies off the WAR only with explicit Maven contracts and packaged-WAR regression evidence.
-3. Prefer delegating Engine-heavy control-plane operations through the existing inspection/Worker protocol rather than maintaining a second parser in the Server.
-4. Once no Server path requires POI/Excel or another heavy dependency, remove it from the WAR graph and re-measure.
+- `att-server/pom.xml` excludes HikariCP, Apache HttpClient 4, JSch and the optional IBM MQ client from its `att-engine` dependency. The `att-engine`, `att-cli` and `att-worker` dependency declarations remain unchanged, so the Local/Worker Java 8 runtime keeps those execution dependencies.
+- The Server still keeps Engine classes in the combined application JAR for source candidate validation, selected File Expression closure resolution, LOAD scenario validation, and Excel/Native case selection. The runtime dependency tree remains the source of truth for retained transitives.
+- The code audit found no Server source calls to `HttpHelperExecutor` or `HikariDbPool`. `PackageValidator` checks whether local OpenSSH is available through `SshCommandRunner.localSshAvailable()` and constructs `DebugEngine` to validate sidecars, but it does not instantiate the JSch fallback or execute helper transports. The MQ factory is likewise only constructed for sidecar validation; its vendor classes are loaded reflectively by Worker execution. Server-side SUT metrics requests use Java 17 `java.net.http.HttpClient`; Server LOAD paths parse/validate scenarios and delegate execution to Workers.
+- `tools/check_server_war_inventory.py` now fails if the runtime dependency tree contains any of these four Worker-only artifacts, in addition to reporting the full tree and WAR JAR sizes. This catches re-entry through another transitive dependency path.
+
+## Phase 3 (not in this change)
+
+- Prefer delegating Engine-heavy control-plane operations through the existing inspection/Worker protocol rather than maintaining a second parser in the Server.
+- Once no Server path requires POI/Excel or another heavy dependency, remove it from the WAR graph and re-measure.
 
 ## Non-goals
 
