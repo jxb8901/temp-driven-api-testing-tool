@@ -1235,15 +1235,6 @@ class ServerWarUiIT {
             }
             Path extracted=Files.createTempDirectory("att-war-isolated-libs");
             try {
-                Path poiJar=extracted.resolve(Path.of(poiCore.getName()).getFileName().toString());
-                Files.createDirectories(poiJar.getParent());
-                try(InputStream in=archive.getInputStream(poiCore)) {Files.copy(in,poiJar);}
-                try(JarInputStream poi=new JarInputStream(Files.newInputStream(poiJar))) {
-                    boolean dataFormatter=false;JarEntry entry;
-                    while((entry=poi.getNextJarEntry())!=null)
-                        if("org/apache/poi/ss/usermodel/DataFormatter.class".equals(entry.getName())){dataFormatter=true;break;}
-                    assertTrue(dataFormatter,"Packaged poi jar must contain DataFormatter for WAR-classloader Excel indexing");
-                }
                 List<URL> warLibs=new java.util.ArrayList<>();
                 Path libDir=Files.createDirectories(extracted.resolve("WEB-INF/lib"));
                 for(JarEntry entry:java.util.Collections.list(archive.entries())) {

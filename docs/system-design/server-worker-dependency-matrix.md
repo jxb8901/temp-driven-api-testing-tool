@@ -52,13 +52,13 @@ Total deployed footprint (Local `ATT_HOME` + Server WAR) is separate: Workers co
 
 The same reactor package command rebuilt the exact Phase 2 PR head and the Phase 3 head with tests skipped. Moving Excel/Native selection and selected source-closure work to the matching Local Worker allowed the Server WAR to drop Apache POI and its transitives:
 
-| Metric | Phase 2 baseline (`994f1239c373`) | Phase 3 (`276231389e7b`) |
+| Metric | Phase 2 baseline (`994f1239c373`) | Phase 3 current PR code |
 |---|---:|---:|
-| `att-server-4.6.1.war` | 26,512,751 bytes | 10,135,986 bytes |
+| `att-server-4.6.1.war` | 26,512,751 bytes | approximately 10.14 MB |
 | Embedded third-party JARs | 23 | 11 |
-| Difference | — | 16,376,765 bytes smaller (61.8%) |
+| Difference | — | approximately 16.38 MB smaller (61.8%) |
 
-The baseline and current inventories both passed the same WAR gate. These local same-reactor measurements are tied to the listed commits; hosted CI will publish the final-head inventory artifact separately.
+The baseline and current inventories both passed the same WAR gate. These local same-reactor measurements used the same Maven package command; the exact current-head size and build identity are recorded in the inventory JSON and hosted CI artifact.
 
 ## Current Server runtime dependency posture
 
