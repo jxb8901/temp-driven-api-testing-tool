@@ -1,5 +1,8 @@
 package att.server.api.source;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import att.security.SecretProtection;
 
 import java.io.IOException;
@@ -29,14 +32,20 @@ public final class SourceManagementContracts {
     }
 
     /** A typed identity. The value is an opaque revision token or digest, never authored source. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class RevisionIdentity {
+        @JsonProperty(access = JsonProperty.Access.READ_ONLY)
         public final String schemaVersion = "att-source-revision/v1";
         public final RevisionKind kind;
         public final String scopeId;
         public final String qualifier;
         public final String revision;
 
-        public RevisionIdentity(RevisionKind kind, String scopeId, String qualifier, String revision) {
+        @JsonCreator
+        public RevisionIdentity(@JsonProperty("kind") RevisionKind kind,
+                                @JsonProperty("scopeId") String scopeId,
+                                @JsonProperty("qualifier") String qualifier,
+                                @JsonProperty("revision") String revision) {
             if (kind == null) throw new IllegalArgumentException("revision kind is required");
             this.kind = kind;
             this.scopeId = requiredToken(scopeId, "scopeId", 160);
@@ -50,7 +59,9 @@ public final class SourceManagementContracts {
     }
 
     /** Keeps independently changing revisions distinct; absent identities remain absent. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class RevisionSet {
+        @JsonProperty(access = JsonProperty.Access.READ_ONLY)
         public final String schemaVersion = "att-source-revision-set/v1";
         public final RevisionIdentity packageRegistration;
         /** Canonical Package-owned content identity. */
@@ -77,12 +88,18 @@ public final class SourceManagementContracts {
                     environment, engineSchema, scheduleSnapshot, null, null);
         }
 
-        public RevisionSet(RevisionIdentity packageRegistration, RevisionIdentity businessSource,
-                           RevisionIdentity changeSet, RevisionIdentity manifest,
-                           RevisionIdentity configSource, RevisionIdentity effectiveConfig,
-                           RevisionIdentity environment, RevisionIdentity engineSchema,
-                           RevisionIdentity scheduleSnapshot, RevisionIdentity packageSourceRevision,
-                           RevisionIdentity executionRevisionDigest) {
+        @JsonCreator
+        public RevisionSet(@JsonProperty("packageRegistration") RevisionIdentity packageRegistration,
+                           @JsonProperty("businessSource") RevisionIdentity businessSource,
+                           @JsonProperty("changeSet") RevisionIdentity changeSet,
+                           @JsonProperty("manifest") RevisionIdentity manifest,
+                           @JsonProperty("configSource") RevisionIdentity configSource,
+                           @JsonProperty("effectiveConfig") RevisionIdentity effectiveConfig,
+                           @JsonProperty("environment") RevisionIdentity environment,
+                           @JsonProperty("engineSchema") RevisionIdentity engineSchema,
+                           @JsonProperty("scheduleSnapshot") RevisionIdentity scheduleSnapshot,
+                           @JsonProperty("packageSourceRevision") RevisionIdentity packageSourceRevision,
+                           @JsonProperty("executionRevisionDigest") RevisionIdentity executionRevisionDigest) {
             this.packageRegistration = requireKind(packageRegistration, RevisionKind.PACKAGE_REGISTRATION, "packageRegistration");
             RevisionIdentity legacyBusiness = requireKind(businessSource, RevisionKind.BUSINESS_SOURCE, "businessSource");
             RevisionIdentity packageSource = requireKind(packageSourceRevision, RevisionKind.PACKAGE_SOURCE, "packageSourceRevision");
@@ -132,7 +149,9 @@ public final class SourceManagementContracts {
     public enum ReferenceCertainty { KNOWN, UNKNOWN }
 
     /** Logical dependency metadata only; never contains descriptor values, credentials, or file contents. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class DependencyReference {
+        @JsonProperty(access = JsonProperty.Access.READ_ONLY)
         public final String schemaVersion = "att-source-dependency/v1";
         public final DependencyKind kind;
         public final String packageId;
@@ -144,9 +163,16 @@ public final class SourceManagementContracts {
         public final String callSite;
         public final ReferenceCertainty certainty;
 
-        public DependencyReference(DependencyKind kind, String packageId, String environment,
-                                   String logicalId, String canonicalPath, String sourceFingerprint,
-                                   String relationship, String callSite, ReferenceCertainty certainty) {
+        @JsonCreator
+        public DependencyReference(@JsonProperty("kind") DependencyKind kind,
+                                   @JsonProperty("packageId") String packageId,
+                                   @JsonProperty("environment") String environment,
+                                   @JsonProperty("logicalId") String logicalId,
+                                   @JsonProperty("canonicalPath") String canonicalPath,
+                                   @JsonProperty("sourceFingerprint") String sourceFingerprint,
+                                   @JsonProperty("relationship") String relationship,
+                                   @JsonProperty("callSite") String callSite,
+                                   @JsonProperty("certainty") ReferenceCertainty certainty) {
             if (kind == null || certainty == null) throw new IllegalArgumentException("dependency kind and certainty are required");
             this.kind = kind;
             this.packageId = optionalToken(packageId, "packageId", 160);
@@ -164,6 +190,7 @@ public final class SourceManagementContracts {
     public enum Severity { ERROR, WARNING, INFO }
 
     /** Safe diagnostic fields suitable for a client or audit record. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class ValidationDiagnostic {
         public final String code;
         public final Severity severity;
@@ -173,8 +200,14 @@ public final class SourceManagementContracts {
         public final String message;
         public final String remedy;
 
-        public ValidationDiagnostic(String code, Severity severity, String logicalPath, String field,
-                                    Integer line, String message, String remedy) {
+        @JsonCreator
+        public ValidationDiagnostic(@JsonProperty("code") String code,
+                                    @JsonProperty("severity") Severity severity,
+                                    @JsonProperty("logicalPath") String logicalPath,
+                                    @JsonProperty("field") String field,
+                                    @JsonProperty("line") Integer line,
+                                    @JsonProperty("message") String message,
+                                    @JsonProperty("remedy") String remedy) {
             if (severity == null) throw new IllegalArgumentException("diagnostic severity is required");
             this.code = safeCode(code);
             this.severity = severity;
@@ -187,7 +220,9 @@ public final class SourceManagementContracts {
     }
 
     /** Result of whole-candidate validation, including independently typed revision provenance. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class CandidateValidation {
+        @JsonProperty(access = JsonProperty.Access.READ_ONLY)
         public final String schemaVersion = "att-source-candidate-validation/v1";
         public final Domain domain;
         public final String scopeId;
@@ -208,11 +243,16 @@ public final class SourceManagementContracts {
                     validationFingerprint, revisions, dependencies, diagnostics);
         }
 
-        public CandidateValidation(Domain domain, String scopeId, ValidationState state,
-                                   boolean coverageComplete, boolean executionEligible,
-                                   String validationFingerprint, RevisionSet revisions,
-                                   List<DependencyReference> dependencies,
-                                   List<ValidationDiagnostic> diagnostics) {
+        @JsonCreator
+        public CandidateValidation(@JsonProperty("domain") Domain domain,
+                                   @JsonProperty("scopeId") String scopeId,
+                                   @JsonProperty("state") ValidationState state,
+                                   @JsonProperty("coverageComplete") boolean coverageComplete,
+                                   @JsonProperty("executionEligible") boolean executionEligible,
+                                   @JsonProperty("validationFingerprint") String validationFingerprint,
+                                   @JsonProperty("revisions") RevisionSet revisions,
+                                   @JsonProperty("dependencies") List<DependencyReference> dependencies,
+                                   @JsonProperty("diagnostics") List<ValidationDiagnostic> diagnostics) {
             if (domain == null || state == null || revisions == null)
                 throw new IllegalArgumentException("candidate validation domain, state, and revisions are required");
             this.domain = domain;
@@ -230,7 +270,9 @@ public final class SourceManagementContracts {
     public enum ResolutionOrigin { REQUEST, PACKAGE_MANIFEST, ENVIRONMENT_PROFILE, GLOBAL_CONFIG, RUNTIME_DEFAULT, UNKNOWN }
 
     /** Safe effective Config projection consumed by #335. No endpoint or credential values are exposed. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class EffectiveResolution {
+        @JsonProperty(access = JsonProperty.Access.READ_ONLY)
         public final String schemaVersion = "att-effective-resolution/v1";
         public final String packageId;
         public final String environment;
@@ -254,13 +296,17 @@ public final class SourceManagementContracts {
                     Collections.<String, String>emptyMap(), bindings, dependencies, diagnostics);
         }
 
-        public EffectiveResolution(String packageId, String environment, String effectiveFingerprint,
-                                   boolean complete, RevisionSet revisions,
-                                   Map<String, ResolutionOrigin> origins,
-                                   Map<String, String> semanticFingerprints,
-                                   List<DependencyReference> bindings,
-                                   List<DependencyReference> dependencies,
-                                   List<ValidationDiagnostic> diagnostics) {
+        @JsonCreator
+        public EffectiveResolution(@JsonProperty("packageId") String packageId,
+                                   @JsonProperty("environment") String environment,
+                                   @JsonProperty("effectiveFingerprint") String effectiveFingerprint,
+                                   @JsonProperty("complete") boolean complete,
+                                   @JsonProperty("revisions") RevisionSet revisions,
+                                   @JsonProperty("origins") Map<String, ResolutionOrigin> origins,
+                                   @JsonProperty("semanticFingerprints") Map<String, String> semanticFingerprints,
+                                   @JsonProperty("bindings") List<DependencyReference> bindings,
+                                   @JsonProperty("dependencies") List<DependencyReference> dependencies,
+                                   @JsonProperty("diagnostics") List<ValidationDiagnostic> diagnostics) {
             this.packageId = requiredToken(packageId, "packageId", 160);
             this.environment = requiredToken(environment, "environment", 64);
             this.effectiveFingerprint = optionalDigest(effectiveFingerprint, "effectiveFingerprint");

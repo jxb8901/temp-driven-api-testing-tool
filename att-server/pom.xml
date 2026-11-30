@@ -10,27 +10,24 @@
     <description>Single-node ATT control plane for external Jakarta Servlet containers.</description>
     <dependencies>
         <dependency><groupId>att</groupId><artifactId>att-server-api</artifactId><version>${project.version}</version></dependency>
-        <!-- Business metrics and Job source-provenance/resource indexing use Engine PackageResourceInspector,
-             which loads Excel via Apache POI. Keep poi-ooxml (and its transitives) on the Server WAR classpath. -->
-        <!-- Worker execution adapters run in the matching ATT_HOME/lib runtime.
-             Server-side business metrics can execute SSH-backed Package Tools, so
-             retain JSch for the OpenSSH-unavailable fallback; exclude the transports
-             used only by Worker execution below. -->
+        <!-- Engine-heavy execution selection, source closure, publication validation, and testcase snapshot
+             operations run in the matching Local Worker. Server-side business metrics still require JSch. -->
         <dependency>
             <groupId>att</groupId><artifactId>att-engine</artifactId><version>${project.version}</version>
             <exclusions>
                 <exclusion><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></exclusion>
                 <exclusion><groupId>org.apache.httpcomponents</groupId><artifactId>httpclient</artifactId></exclusion>
                 <exclusion><groupId>com.ibm.mq</groupId><artifactId>com.ibm.mq.allclient</artifactId></exclusion>
+                <exclusion><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId></exclusion>
             </exclusions>
         </dependency>
-        <!-- Explicit so WAR packaging retains POI even if Engine dependency scope changes. -->
-        <dependency><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId></dependency>
         <!-- ServerRuntime directly uses att.metrics/att.security classes, so keep the
              dependency explicit: the application-jar assembly only bundles direct deps. -->
         <dependency><groupId>att</groupId><artifactId>att-security</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>att</groupId><artifactId>att-cli</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>att</groupId><artifactId>att-remote</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <!-- Excel fixtures stay on the Server test classpath while POI remains absent from the WAR. -->
+        <dependency><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId><scope>test</scope></dependency>
         <!-- Server integration tests assemble a local Worker runtime from the test classpath.
              Keep Worker-only transports available to the fixture without adding them to the WAR. -->
         <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>

@@ -39,17 +39,22 @@ DEPENDENCY_COORDINATE_PATTERN = re.compile(
 )
 # These adapters are executed only by Worker JVMs using the matching Local
 # runtime; they must not re-enter the Server WAR through another transitive path.
+# Apache POI is retained in Local for Excel/Native selection and workbook parsing.
 # JSch is intentionally retained because Server business metrics may execute an
 # SSH-backed Package Tool and need the Java fallback when local OpenSSH is absent.
 WORKER_ONLY_RUNTIME_ARTIFACTS = frozenset({
     ("com.zaxxer", "HikariCP"),
     ("org.apache.httpcomponents", "httpclient"),
     ("com.ibm.mq", "com.ibm.mq.allclient"),
+    ("org.apache.poi", "poi-ooxml"),
+    ("org.apache.poi", "poi"),
 })
 WORKER_ONLY_WAR_JAR_PATTERNS = {
     "com.zaxxer:HikariCP": re.compile(r"HikariCP(?:-[^/]*)?\.jar", re.IGNORECASE),
     "org.apache.httpcomponents:httpclient": re.compile(r"httpclient(?:-[^/]*)?\.jar", re.IGNORECASE),
     "com.ibm.mq:com.ibm.mq.allclient": re.compile(r"com\.ibm\.mq\.allclient(?:-[^/]*)?\.jar", re.IGNORECASE),
+    "org.apache.poi:poi-ooxml": re.compile(r"poi-ooxml(?:-[^/]*)?\.jar", re.IGNORECASE),
+    "org.apache.poi:poi": re.compile(r"poi(?:-[^/]*)?\.jar", re.IGNORECASE),
 }
 # Manifest and build-properties are rewritten per assembled module (timestamps /
 # Created-By), so content hashes legitimately differ from the standalone Engine JAR.

@@ -2,6 +2,7 @@ package att.server.api;
 
 import java.util.List;
 import java.util.Map;
+import att.server.api.source.SourceManagementContracts.RevisionSet;
 
 /** Versioned wire request. Paths are interpreted relative to packageRoot when not absolute. */
 public class WorkerRequest {
@@ -83,6 +84,24 @@ public class WorkerRequest {
     public String packageManifestSource;
     public String inspectionAction;
     public String inspectionType;
+    /** Internal Server-to-Worker Engine operation. Public request handlers never copy caller values here. */
+    public String sourceOperation;
+    /** Private Server-created directory used only for bounded inspection artifact handoff. */
+    public String sourceOperationArtifactDirectory;
+    public String sourceOperationPackageId;
+    public String sourceOperationEnvironment;
+    public RevisionSet sourceOperationRevisions;
+    public String sourceOperationValidationFingerprint;
+    public String sourceOperationExpectedExecutionRevisionDigest;
+    public String sourceOperationExpectedSchemaRegistryDigest;
+    public String sourceOperationExpectedManifestDigest;
+    public String sourceOperationExpectedEffectiveFingerprint;
+    public String sourceOperationBaselineConfigPath;
+    public String sourceOperationWorkbookPath;
+    /** Selection-only copies; never include request payloads or credentials. */
+    public List<WorkerRequest> sourceExecutionSelections;
+    public String sourceOperationLoadScenarioPath;
+    public Map<String,Object> sourceOperationInlineLoadScenario;
     public String inspectionEnvironment;
     public String inspectionOtherEnvironment;
     public String inspectionSection;

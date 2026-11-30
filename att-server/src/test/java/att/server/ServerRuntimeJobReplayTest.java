@@ -361,7 +361,7 @@ class ServerRuntimeJobReplayTest {
         WorkerRequest emptySuites=new WorkerRequest();
         emptySuites.suites=List.of();
         emptySuites.caseIds=List.of("cases.default.C1");
-        List<Path> discovered=ServerRuntime.excelSuiteWorkbooks(fixture.root,framework,emptySuites);
+        List<Path> discovered=att.validation.ExecutionSourceClosureResolver.excelSuiteWorkbooks(fixture.root,framework,emptySuites);
         assertTrue(discovered.stream().anyMatch(path->path.toString().replace('\\','/').endsWith("testcase/cases.xlsx")),discovered.toString());
         assertTrue(discovered.stream().anyMatch(path->path.toString().replace('\\','/').endsWith("testcase/extra/extra.xlsx")),discovered.toString());
         assertTrue(discovered.stream().noneMatch(path->path.getFileName().toString().equals("orphan.xlsx")),
@@ -370,14 +370,14 @@ class ServerRuntimeJobReplayTest {
         WorkerRequest explicit=new WorkerRequest();
         explicit.suites=List.of("testcase/cases.xlsx");
         explicit.caseIds=List.of("cases.default.C1");
-        List<Path> selected=ServerRuntime.excelSuiteWorkbooks(fixture.root,framework,explicit);
+        List<Path> selected=att.validation.ExecutionSourceClosureResolver.excelSuiteWorkbooks(fixture.root,framework,explicit);
         assertEquals(1,selected.size());
         assertTrue(selected.get(0).toString().replace('\\','/').endsWith("testcase/cases.xlsx"));
 
         WorkerRequest unsafe=new WorkerRequest();
         unsafe.suites=List.of("../outside.xlsx");
         assertThrows(att.validation.SourceCandidateValidator.UnresolvedExecutionRootException.class,
-                ()->ServerRuntime.excelSuiteWorkbooks(fixture.root,framework,unsafe));
+                ()->att.validation.ExecutionSourceClosureResolver.excelSuiteWorkbooks(fixture.root,framework,unsafe));
     }
 
     @Test void nativeSuiteSourcePathsExcludeUnselectedDefinitions() {
@@ -387,7 +387,7 @@ class ServerRuntimeJobReplayTest {
                 "payments","testcase/payments/testcase.yaml",
                 "orders.group","testcase/orders/testcase.yaml",
                 "unused","testcase/unused/testcase.yaml");
-        assertEquals(Set.of("payments","orders.group"),ServerRuntime.selectedNativeSuiteDefinitions(request));
+        assertEquals(Set.of("payments","orders.group"),att.validation.ExecutionSourceClosureResolver.selectedNativeSuiteDefinitions(request));
     }
 
     @Test void nativeRunSelectionIgnoresUnrelatedMissingFileExpression() throws Exception {
@@ -454,7 +454,7 @@ class ServerRuntimeJobReplayTest {
         assertEquals("custom.flow.v1",resolver.resolve(nativeCase.resolve("testcase.yaml"),"p",fixture.root,
                 framework.flowRoot(),framework.templatesRoot(),
                 att.testcase.TestCaseDefinitionResolver.Options.defaults()).definition().flowId());
-        att.validation.SourceCandidateValidator.ExecutionFileRoot root=ServerRuntime.nativeDefinitionFlowRoot(
+        att.validation.SourceCandidateValidator.ExecutionFileRoot root=att.validation.ExecutionSourceClosureResolver.nativeDefinitionFlowRoot(
                 "p",fixture.root,framework,"testcase/native-custom/testcase.yaml");
         assertEquals("flow",root.type);
         assertEquals("custom.flow.v1",root.id);

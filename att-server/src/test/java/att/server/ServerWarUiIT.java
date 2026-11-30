@@ -839,7 +839,7 @@ class ServerWarUiIT {
         assertTrue(Files.isRegularFile(war), "Packaged server WAR must exist: " + war);
         Path localHome = createScheduledLocalRuntime();
 
-        assertServerApplicationJar(war);
+        assertServerApplicationJar(war,localHome);
 
         Path users = Files.writeString(temp.resolve("tomcat-users.xml"),
                 "<tomcat-users><role rolename=\"ATT_USER\"/><role rolename=\"ATT_ADMIN\"/>"
@@ -1208,7 +1208,7 @@ class ServerWarUiIT {
     }
 
 
-    private static void assertServerApplicationJar(Path war) throws Exception {
+    private static void assertServerApplicationJar(Path war,Path localHome) throws Exception {
         try (JarFile archive = new JarFile(war.toFile())) {
             JarEntry application = archive.getJarEntry("WEB-INF/lib/att-server-"+ServerBuildInfo.PRODUCT+".jar");
             assertNotNull(application, "WAR must contain the combined ATT Server application jar");
@@ -1220,13 +1220,20 @@ class ServerWarUiIT {
             assertFalse(archive.stream().map(JarEntry::getName).anyMatch(name ->
                     name.matches("WEB-INF/lib/att-worker-[^/]+\\.jar")),
                     "Worker jars must be absent from WEB-INF/lib; Workers load the matching Local runtime instead");
-            JarEntry poiCore=archive.stream().filter(entry->entry.getName().matches("WEB-INF/lib/poi-[0-9][^/]*\\.jar"))
-                    .findFirst().orElse(null);
-            assertNotNull(poiCore,"Server WAR must ship Apache POI core for Job source-provenance Excel indexing");
-            assertTrue(archive.stream().map(JarEntry::getName).anyMatch(name ->
-                            name.matches("WEB-INF/lib/poi-ooxml-[0-9][^/]*\\.jar")),
-                    "Server WAR must ship poi-ooxml for Package resource indexing during admission");
-            Path extracted=Files.createTempDirectory("att-war-poi");
+            assertFalse(archive.stream().map(JarEntry::getName).anyMatch(name ->
+                            name.matches("WEB-INF/lib/poi(?:-[^/]+)?(?:-[0-9][^/]*)?\\.jar")),
+                    "Apache POI belongs to the matching Local Worker runtime, not the Server WAR");
+            Path localPoiCore;
+            try(var localLibs=Files.list(localHome.resolve("lib"))) {
+                localPoiCore=localLibs.filter(path->path.getFileName().toString().matches("poi-[0-9][^/]*\\.jar"))
+                        .findFirst().orElse(null);
+            }
+            assertNotNull(localPoiCore,"Matching Local runtime must retain Apache POI for Excel/Native execution");
+            try(JarFile poi=new JarFile(localPoiCore.toFile())) {
+                assertNotNull(poi.getJarEntry("org/apache/poi/ss/usermodel/DataFormatter.class"),
+                        "Local runtime POI core must contain DataFormatter");
+            }
+            Path extracted=Files.createTempDirectory("att-war-isolated-libs");
             try {
                 Path poiJar=extracted.resolve(Path.of(poiCore.getName()).getFileName().toString());
                 Files.createDirectories(poiJar.getParent());
@@ -1246,9 +1253,9 @@ class ServerWarUiIT {
                     warLibs.add(target.toUri().toURL());
                 }
                 try(URLClassLoader loader=new URLClassLoader(warLibs.toArray(URL[]::new),ClassLoader.getPlatformClassLoader())) {
-                    Class<?> formatter=Class.forName("org.apache.poi.ss.usermodel.DataFormatter",true,loader);
-                    assertNotNull(formatter.getDeclaredConstructor().newInstance(),
-                            "Isolated WAR WEB-INF/lib classloader must instantiate DataFormatter");
+                    assertThrows(ClassNotFoundException.class,()->Class.forName(
+                            "org.apache.poi.ss.usermodel.DataFormatter",true,loader),
+                            "Isolated WAR WEB-INF/lib classloader must not contain POI");
                     assertPackagedSshFallback(loader, extracted.resolve("isolated-ssh-home"));
                 }
             } finally {

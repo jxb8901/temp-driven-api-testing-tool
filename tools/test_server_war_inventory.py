@@ -92,11 +92,6 @@ class ServerWarInventoryTest(unittest.TestCase):
                         "META-INF/services/org.apache.logging.log4j.spi.Provider": b"provider",
                         "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\n",
                     },
-                    "poi-5.2.5.jar": {
-                        "org/apache/poi/ss/usermodel/DataFormatter.class": b"poi",
-                        "module-info.class": b"module poi",
-                        "META-INF/LICENSE": b"Apache",
-                    },
                     "h2-2.2.224.jar": {
                         "org/h2/Driver.class": b"h2",
                     },
@@ -290,6 +285,8 @@ class ServerWarInventoryTest(unittest.TestCase):
                     "HikariCP-5.1.0.jar": {"com/zaxxer/hikari/HikariConfig.class": b"hikari"},
                     "httpclient-4.5.14.jar": {"org/apache/http/impl/client/CloseableHttpClient.class": b"httpclient"},
                     "com.ibm.mq.allclient-9.4.0.0.jar": {"com/ibm/mq/MQQueueManager.class": b"mq"},
+                    "poi-5.2.5.jar": {"org/apache/poi/ss/usermodel/DataFormatter.class": b"poi"},
+                    "poi-ooxml-5.2.5.jar": {"org/apache/poi/xssf/usermodel/XSSFWorkbook.class": b"poi-ooxml"},
                 },
             )
 
@@ -301,12 +298,30 @@ class ServerWarInventoryTest(unittest.TestCase):
             self.assertEqual(report["workerOnlyRuntimeDependencyContract"]["present"], [])
             self.assertEqual(
                 report["workerOnlyRuntimeWarContract"]["present"],
-                ["HikariCP-5.1.0.jar", "com.ibm.mq.allclient-9.4.0.0.jar", "httpclient-4.5.14.jar"],
+                ["HikariCP-5.1.0.jar", "com.ibm.mq.allclient-9.4.0.0.jar", "httpclient-4.5.14.jar",
+                 "poi-5.2.5.jar", "poi-ooxml-5.2.5.jar"],
             )
             self.assertTrue(
                 any("packaged Server WAR" in failure for failure in report["failures"]),
                 report["failures"],
             )
+
+    def test_detects_poi_in_runtime_dependency_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            war = Path(tmp) / "att-server-4.6.1.war"
+            tree = Path(tmp) / "server-dependency-tree.txt"
+            tree.write_text(
+                "org.apache.poi:poi:jar:5.2.5:compile\n"
+                "org.apache.poi:poi-ooxml:jar:5.2.5:compile\n",
+                encoding="utf-8",
+            )
+            _write_war(war,{"att-server-4.6.1.jar":_required_application_entries()})
+
+            report=inventory.inventory_war(war,self.exceptions,max_bytes=1_000_000,dependency_tree=tree)
+
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["workerOnlyRuntimeDependencyContract"]["present"],
+                    ["org.apache.poi:poi", "org.apache.poi:poi-ooxml"])
 
 
 if __name__ == "__main__":

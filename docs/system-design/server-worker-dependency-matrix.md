@@ -9,7 +9,7 @@ Issue [#435](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/435)
 | Location | Contents | Classloader |
 |---|---|---|
 | `WEB-INF/lib/att-server-<version>.jar` | Combined Server application: Server classes plus unpacked `att-engine`, `att-security`, `att-server-api`, and `att-web` | Tomcat webapp |
-| `WEB-INF/lib/*.jar` (third-party) | Server runtime dependencies required by the combined application (Jackson, SnakeYAML, H2, Jsoup, Apache POI, Engine transitives still used in-process) | Tomcat webapp |
+| `WEB-INF/lib/*.jar` (third-party) | Server runtime dependencies required by the combined application (Jackson, SnakeYAML, H2, Jsoup, JSch, Engine transitives still used in-process) | Tomcat webapp |
 | `$ATT_HOME/lib/att-local-<version>.jar` | Combined Local/Worker runtime (CLI, Engine, Worker, Security, Remote, Server API) | Isolated Worker JVM |
 | `$ATT_HOME/lib/*.jar` | Matching Local third-party jars | Isolated Worker JVM |
 
@@ -48,14 +48,25 @@ Historical before/after sizes below come from a local rebuild of packaging on to
 
 Total deployed footprint (Local `ATT_HOME` + Server WAR) is separate: Workers continue to use the matching Local archive. Removing the WAR-side Engine JAR copy does not remove Engine from `lib/att-local-<version>.jar`.
 
+### Phase 3 POI removal measurement
+
+The same reactor package command rebuilt the exact Phase 2 PR head and the Phase 3 head with tests skipped. Moving Excel/Native selection and selected source-closure work to the matching Local Worker allowed the Server WAR to drop Apache POI and its transitives:
+
+| Metric | Phase 2 baseline (`994f1239c373`) | Phase 3 (`276231389e7b`) |
+|---|---:|---:|
+| `att-server-4.6.1.war` | 26,512,751 bytes | 10,135,986 bytes |
+| Embedded third-party JARs | 23 | 11 |
+| Difference | — | 16,376,765 bytes smaller (61.8%) |
+
+The baseline and current inventories both passed the same WAR gate. These local same-reactor measurements are tied to the listed commits; hosted CI will publish the final-head inventory artifact separately.
+
 ## Current Server runtime dependency posture
 
-Keep these dependencies on the WAR classpath while Server uses them in-process (direct imports, SPI, Excel indexing, validation, or persistence paths):
+Keep these dependencies on the WAR classpath while Server uses them in-process (direct imports, SPI, validation, or persistence paths):
 
 | Dependency | Why Server still needs it |
 |---|---|
-| `att-engine` (unpacked into the combined jar) | Source candidate validation, Excel/Native selection, effective configuration, File Expression closure, business metrics, Load validation |
-| Apache POI (`poi` / `poi-ooxml` + required transitives) | Job source-provenance and Package resource indexing (`DataFormatter`) — retained after [#433](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/433) |
+| `att-engine` (unpacked into the combined jar) | Shared Engine classes used by Server framework/config handling and business-metric integration; inspection-heavy validation and execution selection run in the matching Local Worker |
 | Jackson / SnakeYAML / JSON Schema Validator | REST payloads, YAML config, schema validation |
 | H2 | Server persistence |
 | Jsoup | HTML report/preview helpers used by Server surfaces |
@@ -71,21 +82,30 @@ These are declared on Engine for CLI/Worker execution but are excluded from the 
 | Apache HttpClient 4 | Used by Engine `HttpHelperExecutor` for Worker helper I/O; `SutMetricsService` uses Java 17 `java.net.http.HttpClient` |
 | IBM MQ all-client | The optional MQ adapter is a Worker execution path and loads vendor classes reflectively |
 
+### Worker-only dependencies excluded in Phase 3
+
+| Dependency | Worker-side use |
+|---|---|
+| Apache POI (`poi`, `poi-ooxml` and transitives) | Excel/Native case selection, workbook loading, and selected execution closure resolution |
+
 ## Worker-only execution runtime
 
 Execution of RUN/DEBUG/LOAD Jobs, their Tool commands and Helper I/O against live systems, and OS-enforced source snapshots run in Worker JVMs under `ATT_HOME/lib`. Server-hosted SUT business-metric calls are an exception: they execute the configured Package Tool in the Server process, so an SSH-backed metric call may use the retained JSch fallback. Optional IBM MQ remains a Local/Worker packaging concern (`ibm-mq` profile), not a Server WAR dependency.
 
 ## Phase 2 (implemented)
 
-- `att-server/pom.xml` excludes HikariCP, Apache HttpClient 4 and the optional IBM MQ client from its `att-engine` dependency. JSch remains on the Server runtime classpath for SSH-backed business-metric Package Tools. The `att-engine`, `att-cli` and `att-worker` dependency declarations remain unchanged, so the Local/Worker runtime keeps its execution dependencies.
-- The Server still keeps Engine classes in the combined application JAR for source candidate validation, selected File Expression closure resolution, LOAD scenario validation, and Excel/Native case selection. The runtime dependency tree remains the source of truth for retained transitives.
+- `att-server/pom.xml` excludes HikariCP, Apache HttpClient 4 and the optional IBM MQ client from its `att-engine` runtime dependency. JSch remains on the Server runtime classpath for SSH-backed business-metric Package Tools. The Engine, CLI and Worker module dependency declarations remain unchanged, so the Local/Worker runtime keeps its execution dependencies.
+- The Server still keeps Engine classes in the combined application JAR for its remaining framework/config and business-metric integration. LOAD execution, source candidate validation, selected execution closure capture and source inspection run through the matching Local Worker. The runtime dependency tree remains the source of truth for retained transitives.
 - The Server runtime graph excludes HikariCP, Apache HttpClient 4 and IBM MQ. The excluded Hikari pool, HTTP helper executor and MQ helper executor are wired through Engine `LoadRunResources` for Worker LOAD execution; Server-side SUT business-metric calls instead use `DbHelperExecutor` and `ToolInvoker`. Those Package Tool calls can run `SshCommandRunner` and require JSch when local OpenSSH is unavailable. Server-side SUT metrics HTTP sources use Java 17 `java.net.http.HttpClient`; Server LOAD scenarios are parsed/validated and their load execution is delegated to Workers.
 - `tools/check_server_war_inventory.py` checks both the Server runtime dependency tree and actual `WEB-INF/lib` entries for HikariCP, Apache HttpClient 4 and IBM MQ. This catches re-entry through another transitive path or a manually copied JAR. JSch is reported as a retained Server dependency and is not forbidden.
 
-## Phase 3 (not in this change)
+## Phase 3 (implemented incrementally)
 
-- Prefer delegating Engine-heavy control-plane operations through the existing inspection/Worker protocol rather than maintaining a second parser in the Server.
-- Once no Server path requires POI/Excel or another heavy dependency, remove it from the WAR graph and re-measure.
+- Server execution-source closure capture now runs as a bounded internal operation on the matching Local Worker. The Worker resolves Excel/Native selections, effective dependencies, and compiled File Expression plans from the pinned Package/Config snapshot; Server checks the returned Package, Manifest, effective-config, Engine-schema, and execution-revision identities before accepting the closure.
+- Whole-Package candidate validation and Config-impact candidate/effective resolution use the same inspection queue and Worker build. Candidate validation retains whole-Package semantics; accepted execution closure remains limited to the selected roots. Testcase snapshot generation also runs in the Worker and uses a bounded artifact handoff. Config-impact orchestration still compares safe fingerprints in the Server process, and business-metric Tools still execute there.
+- Inspection scheduling keeps the existing queue capacity, timeout, cancellation and Worker lifecycle controls. Large compiled-plan bytes travel through a private, size-limited sidecar with SHA-256 checks; JSON-lines responses carry only bounded metadata.
+- Apache POI is removed from the Server runtime dependency graph and WAR. Server integration fixtures retain POI only in test scope; the packaged-WAR test asserts POI is absent from the WAR and present in the matching Local runtime.
+- Remaining Server-side Engine integration paths and phase-3 acceptance evidence are tracked in issue #435; this incremental change does not claim the complete issue acceptance matrix is finished.
 
 ## Non-goals
 
@@ -108,4 +128,4 @@ python3 -m unittest discover -s tools -p test_server_war_inventory.py
 
 `build.sh` copies the reactor-produced tree to `target/server-dependency-tree.txt` and writes `target/server-war-inventory.json` with build identity, full WAR entry list, Engine member/hash coverage, distribution sizes and the Server dependency tree. CI uploads that report (and both tree paths) as the `server-war-inventory-*` artifact on success and failure.
 
-Preserve packaged WAR Failsafe coverage in `ServerWarUiIT`, including the [#434](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/434) selected-closure and locator-pin regressions.
+Preserve packaged WAR Failsafe coverage in `ServerWarUiIT`, including the [#434](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/434) selected-closure and locator-pin regressions. The inventory gate also forbids POI core and OOXML artifacts in the Server runtime dependency tree and actual WAR.

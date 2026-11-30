@@ -6,10 +6,7 @@
     "META-INF/LICENSE.txt",
     "META-INF/NOTICE",
     "META-INF/NOTICE.txt",
-    "META-INF/DEPENDENCIES",
-    "META-INF/services/org.apache.poi.extractor.ExtractorProvider",
-    "META-INF/services/org.apache.poi.sl.draw.ImageRenderer",
-    "META-INF/services/org.apache.poi.ss.usermodel.WorkbookProvider"
+    "META-INF/DEPENDENCIES"
   ],
   "classNamePatterns": [
     "module-info.class",

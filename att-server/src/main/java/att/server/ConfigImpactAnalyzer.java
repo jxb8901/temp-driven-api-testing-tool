@@ -154,6 +154,12 @@ final class ConfigImpactAnalyzer implements ImpactReportProvider {
 
     ConfigImpactAnalyzer(Inventory inventory, PackageConfigurationPolicy packagePolicy,
                          String defaultSchedulePolicy, ImpactEngine engine,
+                         ConfigActivationCoordinator activation) {
+        this(inventory, packagePolicy, defaultSchedulePolicy, engine, activation, MAX_ANALYSIS_MILLIS);
+    }
+
+    ConfigImpactAnalyzer(Inventory inventory, PackageConfigurationPolicy packagePolicy,
+                         String defaultSchedulePolicy, ImpactEngine engine,
                          ConfigActivationCoordinator activation, long maxAnalysisMillis) {
         this.inventory = java.util.Objects.requireNonNull(inventory);
         this.packagePolicy = java.util.Objects.requireNonNull(packagePolicy);

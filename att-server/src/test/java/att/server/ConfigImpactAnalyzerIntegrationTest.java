@@ -90,7 +90,7 @@ class ConfigImpactAnalyzerIntegrationTest {
                             || !"admin".equals(actor) || !systemSettingsWrite) throw new ChangeSetPublisher.Denied();
                     Path pinned = transaction.pin(domain, scopeId, runtime);
                     return new ChangeSetPublisher.Scope(domain, scopeId, pinned, pinned, null, schemaRevision);
-                }, new ChangeSetCandidateValidator(), (candidate, review) -> {
+                }, ChangeSetCandidateValidatorTestSupport.create(), (candidate, review) -> {
                     var approval = analyzer.authorizeCandidate(candidate, review);
                     if (approval.state == att.server.api.source.SourceManagementContracts.ApprovalState.APPROVED)
                         return ChangeSetPublisher.GateDecision.allow(approval.approvalRevision);
@@ -112,7 +112,7 @@ class ConfigImpactAnalyzerIntegrationTest {
                                 new RevisionSet(null, null, null, null, before, null, null, null, null),
                                 new RevisionSet(null, null, null, null, after, null, null, null, null), record.resources));
                     }
-                }, transaction, new ChangeSetCandidateValidator(), analyzer);
+                }, transaction, ChangeSetCandidateValidatorTestSupport.create(), analyzer);
         try (publisher) {
             Map<String, String> current = publisher.currentRevisions(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                     ChangeSetPublisher.CENTRAL_SCOPE_ID, "admin", true);

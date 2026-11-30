@@ -100,7 +100,7 @@ class ConfigImpactAnalyzerConcurrencyTest {
                 (domain, scopeId, actor, admin) -> new ChangeSetPublisher.Scope(domain, scopeId,
                         transaction.pin(domain, scopeId, runtime), runtime, null,
                         att.validation.SchemaFiles.registryDigest()),
-                new ChangeSetCandidateValidator(), ChangeSetPublisher.unavailableConfigGate(),
+                ChangeSetCandidateValidatorTestSupport.create(), ChangeSetPublisher.unavailableConfigGate(),
                 new ChangeSetPublisher.Audit() {
                     @Override public void record(String actor, String action, String domain, String scopeId, String detail) { }
                 }, transaction, null, analyzer);
@@ -184,7 +184,7 @@ class ConfigImpactAnalyzerConcurrencyTest {
         ChangeSetPublisher publisher = new ChangeSetPublisher(Clock.systemUTC(), 8, 2, 300,
                 (domain, scopeId, actor, admin) -> new ChangeSetPublisher.Scope(domain, scopeId,
                         transaction.pin(domain, scopeId, runtime), runtime, null, SchemaFiles.registryDigest()),
-                new ChangeSetCandidateValidator(), ChangeSetPublisher.unavailableConfigGate(),
+                ChangeSetCandidateValidatorTestSupport.create(), ChangeSetPublisher.unavailableConfigGate(),
                 new ChangeSetPublisher.Audit() {
                     @Override public void record(String actor, String action, String domain, String scopeId, String detail) { }
                 }, transaction, null, analyzer);
