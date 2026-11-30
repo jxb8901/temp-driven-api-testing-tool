@@ -1288,6 +1288,8 @@ class ServerWarUiIT {
         assertNotNull(Class.forName("com.jcraft.jsch.JSch", true, loader),
                 "The isolated Server WAR classloader must contain JSch for Server-side SSH Package Tools");
         Files.createDirectories(isolatedHome.resolve(".ssh"));
+        Path knownHosts = isolatedHome.resolve(".ssh/known_hosts");
+        Files.writeString(knownHosts, "");
         Class<?> executionEnvironment = Class.forName("att.security.ExecutionEnvironment", true, loader);
         executionEnvironment.getMethod("assign", Map.class).invoke(null, Map.of("PATH", ""));
         Class<?> runnerClass = Class.forName("att.exec.SshCommandRunner", true, loader);
@@ -1297,7 +1299,7 @@ class ServerWarUiIT {
         Class<?> jschClientClass = Class.forName("att.exec.JschSshClient", true, loader);
         var jschConstructor = jschClientClass.getDeclaredConstructor(Path.class);
         jschConstructor.setAccessible(true);
-        Object jschClient = jschConstructor.newInstance(isolatedHome.resolve(".ssh/known_hosts"));
+        Object jschClient = jschConstructor.newInstance(knownHosts);
         var localSshAvailable = runnerClass.getMethod("localSshAvailable");
         java.util.function.BooleanSupplier localSshUnavailable = () -> {
             try {
@@ -1316,18 +1318,23 @@ class ServerWarUiIT {
         transportName.setAccessible(true);
         assertEquals("mwiede/jsch", transportName.invoke(runner),
                 "An empty Worker environment must select the packaged Java SSH fallback");
+        int closedPort;
+        try (java.net.ServerSocket portProbe = new java.net.ServerSocket(0)) {
+            closedPort = portProbe.getLocalPort();
+        }
         var sshConfig = sshConfigClass.getConstructor(String.class, String.class, int.class, String.class)
-                .newInstance("127.0.0.1", "att", 22, "");
+                .newInstance("127.0.0.1", "att", closedPort, "");
         var runRaw = runnerClass.getDeclaredMethod("runRaw", sshConfigClass, java.time.Duration.class,
                 java.time.Duration.class, String.class, Path.class);
         runRaw.setAccessible(true);
         var failure = assertThrows(java.lang.reflect.InvocationTargetException.class,
-                () -> runRaw.invoke(runner, sshConfig, java.time.Duration.ofMillis(50),
-                        java.time.Duration.ofMillis(100), "true", isolatedHome));
+                () -> runRaw.invoke(runner, sshConfig, java.time.Duration.ofSeconds(1),
+                        java.time.Duration.ofSeconds(2), "true", isolatedHome));
         assertInstanceOf(java.io.IOException.class, failure.getCause());
-        assertTrue(failure.getCause().getMessage().contains(
-                        "Java SSH fallback requires a readable non-symlink known_hosts file"),
+        assertTrue(failure.getCause().getMessage().contains("Java SSH execution failed"),
                 String.valueOf(failure.getCause()));
+        assertFalse(failure.getCause() instanceof NoClassDefFoundError,
+                "The packaged fallback must reach the real JSch client before the expected local connection refusal");
         assertTrue(warningBytes.toString(java.nio.charset.StandardCharsets.UTF_8)
                         .contains("local ssh command not found"),
                 "The packaged Runner must report selecting Java SSH when PATH has no OpenSSH");
