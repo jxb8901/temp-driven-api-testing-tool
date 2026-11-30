@@ -12,15 +12,15 @@
         <dependency><groupId>att</groupId><artifactId>att-server-api</artifactId><version>${project.version}</version></dependency>
         <!-- Business metrics and Job source-provenance/resource indexing use Engine PackageResourceInspector,
              which loads Excel via Apache POI. Keep poi-ooxml (and its transitives) on the Server WAR classpath. -->
-        <!-- Worker execution adapters run in the matching ATT_HOME/lib runtime. The
-             Server uses Engine validation/indexing APIs, but does not execute these
-             HTTP, JDBC-pool, SSH/SFTP, or optional MQ transports in its control plane. -->
+        <!-- Worker execution adapters run in the matching ATT_HOME/lib runtime.
+             Server-side business metrics can execute SSH-backed Package Tools, so
+             retain JSch for the OpenSSH-unavailable fallback; exclude the transports
+             used only by Worker execution below. -->
         <dependency>
             <groupId>att</groupId><artifactId>att-engine</artifactId><version>${project.version}</version>
             <exclusions>
                 <exclusion><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></exclusion>
                 <exclusion><groupId>org.apache.httpcomponents</groupId><artifactId>httpclient</artifactId></exclusion>
-                <exclusion><groupId>com.github.mwiede</groupId><artifactId>jsch</artifactId></exclusion>
                 <exclusion><groupId>com.ibm.mq</groupId><artifactId>com.ibm.mq.allclient</artifactId></exclusion>
             </exclusions>
         </dependency>
@@ -32,10 +32,9 @@
         <dependency><groupId>att</groupId><artifactId>att-cli</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>att</groupId><artifactId>att-remote</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <!-- Server integration tests assemble a local Worker runtime from the test classpath.
-             Keep those Worker transports available to the fixture without adding them to the WAR. -->
+             Keep Worker-only transports available to the fixture without adding them to the WAR. -->
         <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
         <dependency><groupId>org.apache.httpcomponents</groupId><artifactId>httpclient</artifactId><scope>test</scope></dependency>
-        <dependency><groupId>com.github.mwiede</groupId><artifactId>jsch</artifactId><scope>test</scope></dependency>
         <dependency><groupId>att</groupId><artifactId>att-web</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
         <dependency><groupId>org.yaml</groupId><artifactId>snakeyaml</artifactId></dependency>

@@ -108,6 +108,7 @@ class ServerWarInventoryTest(unittest.TestCase):
             self.assertEqual(report["duplicateClasses"], [])
             self.assertEqual(report["applicationJars"], ["att-server-4.6.1.jar"])
             self.assertGreaterEqual(report["applicationJar"]["schemaEntryCount"], 1)
+            self.assertTrue(report["workerOnlyRuntimeWarContract"]["ok"])
 
     def test_detects_forbidden_engine_jar_and_duplicate_class(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,6 +276,36 @@ class ServerWarInventoryTest(unittest.TestCase):
                 any(item["name"] == "att/load/LoadScenarioLoader.class"
                     for item in coverage["contentMismatches"]),
                 coverage["contentMismatches"],
+            )
+
+    def test_detects_worker_only_jar_in_war_even_when_dependency_tree_omits_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            war = Path(tmp) / "att-server-4.6.1.war"
+            tree = Path(tmp) / "server-dependency-tree.txt"
+            tree.write_text("att:att-server:war:4.6.1\n", encoding="utf-8")
+            _write_war(
+                war,
+                {
+                    "att-server-4.6.1.jar": _required_application_entries(),
+                    "HikariCP-5.1.0.jar": {"com/zaxxer/hikari/HikariConfig.class": b"hikari"},
+                    "httpclient-4.5.14.jar": {"org/apache/http/impl/client/CloseableHttpClient.class": b"httpclient"},
+                    "com.ibm.mq.allclient-9.4.0.0.jar": {"com/ibm/mq/MQQueueManager.class": b"mq"},
+                },
+            )
+
+            report = inventory.inventory_war(
+                war, self.exceptions, max_bytes=1_000_000, dependency_tree=tree
+            )
+
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["workerOnlyRuntimeDependencyContract"]["present"], [])
+            self.assertEqual(
+                report["workerOnlyRuntimeWarContract"]["present"],
+                ["HikariCP-5.1.0.jar", "com.ibm.mq.allclient-9.4.0.0.jar", "httpclient-4.5.14.jar"],
+            )
+            self.assertTrue(
+                any("packaged Server WAR" in failure for failure in report["failures"]),
+                report["failures"],
             )
 
 

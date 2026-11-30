@@ -1249,6 +1249,7 @@ class ServerWarUiIT {
                     Class<?> formatter=Class.forName("org.apache.poi.ss.usermodel.DataFormatter",true,loader);
                     assertNotNull(formatter.getDeclaredConstructor().newInstance(),
                             "Isolated WAR WEB-INF/lib classloader must instantiate DataFormatter");
+                    assertPackagedSshFallback(loader, extracted.resolve("isolated-ssh-home"));
                 }
             } finally {
                 try(var walk=Files.walk(extracted)) {
@@ -1281,6 +1282,55 @@ class ServerWarUiIT {
             assertFalse(entries.contains("att/worker/WorkerMain.class"),
                     "Worker classes belong only in the Local runtime jar");
         }
+    }
+
+    private static void assertPackagedSshFallback(URLClassLoader loader, Path isolatedHome) throws Exception {
+        assertNotNull(Class.forName("com.jcraft.jsch.JSch", true, loader),
+                "The isolated Server WAR classloader must contain JSch for Server-side SSH Package Tools");
+        Files.createDirectories(isolatedHome.resolve(".ssh"));
+        Class<?> executionEnvironment = Class.forName("att.security.ExecutionEnvironment", true, loader);
+        executionEnvironment.getMethod("assign", Map.class).invoke(null, Map.of("PATH", ""));
+        Class<?> runnerClass = Class.forName("att.exec.SshCommandRunner", true, loader);
+        Class<?> commandRunnerClass = Class.forName("att.exec.CommandRunner", true, loader);
+        Class<?> javaClientClass = Class.forName("att.exec.SshCommandRunner$JavaClient", true, loader);
+        Class<?> sshConfigClass = Class.forName("att.config.SshConfig", true, loader);
+        Class<?> jschClientClass = Class.forName("att.exec.JschSshClient", true, loader);
+        var jschConstructor = jschClientClass.getDeclaredConstructor(Path.class);
+        jschConstructor.setAccessible(true);
+        Object jschClient = jschConstructor.newInstance(isolatedHome.resolve(".ssh/known_hosts"));
+        var localSshAvailable = runnerClass.getMethod("localSshAvailable");
+        java.util.function.BooleanSupplier localSshUnavailable = () -> {
+            try {
+                return (Boolean) localSshAvailable.invoke(null);
+            } catch (ReflectiveOperationException failure) {
+                throw new IllegalStateException("Could not inspect packaged OpenSSH availability", failure);
+            }
+        };
+        java.io.ByteArrayOutputStream warningBytes = new java.io.ByteArrayOutputStream();
+        var runnerConstructor = runnerClass.getDeclaredConstructor(commandRunnerClass,
+                java.util.function.BooleanSupplier.class, javaClientClass, java.io.PrintStream.class);
+        runnerConstructor.setAccessible(true);
+        Object runner = runnerConstructor.newInstance(null, localSshUnavailable, jschClient,
+                new java.io.PrintStream(warningBytes, true, java.nio.charset.StandardCharsets.UTF_8));
+        var transportName = runnerClass.getDeclaredMethod("transportName");
+        transportName.setAccessible(true);
+        assertEquals("mwiede/jsch", transportName.invoke(runner),
+                "An empty Worker environment must select the packaged Java SSH fallback");
+        var sshConfig = sshConfigClass.getConstructor(String.class, String.class, int.class, String.class)
+                .newInstance("127.0.0.1", "att", 22, "");
+        var runRaw = runnerClass.getDeclaredMethod("runRaw", sshConfigClass, java.time.Duration.class,
+                java.time.Duration.class, String.class, Path.class);
+        runRaw.setAccessible(true);
+        var failure = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                () -> runRaw.invoke(runner, sshConfig, java.time.Duration.ofMillis(50),
+                        java.time.Duration.ofMillis(100), "true", isolatedHome));
+        assertInstanceOf(java.io.IOException.class, failure.getCause());
+        assertTrue(failure.getCause().getMessage().contains(
+                        "Java SSH fallback requires a readable non-symlink known_hosts file"),
+                String.valueOf(failure.getCause()));
+        assertTrue(warningBytes.toString(java.nio.charset.StandardCharsets.UTF_8)
+                        .contains("local ssh command not found"),
+                "The packaged Runner must report selecting Java SSH when PATH has no OpenSSH");
     }
 
     @Test

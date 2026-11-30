@@ -59,26 +59,28 @@ Keep these dependencies on the WAR classpath while Server uses them in-process (
 | Jackson / SnakeYAML / JSON Schema Validator | REST payloads, YAML config, schema validation |
 | H2 | Server persistence |
 | Jsoup | HTML report/preview helpers used by Server surfaces |
+| JSch | SSH-backed SUT business-metric Package Tools use the Java fallback when local OpenSSH is unavailable |
 
 ### Worker-only dependencies excluded in Phase 2
 
-These are declared on Engine for CLI/Worker execution but are excluded from the Server runtime graph:
+These are declared on Engine for CLI/Worker execution but are excluded from the Server runtime graph and actual WAR:
 
-| HikariCP | Excluded from the Server runtime graph in Phase 2; used by `att.load.HikariDbPool` for Worker LOAD database helpers |
-| Apache HttpClient 4 | Excluded from the Server runtime graph in Phase 2; used by Engine `HttpHelperExecutor` for Worker helper I/O. `SutMetricsService` uses Java 17 `java.net.http.HttpClient` |
-| JSch | Excluded from the Server runtime graph in Phase 2; used by Engine SSH/SFTP execution adapters in Worker JVMs |
-| IBM MQ all-client | Explicitly excluded from the Server runtime graph; the optional MQ adapter is a Worker execution path and loads vendor classes reflectively |
+| Dependency | Worker-side use |
+|---|---|
+| HikariCP | Used by `att.load.HikariDbPool` for Worker LOAD database helpers |
+| Apache HttpClient 4 | Used by Engine `HttpHelperExecutor` for Worker helper I/O; `SutMetricsService` uses Java 17 `java.net.http.HttpClient` |
+| IBM MQ all-client | The optional MQ adapter is a Worker execution path and loads vendor classes reflectively |
 
 ## Worker-only execution runtime
 
-Execution of RUN/DEBUG/LOAD Jobs, Tool commands, Helper I/O against live systems, and OS-enforced source snapshots run in Worker JVMs under `ATT_HOME/lib`. Optional IBM MQ remains a Local/Worker packaging concern (`ibm-mq` profile), not a Server WAR dependency.
+Execution of RUN/DEBUG/LOAD Jobs, their Tool commands and Helper I/O against live systems, and OS-enforced source snapshots run in Worker JVMs under `ATT_HOME/lib`. Server-hosted SUT business-metric calls are an exception: they execute the configured Package Tool in the Server process, so an SSH-backed metric call may use the retained JSch fallback. Optional IBM MQ remains a Local/Worker packaging concern (`ibm-mq` profile), not a Server WAR dependency.
 
 ## Phase 2 (implemented)
 
-- `att-server/pom.xml` excludes HikariCP, Apache HttpClient 4, JSch and the optional IBM MQ client from its `att-engine` dependency. The `att-engine`, `att-cli` and `att-worker` dependency declarations remain unchanged, so the Local/Worker Java 8 runtime keeps those execution dependencies.
+- `att-server/pom.xml` excludes HikariCP, Apache HttpClient 4 and the optional IBM MQ client from its `att-engine` dependency. JSch remains on the Server runtime classpath for SSH-backed business-metric Package Tools. The `att-engine`, `att-cli` and `att-worker` dependency declarations remain unchanged, so the Local/Worker runtime keeps its execution dependencies.
 - The Server still keeps Engine classes in the combined application JAR for source candidate validation, selected File Expression closure resolution, LOAD scenario validation, and Excel/Native case selection. The runtime dependency tree remains the source of truth for retained transitives.
-- The code audit found no Server source calls to `HttpHelperExecutor` or `HikariDbPool`. `PackageValidator` checks whether local OpenSSH is available through `SshCommandRunner.localSshAvailable()` and constructs `DebugEngine` to validate sidecars, but it does not instantiate the JSch fallback or execute helper transports. The MQ factory is likewise only constructed for sidecar validation; its vendor classes are loaded reflectively by Worker execution. Server-side SUT metrics requests use Java 17 `java.net.http.HttpClient`; Server LOAD paths parse/validate scenarios and delegate execution to Workers.
-- `tools/check_server_war_inventory.py` now fails if the runtime dependency tree contains any of these four Worker-only artifacts, in addition to reporting the full tree and WAR JAR sizes. This catches re-entry through another transitive dependency path.
+- The Server runtime graph excludes HikariCP, Apache HttpClient 4 and IBM MQ. The excluded Hikari pool, HTTP helper executor and MQ helper executor are wired through Engine `LoadRunResources` for Worker LOAD execution; Server-side SUT business-metric calls instead use `DbHelperExecutor` and `ToolInvoker`. Those Package Tool calls can run `SshCommandRunner` and require JSch when local OpenSSH is unavailable. Server-side SUT metrics HTTP sources use Java 17 `java.net.http.HttpClient`; Server LOAD scenarios are parsed/validated and their load execution is delegated to Workers.
+- `tools/check_server_war_inventory.py` checks both the Server runtime dependency tree and actual `WEB-INF/lib` entries for HikariCP, Apache HttpClient 4 and IBM MQ. This catches re-entry through another transitive path or a manually copied JAR. JSch is reported as a retained Server dependency and is not forbidden.
 
 ## Phase 3 (not in this change)
 

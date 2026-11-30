@@ -37,14 +37,20 @@ APPLICATION_JAR_PATTERN = re.compile(r"att-server-[^/]+\.jar")
 DEPENDENCY_COORDINATE_PATTERN = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):(?:jar|war|pom):[^:\s]+:[^:\s]+"
 )
-# These adapters are executed by Worker JVMs using the matching Local runtime;
-# they must not re-enter the Server WAR through another transitive path.
+# These adapters are executed only by Worker JVMs using the matching Local
+# runtime; they must not re-enter the Server WAR through another transitive path.
+# JSch is intentionally retained because Server business metrics may execute an
+# SSH-backed Package Tool and need the Java fallback when local OpenSSH is absent.
 WORKER_ONLY_RUNTIME_ARTIFACTS = frozenset({
     ("com.zaxxer", "HikariCP"),
     ("org.apache.httpcomponents", "httpclient"),
-    ("com.github.mwiede", "jsch"),
     ("com.ibm.mq", "com.ibm.mq.allclient"),
 })
+WORKER_ONLY_WAR_JAR_PATTERNS = {
+    "com.zaxxer:HikariCP": re.compile(r"HikariCP(?:-[^/]*)?\.jar", re.IGNORECASE),
+    "org.apache.httpcomponents:httpclient": re.compile(r"httpclient(?:-[^/]*)?\.jar", re.IGNORECASE),
+    "com.ibm.mq:com.ibm.mq.allclient": re.compile(r"com\.ibm\.mq\.allclient(?:-[^/]*)?\.jar", re.IGNORECASE),
+}
 # Manifest and build-properties are rewritten per assembled module (timestamps /
 # Created-By), so content hashes legitimately differ from the standalone Engine JAR.
 ENGINE_COMPARE_EXCEPTIONS = frozenset({"META-INF/MANIFEST.MF", "att-build.properties"})
@@ -154,6 +160,7 @@ def inventory_war(
     application_entries: dict[str, bytes] = {}
     application_jars: list[str] = []
     forbidden_present: list[str] = []
+    worker_only_war_jars_present: list[str] = []
     duplicate_war_members: list[str] = []
     duplicate_embedded_members: list[dict] = []
     web_inf_classes_entries: list[str] = []
@@ -188,6 +195,8 @@ def inventory_war(
             })
             if matches_any(jar_name, exceptions["forbidden_jars"]):
                 forbidden_present.append(jar_name)
+            if any(pattern.fullmatch(jar_name) for pattern in WORKER_ONLY_WAR_JAR_PATTERNS.values()):
+                worker_only_war_jars_present.append(jar_name)
             jar_bytes = archive_member_bytes(war, info)
             with zipfile.ZipFile(io.BytesIO(jar_bytes)) as embedded:
                 embedded_infos = [item for item in embedded.infolist() if not item.is_dir() and not item.filename.endswith("/")]
@@ -271,6 +280,11 @@ def inventory_war(
         failures.append(
             "Forbidden standalone ATT module JAR(s) present in WEB-INF/lib: "
             + ", ".join(forbidden_present)
+        )
+    if worker_only_war_jars_present:
+        failures.append(
+            "Worker-only transport JAR(s) present in the packaged Server WAR: "
+            + ", ".join(sorted(worker_only_war_jars_present))
         )
     if duplicate_classes:
         failures.append(
@@ -367,6 +381,11 @@ def inventory_war(
             ),
             "present": worker_only_dependencies_present,
             "ok": not worker_only_dependencies_present,
+        },
+        "workerOnlyRuntimeWarContract": {
+            "expectedAbsent": sorted(WORKER_ONLY_WAR_JAR_PATTERNS),
+            "present": sorted(worker_only_war_jars_present),
+            "ok": not worker_only_war_jars_present,
         },
         "topJarsByCompressedBytes": jar_rows[:15],
         "failures": failures,
