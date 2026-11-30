@@ -19,7 +19,7 @@ Workers never load `WEB-INF/lib`. `WorkerRuntimeClasspath` builds the Worker cla
 
 ## Phase 1 (implemented)
 
-- Baseline WAR inventory confirmed every Engine class/resource was already present inside `att-server-<version>.jar`. Content hashes matched for all Engine members except two rewritten module metadata files (see [Engine coverage exceptions](#engine-coverage-exceptions)).
+- Baseline WAR inventory confirmed every Engine class/resource was already present inside `att-server-<version>.jar`. Content hashes matched for all Engine members except two rewritten module metadata files ([Engine coverage exceptions](#engine-coverage-exceptions)).
 - `att-server` WAR packaging excludes `WEB-INF/lib/att-engine-*.jar` using the same pattern already applied to Security, Server API, and Web.
 - CI/`build.sh` run the WAR inventory gate. The measured budget is independent of the 35 MB Local/Server **tar.gz** archive gate.
 - The Server runtime dependency tree is emitted by a pinned `maven-dependency-plugin` execution bound to `att-server`'s `package` phase in the same reactor that builds the WAR.
