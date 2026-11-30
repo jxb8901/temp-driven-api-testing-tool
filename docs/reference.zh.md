@@ -2628,7 +2628,7 @@ python3 tools/validate_reference_content.py
 ./att.sh validate --package
 ```
 
-`build.sh` 會執行 release gate、重新生成 modular Reference Manual、建立 application jar 和 release archive，並 smoke-test 解壓後的 local package。Reference generation 另外需要 Python 3 與 Pandoc。它會輸出供 CLI 使用的 `att-4.3.1-local.tar.gz`、包含 WAR 和部署指南的 `att-4.3.1-server.tar.gz`，以及 source archive `att-4.3.1-src.tar.gz`。每個 binary archive 均須小於 35 MB。Local package 不再包含 WAR 或其中重複的 runtime library。
+`build.sh` 會執行 release gate、重新生成 modular Reference Manual、建立 application jar 和 release archive，並 smoke-test 解壓後的 local package。Reference generation 另外需要 Python 3 與 Pandoc。它會輸出供 CLI 使用的 `att-4.3.1-local.tar.gz`、包含 WAR 和部署指南的 `att-4.3.1-server.tar.gz`，以及 source archive `att-4.3.1-src.tar.gz`。每個 binary archive 均須小於 35 MB。Local package 不再包含 WAR 或其中重複的 runtime library。另外，`tools/check_server_war_inventory.py` 會獨立檢查已量測的 Server WAR 大小預算、禁止在 combined application JAR 旁再放 standalone `att-engine` / Security / Server API / Web JAR，並在出現未審核的重複 class/resource 時失敗（#435）。已審核例外列於 `tools/war-inventory-exceptions.json`。見 [Server versus Worker dependency matrix](system-design/server-worker-dependency-matrix.md)。
 
 ### Runtime dependencies
 

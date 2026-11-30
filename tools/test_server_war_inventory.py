@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/check_server_war_inventory.py (#435)."""
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import check_server_war_inventory as inventory
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EXCEPTIONS = ROOT / "tools" / "war-inventory-exceptions.json"
+
+
+def _jar_bytes(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, payload in entries.items():
+            archive.writestr(name, payload)
+    return buffer.getvalue()
+
+
+def _write_war(path: Path, jars: dict[str, dict[str, bytes]], extra_entries: dict[str, bytes] | None = None) -> None:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as war:
+        for jar_name, contents in jars.items():
+            war.writestr(f"WEB-INF/lib/{jar_name}", _jar_bytes(contents))
+        for name, payload in (extra_entries or {}).items():
+            war.writestr(name, payload)
+
+
+class ServerWarInventoryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.exceptions = inventory.load_exceptions(EXCEPTIONS)
+
+    def test_exceptions_cover_reviewed_module_info_and_license_overlaps(self) -> None:
+        self.assertTrue(inventory.matches_any("module-info.class", self.exceptions["class_patterns"]))
+        self.assertTrue(
+            inventory.matches_any(
+                "META-INF/versions/9/module-info.class",
+                self.exceptions["class_patterns"],
+            )
+        )
+        self.assertTrue(
+            inventory.matches_any("META-INF/LICENSE", self.exceptions["resource_patterns"])
+        )
+        self.assertTrue(
+            inventory.matches_any("att-engine-4.6.1.jar", self.exceptions["forbidden_jars"])
+        )
+
+    def test_clean_war_passes_budget_and_required_application_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            war = Path(tmp) / "att-server-4.6.1.war"
+            _write_war(
+                war,
+                {
+                    "att-server-4.6.1.jar": {
+                        "att/server/ApiServlet.class": b"servlet",
+                        "att/validation/SourceCandidateValidator.class": b"validator",
+                        "att/load/LoadScenarioLoader.class": b"load",
+                        "att/metrics/InspectionMetrics.class": b"metrics",
+                        "att/security/SecretProtection.class": b"security",
+                        "att-build.properties": b"att.version=4.6.1\n",
+                        "META-INF/resources/ui/index.html": b"<html></html>",
+                        "att-schemas/catalog.yaml": b"schemas: []\n",
+                        "META-INF/services/org.apache.logging.log4j.spi.Provider": b"provider",
+                        "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\n",
+                    },
+                    "poi-5.2.5.jar": {
+                        "org/apache/poi/ss/usermodel/DataFormatter.class": b"poi",
+                        "module-info.class": b"module poi",
+                        "META-INF/LICENSE": b"Apache",
+                    },
+                    "h2-2.2.224.jar": {
+                        "org/h2/Driver.class": b"h2",
+                    },
+                },
+            )
+            report = inventory.inventory_war(war, self.exceptions, max_bytes=1_000_000)
+            self.assertTrue(report["ok"], report["failures"])
+            self.assertEqual(report["forbiddenStandaloneAttJars"], [])
+            self.assertEqual(report["duplicateClasses"], [])
+            self.assertGreaterEqual(report["applicationJar"]["schemaEntryCount"], 1)
+
+    def test_detects_forbidden_engine_jar_and_duplicate_class(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            war = Path(tmp) / "att-server-4.6.1.war"
+            shared_class = "att/load/LoadScenarioLoader.class"
+            _write_war(
+                war,
+                {
+                    "att-server-4.6.1.jar": {
+                        "att/server/ApiServlet.class": b"servlet",
+                        "att/validation/SourceCandidateValidator.class": b"validator",
+                        shared_class: b"load",
+                        "att/metrics/InspectionMetrics.class": b"metrics",
+                        "att/security/SecretProtection.class": b"security",
+                        "att-build.properties": b"att.version=4.6.1\n",
+                        "META-INF/resources/ui/index.html": b"<html></html>",
+                        "att-schemas/catalog.yaml": b"schemas: []\n",
+                    },
+                    "att-engine-4.6.1.jar": {
+                        shared_class: b"load",
+                    },
+                },
+            )
+            report = inventory.inventory_war(war, self.exceptions, max_bytes=1_000_000)
+            self.assertFalse(report["ok"])
+            self.assertIn("att-engine-4.6.1.jar", report["forbiddenStandaloneAttJars"])
+            self.assertTrue(
+                any(item["name"] == shared_class for item in report["duplicateClasses"]),
+                report["duplicateClasses"],
+            )
+
+    def test_enforces_measured_size_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            war = Path(tmp) / "att-server-4.6.1.war"
+            _write_war(
+                war,
+                {
+                    "att-server-4.6.1.jar": {
+                        "att/server/ApiServlet.class": b"servlet",
+                        "att/validation/SourceCandidateValidator.class": b"validator",
+                        "att/load/LoadScenarioLoader.class": b"load",
+                        "att/metrics/InspectionMetrics.class": b"metrics",
+                        "att/security/SecretProtection.class": b"security",
+                        "att-build.properties": b"att.version=4.6.1\n",
+                        "META-INF/resources/ui/index.html": b"<html></html>",
+                        "att-schemas/catalog.yaml": b"schemas: []\n",
+                        "padding.bin": b"x" * 4096,
+                    }
+                },
+            )
+            report = inventory.inventory_war(war, self.exceptions, max_bytes=100)
+            self.assertFalse(report["ok"])
+            self.assertTrue(any("budget" in failure for failure in report["failures"]))
+
+    def test_cli_writes_report_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            war = Path(tmp) / "att-server-4.6.1.war"
+            report_path = Path(tmp) / "report.json"
+            _write_war(
+                war,
+                {
+                    "att-server-4.6.1.jar": {
+                        "att/server/ApiServlet.class": b"servlet",
+                        "att/validation/SourceCandidateValidator.class": b"validator",
+                        "att/load/LoadScenarioLoader.class": b"load",
+                        "att/metrics/InspectionMetrics.class": b"metrics",
+                        "att/security/SecretProtection.class": b"security",
+                        "att-build.properties": b"att.version=4.6.1\n",
+                        "META-INF/resources/ui/index.html": b"<html></html>",
+                        "att-schemas/catalog.yaml": b"schemas: []\n",
+                    }
+                },
+            )
+            code = inventory.main([str(war), "--report", str(report_path), "--max-bytes", "1000000"])
+            self.assertEqual(code, 0)
+            payload = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertTrue(payload["ok"])
+            self.assertNotIn("entries", payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,27 @@
+{
+  "description": "Reviewed exceptions for intentional overlapping entries across Server WAR WEB-INF/lib JARs (#435). Add entries only after confirming the overlap is required and safe.",
+  "resourceNamePatterns": [
+    "META-INF/MANIFEST.MF",
+    "META-INF/LICENSE",
+    "META-INF/LICENSE.txt",
+    "META-INF/NOTICE",
+    "META-INF/NOTICE.txt",
+    "META-INF/DEPENDENCIES",
+    "META-INF/services/org.apache.poi.extractor.ExtractorProvider",
+    "META-INF/services/org.apache.poi.sl.draw.ImageRenderer",
+    "META-INF/services/org.apache.poi.ss.usermodel.WorkbookProvider"
+  ],
+  "classNamePatterns": [
+    "module-info.class",
+    "META-INF/versions/[0-9]+/module-info.class"
+  ],
+  "forbiddenStandaloneAttJars": [
+    "att-engine-.*\\.jar",
+    "att-security-.*\\.jar",
+    "att-server-api-.*\\.jar",
+    "att-web-.*\\.jar",
+    "att-worker-.*\\.jar",
+    "att-cli-.*\\.jar",
+    "att-remote-.*\\.jar"
+  ]
+}

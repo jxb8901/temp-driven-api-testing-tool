@@ -264,6 +264,13 @@ for archive in "$LOCAL_ARCHIVE" "$SERVER_ARCHIVE"; do
   echo "Verified package size: $archive ($archive_size bytes)"
 done
 
+# Measured Server WAR budget and duplicate-class inventory (#435). Independent of the
+# 35 MB Local/Server tar.gz gate above; do not raise that archive limit to hide WAR growth.
+SERVER_WAR="$SERVER_PACKAGE_DIR/server/att-server-${VERSION}.war"
+python3 "$ROOT_DIR/tools/check_server_war_inventory.py" "$SERVER_WAR" \
+  --report "$ROOT_DIR/target/server-war-inventory.json"
+python3 -m unittest discover -s "$ROOT_DIR/tools" -p test_server_war_inventory.py
+
 python3 - "$LOCAL_ARCHIVE" "$SERVER_ARCHIVE" "$SOURCE_ARCHIVE" <<'PYTIME'
 import sys
 import tarfile

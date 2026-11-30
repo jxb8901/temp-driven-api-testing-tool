@@ -42,7 +42,10 @@
         </plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-war-plugin</artifactId><version>3.4.0</version><configuration>
             <failOnMissingWebXml>false</failOnMissingWebXml>
-            <packagingExcludes>WEB-INF/classes/**,WEB-INF/lib/att-security-*.jar,WEB-INF/lib/att-server-api-*.jar,WEB-INF/lib/att-web-*.jar</packagingExcludes>
+            <!-- att-engine / att-security / att-server-api / att-web are unpacked into
+                 the combined att-server application JAR (server-app.xml). Exclude the
+                 standalone module JARs so WEB-INF/lib does not ship a second copy (#435). -->
+            <packagingExcludes>WEB-INF/classes/**,WEB-INF/lib/att-engine-*.jar,WEB-INF/lib/att-security-*.jar,WEB-INF/lib/att-server-api-*.jar,WEB-INF/lib/att-web-*.jar</packagingExcludes>
             <webResources><resource><directory>${project.build.directory}</directory><targetPath>WEB-INF/lib</targetPath><includes><include>att-server-${project.version}.jar</include></includes></resource></webResources>
         </configuration></plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><skipTests>${att.skipServerUnitTests}</skipTests><workingDirectory>${maven.multiModuleProjectDirectory}</workingDirectory></configuration></plugin>
