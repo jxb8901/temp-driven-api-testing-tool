@@ -292,10 +292,11 @@ class ServerWarUiIT {
             assertFalse(firstProvenance.toString().contains("Pacs008-b.xml"),firstProvenance.toString());
             String firstRevision=firstProvenance.path("revisions").path("executionRevisionDigest").path("revision").asText();
             assertTrue(firstRevision.matches("[a-f0-9]{64}"),firstProvenance.toString());
-            assertTrue(Files.isDirectory(ServerConfig.load(config).dataDir.resolve("jobs").resolve(firstId).resolve("output")),
-                    "Accepted Job output remains independently writable under Server dataDir");
             awaitArchive(port,api,firstId,auth);
-            String firstLog=readArchiveEntryText(port,api+"/jobs/"+firstId+"/artifacts/archive.zip",auth,"case.log");
+            String firstArchive=api+"/jobs/"+firstId+"/artifacts/archive.zip";
+            assertNotNull(readArchiveEntryText(port,firstArchive,auth,"configuration.json"),
+                    "Accepted Job output must publish its pinned configuration");
+            String firstLog=readArchiveEntryText(port,firstArchive,auth,"case.log");
             assertNotNull(firstLog);assertTrue(firstLog.contains("<template>alpha-payload</template>"),firstLog);
             assertTrue(firstLog.contains("<nested>alpha-payload</nested>"),firstLog);
 
