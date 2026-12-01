@@ -5518,17 +5518,16 @@ final class ServerRuntime implements AutoCloseable {
         if(!packageId.equals(closure.packageId)||!environment.equals(closure.environment)
                 ||closure.revisions==null||closure.revisions.engineSchema==null
                 ||!sameRevisionIdentity(revisions.packageRegistration,closure.revisions.packageRegistration)
-                ||!sameRevisionIdentity(revisions.packageSourceRevision,closure.revisions.packageSourceRevision)
                 ||!sameRevisionIdentity(revisions.configSource,closure.revisions.configSource)
                 ||!sameRevisionIdentity(revisions.scheduleSnapshot,closure.revisions.scheduleSnapshot)
-                ||!schemaDigest.equals(closure.revisions.engineSchema.revision)
-                ||closure.revisions.manifest==null||!manifestDigest.equals(closure.revisions.manifest.revision)
+                ||!sameRevisionIdentity(revisions.engineSchema,closure.revisions.engineSchema)
+                ||!sameRevisionIdentity(revisions.manifest,closure.revisions.manifest)
                 ||closure.effectiveFingerprint==null||closure.revisions.effectiveConfig==null
                 ||!closure.effectiveFingerprint.equals(closure.revisions.effectiveConfig.revision)
                 ||!sameRevisionIdentity(RevisionIdentity.of(RevisionKind.EFFECTIVE_CONFIG,
                         packageId+"@"+environment,closure.effectiveFingerprint),closure.revisions.effectiveConfig)
                 ||closure.revisions.executionRevisionDigest==null
-                ||executionRevision!=null&&!executionRevision.revision.equals(closure.revisions.executionRevisionDigest.revision))
+                ||executionRevision!=null&&!sameRevisionIdentity(executionRevision,closure.revisions.executionRevisionDigest))
             throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
                     "The Worker returned source identities that do not match the accepted execution.");
         if(compiledPlans==null)throw new JobConflictException("ATT-SOURCE-CLOSURE-INCOMPLETE",
@@ -5549,7 +5548,12 @@ final class ServerRuntime implements AutoCloseable {
             addSnapshotPath(logicalPaths,schedule.scenario);
             if(schedule.runInput!=null) addRequestPaths(logicalPaths,JSON.convertValue(schedule.runInput,WorkerRequest.class));
         }
-        return jobSourceClosures.provenance(closure.revisions,validationFingerprint,dependencies,List.copyOf(logicalPaths),compiledPlans);
+        RevisionSet acceptedRevisions=new RevisionSet(revisions.packageRegistration,revisions.businessSource,
+                revisions.changeSet,revisions.manifest,revisions.configSource,closure.revisions.effectiveConfig,
+                closure.revisions.environment,revisions.engineSchema,revisions.scheduleSnapshot,
+                revisions.packageSourceRevision,closure.revisions.executionRevisionDigest);
+        return jobSourceClosures.provenance(acceptedRevisions,validationFingerprint,dependencies,
+                List.copyOf(logicalPaths),compiledPlans);
     }
 
     private static List<WorkerRequest> sourceExecutionSelections(WorkerRequest request,LoadSchedule schedule) {
