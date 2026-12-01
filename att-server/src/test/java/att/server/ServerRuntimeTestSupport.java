@@ -52,7 +52,7 @@ final class ServerRuntimeTestSupport {
                                 "code",sourceOperationError,"summary","fixture source operation failure")));
                         System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","ERROR","exitCode",1)));
                         System.out.flush();
-                        return;
+                        continue;
                     }
                     continue;
                 }
