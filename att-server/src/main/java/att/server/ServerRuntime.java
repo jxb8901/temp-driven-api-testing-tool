@@ -6066,7 +6066,20 @@ final class ServerRuntime implements AutoCloseable {
         if("ATT-RESOURCE-RESPONSE-TOO-LARGE".equals(workerError))throw new InspectionResponseTooLargeException();
         if("ATT-RESOURCE-LIMIT".equals(workerError))
             throw new InspectionLimitException(safeResourceLimitDiagnostics(envelope.get("diagnostics")));
-        if(workerError!=null)throw new IllegalStateException("Package inspection Worker failed: "+workerError);
+        if(workerError!=null) {
+            if("source-operation".equals(request.inspectionAction)) {
+                Object raw=envelope.get("diagnostics");
+                List<Map<String,Object>> diagnostics=raw instanceof List
+                        ?safeInspectionDiagnostics((List<?>)raw,root):List.of();
+                Object rawSummary=diagnostics.isEmpty()?null:diagnostics.get(0).get("summary");
+                String summary=rawSummary instanceof String?(String)rawSummary:"Worker returned no diagnostic summary";
+                if(summary.length()>240)summary=summary.substring(0,240);
+                java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                        "ATT source operation failed operation="+String.valueOf(request.sourceOperation)
+                                +" code="+workerError+" summary="+summary);
+            }
+            throw new IllegalStateException("Package inspection Worker failed: "+workerError);
+        }
         Object raw=envelope.get("inspection");if(!(raw instanceof Map))throw new IllegalStateException("Package inspection Worker returned an invalid response");
         JsonNode safe=projectInspectionPaths(JSON.valueToTree(sanitizeInspectionResult(raw,request)),root,"");
         @SuppressWarnings("unchecked") Map<String,Object> result=JSON.convertValue(safe,Map.class);
