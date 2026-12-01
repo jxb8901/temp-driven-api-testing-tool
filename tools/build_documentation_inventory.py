@@ -133,6 +133,10 @@ def row_for(path, version, inbound):
         audience, owner, applicable, status = "New user", f"Current {version} CLI workflow", version, "Current tutorial"
         quality, disposition, destination = "Runnable Current workflow; Snapshot authoring remains explicit", "KEEP", rel
         tests = "DocumentationExamplesTest; current CLI and Markdown link checks"
+    elif rel.startswith("docs/performance/") and rel.endswith("-comparison.md"):
+        audience, owner, applicable, status = "Maintainer / performance reviewer", "Performance acceptance procedure", version, "Current release-gate guidance"
+        quality, disposition, destination = "Reproducible evidence schema and comparison workflow", "KEEP", rel
+        tests = "Comparator unit tests and documentation release gate"
     elif rel.startswith("docs/performance/"):
         audience, owner, applicable, status = "Maintainer / performance reviewer", "Recorded benchmark artifact", "Recorded date / commit", "Historical benchmark data"
         quality, disposition, destination = "Evidence snapshot; do not treat as a current product contract", "KEEP EVIDENCE", rel
