@@ -112,6 +112,7 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
             RevisionSet revisions,String fingerprint,Path baseline,String workbookPath) {
         WorkerRequest request=new WorkerRequest();
         request.protocolVersion=WorkerRequest.PROTOCOL_V1;
+        request.jobId="I"+java.util.UUID.randomUUID().toString().replace("-","");
         request.command="inspect";
         request.inspectionAction="source-operation";
         request.sourceOperation=operation;

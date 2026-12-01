@@ -75,7 +75,10 @@ final class ServerRuntimeTestSupport {
                 result.put("revisions",revisions);result.put("origins",Map.of());
                 result.put("semanticFingerprints",Map.of());result.put("bindings",List.of());
                 result.put("dependencies",List.of());result.put("diagnostics",List.of());
-                if("execution-source-closure".equals(operation))payload="{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                if("execution-source-closure".equals(operation)) {
+                    Path packageRoot=Path.of(request.path("packageRoot").asText());
+                    payload=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize();
+                }
             } else if("candidate-package".equals(operation)||"candidate-central".equals(operation)) {
                 result.put("schemaVersion","att-source-candidate-validation/v1");
                 result.put("domain","candidate-package".equals(operation)?"PACKAGE_SOURCE":"CENTRAL_RUNTIME_CONFIG");
