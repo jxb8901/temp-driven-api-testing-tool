@@ -129,6 +129,8 @@ final class ServerRuntimeTestSupport {
     }
 
     static void addWorkerClasspathJars(Path libs)throws Exception {
+        Path runtime=libs.resolve("att-local-"+ServerBuildInfo.PRODUCT+".jar");
+        if(!Files.exists(runtime))addModuleJar(libs,"att-local-"+ServerBuildInfo.PRODUCT,Path.of("att-engine/target/classes"));
         String classpath=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
         for(String element:classpath.split(java.util.regex.Pattern.quote(System.getProperty("path.separator")))) {
             Path candidate=Path.of(element);
