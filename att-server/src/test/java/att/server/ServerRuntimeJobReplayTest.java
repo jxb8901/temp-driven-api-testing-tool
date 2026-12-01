@@ -2,6 +2,7 @@ package att.server;
 
 import att.server.api.WorkerRequest;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletConfig;
 import jakarta.servlet.ServletContext;
@@ -37,6 +38,10 @@ class ServerRuntimeJobReplayTest {
     private record Fixture(Path root,Path ownerRoot,Path server,Path libs) {
         ServerRuntime open() throws Exception {return new ServerRuntime(ServerConfig.load(server),libs.toString());}
         ServerRuntime open(ServerRuntimeTestSupport.MutableClock clock) throws Exception {return new ServerRuntime(ServerConfig.load(server),libs.toString(),ProcessBuilder::start,clock);}
+        ServerRuntime openWithSourceOperationError(Path errorFile) throws Exception {
+            return new ServerRuntime(ServerConfig.load(server),libs.toString(),
+                    ServerRuntimeTestSupport.resolvingConfiguration(ProcessBuilder::start,errorFile));
+        }
     }
     private Fixture fixture() throws Exception { return fixture(null); }
     private Fixture fixture(Integer maxConcurrentLoad) throws Exception {
@@ -361,7 +366,7 @@ class ServerRuntimeJobReplayTest {
         WorkerRequest emptySuites=new WorkerRequest();
         emptySuites.suites=List.of();
         emptySuites.caseIds=List.of("cases.default.C1");
-        List<Path> discovered=ServerRuntime.excelSuiteWorkbooks(fixture.root,framework,emptySuites);
+        List<Path> discovered=att.validation.ExecutionSourceClosureResolver.excelSuiteWorkbooks(fixture.root,framework,emptySuites);
         assertTrue(discovered.stream().anyMatch(path->path.toString().replace('\\','/').endsWith("testcase/cases.xlsx")),discovered.toString());
         assertTrue(discovered.stream().anyMatch(path->path.toString().replace('\\','/').endsWith("testcase/extra/extra.xlsx")),discovered.toString());
         assertTrue(discovered.stream().noneMatch(path->path.getFileName().toString().equals("orphan.xlsx")),
@@ -370,14 +375,14 @@ class ServerRuntimeJobReplayTest {
         WorkerRequest explicit=new WorkerRequest();
         explicit.suites=List.of("testcase/cases.xlsx");
         explicit.caseIds=List.of("cases.default.C1");
-        List<Path> selected=ServerRuntime.excelSuiteWorkbooks(fixture.root,framework,explicit);
+        List<Path> selected=att.validation.ExecutionSourceClosureResolver.excelSuiteWorkbooks(fixture.root,framework,explicit);
         assertEquals(1,selected.size());
         assertTrue(selected.get(0).toString().replace('\\','/').endsWith("testcase/cases.xlsx"));
 
         WorkerRequest unsafe=new WorkerRequest();
         unsafe.suites=List.of("../outside.xlsx");
         assertThrows(att.validation.SourceCandidateValidator.UnresolvedExecutionRootException.class,
-                ()->ServerRuntime.excelSuiteWorkbooks(fixture.root,framework,unsafe));
+                ()->att.validation.ExecutionSourceClosureResolver.excelSuiteWorkbooks(fixture.root,framework,unsafe));
     }
 
     @Test void nativeSuiteSourcePathsExcludeUnselectedDefinitions() {
@@ -387,7 +392,7 @@ class ServerRuntimeJobReplayTest {
                 "payments","testcase/payments/testcase.yaml",
                 "orders.group","testcase/orders/testcase.yaml",
                 "unused","testcase/unused/testcase.yaml");
-        assertEquals(Set.of("payments","orders.group"),ServerRuntime.selectedNativeSuiteDefinitions(request));
+        assertEquals(Set.of("payments","orders.group"),att.validation.ExecutionSourceClosureResolver.selectedNativeSuiteDefinitions(request));
     }
 
     @Test void nativeRunSelectionIgnoresUnrelatedMissingFileExpression() throws Exception {
@@ -454,7 +459,7 @@ class ServerRuntimeJobReplayTest {
         assertEquals("custom.flow.v1",resolver.resolve(nativeCase.resolve("testcase.yaml"),"p",fixture.root,
                 framework.flowRoot(),framework.templatesRoot(),
                 att.testcase.TestCaseDefinitionResolver.Options.defaults()).definition().flowId());
-        att.validation.SourceCandidateValidator.ExecutionFileRoot root=ServerRuntime.nativeDefinitionFlowRoot(
+        att.validation.SourceCandidateValidator.ExecutionFileRoot root=att.validation.ExecutionSourceClosureResolver.nativeDefinitionFlowRoot(
                 "p",fixture.root,framework,"testcase/native-custom/testcase.yaml");
         assertEquals("flow",root.type);
         assertEquals("custom.flow.v1",root.id);
@@ -1216,6 +1221,61 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void sourceClosureErrorsReturnTyped409ForSubmissionAndScheduleWithoutCreatingJobsOrLeases() throws Exception {
+        Fixture fixture=fixture();
+        Path errorFile=temp.resolve("source-operation-error.txt");
+        try(ServerRuntime runtime=fixture.openWithSourceOperationError(errorFile)) {
+            users(runtime);
+            ObjectNode definition=ServerRuntime.JSON.createObjectNode();
+            definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");
+            definition.put("packageId","p");definition.put("environment","SIT");
+            definition.putObject("options").put("debug",false);
+            definition.putObject("selection").putArray("caseIds").add("cases.default.C1");
+            long jobsBefore=jobCount(runtime,"alice");
+            for(String code:List.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH","ATT-SOURCE-CLOSURE-INCOMPLETE")) {
+                Files.writeString(errorFile,code);
+                Map<String,Object> submissionDraft;
+                try { submissionDraft=runtime.createRunDraft(definition,"alice"); }
+                catch(Exception failure) { throw new AssertionError("RUN draft setup failed before source-closure submission",failure); }
+                String submissionDraftId=String.valueOf(submissionDraft.get("draftId"));
+                try { assertApiError(apiRequest(runtime,"POST","/jobs/run","alice",Map.of("packageId","p","draftId",submissionDraftId)),409,code); }
+                catch(Exception failure) { throw new AssertionError("RUN submission did not preserve source conflict " + code,failure); }
+                assertEquals(jobsBefore,jobCount(runtime,"alice"));
+
+                Map<String,Object> scheduleDraft;
+                try { scheduleDraft=runtime.createRunDraft(definition,"alice"); }
+                catch(Exception failure) { throw new AssertionError("RUN draft setup failed before schedule source capture",failure); }
+                int schedulesBefore=runtime.loadSchedules().size();
+                try { assertApiError(apiRequest(runtime,"POST","/load-schedules","alice",Map.of("name","Rejected source capture",
+                        "executionType","run","packageId","p","environment","SIT","draftId",String.valueOf(scheduleDraft.get("draftId")),
+                        "timezone","UTC","cron","0 2 * * *","enabled",false)),409,code); }
+                catch(Exception failure) { throw new AssertionError("Schedule creation did not preserve source conflict " + code,failure); }
+                assertEquals(schedulesBefore,runtime.loadSchedules().size());
+            }
+
+            var budgetField=ServerRuntime.class.getDeclaredField("sourceOperationTransferBudget");
+            budgetField.setAccessible(true);
+            var budget=(att.server.api.internal.WorkerInspectionArtifact.TransferBudget)budgetField.get(runtime);
+            assertEquals(0,budget.activeOperations());
+            assertEquals(0,budget.inFlightBytes());
+            var closuresField=ServerRuntime.class.getDeclaredField("jobSourceClosures");
+            closuresField.setAccessible(true);
+            Object closures=closuresField.get(runtime);
+            var leasesField=closures.getClass().getDeclaredField("leases");
+            leasesField.setAccessible(true);
+            assertTrue(((Map<?,?>)leasesField.get(closures)).isEmpty(),"A rejected source capture must not persist a Job or Schedule lease");
+            var processesField=ServerRuntime.class.getDeclaredField("inspectionProcesses");
+            processesField.setAccessible(true);
+            for(Object process:((Map<?,?>)processesField.get(runtime)).keySet()) {
+                Process inspector=(Process)process;
+                inspector.destroyForcibly();
+                assertTrue(inspector.waitFor(5,java.util.concurrent.TimeUnit.SECONDS),
+                        "The injected-error inspection fixture should stop before runtime shutdown");
+            }
+        }
+    }
+
     @Test void runTargetsAndExactBatchSelectionsAreRevalidatedAndIndependent() throws Exception {
         Fixture fixture=fixture();
         try(ServerRuntime runtime=fixture.open()) {
@@ -1232,8 +1292,8 @@ class ServerRuntimeJobReplayTest {
                 Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
                 long inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
                 String original=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));await(runtime,original);
-                assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                        "Draft submission should perform only its freshness check, not re-inspect the validated RUN input");
+                assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                        "Draft submission should perform its freshness check and capture the selected source closure without re-inspecting the validated RUN input");
                 Map<String,Object> metadata=runtime.jobReplay(original,"alice");assertEquals(true,metadata.get("available"),type+": "+metadata);
                 assertFalse(metadata.toString().contains(fixture.root.toString()),"No host roots in browser replay data");
                 assertEquals(true,runtime.jobReplay(original,"bob").get("available"));
@@ -1277,15 +1337,15 @@ class ServerRuntimeJobReplayTest {
             Map<String,Object> draft=runtime.createAdvancedLoadDraft(body,"alice");
             long inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
             inlineJob=String.valueOf(runtime.submitAdvancedLoadDraft(submit(String.valueOf(draft.get("draftId"))),"alice").get("jobId"));await(runtime,inlineJob);
-            assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                    "Advanced Load submission should perform only its freshness check, not validate the scenario twice");
+            assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                    "Advanced Load submission should perform its freshness check and capture the selected source closure without validating the scenario twice");
             var quick=ServerRuntime.JSON.createObjectNode();quick.put("packageId","p");quick.put("environment","SIT");quick.put("model","virtualUsers");
             quick.putObject("target").put("type","template").put("id","SIMPLE");quick.putObject("input");quick.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","1s")));
             Map<String,Object> quickDraft=runtime.createQuickLoadDraft(quick,"alice");
             inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
             quickJob=String.valueOf(runtime.submitQuickLoadDraft(submit(String.valueOf(quickDraft.get("draftId"))),"alice").get("jobId"));await(runtime,quickJob);
-            assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                    "Quick Load submission should perform only its freshness check, not validate the scenario twice");
+            assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                    "Quick Load submission should perform its freshness check and capture the selected source closure without validating the scenario twice");
             Map<String,Object> unused=runtime.createAdvancedLoadDraft(body,"alice");clock.advance(Duration.ofMinutes(11));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getAdvancedLoadDraft(String.valueOf(unused.get("draftId")),"alice"));
         }
@@ -1894,8 +1954,8 @@ class ServerRuntimeJobReplayTest {
     }
 
     private static void assertApiError(Map<String,Object> response,int status,String code) {
-        assertEquals(status,response.get("status"));
-        assertEquals(code,ServerRuntime.JSON.valueToTree(response.get("body")).path("error").path("code").asText());
+        assertEquals(status,response.get("status"),response.toString());
+        assertEquals(code,ServerRuntime.JSON.valueToTree(response.get("body")).path("error").path("code").asText(),response.toString());
     }
 
     private static Map<String,Object> apiRequest(ServerRuntime runtime,String method,String path,String principal,Map<String,Object> body) throws Exception {

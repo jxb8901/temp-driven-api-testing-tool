@@ -29,6 +29,8 @@ template-driven-api-testing-tool/
 
 `att-dist` is packaging-only. Its Maven assemblies produce `att-<version>-local.tar.gz` with the CLI, runtime dependencies, and existing package assets; `att-<version>-server.tar.gz` with the Server WAR and deployment guides; and `att-<version>-src.tar.gz` with source. The local binary excludes the development-only `tools/ui-acceptance/` harness, its visual baselines, and the UI shell screenshot guide/baselines under `docs/system-design/`; the source archive retains those references but omits generated captures. The two binary archives are checked to remain below 35 MB. Keeping the WAR out of the local archive avoids shipping a second copy of the runtime libraries bundled inside it. Release packaging no longer recompiles application sources through a separate raw `javac` path.
 
+The Server WAR packages a combined `WEB-INF/lib/att-server-<version>.jar` that unpacks `att-engine`, `att-security`, `att-server-api`, and `att-web`. Standalone copies of those module JARs are excluded from `WEB-INF/lib` so Engine classes are not duplicated (#435). A pinned `maven-dependency-plugin` execution on `att-server` writes the runtime dependency tree during the same reactor `package` phase. `tools/check_server_war_inventory.py` enforces the measured WAR byte budget, forbidden standalone ATT JARs, and duplicate-class/resource inventory. See [server-worker-dependency-matrix.md](server-worker-dependency-matrix.md).
+
 ## Java compatibility is module-specific
 
 The current CLI remains Java 8-compatible. The parent defines the CLI-specific `att.cli.java=8` value, and `att-cli/pom.xml` explicitly applies it to the compiler. The parent does not define repository-wide `maven.compiler.source` or `maven.compiler.target` values.
@@ -39,7 +41,7 @@ Root runtime assets remain unchanged: `config/`, `templates/`, `tools/`, `testca
 
 ## Developer and release flow
 
-Run `mvn clean verify` from the repository root. The reactor tests `att-security`, `att-engine`, `att-server-api`, `att-remote`, `att-cli`, `att-worker`, and `att-server`, packages the Server WAR, and executes both binary assemblies plus the source assembly. `build.sh` regenerates documentation, runs the reactor gate, validates the source-tree launcher, smoke-tests the extracted local package with `version`, `help`, `debug`, `load`, `validate --package`, and `remote help`, checks that both binary archives are below 35 MB, and copies all three release archives to `dist/releases/`.
+Run `mvn clean verify` from the repository root. The reactor tests `att-security`, `att-engine`, `att-server-api`, `att-remote`, `att-cli`, `att-worker`, and `att-server`, packages the Server WAR, and executes both binary assemblies plus the source assembly. `build.sh` regenerates documentation, runs the reactor gate, validates the source-tree launcher, smoke-tests the extracted local package with `version`, `help`, `debug`, `load`, `validate --package`, and `remote help`, checks that both binary archives are below 35 MB, runs the Server WAR inventory/size gate, and copies all three release archives to `dist/releases/`.
 
 Source-tree launchers still execute from the repository root and include the CLI, Engine, Remote, and Server API module outputs on the classpath.
 

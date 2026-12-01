@@ -5,11 +5,10 @@ import att.server.api.source.SourceManagementContracts.CandidateValidation;
 import att.server.api.source.SourceManagementContracts.RevisionIdentity;
 import att.server.api.source.SourceManagementContracts.RevisionKind;
 import att.server.api.source.SourceManagementContracts.RevisionSet;
+import att.server.api.WorkerRequest;
 
 import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
-import java.net.URL;
-import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -21,20 +20,21 @@ import java.security.MessageDigest;
 import java.util.EnumSet;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
 /** Materializes a bounded, private whole-candidate tree for the production Engine validators. */
 final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateValidator, ChangeSetPublisher.SnapshotGenerator {
     private static final long MAX_MATERIALIZED_BYTES = 512L * 1024L * 1024L;
-    private final Path runtimeLibs;
-    private final List<Path> additionalLibraries;
+    private final OperationExecutor operationExecutor;
+    private final Map<byte[],att.server.api.internal.WorkerInspectionArtifact.Lease> generatedSnapshotLeases =
+            Collections.synchronizedMap(new IdentityHashMap<>());
 
-    ChangeSetCandidateValidator() { this(null, Collections.emptyList()); }
-    ChangeSetCandidateValidator(Path runtimeLibs, List<Path> additionalLibraries) {
-        this.runtimeLibs=runtimeLibs;
-        this.additionalLibraries=additionalLibraries==null?Collections.emptyList():List.copyOf(additionalLibraries);
+    ChangeSetCandidateValidator(OperationExecutor operationExecutor) {
+        this.operationExecutor=java.util.Objects.requireNonNull(operationExecutor);
     }
 
     @Override public ChangeSetPublisher.ValidationResult validate(ChangeSetPublisher.Candidate candidate) throws Exception {
@@ -50,9 +50,14 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
                 materialize(candidate.files(), candidate::read, packageRoot);
                 materialize(candidate.centralFiles(), candidate::readCentral, runtimeRoot);
                 Path config = runtimeRoot.resolve("config/config.yaml");
-                CandidateValidation result = (CandidateValidation)invokeEngine("validatePackage",
-                        new Class<?>[]{Path.class,Path.class,Path.class,String.class,RevisionSet.class,String.class},
-                        packageRoot,config,runtimeRoot,candidate.scopeId(),revisions,candidateFingerprint);
+                CandidateValidation result;
+                try(OperationResponse response=operationExecutor.execute(packageRoot,config,
+                        operationRequest("candidate-package",candidate.scopeId(),null,revisions,candidateFingerprint,
+                                null,null))) {
+                    result=operationResult(response,CandidateValidation.class);
+                }
+                verifyCandidateValidation(result,ChangeSetPublisher.PACKAGE_SOURCE,
+                        candidate.scopeId(),candidateFingerprint,revisions);
                 return result.executionEligible ? ChangeSetPublisher.ValidationResult.accepted(candidateFingerprint,result.revisions)
                         : ChangeSetPublisher.ValidationResult.rejected(validationCode(result));
             }
@@ -64,9 +69,15 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
                 Path baseline = workspace.resolve("baseline/config.yaml");
                 Files.createDirectories(baseline.getParent());
                 Files.write(baseline, baselineBytes);
-                CandidateValidation result = (CandidateValidation)invokeEngine("validateCentralConfig",
-                        new Class<?>[]{Path.class,Path.class,Path.class,RevisionSet.class,String.class},
-                        runtimeRoot.resolve("config/config.yaml"),runtimeRoot,baseline,revisions,candidateFingerprint);
+                Path config=runtimeRoot.resolve("config/config.yaml");
+                CandidateValidation result;
+                try(OperationResponse response=operationExecutor.execute(runtimeRoot,config,
+                        operationRequest("candidate-central",candidate.scopeId(),null,revisions,candidateFingerprint,
+                                baseline,null))) {
+                    result=operationResult(response,CandidateValidation.class);
+                }
+                verifyCandidateValidation(result,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                        candidate.scopeId(),candidateFingerprint,revisions);
                 return result.executionEligible ? ChangeSetPublisher.ValidationResult.accepted(candidateFingerprint,result.revisions)
                         : ChangeSetPublisher.ValidationResult.rejected(validationCode(result));
             }
@@ -80,6 +91,7 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
         if (candidate == null || !ChangeSetPublisher.PACKAGE_SOURCE.equals(candidate.domain()))
             throw new IllegalArgumentException("Testcase snapshot generation requires a Package candidate");
         Path workspace = privateDirectory();
+        boolean workspaceDeleted=false;
         try {
             Path packageRoot = Files.createDirectory(workspace.resolve("package"));
             Path runtimeRoot = Files.createDirectory(workspace.resolve("runtime"));
@@ -89,41 +101,98 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
             Path config = runtimeRoot.resolve("config/config.yaml");
             Path workbook = packageRoot.resolve(Path.of(workbookPath)).normalize();
             if (!workbook.startsWith(packageRoot)) throw new IOException("Workbook path escapes the candidate Package");
-            return (byte[])invokeEngine("generateSnapshot",new Class<?>[]{Path.class,Path.class,Path.class,String.class},
-                    packageRoot,config,runtimeRoot,workbookPath);
+            byte[] snapshot;
+            att.server.api.internal.WorkerInspectionArtifact.Lease lease=null;
+            try(OperationResponse response=operationExecutor.execute(packageRoot,config,
+                    operationRequest("testcase-snapshot",candidate.scopeId(),null,null,null,null,workbookPath))) {
+                Map<?,?> metadata=ServerRuntime.JSON.readValue(response.result,Map.class);
+                snapshot=response.takePayload();
+                if(metadata==null||!"att-source-snapshot/v1".equals(metadata.get("schemaVersion"))
+                        ||!workbookPath.equals(metadata.get("workbookPath"))||snapshot==null||snapshot.length==0
+                        ||snapshot.length>ChangeSetPublisher.MAX_FILE_BYTES
+                        ||!(metadata.get("snapshotBytes") instanceof Number)
+                        ||((Number)metadata.get("snapshotBytes")).longValue()!=snapshot.length
+                        ||!sha256(snapshot).equals(metadata.get("snapshotSha256")))
+                    throw new IOException("Worker testcase snapshot identity is invalid");
+                lease=response.takeLease();
+            }
+            boolean handedOff=false;
+            try {
+                deleteTree(workspace);
+                workspaceDeleted=true;
+                if(lease!=null)generatedSnapshotLeases.put(snapshot,lease);
+                handedOff=true;
+                return snapshot;
+            } finally {
+                if(!handedOff) {
+                    generatedSnapshotLeases.remove(snapshot);
+                    if(lease!=null)lease.close();
+                }
+            }
         } finally {
-            deleteTree(workspace);
+            if(!workspaceDeleted)deleteTree(workspace);
         }
     }
 
-    private Object invokeEngine(String methodName,Class<?>[] parameterTypes,Object... arguments) throws Exception {
-        List<URL> urls=new ArrayList<URL>();
-        if(runtimeLibs!=null&&Files.isDirectory(runtimeLibs)) {
-            Path bundled=runtimeLibs.resolve("att-local-"+ServerBuildInfo.PRODUCT+".jar");
-            if(Files.isRegularFile(bundled))urls.add(bundled.toUri().toURL());
-            try(var entries=Files.list(runtimeLibs)) {
-                for(Path entry:entries.filter(path->path.getFileName().toString().endsWith(".jar"))
-                        .filter(path->!path.equals(bundled)).sorted().toList())urls.add(entry.toUri().toURL());
-            }
-        }
-        for(Path directory:additionalLibraries)if(directory!=null&&Files.isDirectory(directory)) {
-            try(var entries=Files.list(directory)) {
-                for(Path entry:entries.filter(path->path.getFileName().toString().endsWith(".jar")).sorted().toList())
-                    urls.add(entry.toUri().toURL());
-            }
-        }
-        ClassLoader parent=ChangeSetCandidateValidator.class.getClassLoader();
-        try(URLClassLoader loader=new URLClassLoader(urls.toArray(URL[]::new),parent)) {
-            Class<?> validatorType=Class.forName("att.validation.SourceCandidateValidator",true,loader);
-            Object validator=validatorType.getConstructor().newInstance();
-            try { return validatorType.getMethod(methodName,parameterTypes).invoke(validator,arguments); }
-            catch(InvocationTargetException wrapped) {
-                Throwable cause=wrapped.getCause();
-                if(cause instanceof Exception exception)throw exception;
-                if(cause instanceof Error error)throw error;
-                throw new IllegalStateException("Installed Engine validation failed",cause);
-            }
-        }
+    @Override public void release(byte[] snapshot) {
+        att.server.api.internal.WorkerInspectionArtifact.Lease lease=generatedSnapshotLeases.remove(snapshot);
+        if(lease!=null)lease.close();
+    }
+
+    private static WorkerRequest operationRequest(String operation,String packageId,String environment,
+            RevisionSet revisions,String fingerprint,Path baseline,String workbookPath) {
+        WorkerRequest request=new WorkerRequest();
+        request.protocolVersion=WorkerRequest.PROTOCOL_V1;
+        request.jobId="I"+java.util.UUID.randomUUID().toString().replace("-","");
+        request.command="inspect";
+        request.inspectionAction="source-operation";
+        request.sourceOperation=operation;
+        request.registeredPackageId=packageId;
+        request.sourceOperationPackageId=packageId;
+        request.sourceOperationEnvironment=environment;
+        request.sourceOperationRevisions=revisions;
+        request.sourceOperationValidationFingerprint=fingerprint;
+        request.sourceOperationExpectedSchemaRegistryDigest=revisions==null||revisions.engineSchema==null
+                ?null:revisions.engineSchema.revision;
+        request.sourceOperationExpectedManifestDigest=revisions==null||revisions.manifest==null
+                ?null:revisions.manifest.revision;
+        request.sourceOperationExpectedEffectiveFingerprint=revisions==null||revisions.effectiveConfig==null
+                ?null:revisions.effectiveConfig.revision;
+        request.sourceOperationBaselineConfigPath=baseline==null?null:baseline.toAbsolutePath().normalize().toString();
+        request.sourceOperationWorkbookPath=workbookPath;
+        return request;
+    }
+
+    private static <T> T operationResult(OperationResponse response,Class<T> resultType) throws Exception {
+        if(response==null||response.result==null)throw new IOException("Worker source operation returned no result");
+        return ServerRuntime.JSON.readValue(response.result,resultType);
+    }
+
+    private static void verifyCandidateValidation(CandidateValidation result,String domain,
+            String scope,String fingerprint,RevisionSet expected) throws IOException {
+        if(result==null||result.domain==null||!domain.equals(result.domain.name())
+                ||!scope.equals(result.scopeId)||!fingerprint.equals(result.validationFingerprint)
+                ||result.revisions==null||!sameIdentity(expected.changeSet,result.revisions.changeSet)
+                ||!sameIdentity(expected.configSource,result.revisions.configSource)
+                ||!sameIdentity(expected.engineSchema,result.revisions.engineSchema)
+                ||!sameIdentity(expected.packageSourceRevision,result.revisions.packageSourceRevision))
+            throw new IOException("Worker candidate validation returned an inconsistent source identity");
+    }
+
+    private static boolean sameIdentity(RevisionIdentity expected,RevisionIdentity actual) {
+        return expected==null?actual==null:actual!=null&&expected.kind==actual.kind
+                &&java.util.Objects.equals(expected.scopeId,actual.scopeId)
+                &&java.util.Objects.equals(expected.qualifier,actual.qualifier)
+                &&java.util.Objects.equals(expected.revision,actual.revision);
+    }
+
+    private static String sha256(byte[] bytes) throws IOException {
+        try {
+            byte[] hash=MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder value=new StringBuilder(hash.length*2);
+            for(byte item:hash)value.append(String.format(java.util.Locale.ROOT,"%02x",item&0xff));
+            return value.toString();
+        } catch(Exception unavailable) { throw new IOException("SHA-256 is unavailable",unavailable); }
     }
 
     private static String validationCode(CandidateValidation result) {
@@ -242,6 +311,32 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
         StringBuilder result = new StringBuilder(value.length * 2);
         for (byte item : value) result.append(String.format("%02x", item & 255));
         return result.toString();
+    }
+
+    @FunctionalInterface interface OperationExecutor {
+        OperationResponse execute(Path packageRoot,Path configFile,WorkerRequest request) throws Exception;
+    }
+
+    static final class OperationResponse implements AutoCloseable {
+        final byte[] result;
+        private byte[] payload;
+        private att.server.api.internal.WorkerInspectionArtifact.Lease transferLease;
+        OperationResponse(byte[] result,byte[] payload,
+                att.server.api.internal.WorkerInspectionArtifact.Lease transferLease) {
+            this.result=result;
+            this.payload=payload;
+            this.transferLease=transferLease;
+        }
+        OperationResponse(byte[] result,byte[] payload) { this(result,payload,null); }
+        byte[] takePayload() { byte[] value=payload;payload=null;return value; }
+        att.server.api.internal.WorkerInspectionArtifact.Lease takeLease() {
+            att.server.api.internal.WorkerInspectionArtifact.Lease value=transferLease;transferLease=null;return value;
+        }
+        @Override public void close() {
+            payload=null;
+            if(transferLease!=null)transferLease.close();
+            transferLease=null;
+        }
     }
 
     @FunctionalInterface private interface Reader { byte[] read(String logicalPath) throws IOException; }

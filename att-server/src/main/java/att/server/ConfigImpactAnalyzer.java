@@ -88,7 +88,7 @@ final class ConfigImpactAnalyzer implements ImpactReportProvider {
     static final int MAX_SCHEDULES = 2000;
     static final int MAX_AFFECTED_PACKAGES = 256;
     static final int SCHEDULE_PAGE_SIZE = 100;
-    static final long MAX_ANALYSIS_MILLIS = 5000L;
+    static final long MAX_ANALYSIS_MILLIS = 30_000L;
     static final long MAX_TREE_BYTES = 512L * 1024L * 1024L;
     static final int MAX_TREE_FILES = 20000;
     private static final String CENTRAL_SCOPE = ChangeSetPublisher.CENTRAL_SCOPE_ID;
@@ -150,6 +150,12 @@ final class ConfigImpactAnalyzer implements ImpactReportProvider {
                          String defaultSchedulePolicy, SourceCandidateValidator engine,
                          ConfigActivationCoordinator activation) {
         this(inventory, packagePolicy, defaultSchedulePolicy, adapt(engine), activation, MAX_ANALYSIS_MILLIS);
+    }
+
+    ConfigImpactAnalyzer(Inventory inventory, PackageConfigurationPolicy packagePolicy,
+                         String defaultSchedulePolicy, ImpactEngine engine,
+                         ConfigActivationCoordinator activation) {
+        this(inventory, packagePolicy, defaultSchedulePolicy, engine, activation, MAX_ANALYSIS_MILLIS);
     }
 
     ConfigImpactAnalyzer(Inventory inventory, PackageConfigurationPolicy packagePolicy,
@@ -441,9 +447,9 @@ final class ConfigImpactAnalyzer implements ImpactReportProvider {
                 CandidateValidation candidatePackage = null;
                 try {
                     basePackage = engine.validatePackage(pkg.root, baseRoot.resolve("config/config.yaml"), baseRoot,
-                            pkg.id, revisions(freshness), digest(draftFingerprint + "\nbase\n" + pkg.id));
+                            pkg.id, revisions(freshness, pkg.id), digest(draftFingerprint + "\nbase\n" + pkg.id));
                     candidatePackage = engine.validatePackage(pkg.root, candidateRoot.resolve("config/config.yaml"), candidateRoot,
-                            pkg.id, revisions(freshness), digest(draftFingerprint + "\nnew\n" + pkg.id));
+                            pkg.id, revisions(freshness, pkg.id), digest(draftFingerprint + "\nnew\n" + pkg.id));
                 } catch (Exception unresolved) {
                     partial = true;
                     blocked = true;
@@ -977,6 +983,17 @@ final class ConfigImpactAnalyzer implements ImpactReportProvider {
     private static RevisionSet revisions(ImpactFreshnessToken freshness) {
         return new RevisionSet(freshness.packageRegistry, null, null, null, freshness.candidateConfig,
                 null, null, freshness.engineSchema, null);
+    }
+
+    private static RevisionSet revisions(ImpactFreshnessToken freshness, String packageId) throws IOException {
+        RevisionIdentity packageSource = freshness.packageSources.stream()
+                .filter(item -> packageId.equals(item.scopeId)).findFirst()
+                .orElseThrow(() -> new IOException("Package source identity is unavailable"));
+        RevisionIdentity manifest = freshness.manifests.stream()
+                .filter(item -> packageId.equals(item.scopeId)).findFirst()
+                .orElseThrow(() -> new IOException("Package Manifest identity is unavailable"));
+        return new RevisionSet(freshness.packageRegistry, null, null, manifest, freshness.candidateConfig,
+                null, null, freshness.engineSchema, null, packageSource, null);
     }
 
     private static ImpactAcknowledgement acknowledgement(Map<String, Object> review) {

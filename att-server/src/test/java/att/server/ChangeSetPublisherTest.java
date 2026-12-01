@@ -606,8 +606,14 @@ class ChangeSetPublisherTest {
         byte[] sidecar = bytes("schemaVersion: att-sidecar/v2.2\nid: orders\n");
         Files.write(testcase.resolve("orders.yaml"), sidecar);
         Files.write(testcase.resolve("orders.xml"), bytes("<old-snapshot/>\n"));
-        ChangeSetPublisher publisher = publisher(acceptingValidator(), allowingGate(),
-                (candidate, workbookPath) -> bytes("<testcases schemaVersion=\"att-testcase-snapshot/v2.4\"/>\n"));
+        boolean[] snapshotReleased={false};
+        ChangeSetPublisher.SnapshotGenerator snapshotGenerator=new ChangeSetPublisher.SnapshotGenerator() {
+            @Override public byte[] generate(ChangeSetPublisher.Candidate candidate,String workbookPath) {
+                return bytes("<testcases schemaVersion=\"att-testcase-snapshot/v2.4\"/>\n");
+            }
+            @Override public void release(byte[] snapshot) { snapshotReleased[0]=true; }
+        };
+        ChangeSetPublisher publisher = publisher(acceptingValidator(), allowingGate(),snapshotGenerator);
         try {
             assertThrows(IllegalArgumentException.class, () -> stagePackage(publisher, Arrays.asList(
                     ChangeSetPublisher.OperationInput.replace("testcase/orders.xml", bytes("<hand-edited/>\n")))));
@@ -622,6 +628,7 @@ class ChangeSetPublisherTest {
                     digest(Files.readAllBytes(workbook)), digest(sidecar), "snapshot-test");
             assertEquals(Boolean.TRUE, generated.get("snapshotGenerated"));
             assertEquals("testcase/orders.xml", generated.get("snapshotPath"));
+            assertTrue(snapshotReleased[0],"The publisher must release the generated snapshot transfer after staging it");
             assertFalse(Files.readString(testcase.resolve("orders.xml")).contains("testcases schemaVersion"),
                     "generation stages the snapshot and leaves the published Package untouched");
             Map<String, Object> validated = publisher.validate(ChangeSetPublisher.PACKAGE_SOURCE, "owner", "owner", false, id);
@@ -630,7 +637,7 @@ class ChangeSetPublisherTest {
     }
 
     @Test void changeSetValidationUsesInstalledEngineSchemasForTheWholeCandidate() throws Exception {
-        ChangeSetPublisher publisher = publisher(new ChangeSetCandidateValidator(), allowingGate());
+        ChangeSetPublisher publisher = publisher(ChangeSetCandidateValidatorTestSupport.create(), allowingGate());
         try {
             Map<String, Object> draft = stagePackage(publisher, Arrays.asList(ChangeSetPublisher.OperationInput.create(
                     "templates/invalid.yaml", bytes("schemaVersion: att-template/v999\nname: invalid\ndescription: invalid\nactions: {}\n"))));
@@ -646,7 +653,7 @@ class ChangeSetPublisherTest {
     @Test void centralPublisherComparesDeploymentOutputDirectoryToItsPinnedBase() throws Exception {
         String base = "schemaVersion: att-config/v2.15\nenvironment: SIT\noutputDirectory: output\ntimeoutMs: 10000\n";
         Files.writeString(centralRoot.resolve("config/config.yaml"), base, StandardCharsets.UTF_8);
-        ChangeSetPublisher publisher = publisher(new ChangeSetCandidateValidator(), allowingGate());
+        ChangeSetPublisher publisher = publisher(ChangeSetCandidateValidatorTestSupport.create(), allowingGate());
         try {
             Map<String,Object> unchanged = stageCentral(publisher, List.of(ChangeSetPublisher.OperationInput.replace(
                     "config/config.yaml", bytes("schemaVersion: att-config/v2.15\nenvironment: SIT\n"
@@ -694,7 +701,7 @@ class ChangeSetPublisherTest {
         Path scenarios=Files.createDirectories(packageRoot.resolve("load/scenarios"));
         for(int index=0;index<=att.validation.SourceCandidateValidator.MAX_LOAD_DESCRIPTORS;index++)
             Files.writeString(scenarios.resolve(String.format("scenario-%04d.yaml",index)),"schemaVersion: att-load/v1\n");
-        ChangeSetPublisher publisher=publisher(new ChangeSetCandidateValidator(),allowingGate());
+        ChangeSetPublisher publisher=publisher(ChangeSetCandidateValidatorTestSupport.create(),allowingGate());
         try {
             Map<String,Object> draft=stagePackage(publisher,List.of(ChangeSetPublisher.OperationInput.create(
                     "files/staged.txt",bytes("candidate must be rejected when LOAD coverage is truncated\n"))));

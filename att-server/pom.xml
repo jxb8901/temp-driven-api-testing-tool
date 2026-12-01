@@ -10,18 +10,32 @@
     <description>Single-node ATT control plane for external Jakarta Servlet containers.</description>
     <dependencies>
         <dependency><groupId>att</groupId><artifactId>att-server-api</artifactId><version>${project.version}</version></dependency>
-        <!-- Business metrics and Job source-provenance/resource indexing use Engine PackageResourceInspector,
-             which loads Excel via Apache POI. Keep poi-ooxml (and its transitives) on the Server WAR classpath. -->
-        <dependency><groupId>att</groupId><artifactId>att-engine</artifactId><version>${project.version}</version></dependency>
-        <!-- Explicit so WAR packaging retains POI even if Engine dependency scope changes. -->
-        <dependency><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId></dependency>
+        <!-- Engine-heavy execution selection, source closure, publication validation, and testcase snapshot
+             operations run in the matching Local Worker. Server-side business metrics still require JSch. -->
+        <dependency>
+            <groupId>att</groupId><artifactId>att-engine</artifactId><version>${project.version}</version>
+            <exclusions>
+                <exclusion><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId></exclusion>
+                <exclusion><groupId>org.apache.httpcomponents</groupId><artifactId>httpclient</artifactId></exclusion>
+                <exclusion><groupId>com.ibm.mq</groupId><artifactId>com.ibm.mq.allclient</artifactId></exclusion>
+                <exclusion><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId></exclusion>
+            </exclusions>
+        </dependency>
         <!-- ServerRuntime directly uses att.metrics/att.security classes, so keep the
              dependency explicit: the application-jar assembly only bundles direct deps. -->
         <dependency><groupId>att</groupId><artifactId>att-security</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>att</groupId><artifactId>att-cli</artifactId><version>${project.version}</version><scope>test</scope></dependency>
         <dependency><groupId>att</groupId><artifactId>att-remote</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+        <!-- Excel fixtures stay on the Server test classpath while POI remains absent from the WAR. -->
+        <dependency><groupId>org.apache.poi</groupId><artifactId>poi-ooxml</artifactId><scope>test</scope></dependency>
+        <!-- Server integration tests assemble a local Worker runtime from the test classpath.
+             Keep Worker-only transports available to the fixture without adding them to the WAR. -->
+        <dependency><groupId>com.zaxxer</groupId><artifactId>HikariCP</artifactId><scope>test</scope></dependency>
+        <dependency><groupId>org.apache.httpcomponents</groupId><artifactId>httpclient</artifactId><scope>test</scope></dependency>
         <dependency><groupId>att</groupId><artifactId>att-web</artifactId><version>${project.version}</version></dependency>
         <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
+        <!-- Keep the SLF4J API compatible with the NOP provider used by Engine. -->
+        <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId></dependency>
         <dependency><groupId>org.yaml</groupId><artifactId>snakeyaml</artifactId></dependency>
         <dependency><groupId>org.jsoup</groupId><artifactId>jsoup</artifactId><version>1.23.2</version></dependency>
         <dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId><version>${h2.version}</version></dependency>
@@ -30,6 +44,15 @@
         <dependency><groupId>org.apache.tomcat.embed</groupId><artifactId>tomcat-embed-core</artifactId><version>${tomcat.test.version}</version><scope>test</scope></dependency>
         <dependency><groupId>org.apache.tomcat.embed</groupId><artifactId>tomcat-embed-jasper</artifactId><version>${tomcat.test.version}</version><scope>test</scope></dependency>
     </dependencies>
+    <profiles>
+        <profile>
+            <id>ibm-mq</id>
+            <dependencies>
+                <!-- Match the optional Worker runtime profile in test-created Local fixtures. -->
+                <dependency><groupId>com.ibm.mq</groupId><artifactId>com.ibm.mq.allclient</artifactId><scope>test</scope></dependency>
+            </dependencies>
+        </profile>
+    </profiles>
     <build>
         <resources><resource><directory>src/main/resources</directory><filtering>true</filtering></resource></resources>
         <plugins>
@@ -42,9 +65,30 @@
         </plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-war-plugin</artifactId><version>3.4.0</version><configuration>
             <failOnMissingWebXml>false</failOnMissingWebXml>
-            <packagingExcludes>WEB-INF/classes/**,WEB-INF/lib/att-security-*.jar,WEB-INF/lib/att-server-api-*.jar,WEB-INF/lib/att-web-*.jar</packagingExcludes>
+            <!-- att-engine / att-security / att-server-api / att-web are unpacked into
+                 the combined att-server application JAR (server-app.xml). Exclude the
+                 standalone module JARs so WEB-INF/lib does not ship a second copy (#435). -->
+            <packagingExcludes>WEB-INF/classes/**,WEB-INF/lib/att-engine-*.jar,WEB-INF/lib/att-security-*.jar,WEB-INF/lib/att-server-api-*.jar,WEB-INF/lib/att-web-*.jar</packagingExcludes>
             <webResources><resource><directory>${project.build.directory}</directory><targetPath>WEB-INF/lib</targetPath><includes><include>att-server-${project.version}.jar</include></includes></resource></webResources>
         </configuration></plugin>
+        <!-- Emit the Server runtime dependency tree from the same reactor packaging
+             lifecycle that builds the WAR, so inventory evidence does not depend on a
+             second Maven process resolving private att:* artifacts from ~/.m2. -->
+        <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-dependency-plugin</artifactId>
+            <executions>
+                <execution>
+                    <id>server-runtime-dependency-tree</id>
+                    <phase>package</phase>
+                    <goals><goal>tree</goal></goals>
+                    <configuration>
+                        <outputFile>${project.build.directory}/server-dependency-tree.txt</outputFile>
+                        <scope>runtime</scope>
+                    </configuration>
+                </execution>
+            </executions>
+        </plugin>
         <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><skipTests>${att.skipServerUnitTests}</skipTests><workingDirectory>${maven.multiModuleProjectDirectory}</workingDirectory></configuration></plugin>
         <plugin>
             <groupId>org.apache.maven.plugins</groupId><artifactId>maven-failsafe-plugin</artifactId><version>3.2.5</version>

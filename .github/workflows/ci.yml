@@ -367,6 +367,18 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Upload Server WAR inventory evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-war-inventory-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/server-war-inventory.json
+            target/server-dependency-tree.txt
+            att-server/target/server-dependency-tree.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Upload test reports on failure
         if: failure()
         uses: actions/upload-artifact@v4

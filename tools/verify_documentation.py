@@ -942,6 +942,9 @@ def main():
     run_gate("limits inventory defaults, ranges and source contracts",
              [sys.executable, "-m", "unittest", "discover", "-s", "tools",
               "-p", "test_limits_inventory.py"])
+    run_gate("Server WAR inventory unit tests",
+             [sys.executable, "-m", "unittest", "discover", "-s", "tools",
+              "-p", "test_server_war_inventory.py"])
     run_gate("Reference semantic coverage",
              [sys.executable, "tools/validate_reference_content.py"])
 

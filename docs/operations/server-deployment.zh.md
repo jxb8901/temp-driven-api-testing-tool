@@ -46,4 +46,4 @@ att/                              # ATT_HOME
 
 ## 發行與相容性
 
-Server binary 會以獨立的 `att-4.3.0-server.tar.gz` 發佈，內含 `server/att-server-4.3.0.war`（ATT application code 已合併至 `WEB-INF/lib/att-server-4.3.0.jar`）及部署指南。Local CLI 位於 `att-4.3.0-local.tar.gz`，其 `lib/att-local-4.3.0.jar` 提供共用 Worker/Engine runtime；Server 會載入相同版本的 library。Tomcat 提供 HTTP listener 及 Servlet API。Server 需要 Java 17；CLI、Engine 及 Worker 維持 Java 8 目標。
+Server binary 會以獨立的 `att-4.3.0-server.tar.gz` 發佈，內含 `server/att-server-4.3.0.war`（ATT application code 已合併至 `WEB-INF/lib/att-server-4.3.0.jar`）及部署指南。Combined application JAR 已包含 Engine、Security、Server API 與 Web classes；這些 module 的 standalone JAR 不會再放進 `WEB-INF/lib`。Local CLI 位於 `att-4.3.0-local.tar.gz`，其 `lib/att-local-4.3.0.jar` 提供共用 Worker/Engine runtime；Server 會以相同版本的 library 啟動隔離 Worker JVM，不會透過 Tomcat common/shared classloader 載入 `ATT_HOME/lib`。Tomcat 提供 HTTP listener 及 Servlet API。Server 需要 Java 17；CLI、Engine 及 Worker 維持 Java 8 目標。Packaging 邊界與 WAR inventory gate 見 [Server versus Worker dependency matrix](../system-design/server-worker-dependency-matrix.md)。

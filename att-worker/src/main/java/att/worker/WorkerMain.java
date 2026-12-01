@@ -13,9 +13,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.core.JsonParser;
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -275,6 +277,7 @@ public final class WorkerMain {
                     &&request.expectedExecutionRevisionDigest!=null) { code="ATT-SERVER-DRAFT-STALE"; message="Package content changed after preview; rebuild the draft"; exit=2; status="INVALID"; }
             else if(error instanceof PackageResourceInspector.StaleResourceCursorException) { code="ATT-RESOURCE-CURSOR-STALE"; message="The package resources changed; refresh the Explorer"; }
             else if(error instanceof PackageConfigurationInspector.ResponseTooLargeException) { code="ATT-RESOURCE-RESPONSE-TOO-LARGE"; message="Package configuration response exceeded the configured limit"; }
+            else if(error instanceof att.server.api.internal.WorkerInspectionArtifact.TooLargeException) { code="ATT-RESOURCE-RESPONSE-TOO-LARGE"; message="Worker inspection artifact exceeded the configured size limit"; }
             else if(error instanceof PackageConfigurationInspector.ConfigurationLimitException) { code="ATT-RESOURCE-LIMIT"; message="Package configuration inspection exceeded a configured limit"; }
             else if("load".equals(request.command)&&error instanceof att.load.LoadResourcePreparationException) {
                 code=loadPreparationCode(error); message=error.getMessage();
@@ -454,6 +457,7 @@ public final class WorkerMain {
                 bool(r.all),r.validationScope));
         if("snapshot".equals(r.command)) return service.snapshot(new SnapshotRequest(root,config,r.environment,paths(r.suites),path(r.suiteDirectory),set(r.caseIds),bool(r.all)));
         if("inspect".equals(r.command)) {
+            if("source-operation".equals(r.inspectionAction)) return executeSourceOperation(r,root,config);
             if("cli-validation".equals(r.inspectionAction)) return validateVNext(r,root,config);
             if("native-case-preview".equals(r.inspectionAction)) return previewNativeTestCase(r,root,config);
             if("authoring-source".equals(r.inspectionAction)) {
@@ -701,6 +705,238 @@ public final class WorkerMain {
                     Collections.<String,String>emptyMap(),Collections.<String,Object>singletonMap("inspection",inspected));
         }
         throw new IllegalArgumentException("Unsupported Worker command: "+r.command);
+    }
+
+    private OperationResult executeSourceOperation(WorkerRequest request, Path packageRoot, Path configFile)
+            throws Exception {
+        if (!inspectionDaemon || request == null || request.sourceOperation == null
+                || request.sourceOperationArtifactDirectory == null)
+            throw new IllegalArgumentException("Internal source operation is unavailable");
+        Path packagePath = packageRoot.toAbsolutePath().normalize();
+        Path config = configFile.toAbsolutePath().normalize();
+        Path runtime = RuntimeConfigPath.root(config);
+        Path artifactDirectory = Paths.get(request.sourceOperationArtifactDirectory);
+        if (!artifactDirectory.isAbsolute()) throw new IllegalArgumentException("Inspection artifact directory is invalid");
+        artifactDirectory = artifactDirectory.normalize();
+
+        byte[] resultBytes;
+        byte[] payload = null;
+        String operation = request.sourceOperation;
+        String installedSchemaDigest = att.validation.SchemaFiles.registryDigest();
+        if (request.sourceOperationExpectedSchemaRegistryDigest != null
+                && !request.sourceOperationExpectedSchemaRegistryDigest.equals(installedSchemaDigest))
+            throw new att.validation.DiagnosticException("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
+                    "The matching Local Engine schema identity changed.", null, null, null, null,
+                    null, null, null, null, null, null);
+        if ("candidate-package".equals(operation)) {
+            requireCandidateValidationIdentity(request,true);
+            att.server.api.source.SourceManagementContracts.CandidateValidation result =
+                    new att.validation.SourceCandidateValidator().validatePackage(packagePath, config, runtime,
+                            request.sourceOperationPackageId, request.sourceOperationRevisions,
+                            request.sourceOperationValidationFingerprint);
+            resultBytes = mapper.writeValueAsBytes(result);
+        } else if ("candidate-central".equals(operation)) {
+            requireCandidateValidationIdentity(request,false);
+            Path baseline = request.sourceOperationBaselineConfigPath == null ? null
+                    : requiredOperationPath(request.sourceOperationBaselineConfigPath,"Central Config baseline");
+            att.validation.SourceCandidateValidator validator=new att.validation.SourceCandidateValidator();
+            att.server.api.source.SourceManagementContracts.CandidateValidation result = baseline==null
+                    ?validator.validateCentralConfig(config,runtime,request.sourceOperationRevisions,
+                            request.sourceOperationValidationFingerprint)
+                    :validator.validateCentralConfig(config,runtime,baseline,request.sourceOperationRevisions,
+                            request.sourceOperationValidationFingerprint);
+            resultBytes = mapper.writeValueAsBytes(result);
+        } else if ("effective-resolution".equals(operation)) {
+            requireSourceOperationIdentity(request);
+            att.server.api.source.SourceManagementContracts.EffectiveResolution result =
+                    new att.validation.SourceCandidateValidator().resolveEffective(
+                            request.sourceOperationPackageId, request.sourceOperationEnvironment,
+                            packagePath, config, runtime, request.sourceOperationRevisions);
+            verifyEffectiveResolution(request, result, null, installedSchemaDigest, packagePath);
+            resultBytes = mapper.writeValueAsBytes(result);
+        } else if ("testcase-snapshot".equals(operation)) {
+            if (request.sourceOperationWorkbookPath == null || request.sourceOperationWorkbookPath.trim().isEmpty())
+                throw new IllegalArgumentException("Testcase workbook path is unavailable");
+            String workbookPath = request.sourceOperationWorkbookPath;
+            Path workbook = packagePath.resolve(workbookPath).normalize();
+            if (!workbook.startsWith(packagePath) || !Files.isRegularFile(workbook, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || Files.isSymbolicLink(workbook))
+                throw new IllegalArgumentException("Testcase workbook is unavailable");
+            payload = new att.validation.SourceCandidateValidator().generateSnapshot(
+                    packagePath, config, runtime, workbookPath);
+            Map<String,Object> snapshot = new LinkedHashMap<String,Object>();
+            snapshot.put("schemaVersion", "att-source-snapshot/v1");
+            snapshot.put("workbookPath", workbookPath);
+            snapshot.put("snapshotBytes", Long.valueOf(payload.length));
+            snapshot.put("snapshotSha256", sha256(payload));
+            resultBytes = mapper.writeValueAsBytes(snapshot);
+        } else if ("execution-source-closure".equals(operation)) {
+            // Direct execution admissions may have no prior validation fingerprint.
+            // The closure is pinned by the immutable revisions below, and selected-root
+            // validation must still produce its specific conflict diagnostic.
+            requireSourceOperationIdentity(request, false);
+            if (request.sourceOperationEnvironment == null || request.sourceOperationEnvironment.trim().isEmpty())
+                throw new IllegalArgumentException("Execution Environment is unavailable");
+            if (request.sourceOperationExpectedExecutionRevisionDigest == null
+                    || !request.sourceOperationExpectedExecutionRevisionDigest.matches("[a-f0-9]{64}"))
+                throw new IllegalArgumentException("Execution source revision is unavailable");
+            String schemaDigest = att.validation.SchemaFiles.registryDigest();
+            if (request.sourceOperationExpectedSchemaRegistryDigest == null
+                    || !request.sourceOperationExpectedSchemaRegistryDigest.equals(schemaDigest))
+                throw new att.validation.DiagnosticException("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
+                        "The matching Local Engine schema identity changed.", null, null, null, null,
+                        null, null, null, null, null, null);
+            // Use the same configured inspector that produced the accepted execution
+            // digest, then verify it again after closure capture. The validator's
+            // policy-neutral digest is not the Server's execution revision contract.
+            PackageResourceInspector inspector = resourceInspector(packagePath, config, request);
+            String beforeRevision = inspector.executionRevisionDigest();
+            if (!request.sourceOperationExpectedExecutionRevisionDigest.equals(beforeRevision))
+                throw new att.validation.DiagnosticException("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The approved Package source revision changed before dependency capture.", null,
+                        null, null, null, null, null, null, null, null, null);
+            att.validation.ExecutionSourceClosureResolver.Result closure;
+            try {
+                closure = new att.validation.ExecutionSourceClosureResolver().resolve(
+                        request.sourceOperationPackageId, request.environment, packagePath, config,
+                        runtime, request.sourceOperationRevisions,
+                        request.sourceExecutionSelections == null
+                                ? Collections.<att.server.api.WorkerRequest>emptyList()
+                                : request.sourceExecutionSelections,
+                        request.sourceOperationLoadScenarioPath,
+                        request.sourceOperationInlineLoadScenario);
+            } catch (att.validation.SourceCandidateValidator.UnresolvedExecutionRootException missing) {
+                throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-ROOT-MISSING",
+                        "A selected execution source is unavailable.", missing.getMessage(),
+                        "Restore the selected source or choose a valid execution target.");
+            }
+            if (request.sourceOperationExpectedConfigurationIdentity == null
+                    || !request.sourceOperationExpectedConfigurationIdentity.equals(closure.configurationIdentity))
+                throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The accepted effective Config identity changed before dependency capture.", null,
+                        "Refresh the accepted source and retry the execution.");
+            att.server.api.source.SourceManagementContracts.EffectiveResolution resolution = closure.resolution;
+            verifyEffectiveResolution(request, resolution, null, schemaDigest, packagePath);
+            if (!resolution.complete)
+                throw att.validation.DiagnosticException.of("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                        "The selected execution dependency closure could not be captured completely.", null,
+                        "Resolve the reported source dependencies before accepting this execution.");
+            verifySourceOperationRevision(inspector, beforeRevision);
+            resolution = withExecutionRevision(resolution,
+                    request.sourceOperationExpectedExecutionRevisionDigest);
+            resultBytes = mapper.writeValueAsBytes(resolution);
+            payload = closure.compiledPlans();
+        } else {
+            throw new IllegalArgumentException("Unsupported internal source operation");
+        }
+
+        Map<String,Object> artifact = att.server.api.internal.WorkerInspectionArtifact.write(
+                artifactDirectory, resultBytes, payload);
+        Map<String,Object> inspection = new LinkedHashMap<String,Object>();
+        inspection.put("sourceOperationArtifact", artifact);
+        Map<String,Object> summary = new LinkedHashMap<String,Object>();
+        summary.put("inspection", inspection);
+        return new OperationResult(null, "PASS", 0, 0, Collections.<att.validation.Diagnostic>emptyList(),
+                Collections.<String,String>emptyMap(), summary);
+    }
+
+    private static void requireSourceOperationIdentity(WorkerRequest request) {
+        requireSourceOperationIdentity(request, true);
+    }
+
+    private static void requireSourceOperationIdentity(WorkerRequest request, boolean requireFingerprint) {
+        if (request.sourceOperationPackageId == null || request.sourceOperationPackageId.trim().isEmpty()
+                || request.sourceOperationRevisions == null
+                || requireFingerprint && request.sourceOperationValidationFingerprint == null
+                || request.sourceOperationValidationFingerprint != null
+                && !request.sourceOperationValidationFingerprint.matches("[a-f0-9]{64}"))
+            throw new IllegalArgumentException("Internal source operation identity is invalid");
+    }
+
+    private static void requireCandidateValidationIdentity(WorkerRequest request,boolean packageCandidate) {
+        if (request.sourceOperationRevisions == null || request.sourceOperationValidationFingerprint == null
+                || !request.sourceOperationValidationFingerprint.matches("[a-f0-9]{64}")
+                || packageCandidate && (request.sourceOperationPackageId == null
+                || request.sourceOperationPackageId.trim().isEmpty()))
+            throw new IllegalArgumentException("Internal candidate validation identity is invalid");
+    }
+
+    private static Path requiredOperationPath(String value, String label) throws IOException {
+        if (value == null || value.trim().isEmpty()) throw new IOException(label + " is unavailable");
+        Path path = Paths.get(value).toAbsolutePath().normalize();
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IOException(label + " is unavailable");
+        return path;
+    }
+
+    private static void verifyEffectiveResolution(WorkerRequest request,
+            att.server.api.source.SourceManagementContracts.EffectiveResolution resolution,
+            String expectedExecutionRevision, String expectedSchemaDigest, Path packageRoot) throws Exception {
+        if (resolution == null || !request.sourceOperationPackageId.equals(resolution.packageId)
+                || request.sourceOperationEnvironment != null
+                && !request.sourceOperationEnvironment.equals(resolution.environment)
+                || resolution.revisions == null)
+            throw new IOException("Worker source operation returned an inconsistent identity");
+        if (request.sourceOperationExpectedManifestDigest != null) {
+            String actualManifestDigest = att.config.PackageConfig.load(packageRoot).digest();
+            if (!request.sourceOperationExpectedManifestDigest.equals(actualManifestDigest)
+                    || resolution.revisions.manifest == null
+                    || !actualManifestDigest.equals(resolution.revisions.manifest.revision))
+                throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The accepted Package Manifest identity changed before dependency capture.", null,
+                        "Refresh the accepted source and retry the execution.");
+        }
+        if (request.sourceOperationExpectedEffectiveFingerprint != null
+                && !request.sourceOperationExpectedEffectiveFingerprint.equals(resolution.effectiveFingerprint))
+            throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The accepted effective configuration fingerprint changed before dependency capture.", null,
+                    "Refresh the accepted source and retry the execution.");
+        if (expectedSchemaDigest != null && (resolution.revisions.engineSchema == null
+                || !expectedSchemaDigest.equals(resolution.revisions.engineSchema.revision)))
+            throw att.validation.DiagnosticException.of("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
+                    "The matching Local Engine schema identity changed.", null,
+                    "Install the Local runtime matching the Server before retrying.");
+        if (expectedExecutionRevision != null && (resolution.revisions.executionRevisionDigest == null
+                || !expectedExecutionRevision.equals(resolution.revisions.executionRevisionDigest.revision)))
+            throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The approved Package execution revision changed before dependency capture.", null,
+                    "Refresh the accepted source and retry the execution.");
+    }
+
+    static void verifySourceOperationRevision(PackageResourceInspector inspector, String expectedRevision)
+            throws Exception {
+        try {
+            inspector.verifyRevision(expectedRevision);
+        } catch (PackageResourceInspector.StaleResourceCursorException stale) {
+            throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The approved Package source revision changed during dependency capture.", null,
+                    "Refresh the accepted source and retry the execution.");
+        }
+    }
+
+    private static att.server.api.source.SourceManagementContracts.EffectiveResolution withExecutionRevision(
+            att.server.api.source.SourceManagementContracts.EffectiveResolution resolution, String revision) {
+        att.server.api.source.SourceManagementContracts.RevisionSet source = resolution.revisions;
+        att.server.api.source.SourceManagementContracts.RevisionIdentity executionRevision =
+                att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
+                        att.server.api.source.SourceManagementContracts.RevisionKind.EXECUTION_REVISION,
+                        resolution.packageId + "@" + resolution.environment, revision);
+        att.server.api.source.SourceManagementContracts.RevisionSet revisions =
+                new att.server.api.source.SourceManagementContracts.RevisionSet(source.packageRegistration,
+                        source.businessSource, source.changeSet, source.manifest, source.configSource,
+                        source.effectiveConfig, source.environment, source.engineSchema, source.scheduleSnapshot,
+                        source.packageSourceRevision, executionRevision);
+        return new att.server.api.source.SourceManagementContracts.EffectiveResolution(resolution.packageId,
+                resolution.environment, resolution.effectiveFingerprint, resolution.complete, revisions,
+                resolution.origins, resolution.semanticFingerprints, resolution.bindings,
+                resolution.dependencies, resolution.diagnostics);
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+        StringBuilder value = new StringBuilder(digest.length * 2);
+        for (byte item : digest) value.append(String.format(java.util.Locale.ROOT, "%02x", item & 0xff));
+        return value.toString();
     }
 
     private OperationResult previewNativeTestCase(WorkerRequest request,Path root,Path config) throws Exception {

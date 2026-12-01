@@ -21,20 +21,57 @@ final class ServerRuntimeTestSupport {
 
     /** Execution-only fake launchers still need a valid configuration-resolution protocol. */
     static ServerRuntime.WorkerProcessLauncher resolvingConfiguration(ServerRuntime.WorkerProcessLauncher execution) {
+        return resolvingConfiguration(execution,null);
+    }
+
+    static ServerRuntime.WorkerProcessLauncher resolvingConfiguration(ServerRuntime.WorkerProcessLauncher execution,
+            Path sourceOperationErrorFile) {
         return builder -> {
             if (!builder.command().contains("--inspection-daemon")) return execution.start(builder);
-            return new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            ProcessBuilder configuration=new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                     "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                    ConfigurationProcess.class.getName()).start();
+                    ConfigurationProcess.class.getName());
+            if(sourceOperationErrorFile!=null)configuration.command().add(sourceOperationErrorFile.toString());
+            return configuration.start();
         };
     }
 
     public static class ConfigurationProcess {
         public static void main(String[] args) throws Exception {
+            Path sourceOperationErrorFile=args.length==0?null:Path.of(args[0]);
             var reader = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
             String line;
             while ((line = reader.readLine()) != null) {
                 var request = ServerRuntime.JSON.readTree(line);
+                if("source-operation".equals(request.path("inspectionAction").asText())) {
+                    String sourceOperationError=sourceOperationErrorFile==null||!Files.isRegularFile(sourceOperationErrorFile)
+                            ?null:Files.readString(sourceOperationErrorFile).trim();
+                    if(sourceOperationError==null||sourceOperationError.isBlank())sourceOperation(request);
+                    else {
+                        System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","DIAGNOSTIC",
+                                "code",sourceOperationError,"summary","fixture source operation failure")));
+                        System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","ERROR","exitCode",1)));
+                        System.out.flush();
+                        continue;
+                    }
+                    continue;
+                }
+                if("run-input".equals(request.path("inspectionAction").asText())) {
+                    Map<String,Object> evidence=Map.of("selectedCaseIds",List.of("cases.default.C1"),
+                            "revisionDigest","b".repeat(64));
+                    System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","PASS","exitCode",0,
+                            "result",Map.of("summary",Map.of("inspection",evidence)))));
+                    System.out.flush();
+                    continue;
+                }
+                if("revision".equals(request.path("inspectionAction").asText())) {
+                    Map<String,Object> evidence=Map.of("revisionDigest","b".repeat(64),
+                            "packageSourceRevision","b".repeat(64),"executionRevisionDigest","b".repeat(64));
+                    System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","PASS","exitCode",0,
+                            "result",Map.of("summary",Map.of("inspection",evidence)))));
+                    System.out.flush();
+                    continue;
+                }
                 if (!"package-configuration".equals(request.path("inspectionType").asText()) || !"resolve".equals(request.path("inspectionAction").asText()))
                     throw new IllegalArgumentException("Execution fixture only supports configuration resolution");
                 String environment = request.path("environment").asText("SIT");
@@ -49,6 +86,66 @@ final class ServerRuntimeTestSupport {
                         "result", Map.of("summary", Map.of("inspection", evidence)))));
                 System.out.flush();
             }
+        }
+
+        private static void sourceOperation(com.fasterxml.jackson.databind.JsonNode request) throws Exception {
+            String operation=request.path("sourceOperation").asText();
+            String packageId=request.path("sourceOperationPackageId").asText();
+            String environment=request.path("sourceOperationEnvironment").asText("SIT");
+            @SuppressWarnings("unchecked") Map<String,Object> revisions=ServerRuntime.JSON.convertValue(
+                    request.path("sourceOperationRevisions"),Map.class);
+            Map<String,Object> result=new java.util.LinkedHashMap<>();
+            byte[] payload=null;
+            if("effective-resolution".equals(operation)) {
+                Path packageRoot=Path.of(request.path("packageRoot").asText());
+                Path configFile=Path.of(request.path("config").asText());
+                var resolution=new att.validation.SourceCandidateValidator().resolveEffective(packageId,environment,
+                        packageRoot,configFile,att.config.RuntimeConfigPath.root(configFile),
+                        ServerRuntime.JSON.convertValue(request.path("sourceOperationRevisions"),
+                                att.server.api.source.SourceManagementContracts.RevisionSet.class));
+                @SuppressWarnings("unchecked") Map<String,Object> resolved=ServerRuntime.JSON.convertValue(resolution,Map.class);
+                result.putAll(resolved);
+            } else if("execution-source-closure".equals(operation)) {
+                String fingerprint=request.path("sourceOperationExpectedConfigurationIdentity").asText();
+                if(fingerprint.isBlank()) {
+                    Object effective=revisions.get("effectiveConfig");
+                    if(effective instanceof Map<?,?>)fingerprint=String.valueOf(((Map<?,?>)effective).get("revision"));
+                }
+                result.put("schemaVersion","att-effective-resolution/v1");
+                result.put("packageId",packageId);result.put("environment",environment);
+                result.put("effectiveFingerprint",fingerprint);result.put("complete",Boolean.TRUE);
+                result.put("revisions",revisions);result.put("origins",Map.of());
+                result.put("semanticFingerprints",Map.of());result.put("bindings",List.of());
+                result.put("dependencies",List.of());result.put("diagnostics",List.of());
+                Path packageRoot=Path.of(request.path("packageRoot").asText());
+                payload=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize();
+            } else if("candidate-package".equals(operation)||"candidate-central".equals(operation)) {
+                result.put("schemaVersion","att-source-candidate-validation/v1");
+                result.put("domain","candidate-package".equals(operation)?"PACKAGE_SOURCE":"CENTRAL_RUNTIME_CONFIG");
+                result.put("scopeId",packageId);result.put("state","VALID");
+                result.put("coverageComplete",Boolean.TRUE);result.put("executionEligible",Boolean.TRUE);
+                result.put("validationFingerprint",request.path("sourceOperationValidationFingerprint").asText());
+                result.put("revisions",revisions);result.put("dependencies",List.of());result.put("diagnostics",List.of());
+            } else if("testcase-snapshot".equals(operation)) {
+                payload="{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                result.put("schemaVersion","att-source-snapshot/v1");
+                result.put("workbookPath",request.path("sourceOperationWorkbookPath").asText());
+                result.put("snapshotBytes",payload.length);
+                result.put("snapshotSha256",sha256(payload));
+            } else throw new IllegalArgumentException("Unsupported source operation in execution fixture: "+operation);
+            Path artifactDirectory=Path.of(request.path("sourceOperationArtifactDirectory").asText());
+            Map<String,Object> artifact=att.server.api.internal.WorkerInspectionArtifact.write(artifactDirectory,
+                    ServerRuntime.JSON.writeValueAsBytes(result),payload);
+            System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","PASS","exitCode",0,
+                    "result",Map.of("summary",Map.of("inspection",Map.of("sourceOperationArtifact",artifact))))));
+            System.out.flush();
+        }
+
+        private static String sha256(byte[] bytes) throws Exception {
+            byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder result=new StringBuilder(digest.length*2);
+            for(byte value:digest)result.append(String.format(java.util.Locale.ROOT,"%02x",value&0xff));
+            return result.toString();
         }
     }
 
@@ -72,6 +169,8 @@ final class ServerRuntimeTestSupport {
     }
 
     static void addWorkerClasspathJars(Path libs)throws Exception {
+        Path runtime=libs.resolve("att-local-"+ServerBuildInfo.PRODUCT+".jar");
+        if(!Files.exists(runtime))addModuleJar(libs,"att-local-"+ServerBuildInfo.PRODUCT,Path.of("att-engine/target/classes"));
         String classpath=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
         for(String element:classpath.split(java.util.regex.Pattern.quote(System.getProperty("path.separator")))) {
             Path candidate=Path.of(element);

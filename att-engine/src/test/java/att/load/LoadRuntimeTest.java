@@ -107,6 +107,23 @@ class LoadRuntimeTest {
         assertEquals(1L, ((Number) bucket.get("dropped")).longValue());
     }
 
+    @Test void metricsCountSameVuNameInSeparateWorkloadsAsDistinctActiveUsers() {
+        long now = 1_700_050_000_000L;
+        LoadMetrics metrics = new LoadMetrics("closed", now, 0L, 2, 0.0, 0);
+        metrics.onEvent(LoadEvent.started("r", "closed", "STEADY", "one-iter", "VU-1", 1, now, now)
+                .withWorkloadId("one"));
+        metrics.onEvent(LoadEvent.started("r", "closed", "STEADY", "two-iter", "VU-1", 2, now, now + 1)
+                .withWorkloadId("two"));
+        assertEquals(2, metrics.snapshot().longValue("maxActiveVus"),
+                "Identical VU names remain distinct when workload identity scopes the active-user key");
+        metrics.onEvent(LoadEvent.completion("r", "closed", "STEADY", "one-iter", "VU-1", 1, now, now, now + 10, ResultStatus.PASS)
+                .withWorkloadId("one"));
+        metrics.onEvent(LoadEvent.completion("r", "closed", "STEADY", "two-iter", "VU-1", 2, now, now + 1, now + 20, ResultStatus.PASS)
+                .withWorkloadId("two"));
+        assertEquals(0, metrics.snapshot().longValue("activeVus"));
+        assertEquals(2, metrics.snapshot().longValue("maxActiveVus"));
+    }
+
     @Test void metricsTrackClosedVusAndBoundBothLatencyAndTimeSeriesMemory() {
         long now = 1_700_100_000_000L;
         LoadMetrics metrics = new LoadMetrics("closed", now, 0L, 2, 0.0, 0);
