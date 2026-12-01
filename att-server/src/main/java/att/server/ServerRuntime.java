@@ -172,10 +172,7 @@ final class ServerRuntime implements AutoCloseable {
     private volatile String sourceHistoryLastFailureAt;
     private final Semaphore loadSlots,admissionSlots;
     private final Semaphore inspectionTaskSlots;
-    private final att.server.api.internal.WorkerInspectionArtifact.TransferBudget sourceOperationTransferBudget=
-            new att.server.api.internal.WorkerInspectionArtifact.TransferBudget(
-                    att.server.api.internal.WorkerInspectionArtifact.DEFAULT_MAX_IN_FLIGHT_OPERATIONS,
-                    att.server.api.internal.WorkerInspectionArtifact.DEFAULT_MAX_IN_FLIGHT_BYTES);
+    private final att.server.api.internal.WorkerInspectionArtifact.TransferBudget sourceOperationTransferBudget;
     private final Semaphore validationAdmissionSlots;
     private final ConcurrentHashMap<String,ValidationExecution> validationExecutions=new ConcurrentHashMap<>();
     private final ThreadLocal<ValidationExecution> reservedValidationInspection=new ThreadLocal<>();
@@ -258,6 +255,9 @@ final class ServerRuntime implements AutoCloseable {
         if(Runtime.version().feature()<17)throw new IllegalStateException("ATT Server requires Java 17 or later; detected Java "+Runtime.version().feature());
         this.config=config;this.artifactPublisher=java.util.Objects.requireNonNull(artifactPublisher);this.workerLibs=workerLibs==null?null:Paths.get(workerLibs).toAbsolutePath().normalize();this.workerSchemaRegistryDigest=WorkerRuntimeClasspath.schemaRegistryDigestIfPresent(this.workerLibs);this.processLauncher=processLauncher;this.clock=java.util.Objects.requireNonNull(clock);this.store=new JobStore(config);this.loadProgressPersistence=loadProgressPersistence==null?this.store::updateLoadProgress:loadProgressPersistence;
         this.loadSlots=new Semaphore(config.maxConcurrentLoad,true);this.admissionSlots=new Semaphore(config.maxConcurrent+config.queuedLimit,true);
+        sourceOperationTransferBudget=new att.server.api.internal.WorkerInspectionArtifact.TransferBudget(
+                config.inspection.maxConcurrent+config.inspection.queuedLimit,
+                att.server.api.internal.WorkerInspectionArtifact.DEFAULT_MAX_IN_FLIGHT_BYTES);
         sourcePublicationBarrier=new SourcePublicationBarrier();
         sourceFileTransaction=new SourceFileTransaction(config.dataDir,sourcePublicationBarrier);
         Map<String,Path> sourceRecoveryRoots=new LinkedHashMap<String,Path>();
@@ -6098,9 +6098,10 @@ final class ServerRuntime implements AutoCloseable {
                 java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
                         "ATT source operation failed operation="+String.valueOf(request.sourceOperation)
                                 +" code="+workerError+" summary="+summary);
-                if("WORKER_REQUEST_INVALID".equals(workerError)
-                        ||"ATT-SOURCE-EXECUTION-ROOT-MISSING".equals(workerError))
+                if("WORKER_REQUEST_INVALID".equals(workerError))
                     throw new IllegalArgumentException(summary);
+                if("ATT-SOURCE-EXECUTION-ROOT-MISSING".equals(workerError))
+                    throw new JobConflictException(workerError,"A selected execution source is unavailable.");
                 if("ATT-SOURCE-EXECUTION-REVISION-STALE".equals(workerError)
                         ||"ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH".equals(workerError)
                         ||"ATT-SOURCE-CLOSURE-INCOMPLETE".equals(workerError))

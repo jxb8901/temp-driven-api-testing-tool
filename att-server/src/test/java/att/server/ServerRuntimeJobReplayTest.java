@@ -1231,21 +1231,24 @@ class ServerRuntimeJobReplayTest {
             definition.put("packageId","p");definition.put("environment","SIT");
             definition.putObject("options").put("debug",false);
             definition.putObject("selection").putArray("caseIds").add("cases.default.C1");
-            Map<String,Object> draft;
-            try { draft=runtime.createRunDraft(definition,"alice"); }
-            catch(Exception failure) { throw new AssertionError("RUN draft setup failed before source-closure submission",failure); }
-            String draftId=String.valueOf(draft.get("draftId"));
             long jobsBefore=jobCount(runtime,"alice");
             for(String code:List.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
                     "ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH","ATT-SOURCE-CLOSURE-INCOMPLETE")) {
                 Files.writeString(errorFile,code);
-                try { assertApiError(apiRequest(runtime,"POST","/jobs/run","alice",Map.of("packageId","p","draftId",draftId)),409,code); }
+                Map<String,Object> submissionDraft;
+                try { submissionDraft=runtime.createRunDraft(definition,"alice"); }
+                catch(Exception failure) { throw new AssertionError("RUN draft setup failed before source-closure submission",failure); }
+                String submissionDraftId=String.valueOf(submissionDraft.get("draftId"));
+                try { assertApiError(apiRequest(runtime,"POST","/jobs/run","alice",Map.of("packageId","p","draftId",submissionDraftId)),409,code); }
                 catch(Exception failure) { throw new AssertionError("RUN submission did not preserve source conflict " + code,failure); }
                 assertEquals(jobsBefore,jobCount(runtime,"alice"));
 
+                Map<String,Object> scheduleDraft;
+                try { scheduleDraft=runtime.createRunDraft(definition,"alice"); }
+                catch(Exception failure) { throw new AssertionError("RUN draft setup failed before schedule source capture",failure); }
                 int schedulesBefore=runtime.loadSchedules().size();
                 try { assertApiError(apiRequest(runtime,"POST","/load-schedules","alice",Map.of("name","Rejected source capture",
-                        "executionType","run","packageId","p","environment","SIT","draftId",draftId,
+                        "executionType","run","packageId","p","environment","SIT","draftId",String.valueOf(scheduleDraft.get("draftId")),
                         "timezone","UTC","cron","0 2 * * *","enabled",false)),409,code); }
                 catch(Exception failure) { throw new AssertionError("Schedule creation did not preserve source conflict " + code,failure); }
                 assertEquals(schedulesBefore,runtime.loadSchedules().size());
