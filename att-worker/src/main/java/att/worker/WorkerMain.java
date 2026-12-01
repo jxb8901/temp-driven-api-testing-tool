@@ -770,7 +770,10 @@ public final class WorkerMain {
             snapshot.put("snapshotSha256", sha256(payload));
             resultBytes = mapper.writeValueAsBytes(snapshot);
         } else if ("execution-source-closure".equals(operation)) {
-            requireSourceOperationIdentity(request);
+            // Direct execution admissions may have no prior validation fingerprint.
+            // The closure is pinned by the immutable revisions below, and selected-root
+            // validation must still produce its specific conflict diagnostic.
+            requireSourceOperationIdentity(request, false);
             if (request.sourceOperationEnvironment == null || request.sourceOperationEnvironment.trim().isEmpty())
                 throw new IllegalArgumentException("Execution Environment is unavailable");
             if (request.sourceOperationExpectedExecutionRevisionDigest == null
@@ -782,7 +785,11 @@ public final class WorkerMain {
                 throw new att.validation.DiagnosticException("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
                         "The matching Local Engine schema identity changed.", null, null, null, null,
                         null, null, null, null, null, null);
-            PackageResourceInspector inspector = resourceInspector(packagePath, config, request);
+            // Match SourceCandidateValidator's fresh, cache-disabled revision read and
+            // bind it to the explicit accepted environment. A general inspection
+            // inspector can carry a different request environment or cached policy.
+            try (PackageResourceInspector inspector = sourceOperationResourceInspector(
+                    packagePath, config, request.sourceOperationEnvironment)) {
             String beforeRevision = inspector.executionRevisionDigest();
             if (!request.sourceOperationExpectedExecutionRevisionDigest.equals(beforeRevision))
                 throw new att.validation.DiagnosticException("ATT-SOURCE-EXECUTION-REVISION-STALE",
@@ -815,6 +822,7 @@ public final class WorkerMain {
             inspector.verifyRevision(beforeRevision);
             resultBytes = mapper.writeValueAsBytes(resolution);
             payload = closure.compiledPlans();
+            }
         } else {
             throw new IllegalArgumentException("Unsupported internal source operation");
         }
@@ -830,11 +838,22 @@ public final class WorkerMain {
     }
 
     private static void requireSourceOperationIdentity(WorkerRequest request) {
+        requireSourceOperationIdentity(request, true);
+    }
+
+    private static void requireSourceOperationIdentity(WorkerRequest request, boolean requireFingerprint) {
         if (request.sourceOperationPackageId == null || request.sourceOperationPackageId.trim().isEmpty()
                 || request.sourceOperationRevisions == null
-                || request.sourceOperationValidationFingerprint == null
-                || !request.sourceOperationValidationFingerprint.matches("[a-f0-9]{64}"))
+                || requireFingerprint && request.sourceOperationValidationFingerprint == null
+                || request.sourceOperationValidationFingerprint != null
+                && !request.sourceOperationValidationFingerprint.matches("[a-f0-9]{64}"))
             throw new IllegalArgumentException("Internal source operation identity is invalid");
+    }
+
+    private static PackageResourceInspector sourceOperationResourceInspector(Path packageRoot, Path config,
+                                                                               String environment) {
+        return new PackageResourceInspector(packageRoot, config, environment,
+                Collections.<String>emptyList(), 65536, 262144);
     }
 
     private static void requireCandidateValidationIdentity(WorkerRequest request,boolean packageCandidate) {
