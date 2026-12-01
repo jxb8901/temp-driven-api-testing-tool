@@ -1232,8 +1232,8 @@ class ServerRuntimeJobReplayTest {
                 Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
                 long inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
                 String original=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));await(runtime,original);
-                assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                        "Draft submission should perform only its freshness check, not re-inspect the validated RUN input");
+                assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                        "Draft submission should perform its freshness check and capture the selected source closure without re-inspecting the validated RUN input");
                 Map<String,Object> metadata=runtime.jobReplay(original,"alice");assertEquals(true,metadata.get("available"),type+": "+metadata);
                 assertFalse(metadata.toString().contains(fixture.root.toString()),"No host roots in browser replay data");
                 assertEquals(true,runtime.jobReplay(original,"bob").get("available"));
@@ -1277,15 +1277,15 @@ class ServerRuntimeJobReplayTest {
             Map<String,Object> draft=runtime.createAdvancedLoadDraft(body,"alice");
             long inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
             inlineJob=String.valueOf(runtime.submitAdvancedLoadDraft(submit(String.valueOf(draft.get("draftId"))),"alice").get("jobId"));await(runtime,inlineJob);
-            assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                    "Advanced Load submission should perform only its freshness check, not validate the scenario twice");
+            assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                    "Advanced Load submission should perform its freshness check and capture the selected source closure without validating the scenario twice");
             var quick=ServerRuntime.JSON.createObjectNode();quick.put("packageId","p");quick.put("environment","SIT");quick.put("model","virtualUsers");
             quick.putObject("target").put("type","template").put("id","SIMPLE");quick.putObject("input");quick.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","1s")));
             Map<String,Object> quickDraft=runtime.createQuickLoadDraft(quick,"alice");
             inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
             quickJob=String.valueOf(runtime.submitQuickLoadDraft(submit(String.valueOf(quickDraft.get("draftId"))),"alice").get("jobId"));await(runtime,quickJob);
-            assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                    "Quick Load submission should perform only its freshness check, not validate the scenario twice");
+            assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                    "Quick Load submission should perform its freshness check and capture the selected source closure without validating the scenario twice");
             Map<String,Object> unused=runtime.createAdvancedLoadDraft(body,"alice");clock.advance(Duration.ofMinutes(11));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getAdvancedLoadDraft(String.valueOf(unused.get("draftId")),"alice"));
         }

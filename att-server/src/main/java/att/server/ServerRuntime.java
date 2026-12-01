@@ -201,6 +201,7 @@ final class ServerRuntime implements AutoCloseable {
     private ConfigActivationCoordinator configActivationCoordinator;
     private volatile Map<String,Object> jobStorageReport;
     private final ConcurrentHashMap<Process,Boolean> inspectionProcesses=new ConcurrentHashMap<>();
+    private final Set<Path> activeSourceCandidateRoots=ConcurrentHashMap.newKeySet();
     private final Object draftLock=new Object();
     private final ConcurrentHashMap<String,DebugDraft> debugDrafts=new ConcurrentHashMap<>();
     private record RunDraft(String id,String principal,String packageId,String revision,JsonNode workerInput,
@@ -313,6 +314,7 @@ final class ServerRuntime implements AutoCloseable {
         ChangeSetCandidateValidator sourceCandidateValidator=new ChangeSetCandidateValidator((packageRoot,configFile,request)->{
             request.packageRoot=packageRoot.toAbsolutePath().normalize().toString();
             request.config=configFile.toAbsolutePath().normalize().toString();
+            request.packageRegistryRevision=packageRegistry.snapshot().revision;
             att.server.api.internal.WorkerInspectionArtifact.Contents result=executeSourceOperation(packageRoot,request);
             return new ChangeSetCandidateValidator.OperationResponse(result.result(),result.payload());
         });
@@ -6094,27 +6096,32 @@ final class ServerRuntime implements AutoCloseable {
     }
     private att.server.api.internal.WorkerInspectionArtifact.Contents executeSourceOperation(
             Path packageRoot, WorkerRequest request) throws Exception {
-        Path tmpRoot = config.dataDir.resolve("tmp");
-        Files.createDirectories(tmpRoot);
-        if (Files.isSymbolicLink(tmpRoot) || !Files.isDirectory(tmpRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
-            throw new IOException("Private Worker operation storage is unavailable");
-        Path operationDirectory = Files.createTempDirectory(tmpRoot.toRealPath(), "source-operation-");
+        Path operationRoot=packageRoot.toRealPath();
+        Path candidateWorkspace=registerActiveSourceCandidateRoot(operationRoot,request.sourceOperation);
+        Path operationDirectory=null;
         try {
+            Path tmpRoot = config.dataDir.resolve("tmp");
+            Files.createDirectories(tmpRoot);
+            if (Files.isSymbolicLink(tmpRoot) || !Files.isDirectory(tmpRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Private Worker operation storage is unavailable");
+            operationDirectory = Files.createTempDirectory(tmpRoot.toRealPath(), "source-operation-");
             try { Files.setPosixFilePermissions(operationDirectory, java.util.EnumSet.of(
                     java.nio.file.attribute.PosixFilePermission.OWNER_READ,
                     java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
                     java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE)); }
             catch (UnsupportedOperationException ignored) { }
-            request.packageRoot = packageRoot.toAbsolutePath().normalize().toString();
+            request.packageRoot = operationRoot.toString();
+            if(request.config!=null)request.config=Paths.get(request.config).toRealPath().toString();
             request.sourceOperationArtifactDirectory = operationDirectory.toAbsolutePath().normalize().toString();
             request.command = "inspect";
             request.inspectionAction = "source-operation";
-            Map<String,Object> inspection = executeInspection(packageRoot, request);
+            Map<String,Object> inspection = executeInspection(operationRoot, request);
             Object raw = inspection.get("sourceOperationArtifact");
             if (!(raw instanceof Map<?,?>)) throw new IOException("Worker source operation returned no artifact");
             return att.server.api.internal.WorkerInspectionArtifact.read(operationDirectory, (Map<?,?>) raw);
         } finally {
-            deleteSourceOperationDirectory(operationDirectory);
+            try { deleteSourceOperationDirectory(operationDirectory); }
+            finally { if(candidateWorkspace!=null)activeSourceCandidateRoots.remove(candidateWorkspace); }
         }
     }
 
@@ -6349,7 +6356,9 @@ final class ServerRuntime implements AutoCloseable {
     }
     private Map<String,Object> runInspectionWorker(Path root,WorkerRequest request) throws Exception {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        boolean privateCandidateRoot=isActiveSourceCandidateRoot(root,request);
         if(request.registeredPackageId!=null&&!request.registeredPackageId.isBlank()
+                &&!privateCandidateRoot
                 &&!(sourceFileTransaction.ownsRevision(ChangeSetPublisher.PACKAGE_SOURCE,request.registeredPackageId,
                         registry.packages.get(request.registeredPackageId),root)
                     ||sourceFileTransaction.ownsExecutionRevision(ChangeSetPublisher.PACKAGE_SOURCE,
@@ -6367,6 +6376,71 @@ final class ServerRuntime implements AutoCloseable {
             return response;
         }
         finally { inspectionMetrics.record(DISPATCH,System.nanoTime()-started);worker.lock.unlock(); }
+    }
+
+    private static boolean candidateSourceOperation(WorkerRequest request) {
+        return request!=null&&("candidate-package".equals(request.sourceOperation)
+                ||"candidate-central".equals(request.sourceOperation)
+                ||"testcase-snapshot".equals(request.sourceOperation));
+    }
+
+    private boolean isActiveSourceCandidateRoot(Path root,WorkerRequest request) {
+        if(!candidateSourceOperation(request)||root==null)return false;
+        Path normalized=root.toAbsolutePath().normalize();
+        Path workspace=normalized.getParent();
+        return workspace!=null&&activeSourceCandidateRoots.contains(workspace)
+                &&isPrivateSourceCandidateRoot(normalized,request.sourceOperation);
+    }
+
+    private boolean isPrivateSourceCandidateRoot(Path normalized,String operation) {
+        if(normalized==null)return false;
+        Path workspace=normalized.getParent();
+        if(workspace==null)return false;
+        String workspaceName=workspace.getFileName()==null?"":workspace.getFileName().toString();
+        String rootName=normalized.getFileName()==null?"":normalized.getFileName().toString();
+        boolean validLayout;
+        if(workspaceName.startsWith("att-source-candidate-")) {
+            validLayout=("candidate-central".equals(operation)&&"runtime".equals(rootName))
+                    ||(!"candidate-central".equals(operation)&&"package".equals(rootName));
+        } else if(workspaceName.startsWith("att-config-impact-")) {
+            validLayout="candidate-central".equals(operation)
+                    &&("base".equals(rootName)||"candidate".equals(rootName));
+        } else return false;
+        if(!validLayout)return false;
+        try {
+            Path canonicalWorkspace=workspace.toRealPath();
+            Path canonicalRoot=normalized.toRealPath();
+            if(!canonicalWorkspace.equals(workspace)||!canonicalRoot.equals(normalized)
+                    ||Files.isSymbolicLink(workspace)||Files.isSymbolicLink(normalized)
+                    ||!Files.isDirectory(workspace,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    ||!Files.isReadable(workspace)||!Files.isExecutable(workspace)
+                    ||!ServerConfig.hasReadSearchPermissionBits(workspace)
+                    ||!Files.isDirectory(normalized,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    ||!Files.isReadable(normalized)||!Files.isExecutable(normalized)
+                    ||!ServerConfig.hasReadSearchPermissionBits(normalized))return false;
+            try {
+                Set<java.nio.file.attribute.PosixFilePermission> permissions=
+                        Files.getPosixFilePermissions(workspace,java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                if(permissions.stream().anyMatch(permission->permission.name().startsWith("GROUP_")
+                        ||permission.name().startsWith("OTHERS_")))return false;
+            } catch(UnsupportedOperationException ignored) { }
+            return true;
+        } catch(Exception invalid) { return false; }
+    }
+
+    private Path registerActiveSourceCandidateRoot(Path root,String operation) throws IOException {
+        if(!candidateSourceOperation(operation)||root==null)return null;
+        Path normalized=root.toAbsolutePath().normalize();
+        if(!isPrivateSourceCandidateRoot(normalized,operation))return null;
+        Path workspace=normalized.getParent();
+        Path canonicalWorkspace=workspace.toRealPath();
+        activeSourceCandidateRoots.add(canonicalWorkspace);
+        return canonicalWorkspace;
+    }
+
+    private static boolean candidateSourceOperation(String operation) {
+        return "candidate-package".equals(operation)||"candidate-central".equals(operation)
+                ||"testcase-snapshot".equals(operation);
     }
     String inspectionCacheToken(Object context) throws Exception {
         javax.crypto.Mac mac=javax.crypto.Mac.getInstance("HmacSHA256");
@@ -6463,7 +6537,7 @@ final class ServerRuntime implements AutoCloseable {
 
         Map<String,Object> request(Path root,WorkerRequest request) throws Exception {
             request.expectedSchemaRegistryDigest=workerSchemaRegistryDigest;
-            ensureStarted(root,Boolean.TRUE.equals(request.inspectionSharedConfiguration));
+            ensureStarted(root,Boolean.TRUE.equals(request.inspectionSharedConfiguration),request);
             java.util.concurrent.atomic.AtomicBoolean timedOut=new java.util.concurrent.atomic.AtomicBoolean();
             ScheduledFuture<?> watchdog=inspectionWatchdogs.schedule(()->{
                 timedOut.set(true);
@@ -6541,7 +6615,7 @@ final class ServerRuntime implements AutoCloseable {
             }
         }
 
-        private void ensureStarted(Path root,boolean shared) throws Exception {
+        private void ensureStarted(Path root,boolean shared,WorkerRequest request) throws Exception {
             if(closing)throw new InterruptedException("Server is shutting down");
             Process current=process;
             if(current!=null&&current.isAlive())return;
@@ -6550,7 +6624,7 @@ final class ServerRuntime implements AutoCloseable {
                 Path requestedRoot=root.toRealPath();
                 Path configuredRoot=centralSourceRoot();
                 if(!requestedRoot.equals(configuredRoot))throw new NotFoundException();
-            } else validatePackageRoot(root);
+            } else if(!isActiveSourceCandidateRoot(root,request))validatePackageRoot(root);
             List<String> classpathEntries=workerClasspath();
             String cp=String.join(java.io.File.pathSeparator,classpathEntries);
             ProcessBuilder builder=new ProcessBuilder(config.javaExecutable.toString(),"-Xmx"+config.inspection.heapMaxMb+"m",

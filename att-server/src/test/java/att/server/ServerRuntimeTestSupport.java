@@ -35,6 +35,10 @@ final class ServerRuntimeTestSupport {
             String line;
             while ((line = reader.readLine()) != null) {
                 var request = ServerRuntime.JSON.readTree(line);
+                if("source-operation".equals(request.path("inspectionAction").asText())) {
+                    sourceOperation(request);
+                    continue;
+                }
                 if (!"package-configuration".equals(request.path("inspectionType").asText()) || !"resolve".equals(request.path("inspectionAction").asText()))
                     throw new IllegalArgumentException("Execution fixture only supports configuration resolution");
                 String environment = request.path("environment").asText("SIT");
@@ -49,6 +53,56 @@ final class ServerRuntimeTestSupport {
                         "result", Map.of("summary", Map.of("inspection", evidence)))));
                 System.out.flush();
             }
+        }
+
+        private static void sourceOperation(com.fasterxml.jackson.databind.JsonNode request) throws Exception {
+            String operation=request.path("sourceOperation").asText();
+            String packageId=request.path("sourceOperationPackageId").asText();
+            String environment=request.path("sourceOperationEnvironment").asText("SIT");
+            @SuppressWarnings("unchecked") Map<String,Object> revisions=ServerRuntime.JSON.convertValue(
+                    request.path("sourceOperationRevisions"),Map.class);
+            Map<String,Object> result=new java.util.LinkedHashMap<>();
+            byte[] payload=null;
+            if("execution-source-closure".equals(operation)||"effective-resolution".equals(operation)) {
+                String fingerprint=request.path("sourceOperationExpectedConfigurationIdentity").asText();
+                if(fingerprint.isBlank()) {
+                    Object effective=revisions.get("effectiveConfig");
+                    if(effective instanceof Map<?,?>)fingerprint=String.valueOf(((Map<?,?>)effective).get("revision"));
+                }
+                result.put("schemaVersion","att-effective-resolution/v1");
+                result.put("packageId",packageId);result.put("environment",environment);
+                result.put("effectiveFingerprint",fingerprint);result.put("complete",Boolean.TRUE);
+                result.put("revisions",revisions);result.put("origins",Map.of());
+                result.put("semanticFingerprints",Map.of());result.put("bindings",List.of());
+                result.put("dependencies",List.of());result.put("diagnostics",List.of());
+                if("execution-source-closure".equals(operation))payload="{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            } else if("candidate-package".equals(operation)||"candidate-central".equals(operation)) {
+                result.put("schemaVersion","att-source-candidate-validation/v1");
+                result.put("domain","candidate-package".equals(operation)?"PACKAGE_SOURCE":"CENTRAL_RUNTIME_CONFIG");
+                result.put("scopeId",packageId);result.put("state","VALID");
+                result.put("coverageComplete",Boolean.TRUE);result.put("executionEligible",Boolean.TRUE);
+                result.put("validationFingerprint",request.path("sourceOperationValidationFingerprint").asText());
+                result.put("revisions",revisions);result.put("dependencies",List.of());result.put("diagnostics",List.of());
+            } else if("testcase-snapshot".equals(operation)) {
+                payload="{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                result.put("schemaVersion","att-source-snapshot/v1");
+                result.put("workbookPath",request.path("sourceOperationWorkbookPath").asText());
+                result.put("snapshotBytes",payload.length);
+                result.put("snapshotSha256",sha256(payload));
+            } else throw new IllegalArgumentException("Unsupported source operation in execution fixture: "+operation);
+            Path artifactDirectory=Path.of(request.path("sourceOperationArtifactDirectory").asText());
+            Map<String,Object> artifact=att.server.api.internal.WorkerInspectionArtifact.write(artifactDirectory,
+                    ServerRuntime.JSON.writeValueAsBytes(result),payload);
+            System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","PASS","exitCode",0,
+                    "result",Map.of("summary",Map.of("inspection",Map.of("sourceOperationArtifact",artifact))))));
+            System.out.flush();
+        }
+
+        private static String sha256(byte[] bytes) throws Exception {
+            byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder result=new StringBuilder(digest.length*2);
+            for(byte value:digest)result.append(String.format(java.util.Locale.ROOT,"%02x",value&0xff));
+            return result.toString();
         }
     }
 
