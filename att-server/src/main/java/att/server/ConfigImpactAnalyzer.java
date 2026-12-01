@@ -88,7 +88,7 @@ final class ConfigImpactAnalyzer implements ImpactReportProvider {
     static final int MAX_SCHEDULES = 2000;
     static final int MAX_AFFECTED_PACKAGES = 256;
     static final int SCHEDULE_PAGE_SIZE = 100;
-    static final long MAX_ANALYSIS_MILLIS = 5000L;
+    static final long MAX_ANALYSIS_MILLIS = 30_000L;
     static final long MAX_TREE_BYTES = 512L * 1024L * 1024L;
     static final int MAX_TREE_FILES = 20000;
     private static final String CENTRAL_SCOPE = ChangeSetPublisher.CENTRAL_SCOPE_ID;
