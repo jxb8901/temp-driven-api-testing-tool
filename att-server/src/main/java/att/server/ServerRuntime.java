@@ -6086,6 +6086,9 @@ final class ServerRuntime implements AutoCloseable {
                 java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
                         "ATT source operation failed operation="+String.valueOf(request.sourceOperation)
                                 +" code="+workerError+" summary="+summary);
+                if("execution-source-closure".equals(request.sourceOperation)
+                        &&"WORKER_REQUEST_INVALID".equals(workerError))
+                    throw new IllegalArgumentException(summary);
             }
             throw new IllegalStateException("Package inspection Worker failed: "+workerError);
         }
