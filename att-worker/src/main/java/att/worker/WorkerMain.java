@@ -785,11 +785,10 @@ public final class WorkerMain {
                 throw new att.validation.DiagnosticException("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
                         "The matching Local Engine schema identity changed.", null, null, null, null,
                         null, null, null, null, null, null);
-            // Match SourceCandidateValidator's fresh, cache-disabled revision read and
-            // bind it to the explicit accepted environment. A general inspection
-            // inspector can carry a different request environment or cached policy.
+            // Match the fresh, cache-disabled validation revision read and use the
+            // same environment selector that produced the accepted execution digest.
             try (PackageResourceInspector inspector = sourceOperationResourceInspector(
-                    packagePath, config, request.sourceOperationEnvironment)) {
+                    packagePath, config, request.environment)) {
             String beforeRevision = inspector.executionRevisionDigest();
             if (!request.sourceOperationExpectedExecutionRevisionDigest.equals(beforeRevision))
                 throw new att.validation.DiagnosticException("ATT-SOURCE-EXECUTION-REVISION-STALE",
@@ -798,7 +797,7 @@ public final class WorkerMain {
             att.validation.ExecutionSourceClosureResolver.Result closure;
             try {
                 closure = new att.validation.ExecutionSourceClosureResolver().resolve(
-                        request.sourceOperationPackageId, request.sourceOperationEnvironment, packagePath, config,
+                        request.sourceOperationPackageId, request.environment, packagePath, config,
                         runtime, request.sourceOperationRevisions,
                         request.sourceExecutionSelections == null
                                 ? Collections.<att.server.api.WorkerRequest>emptyList()
