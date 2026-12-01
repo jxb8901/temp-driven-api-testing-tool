@@ -6384,7 +6384,8 @@ final class ServerRuntime implements AutoCloseable {
     private static boolean candidateSourceOperation(WorkerRequest request) {
         return request!=null&&("candidate-package".equals(request.sourceOperation)
                 ||"candidate-central".equals(request.sourceOperation)
-                ||"testcase-snapshot".equals(request.sourceOperation));
+                ||"testcase-snapshot".equals(request.sourceOperation)
+                ||"effective-resolution".equals(request.sourceOperation));
     }
 
     private boolean isActiveSourceCandidateRoot(Path root,WorkerRequest request) {
