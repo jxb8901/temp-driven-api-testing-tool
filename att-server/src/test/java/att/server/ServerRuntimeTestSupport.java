@@ -63,7 +63,16 @@ final class ServerRuntimeTestSupport {
                     request.path("sourceOperationRevisions"),Map.class);
             Map<String,Object> result=new java.util.LinkedHashMap<>();
             byte[] payload=null;
-            if("execution-source-closure".equals(operation)||"effective-resolution".equals(operation)) {
+            if("effective-resolution".equals(operation)) {
+                Path packageRoot=Path.of(request.path("packageRoot").asText());
+                Path configFile=Path.of(request.path("config").asText());
+                var resolution=new att.validation.SourceCandidateValidator().resolveEffective(packageId,environment,
+                        packageRoot,configFile,att.config.RuntimeConfigPath.root(configFile),
+                        ServerRuntime.JSON.convertValue(request.path("sourceOperationRevisions"),
+                                att.server.api.source.SourceManagementContracts.RevisionSet.class));
+                @SuppressWarnings("unchecked") Map<String,Object> resolved=ServerRuntime.JSON.convertValue(resolution,Map.class);
+                result.putAll(resolved);
+            } else if("execution-source-closure".equals(operation)) {
                 String fingerprint=request.path("sourceOperationExpectedConfigurationIdentity").asText();
                 if(fingerprint.isBlank()) {
                     Object effective=revisions.get("effectiveConfig");
@@ -75,10 +84,8 @@ final class ServerRuntimeTestSupport {
                 result.put("revisions",revisions);result.put("origins",Map.of());
                 result.put("semanticFingerprints",Map.of());result.put("bindings",List.of());
                 result.put("dependencies",List.of());result.put("diagnostics",List.of());
-                if("execution-source-closure".equals(operation)) {
-                    Path packageRoot=Path.of(request.path("packageRoot").asText());
-                    payload=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize();
-                }
+                Path packageRoot=Path.of(request.path("packageRoot").asText());
+                payload=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize();
             } else if("candidate-package".equals(operation)||"candidate-central".equals(operation)) {
                 result.put("schemaVersion","att-source-candidate-validation/v1");
                 result.put("domain","candidate-package".equals(operation)?"PACKAGE_SOURCE":"CENTRAL_RUNTIME_CONFIG");
