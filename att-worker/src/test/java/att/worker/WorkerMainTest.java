@@ -161,6 +161,46 @@ class WorkerMainTest {
                 runResult.path("result").path("summary").path("cases").path(0).path("flowId").asText());
     }
 
+    @Test void sourceOperationIdentityMismatchesRemainTypedWorkerProtocolConflicts() throws Exception {
+        Path root=sourceOperationFixture("source-operation-identity-conflict");
+        Path config=root.resolve("config/config.yaml");
+        Path configArtifact=Files.createDirectories(temp.resolve("source-operation-config-artifact"));
+        Map<String,Object> configRequest=sourceOperationWorkerRequest(root,configArtifact,"execution-source-closure");
+        configRequest.put("sourceOperationExpectedExecutionRevisionDigest",workerExecutionRevision(root,config));
+        configRequest.put("sourceOperationExpectedConfigurationIdentity","not-the-accepted-config");
+        List<JsonNode> configEvents=runWorkerInspectionDaemon(configRequest);
+        JsonNode configDiagnostic=diagnostic(configEvents);
+        assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",configDiagnostic.path("code").asText(),configEvents.toString());
+        assertTrue(configDiagnostic.path("message").asText().contains(
+                "The accepted effective Config identity changed before dependency capture."),configEvents.toString());
+        try(java.util.stream.Stream<Path> files=Files.list(configArtifact)) { assertEquals(0,files.count()); }
+
+        Path manifestArtifact=Files.createDirectories(temp.resolve("source-operation-manifest-artifact"));
+        Map<String,Object> manifestRequest=sourceOperationWorkerRequest(root,manifestArtifact,"effective-resolution");
+        manifestRequest.put("sourceOperationExpectedManifestDigest","not-the-accepted-manifest");
+        List<JsonNode> manifestEvents=runWorkerInspectionDaemon(manifestRequest);
+        JsonNode manifestDiagnostic=diagnostic(manifestEvents);
+        assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",manifestDiagnostic.path("code").asText(),manifestEvents.toString());
+        assertTrue(manifestDiagnostic.path("message").asText().contains(
+                "The accepted Package Manifest identity changed before dependency capture."),manifestEvents.toString());
+        try(java.util.stream.Stream<Path> files=Files.list(manifestArtifact)) { assertEquals(0,files.count()); }
+    }
+
+    @Test void sourceOperationPostCaptureRevisionChangeUsesTypedConflict() throws Exception {
+        Path root=sourceOperationFixture("source-operation-post-capture-stale");
+        Path config=root.resolve("config/config.yaml");
+        try(PackageResourceInspector inspector=new PackageResourceInspector(root,config,"SIT",
+                Collections.<String>emptyList(),Collections.<String>emptyList(),Collections.<String>emptyList(),
+                65536,262144,true,false,null,null,false,null,null)) {
+            String acceptedRevision=inspector.executionRevisionDigest();
+            Files.write(config,"\n# changed during dependency capture\n".getBytes(StandardCharsets.UTF_8),StandardOpenOption.APPEND);
+            att.validation.DiagnosticException stale=assertThrows(att.validation.DiagnosticException.class,
+                    ()->WorkerMain.verifySourceOperationRevision(inspector,acceptedRevision));
+            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",stale.code());
+            assertTrue(stale.getMessage().contains("The approved Package source revision changed during dependency capture."));
+        }
+    }
+
     @Test void nativeCasePreviewWorkerUsesReadOnlyExcelAdapterAndReturnsStructuredDiagnostics() throws Exception {
         Path root=temp.resolve("native-case-preview-worker");
         Files.createDirectories(root.resolve("config"));Files.createDirectories(root.resolve("templates/flows/checkout/v1"));
@@ -839,6 +879,60 @@ class WorkerMainTest {
             JsonNode event=mapper.readTree(line);if("RESULT".equals(event.path("type").asText()))terminal=event;
         }
         assertNotNull(terminal,stdout);return terminal;
+    }
+
+    private List<JsonNode> runWorkerInspectionDaemon(Map<String,Object> request) throws Exception {
+        String java=Paths.get(System.getProperty("java.home"),"bin",isWindows()?"java.exe":"java").toString();
+        Process process=new ProcessBuilder(java,"-cp",System.getProperty("java.class.path"),WorkerMain.class.getName(),
+                "--inspection-daemon").start();
+        try(java.io.OutputStream input=process.getOutputStream()) {
+            input.write(mapper.writeValueAsBytes(request));input.write('\n');
+        }
+        String stdout=read(process.getInputStream()),stderr=read(process.getErrorStream());
+        assertEquals(0,process.waitFor(),stderr+"\n"+stdout);
+        List<JsonNode> events=new ArrayList<JsonNode>();
+        for(String line:stdout.trim().split("\\R"))if(!line.trim().isEmpty())events.add(mapper.readTree(line));
+        return events;
+    }
+
+    private Path sourceOperationFixture(String name) throws Exception {
+        Path root=temp.resolve(name);
+        Files.createDirectories(root.resolve("config"));Files.createDirectories(root.resolve("templates"));
+        Files.createDirectories(root.resolve("flows"));Files.createDirectories(root.resolve("testcase"));
+        copyTree(Paths.get("schemas"),root.resolve("schemas"));
+        Files.write(root.resolve("config/config.yaml"),("schemaVersion: att-config/v2.15\nenvironment: SIT\n"
+                +"environments:\n  SIT: {}\ntemplates: {root: templates}\ntestcase: {root: testcase}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        return root;
+    }
+
+    private Map<String,Object> sourceOperationWorkerRequest(Path root,Path artifactDirectory,String operation) throws Exception {
+        Map<String,Object> request=fields("protocolVersion","att-worker/v1","jobId","source-operation-identity",
+                "command","inspect","packageRoot",root.toString(),"config",root.resolve("config/config.yaml").toString(),
+                "environment","SIT","registeredPackageId","fixture","inspectionAction","source-operation",
+                "sourceOperation",operation,"sourceOperationArtifactDirectory",artifactDirectory.toString(),
+                "sourceOperationPackageId","fixture","sourceOperationEnvironment","SIT",
+                "sourceOperationRevisions",att.server.api.source.SourceManagementContracts.RevisionSet.empty(),
+                "sourceOperationValidationFingerprint",sha256("source-operation-validation".getBytes(StandardCharsets.UTF_8)),
+                "sourceOperationExpectedSchemaRegistryDigest",att.validation.SchemaFiles.registryDigest(),
+                "maxSourceBytes",65536,"maxResponseBytes",262144,
+                "safeTextSources",Collections.emptyList(),"externalTextSources",Collections.emptyList(),
+                "externalSourceRoots",Collections.emptyList(),"redactionEnabled",false,
+                "sensitivePaths",Collections.emptyList(),"sensitiveFieldPatterns",Collections.emptyList());
+        return request;
+    }
+
+    private String workerExecutionRevision(Path root,Path config) throws Exception {
+        try(PackageResourceInspector inspector=new PackageResourceInspector(root,config,"SIT",
+                Collections.<String>emptyList(),Collections.<String>emptyList(),Collections.<String>emptyList(),
+                65536,262144,true,false,null,null,false,null,null)) {
+            return inspector.executionRevisionDigest();
+        }
+    }
+
+    private JsonNode diagnostic(List<JsonNode> events) {
+        for(JsonNode event:events)if("DIAGNOSTIC".equals(event.path("type").asText()))return event;
+        return mapper.createObjectNode().put("missingDiagnostic",events.toString());
     }
 
     private Map<String,Object> nativePreviewWorkerRequest(Path root,Path config,String definition) {

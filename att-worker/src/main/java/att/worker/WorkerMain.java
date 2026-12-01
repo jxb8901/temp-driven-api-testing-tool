@@ -812,14 +812,16 @@ public final class WorkerMain {
             }
             if (request.sourceOperationExpectedConfigurationIdentity == null
                     || !request.sourceOperationExpectedConfigurationIdentity.equals(closure.configurationIdentity))
-                throw new IOException("Worker effective Config identity did not match the accepted source");
+                throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The accepted effective Config identity changed before dependency capture.", null,
+                        "Refresh the accepted source and retry the execution.");
             att.server.api.source.SourceManagementContracts.EffectiveResolution resolution = closure.resolution;
             verifyEffectiveResolution(request, resolution, null, schemaDigest, packagePath);
             if (!resolution.complete)
                 throw att.validation.DiagnosticException.of("ATT-SOURCE-CLOSURE-INCOMPLETE",
                         "The selected execution dependency closure could not be captured completely.", null,
                         "Resolve the reported source dependencies before accepting this execution.");
-            inspector.verifyRevision(beforeRevision);
+            verifySourceOperationRevision(inspector, beforeRevision);
             resolution = withExecutionRevision(resolution,
                     request.sourceOperationExpectedExecutionRevisionDigest);
             resultBytes = mapper.writeValueAsBytes(resolution);
@@ -880,17 +882,36 @@ public final class WorkerMain {
             if (!request.sourceOperationExpectedManifestDigest.equals(actualManifestDigest)
                     || resolution.revisions.manifest == null
                     || !actualManifestDigest.equals(resolution.revisions.manifest.revision))
-                throw new IOException("Worker Package Manifest identity did not match the accepted source");
+                throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The accepted Package Manifest identity changed before dependency capture.", null,
+                        "Refresh the accepted source and retry the execution.");
         }
         if (request.sourceOperationExpectedEffectiveFingerprint != null
                 && !request.sourceOperationExpectedEffectiveFingerprint.equals(resolution.effectiveFingerprint))
-            throw new IOException("Worker effective Config identity did not match the accepted source");
+            throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The accepted effective configuration fingerprint changed before dependency capture.", null,
+                    "Refresh the accepted source and retry the execution.");
         if (expectedSchemaDigest != null && (resolution.revisions.engineSchema == null
                 || !expectedSchemaDigest.equals(resolution.revisions.engineSchema.revision)))
-            throw new IOException("Worker Engine schema identity did not match the installed Local runtime");
+            throw att.validation.DiagnosticException.of("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
+                    "The matching Local Engine schema identity changed.", null,
+                    "Install the Local runtime matching the Server before retrying.");
         if (expectedExecutionRevision != null && (resolution.revisions.executionRevisionDigest == null
                 || !expectedExecutionRevision.equals(resolution.revisions.executionRevisionDigest.revision)))
-            throw new IOException("Worker execution revision did not match the accepted source");
+            throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The approved Package execution revision changed before dependency capture.", null,
+                    "Refresh the accepted source and retry the execution.");
+    }
+
+    static void verifySourceOperationRevision(PackageResourceInspector inspector, String expectedRevision)
+            throws Exception {
+        try {
+            inspector.verifyRevision(expectedRevision);
+        } catch (PackageResourceInspector.StaleResourceCursorException stale) {
+            throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The approved Package source revision changed during dependency capture.", null,
+                    "Refresh the accepted source and retry the execution.");
+        }
     }
 
     private static att.server.api.source.SourceManagementContracts.EffectiveResolution withExecutionRevision(
