@@ -6387,14 +6387,15 @@ final class ServerRuntime implements AutoCloseable {
     private boolean isActiveSourceCandidateRoot(Path root,WorkerRequest request) {
         if(!candidateSourceOperation(request)||root==null)return false;
         Path normalized=root.toAbsolutePath().normalize();
-        Path workspace=normalized.getParent();
+        Path workspace=sourceCandidateWorkspace(normalized,request.sourceOperation);
         return workspace!=null&&activeSourceCandidateRoots.contains(workspace)
                 &&isPrivateSourceCandidateRoot(normalized,request.sourceOperation);
     }
 
     private boolean isPrivateSourceCandidateRoot(Path normalized,String operation) {
         if(normalized==null)return false;
-        Path workspace=normalized.getParent();
+        Path immediateParent=normalized.getParent();
+        Path workspace=sourceCandidateWorkspace(normalized,operation);
         if(workspace==null)return false;
         String workspaceName=workspace.getFileName()==null?"":workspace.getFileName().toString();
         String rootName=normalized.getFileName()==null?"":normalized.getFileName().toString();
@@ -6403,18 +6404,31 @@ final class ServerRuntime implements AutoCloseable {
             validLayout=("candidate-central".equals(operation)&&"runtime".equals(rootName))
                     ||(!"candidate-central".equals(operation)&&"package".equals(rootName));
         } else if(workspaceName.startsWith("att-config-impact-")) {
-            validLayout="candidate-central".equals(operation)
+            boolean centralRoot=immediateParent!=null&&immediateParent.equals(workspace)
+                    &&"candidate-central".equals(operation)
                     &&("base".equals(rootName)||"candidate".equals(rootName));
+            boolean packageSnapshot=immediateParent!=null
+                    &&immediateParent.getFileName()!=null
+                    &&"packages".equals(immediateParent.getFileName().toString())
+                    &&("candidate-package".equals(operation)||"effective-resolution".equals(operation))
+                    &&rootName.matches("[0-9]{3}");
+            validLayout=centralRoot||packageSnapshot;
         } else return false;
         if(!validLayout)return false;
         try {
             Path canonicalWorkspace=workspace.toRealPath();
+            Path canonicalParent=immediateParent.toRealPath();
             Path canonicalRoot=normalized.toRealPath();
             if(!canonicalWorkspace.equals(workspace)||!canonicalRoot.equals(normalized)
-                    ||Files.isSymbolicLink(workspace)||Files.isSymbolicLink(normalized)
+                    ||!canonicalParent.equals(immediateParent)
+                    ||Files.isSymbolicLink(workspace)||Files.isSymbolicLink(immediateParent)
+                    ||Files.isSymbolicLink(normalized)
                     ||!Files.isDirectory(workspace,java.nio.file.LinkOption.NOFOLLOW_LINKS)
                     ||!Files.isReadable(workspace)||!Files.isExecutable(workspace)
                     ||!ServerConfig.hasReadSearchPermissionBits(workspace)
+                    ||!Files.isDirectory(immediateParent,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    ||!Files.isReadable(immediateParent)||!Files.isExecutable(immediateParent)
+                    ||!ServerConfig.hasReadSearchPermissionBits(immediateParent)
                     ||!Files.isDirectory(normalized,java.nio.file.LinkOption.NOFOLLOW_LINKS)
                     ||!Files.isReadable(normalized)||!Files.isExecutable(normalized)
                     ||!ServerConfig.hasReadSearchPermissionBits(normalized))return false;
@@ -6432,15 +6446,30 @@ final class ServerRuntime implements AutoCloseable {
         if(!candidateSourceOperation(operation)||root==null)return null;
         Path normalized=root.toAbsolutePath().normalize();
         if(!isPrivateSourceCandidateRoot(normalized,operation))return null;
-        Path workspace=normalized.getParent();
+        Path workspace=sourceCandidateWorkspace(normalized,operation);
         Path canonicalWorkspace=workspace.toRealPath();
         activeSourceCandidateRoots.add(canonicalWorkspace);
         return canonicalWorkspace;
     }
 
+    private static Path sourceCandidateWorkspace(Path normalized,String operation) {
+        if(normalized==null)return null;
+        Path parent=normalized.getParent();
+        if(parent==null||parent.getFileName()==null)return null;
+        String parentName=parent.getFileName().toString();
+        if(parentName.startsWith("att-source-candidate-")||parentName.startsWith("att-config-impact-"))
+            return parent;
+        Path workspace=parent.getParent();
+        if("packages".equals(parentName)&&workspace!=null&&workspace.getFileName()!=null
+                &&workspace.getFileName().toString().startsWith("att-config-impact-")
+                &&("candidate-package".equals(operation)||"effective-resolution".equals(operation)))
+            return workspace;
+        return null;
+    }
+
     private static boolean candidateSourceOperation(String operation) {
         return "candidate-package".equals(operation)||"candidate-central".equals(operation)
-                ||"testcase-snapshot".equals(operation);
+                ||"testcase-snapshot".equals(operation)||"effective-resolution".equals(operation);
     }
     String inspectionCacheToken(Object context) throws Exception {
         javax.crypto.Mac mac=javax.crypto.Mac.getInstance("HmacSHA256");
