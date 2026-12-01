@@ -5494,7 +5494,7 @@ final class ServerRuntime implements AutoCloseable {
         operation.sourceOperationExpectedExecutionRevisionDigest=executionRevision==null?null:executionRevision.revision;
         operation.sourceOperationExpectedSchemaRegistryDigest=schemaDigest;
         operation.sourceOperationExpectedManifestDigest=manifestDigest;
-        operation.sourceOperationExpectedEffectiveFingerprint=effectiveDigest;
+        operation.sourceOperationExpectedConfigurationIdentity=effectiveDigest;
         operation.sourceOperationLoadScenarioPath=selectedLoadPath;
         operation.sourceOperationInlineLoadScenario=selectedLoadScenario;
         operation.sourceExecutionSelections=sourceExecutionSelections(request,schedule);
@@ -5523,7 +5523,10 @@ final class ServerRuntime implements AutoCloseable {
                 ||!sameRevisionIdentity(revisions.scheduleSnapshot,closure.revisions.scheduleSnapshot)
                 ||!schemaDigest.equals(closure.revisions.engineSchema.revision)
                 ||closure.revisions.manifest==null||!manifestDigest.equals(closure.revisions.manifest.revision)
-                ||closure.revisions.effectiveConfig==null||!effectiveDigest.equals(closure.revisions.effectiveConfig.revision)
+                ||closure.effectiveFingerprint==null||closure.revisions.effectiveConfig==null
+                ||!closure.effectiveFingerprint.equals(closure.revisions.effectiveConfig.revision)
+                ||!sameRevisionIdentity(RevisionIdentity.of(RevisionKind.EFFECTIVE_CONFIG,
+                        packageId+"@"+environment,closure.effectiveFingerprint),closure.revisions.effectiveConfig)
                 ||closure.revisions.executionRevisionDigest==null
                 ||executionRevision!=null&&!executionRevision.revision.equals(closure.revisions.executionRevisionDigest.revision))
             throw new JobConflictException("ATT-SOURCE-REVISION-STALE",

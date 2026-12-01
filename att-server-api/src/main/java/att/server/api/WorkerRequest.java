@@ -95,6 +95,9 @@ public class WorkerRequest {
     public String sourceOperationExpectedExecutionRevisionDigest;
     public String sourceOperationExpectedSchemaRegistryDigest;
     public String sourceOperationExpectedManifestDigest;
+    /** EffectiveExecutionConfig identity from the pinned Server admission snapshot. */
+    public String sourceOperationExpectedConfigurationIdentity;
+    /** SourceCandidateValidator semantic effective fingerprint when already approved. */
     public String sourceOperationExpectedEffectiveFingerprint;
     public String sourceOperationBaselineConfigPath;
     public String sourceOperationWorkbookPath;

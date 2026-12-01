@@ -49,7 +49,7 @@ public final class ExecutionSourceClosureResolver {
                 configFile, runtimeRoot, revisions, loadScenarioPath, inlineLoadScenario, roots);
         byte[] compiledPlans = candidates.compileFileExpressionSnapshot(packageRoot, configFile, runtimeRoot,
                 environment, roots);
-        return new Result(resolution, compiledPlans);
+        return new Result(resolution, compiledPlans, framework.effectiveConfiguration().identity());
     }
 
     private static Collection<SourceCandidateValidator.ExecutionFileRoot> executionRoots(
@@ -225,9 +225,11 @@ public final class ExecutionSourceClosureResolver {
     public static final class Result {
         public final EffectiveResolution resolution;
         private final byte[] compiledPlans;
-        Result(EffectiveResolution resolution, byte[] compiledPlans) {
+        public final String configurationIdentity;
+        Result(EffectiveResolution resolution, byte[] compiledPlans, String configurationIdentity) {
             this.resolution = java.util.Objects.requireNonNull(resolution);
             this.compiledPlans = compiledPlans == null ? null : compiledPlans.clone();
+            this.configurationIdentity = java.util.Objects.requireNonNull(configurationIdentity);
         }
         public byte[] compiledPlans() { return compiledPlans == null ? null : compiledPlans.clone(); }
     }

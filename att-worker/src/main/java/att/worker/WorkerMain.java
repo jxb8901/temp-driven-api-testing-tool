@@ -803,6 +803,9 @@ public final class WorkerMain {
                         "A selected execution source is unavailable.", missing.getMessage(),
                         "Restore the selected source or choose a valid execution target.");
             }
+            if (request.sourceOperationExpectedConfigurationIdentity == null
+                    || !request.sourceOperationExpectedConfigurationIdentity.equals(closure.configurationIdentity))
+                throw new IOException("Worker effective Config identity did not match the accepted source");
             att.server.api.source.SourceManagementContracts.EffectiveResolution resolution = closure.resolution;
             verifyEffectiveResolution(request, resolution, beforeRevision, schemaDigest, packagePath);
             if (!resolution.complete)
