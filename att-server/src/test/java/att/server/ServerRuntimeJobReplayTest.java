@@ -2,6 +2,7 @@ package att.server;
 
 import att.server.api.WorkerRequest;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletConfig;
 import jakarta.servlet.ServletContext;
@@ -37,6 +38,10 @@ class ServerRuntimeJobReplayTest {
     private record Fixture(Path root,Path ownerRoot,Path server,Path libs) {
         ServerRuntime open() throws Exception {return new ServerRuntime(ServerConfig.load(server),libs.toString());}
         ServerRuntime open(ServerRuntimeTestSupport.MutableClock clock) throws Exception {return new ServerRuntime(ServerConfig.load(server),libs.toString(),ProcessBuilder::start,clock);}
+        ServerRuntime openWithSourceOperationError(Path errorFile) throws Exception {
+            return new ServerRuntime(ServerConfig.load(server),libs.toString(),
+                    ServerRuntimeTestSupport.resolvingConfiguration(ProcessBuilder::start,errorFile));
+        }
     }
     private Fixture fixture() throws Exception { return fixture(null); }
     private Fixture fixture(Integer maxConcurrentLoad) throws Exception {
@@ -1216,6 +1221,58 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void sourceClosureErrorsReturnTyped409ForSubmissionAndScheduleWithoutCreatingJobsOrLeases() throws Exception {
+        Fixture fixture=fixture();
+        Path errorFile=temp.resolve("source-operation-error.txt");
+        try(ServerRuntime runtime=fixture.openWithSourceOperationError(errorFile)) {
+            users(runtime);
+            ObjectNode definition=ServerRuntime.JSON.createObjectNode();
+            definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");
+            definition.put("packageId","p");definition.put("environment","SIT");
+            definition.putObject("options").put("debug",false);
+            definition.putObject("selection").putArray("caseIds").add("cases.default.C1");
+            Map<String,Object> draft;
+            try { draft=runtime.createRunDraft(definition,"alice"); }
+            catch(Exception failure) { throw new AssertionError("RUN draft setup failed before source-closure submission",failure); }
+            String draftId=String.valueOf(draft.get("draftId"));
+            long jobsBefore=jobCount(runtime,"alice");
+            for(String code:List.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH","ATT-SOURCE-CLOSURE-INCOMPLETE")) {
+                Files.writeString(errorFile,code);
+                try { assertApiError(apiRequest(runtime,"POST","/jobs/run","alice",Map.of("packageId","p","draftId",draftId)),409,code); }
+                catch(Exception failure) { throw new AssertionError("RUN submission did not preserve source conflict " + code,failure); }
+                assertEquals(jobsBefore,jobCount(runtime,"alice"));
+
+                int schedulesBefore=runtime.loadSchedules().size();
+                try { assertApiError(apiRequest(runtime,"POST","/load-schedules","alice",Map.of("name","Rejected source capture",
+                        "executionType","run","packageId","p","environment","SIT","draftId",draftId,
+                        "timezone","UTC","cron","0 2 * * *","enabled",false)),409,code); }
+                catch(Exception failure) { throw new AssertionError("Schedule creation did not preserve source conflict " + code,failure); }
+                assertEquals(schedulesBefore,runtime.loadSchedules().size());
+            }
+
+            var budgetField=ServerRuntime.class.getDeclaredField("sourceOperationTransferBudget");
+            budgetField.setAccessible(true);
+            var budget=(att.server.api.internal.WorkerInspectionArtifact.TransferBudget)budgetField.get(runtime);
+            assertEquals(0,budget.activeOperations());
+            assertEquals(0,budget.inFlightBytes());
+            var closuresField=ServerRuntime.class.getDeclaredField("jobSourceClosures");
+            closuresField.setAccessible(true);
+            Object closures=closuresField.get(runtime);
+            var leasesField=closures.getClass().getDeclaredField("leases");
+            leasesField.setAccessible(true);
+            assertTrue(((Map<?,?>)leasesField.get(closures)).isEmpty(),"A rejected source capture must not persist a Job or Schedule lease");
+            var processesField=ServerRuntime.class.getDeclaredField("inspectionProcesses");
+            processesField.setAccessible(true);
+            for(Object process:((Map<?,?>)processesField.get(runtime)).keySet()) {
+                Process inspector=(Process)process;
+                inspector.destroyForcibly();
+                assertTrue(inspector.waitFor(5,java.util.concurrent.TimeUnit.SECONDS),
+                        "The injected-error inspection fixture should stop before runtime shutdown");
+            }
+        }
+    }
+
     @Test void runTargetsAndExactBatchSelectionsAreRevalidatedAndIndependent() throws Exception {
         Fixture fixture=fixture();
         try(ServerRuntime runtime=fixture.open()) {
@@ -1894,8 +1951,8 @@ class ServerRuntimeJobReplayTest {
     }
 
     private static void assertApiError(Map<String,Object> response,int status,String code) {
-        assertEquals(status,response.get("status"));
-        assertEquals(code,ServerRuntime.JSON.valueToTree(response.get("body")).path("error").path("code").asText());
+        assertEquals(status,response.get("status"),response.toString());
+        assertEquals(code,ServerRuntime.JSON.valueToTree(response.get("body")).path("error").path("code").asText(),response.toString());
     }
 
     private static Map<String,Object> apiRequest(ServerRuntime runtime,String method,String path,String principal,Map<String,Object> body) throws Exception {

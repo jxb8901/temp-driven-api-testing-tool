@@ -54,22 +54,25 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private static final String PACKAGE_DOMAIN = ChangeSetPublisher.PACKAGE_SOURCE;
     private static final String CONFIG_DOMAIN = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
 
-    static final class SourceProvenance {
+    static final class SourceProvenance implements AutoCloseable {
         final RevisionSet revisions;
         final String validationFingerprint;
         final List<Map<String,Object>> dependencies;
         final List<String> logicalPaths;
-        final byte[] compiledFilePlans;
+        byte[] compiledFilePlans;
+        att.server.api.internal.WorkerInspectionArtifact.Lease transferLease;
 
         SourceProvenance(RevisionSet revisions, String validationFingerprint,
-                         List<Map<String,Object>> dependencies, List<String> logicalPaths, byte[] compiledFilePlans) {
+                         List<Map<String,Object>> dependencies, List<String> logicalPaths, byte[] compiledFilePlans,
+                         att.server.api.internal.WorkerInspectionArtifact.Lease transferLease) {
             this.revisions = java.util.Objects.requireNonNull(revisions);
             if (validationFingerprint != null && !validationFingerprint.matches("[a-f0-9]{64}"))
                 throw new IllegalArgumentException("Execution validation fingerprint is invalid");
             this.validationFingerprint = validationFingerprint;
             this.dependencies = List.copyOf(dependencies == null ? List.of() : dependencies);
             this.logicalPaths = List.copyOf(logicalPaths == null ? List.of() : logicalPaths);
-            this.compiledFilePlans = compiledFilePlans == null ? null : compiledFilePlans.clone();
+            this.compiledFilePlans = compiledFilePlans;
+            this.transferLease = transferLease;
         }
 
         Map<String, Object> view() { return view(true); }
@@ -86,6 +89,12 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         }
 
         List<String> logicalPaths() { return logicalPaths; }
+
+        @Override public void close() {
+            compiledFilePlans=null;
+            if(transferLease!=null)transferLease.close();
+            transferLease=null;
+        }
     }
 
     static final class SourceSnapshot {
@@ -100,17 +109,15 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         final String configRelativePath;
         final List<Map<String,Object>> dependencies;
         final List<String> logicalPaths;
-        final byte[] compiledFilePlans;
 
         SourceSnapshot(String leaseId, RevisionSet revisions, Path directory, Path packageRoot, Path configRoot, Path workerConfigPath,
                        Path archivePath, String archiveSha256, String configRelativePath,
-                       List<Map<String,Object>> dependencies, List<String> logicalPaths, byte[] compiledFilePlans) {
+                       List<Map<String,Object>> dependencies, List<String> logicalPaths) {
             this.leaseId=leaseId;this.revisions=revisions;this.directory=directory;this.packageRoot=packageRoot;
             this.configRoot=configRoot;this.workerConfigPath=workerConfigPath;
             this.archivePath=archivePath;this.archiveSha256=archiveSha256;this.configRelativePath=configRelativePath;
             this.dependencies=List.copyOf(dependencies==null?List.of():dependencies);
             this.logicalPaths=List.copyOf(logicalPaths==null?List.of():logicalPaths);
-            this.compiledFilePlans=compiledFilePlans==null?null:compiledFilePlans.clone();
         }
     }
 
@@ -191,7 +198,15 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     SourceProvenance provenance(RevisionSet revisions, String validationFingerprint,
                                 List<Map<String,Object>> dependencies, List<String> logicalPaths,
                                 byte[] compiledFilePlans) {
-        return new SourceProvenance(revisions, validationFingerprint, dependencies, logicalPaths, compiledFilePlans);
+        return provenance(revisions,validationFingerprint,dependencies,logicalPaths,compiledFilePlans,null);
+    }
+
+    SourceProvenance provenance(RevisionSet revisions, String validationFingerprint,
+                                List<Map<String,Object>> dependencies, List<String> logicalPaths,
+                                byte[] compiledFilePlans,
+                                att.server.api.internal.WorkerInspectionArtifact.Lease transferLease) {
+        return new SourceProvenance(revisions, validationFingerprint, dependencies, logicalPaths,
+                compiledFilePlans,transferLease);
     }
 
     @Override public synchronized SourceLease acquire(SourceLeaseRequest request) throws IOException, StaleSourceException {
@@ -360,7 +375,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                     ||Files.isSymbolicLink(workerConfig))throw new StaleSourceException();
             return new SourceSnapshot(record.id,revisions,root,packageRoot,configRoot,workerConfig,
                     Path.of(record.snapshotArchivePath),record.snapshotArchiveSha256,record.configPath,
-                    record.dependencies,record.logicalPaths,readCompiledFilePlans(record));
+                    record.dependencies,record.logicalPaths);
         }
         throw new StaleSourceException();
     }
@@ -649,25 +664,6 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         CapturedEntry(String path, String type, String fingerprint,boolean executable) {
             this.path=path;this.type=type;this.fingerprint=fingerprint;this.executable=executable;
         }
-    }
-
-    private byte[] readCompiledFilePlans(LeaseRecord record) throws IOException {
-        Path verified=verifiedArchiveCopy(record);
-        try(ZipFile archive=new ZipFile(verified.toFile())) {
-            ZipEntry entry=archive.getEntry("file-plans.bin");
-            if(entry==null||entry.isDirectory()||entry.getSize()<=0||entry.getSize()>128L*1024L*1024L)
-                throw new StaleSourceException();
-            try(InputStream input=archive.getInputStream(entry);java.io.ByteArrayOutputStream output=new java.io.ByteArrayOutputStream()) {
-                byte[] buffer=new byte[8192];int read;long total=0;
-                while((read=input.read(buffer))>=0) {
-                    total+=read;if(total>128L*1024L*1024L)throw new StaleSourceException();
-                    output.write(buffer,0,read);
-                }
-                byte[] bytes=output.toByteArray();
-                if(!record.compiledFilePlansSha256.equals(digest(bytes)))throw new StaleSourceException();
-                return bytes;
-            }
-        } finally { Files.deleteIfExists(verified); }
     }
 
     private static String digestEntry(ZipFile archive,ZipEntry entry) throws IOException {

@@ -72,7 +72,10 @@ final class ChangeSetPublisher implements AutoCloseable {
         Scope resolve(String domain, String scopeId, String actor, boolean systemSettingsWrite) throws Exception;
     }
     interface CandidateValidator { ValidationResult validate(Candidate candidate) throws Exception; }
-    interface SnapshotGenerator { byte[] generate(Candidate candidate, String workbookPath) throws Exception; }
+    interface SnapshotGenerator {
+        byte[] generate(Candidate candidate, String workbookPath) throws Exception;
+        default void release(byte[] snapshot) { }
+    }
     interface ConfigPublishGate { GateDecision authorize(Candidate candidate, Map<String, Object> review) throws Exception; }
     static final class HistoryBatch {
         final List<SourceFileTransaction.AuditRecord> records;
@@ -796,40 +799,42 @@ final class ChangeSetPublisher implements AutoCloseable {
             if (sidecarBytes == null || !hash(sidecarBytes).equals(requireDigest(expectedSidecarHash))) throw new Conflict();
 
             byte[] snapshot = snapshotGenerator.generate(candidate, workbook);
-            if (snapshot == null || snapshot.length == 0 || snapshot.length > MAX_FILE_BYTES)
-                throw new IllegalArgumentException("Generated Testcase snapshot exceeds its size limit");
-            String target = workbook.substring(0, workbook.length() - 5) + ".xml";
-            validateContentEncoding(target, snapshot);
-            String baseHash = draft.base.packageIndex.hashes.get(target);
-            byte[] prior = draft.changes.get(target);
-            long priorStaged = prior == null ? 0L : prior.length;
-            if (stagedBytes - priorStaged + snapshot.length > MAX_DRAFT_BYTES) throw new Capacity();
-            stagedBytes = stagedBytes - priorStaged + snapshot.length;
-            draft.changes.put(target, snapshot.clone());
-            draft.expectedHashes.put(target, baseHash);
-            Diff existing = null;
-            for (Diff diff : draft.diff) if (target.equals(diff.path)) { existing = diff; break; }
-            if (existing == null) {
-                draft.diff.add(new Diff(baseHash == null ? "create" : "replace", target, null, baseHash,
-                        hash(snapshot), candidate.packageBaseSize(target), snapshot.length, false));
-            } else {
-                existing.newHash = hash(snapshot);
-                existing.newBytes = snapshot.length;
-            }
-            String snapshotHash = hash(snapshot);
-            draft.generatedSnapshots.put(target, new SnapshotAuthorization(workbook, hash(workbookBytes),
-                    sidecar, hash(sidecarBytes), snapshotHash));
-            draft.validationRevision = null;
-            draft.validationRevisions = null;
-            draft.reviewed = false;
-            audit.record(actor, "SOURCE_TESTCASE_SNAPSHOT_GEN", domain, scopeId,
-                    auditDetail(requestId, "changeSetId=" + id + " workbook=" + workbook
-                            + " snapshot=" + target + " outcome=GENERATED"));
-            Map<String, Object> result = view(draft, "draft");
-            result.put("snapshotGenerated", Boolean.TRUE);
-            result.put("snapshotPath", target);
-            result.put("snapshotSha256", snapshotHash);
-            return result;
+            try {
+                if (snapshot == null || snapshot.length == 0 || snapshot.length > MAX_FILE_BYTES)
+                    throw new IllegalArgumentException("Generated Testcase snapshot exceeds its size limit");
+                String target = workbook.substring(0, workbook.length() - 5) + ".xml";
+                validateContentEncoding(target, snapshot);
+                String baseHash = draft.base.packageIndex.hashes.get(target);
+                byte[] prior = draft.changes.get(target);
+                long priorStaged = prior == null ? 0L : prior.length;
+                if (stagedBytes - priorStaged + snapshot.length > MAX_DRAFT_BYTES) throw new Capacity();
+                stagedBytes = stagedBytes - priorStaged + snapshot.length;
+                draft.changes.put(target, snapshot);
+                draft.expectedHashes.put(target, baseHash);
+                Diff existing = null;
+                for (Diff diff : draft.diff) if (target.equals(diff.path)) { existing = diff; break; }
+                if (existing == null) {
+                    draft.diff.add(new Diff(baseHash == null ? "create" : "replace", target, null, baseHash,
+                            hash(snapshot), candidate.packageBaseSize(target), snapshot.length, false));
+                } else {
+                    existing.newHash = hash(snapshot);
+                    existing.newBytes = snapshot.length;
+                }
+                String snapshotHash = hash(snapshot);
+                draft.generatedSnapshots.put(target, new SnapshotAuthorization(workbook, hash(workbookBytes),
+                        sidecar, hash(sidecarBytes), snapshotHash));
+                draft.validationRevision = null;
+                draft.validationRevisions = null;
+                draft.reviewed = false;
+                audit.record(actor, "SOURCE_TESTCASE_SNAPSHOT_GEN", domain, scopeId,
+                        auditDetail(requestId, "changeSetId=" + id + " workbook=" + workbook
+                                + " snapshot=" + target + " outcome=GENERATED"));
+                Map<String, Object> result = view(draft, "draft");
+                result.put("snapshotGenerated", Boolean.TRUE);
+                result.put("snapshotPath", target);
+                result.put("snapshotSha256", snapshotHash);
+                return result;
+            } finally { snapshotGenerator.release(snapshot); }
         } finally { sourceReadLock.unlock(); }
     }
 

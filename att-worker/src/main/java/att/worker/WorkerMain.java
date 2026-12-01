@@ -277,6 +277,7 @@ public final class WorkerMain {
                     &&request.expectedExecutionRevisionDigest!=null) { code="ATT-SERVER-DRAFT-STALE"; message="Package content changed after preview; rebuild the draft"; exit=2; status="INVALID"; }
             else if(error instanceof PackageResourceInspector.StaleResourceCursorException) { code="ATT-RESOURCE-CURSOR-STALE"; message="The package resources changed; refresh the Explorer"; }
             else if(error instanceof PackageConfigurationInspector.ResponseTooLargeException) { code="ATT-RESOURCE-RESPONSE-TOO-LARGE"; message="Package configuration response exceeded the configured limit"; }
+            else if(error instanceof att.server.api.internal.WorkerInspectionArtifact.TooLargeException) { code="ATT-RESOURCE-RESPONSE-TOO-LARGE"; message="Worker inspection artifact exceeded the configured size limit"; }
             else if(error instanceof PackageConfigurationInspector.ConfigurationLimitException) { code="ATT-RESOURCE-LIMIT"; message="Package configuration inspection exceeded a configured limit"; }
             else if("load".equals(request.command)&&error instanceof att.load.LoadResourcePreparationException) {
                 code=loadPreparationCode(error); message=error.getMessage();

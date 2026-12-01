@@ -606,8 +606,14 @@ class ChangeSetPublisherTest {
         byte[] sidecar = bytes("schemaVersion: att-sidecar/v2.2\nid: orders\n");
         Files.write(testcase.resolve("orders.yaml"), sidecar);
         Files.write(testcase.resolve("orders.xml"), bytes("<old-snapshot/>\n"));
-        ChangeSetPublisher publisher = publisher(acceptingValidator(), allowingGate(),
-                (candidate, workbookPath) -> bytes("<testcases schemaVersion=\"att-testcase-snapshot/v2.4\"/>\n"));
+        boolean[] snapshotReleased={false};
+        ChangeSetPublisher.SnapshotGenerator snapshotGenerator=new ChangeSetPublisher.SnapshotGenerator() {
+            @Override public byte[] generate(ChangeSetPublisher.Candidate candidate,String workbookPath) {
+                return bytes("<testcases schemaVersion=\"att-testcase-snapshot/v2.4\"/>\n");
+            }
+            @Override public void release(byte[] snapshot) { snapshotReleased[0]=true; }
+        };
+        ChangeSetPublisher publisher = publisher(acceptingValidator(), allowingGate(),snapshotGenerator);
         try {
             assertThrows(IllegalArgumentException.class, () -> stagePackage(publisher, Arrays.asList(
                     ChangeSetPublisher.OperationInput.replace("testcase/orders.xml", bytes("<hand-edited/>\n")))));
@@ -622,6 +628,7 @@ class ChangeSetPublisherTest {
                     digest(Files.readAllBytes(workbook)), digest(sidecar), "snapshot-test");
             assertEquals(Boolean.TRUE, generated.get("snapshotGenerated"));
             assertEquals("testcase/orders.xml", generated.get("snapshotPath"));
+            assertTrue(snapshotReleased[0],"The publisher must release the generated snapshot transfer after staging it");
             assertFalse(Files.readString(testcase.resolve("orders.xml")).contains("testcases schemaVersion"),
                     "generation stages the snapshot and leaves the published Package untouched");
             Map<String, Object> validated = publisher.validate(ChangeSetPublisher.PACKAGE_SOURCE, "owner", "owner", false, id);

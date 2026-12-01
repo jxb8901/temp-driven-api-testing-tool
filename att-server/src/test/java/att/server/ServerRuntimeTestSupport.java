@@ -21,22 +21,55 @@ final class ServerRuntimeTestSupport {
 
     /** Execution-only fake launchers still need a valid configuration-resolution protocol. */
     static ServerRuntime.WorkerProcessLauncher resolvingConfiguration(ServerRuntime.WorkerProcessLauncher execution) {
+        return resolvingConfiguration(execution,null);
+    }
+
+    static ServerRuntime.WorkerProcessLauncher resolvingConfiguration(ServerRuntime.WorkerProcessLauncher execution,
+            Path sourceOperationErrorFile) {
         return builder -> {
             if (!builder.command().contains("--inspection-daemon")) return execution.start(builder);
-            return new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            ProcessBuilder configuration=new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                     "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                    ConfigurationProcess.class.getName()).start();
+                    ConfigurationProcess.class.getName());
+            if(sourceOperationErrorFile!=null)configuration.command().add(sourceOperationErrorFile.toString());
+            return configuration.start();
         };
     }
 
     public static class ConfigurationProcess {
         public static void main(String[] args) throws Exception {
+            Path sourceOperationErrorFile=args.length==0?null:Path.of(args[0]);
             var reader = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8));
             String line;
             while ((line = reader.readLine()) != null) {
                 var request = ServerRuntime.JSON.readTree(line);
                 if("source-operation".equals(request.path("inspectionAction").asText())) {
-                    sourceOperation(request);
+                    String sourceOperationError=sourceOperationErrorFile==null||!Files.isRegularFile(sourceOperationErrorFile)
+                            ?null:Files.readString(sourceOperationErrorFile).trim();
+                    if(sourceOperationError==null||sourceOperationError.isBlank())sourceOperation(request);
+                    else {
+                        System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","DIAGNOSTIC",
+                                "code",sourceOperationError,"summary","fixture source operation failure")));
+                        System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","ERROR","exitCode",1)));
+                        System.out.flush();
+                        return;
+                    }
+                    continue;
+                }
+                if("run-input".equals(request.path("inspectionAction").asText())) {
+                    Map<String,Object> evidence=Map.of("selectedCaseIds",List.of("cases.default.C1"),
+                            "revisionDigest","b".repeat(64));
+                    System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","PASS","exitCode",0,
+                            "result",Map.of("summary",Map.of("inspection",evidence)))));
+                    System.out.flush();
+                    continue;
+                }
+                if("revision".equals(request.path("inspectionAction").asText())) {
+                    Map<String,Object> evidence=Map.of("revisionDigest","b".repeat(64),
+                            "packageSourceRevision","b".repeat(64),"executionRevisionDigest","b".repeat(64));
+                    System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","PASS","exitCode",0,
+                            "result",Map.of("summary",Map.of("inspection",evidence)))));
+                    System.out.flush();
                     continue;
                 }
                 if (!"package-configuration".equals(request.path("inspectionType").asText()) || !"resolve".equals(request.path("inspectionAction").asText()))

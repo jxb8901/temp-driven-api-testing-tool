@@ -20,6 +20,7 @@ import java.security.MessageDigest;
 import java.util.EnumSet;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,6 +30,8 @@ import java.util.TreeSet;
 final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateValidator, ChangeSetPublisher.SnapshotGenerator {
     private static final long MAX_MATERIALIZED_BYTES = 512L * 1024L * 1024L;
     private final OperationExecutor operationExecutor;
+    private final Map<byte[],att.server.api.internal.WorkerInspectionArtifact.Lease> generatedSnapshotLeases =
+            Collections.synchronizedMap(new IdentityHashMap<>());
 
     ChangeSetCandidateValidator(OperationExecutor operationExecutor) {
         this.operationExecutor=java.util.Objects.requireNonNull(operationExecutor);
@@ -47,9 +50,12 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
                 materialize(candidate.files(), candidate::read, packageRoot);
                 materialize(candidate.centralFiles(), candidate::readCentral, runtimeRoot);
                 Path config = runtimeRoot.resolve("config/config.yaml");
-                CandidateValidation result = operationResult(operationExecutor.execute(packageRoot,config,
+                CandidateValidation result;
+                try(OperationResponse response=operationExecutor.execute(packageRoot,config,
                         operationRequest("candidate-package",candidate.scopeId(),null,revisions,candidateFingerprint,
-                                null,null)),CandidateValidation.class);
+                                null,null))) {
+                    result=operationResult(response,CandidateValidation.class);
+                }
                 verifyCandidateValidation(result,ChangeSetPublisher.PACKAGE_SOURCE,
                         candidate.scopeId(),candidateFingerprint,revisions);
                 return result.executionEligible ? ChangeSetPublisher.ValidationResult.accepted(candidateFingerprint,result.revisions)
@@ -64,9 +70,12 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
                 Files.createDirectories(baseline.getParent());
                 Files.write(baseline, baselineBytes);
                 Path config=runtimeRoot.resolve("config/config.yaml");
-                CandidateValidation result = operationResult(operationExecutor.execute(runtimeRoot,config,
+                CandidateValidation result;
+                try(OperationResponse response=operationExecutor.execute(runtimeRoot,config,
                         operationRequest("candidate-central",candidate.scopeId(),null,revisions,candidateFingerprint,
-                                baseline,null)),CandidateValidation.class);
+                                baseline,null))) {
+                    result=operationResult(response,CandidateValidation.class);
+                }
                 verifyCandidateValidation(result,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                         candidate.scopeId(),candidateFingerprint,revisions);
                 return result.executionEligible ? ChangeSetPublisher.ValidationResult.accepted(candidateFingerprint,result.revisions)
@@ -82,6 +91,7 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
         if (candidate == null || !ChangeSetPublisher.PACKAGE_SOURCE.equals(candidate.domain()))
             throw new IllegalArgumentException("Testcase snapshot generation requires a Package candidate");
         Path workspace = privateDirectory();
+        boolean workspaceDeleted=false;
         try {
             Path packageRoot = Files.createDirectory(workspace.resolve("package"));
             Path runtimeRoot = Files.createDirectory(workspace.resolve("runtime"));
@@ -91,21 +101,42 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
             Path config = runtimeRoot.resolve("config/config.yaml");
             Path workbook = packageRoot.resolve(Path.of(workbookPath)).normalize();
             if (!workbook.startsWith(packageRoot)) throw new IOException("Workbook path escapes the candidate Package");
-            OperationResponse response=operationExecutor.execute(packageRoot,config,
-                    operationRequest("testcase-snapshot",candidate.scopeId(),null,null,null,null,workbookPath));
-            Map<?,?> metadata=ServerRuntime.JSON.readValue(response.result,Map.class);
-            byte[] snapshot=response.payload;
-            if(metadata==null||!"att-source-snapshot/v1".equals(metadata.get("schemaVersion"))
-                    ||!workbookPath.equals(metadata.get("workbookPath"))||snapshot==null||snapshot.length==0
-                    ||snapshot.length>ChangeSetPublisher.MAX_FILE_BYTES
-                    ||!(metadata.get("snapshotBytes") instanceof Number)
-                    ||((Number)metadata.get("snapshotBytes")).longValue()!=snapshot.length
-                    ||!sha256(snapshot).equals(metadata.get("snapshotSha256")))
-                throw new IOException("Worker testcase snapshot identity is invalid");
-            return snapshot;
+            byte[] snapshot;
+            att.server.api.internal.WorkerInspectionArtifact.Lease lease=null;
+            try(OperationResponse response=operationExecutor.execute(packageRoot,config,
+                    operationRequest("testcase-snapshot",candidate.scopeId(),null,null,null,null,workbookPath))) {
+                Map<?,?> metadata=ServerRuntime.JSON.readValue(response.result,Map.class);
+                snapshot=response.takePayload();
+                if(metadata==null||!"att-source-snapshot/v1".equals(metadata.get("schemaVersion"))
+                        ||!workbookPath.equals(metadata.get("workbookPath"))||snapshot==null||snapshot.length==0
+                        ||snapshot.length>ChangeSetPublisher.MAX_FILE_BYTES
+                        ||!(metadata.get("snapshotBytes") instanceof Number)
+                        ||((Number)metadata.get("snapshotBytes")).longValue()!=snapshot.length
+                        ||!sha256(snapshot).equals(metadata.get("snapshotSha256")))
+                    throw new IOException("Worker testcase snapshot identity is invalid");
+                lease=response.takeLease();
+            }
+            boolean handedOff=false;
+            try {
+                deleteTree(workspace);
+                workspaceDeleted=true;
+                if(lease!=null)generatedSnapshotLeases.put(snapshot,lease);
+                handedOff=true;
+                return snapshot;
+            } finally {
+                if(!handedOff) {
+                    generatedSnapshotLeases.remove(snapshot);
+                    if(lease!=null)lease.close();
+                }
+            }
         } finally {
-            deleteTree(workspace);
+            if(!workspaceDeleted)deleteTree(workspace);
         }
+    }
+
+    @Override public void release(byte[] snapshot) {
+        att.server.api.internal.WorkerInspectionArtifact.Lease lease=generatedSnapshotLeases.remove(snapshot);
+        if(lease!=null)lease.close();
     }
 
     private static WorkerRequest operationRequest(String operation,String packageId,String environment,
@@ -286,12 +317,25 @@ final class ChangeSetCandidateValidator implements ChangeSetPublisher.CandidateV
         OperationResponse execute(Path packageRoot,Path configFile,WorkerRequest request) throws Exception;
     }
 
-    static final class OperationResponse {
+    static final class OperationResponse implements AutoCloseable {
         final byte[] result;
-        final byte[] payload;
-        OperationResponse(byte[] result,byte[] payload) {
-            this.result=result==null?null:result.clone();
-            this.payload=payload==null?null:payload.clone();
+        private byte[] payload;
+        private att.server.api.internal.WorkerInspectionArtifact.Lease transferLease;
+        OperationResponse(byte[] result,byte[] payload,
+                att.server.api.internal.WorkerInspectionArtifact.Lease transferLease) {
+            this.result=result;
+            this.payload=payload;
+            this.transferLease=transferLease;
+        }
+        OperationResponse(byte[] result,byte[] payload) { this(result,payload,null); }
+        byte[] takePayload() { byte[] value=payload;payload=null;return value; }
+        att.server.api.internal.WorkerInspectionArtifact.Lease takeLease() {
+            att.server.api.internal.WorkerInspectionArtifact.Lease value=transferLease;transferLease=null;return value;
+        }
+        @Override public void close() {
+            payload=null;
+            if(transferLease!=null)transferLease.close();
+            transferLease=null;
         }
     }
 

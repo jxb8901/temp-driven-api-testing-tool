@@ -172,6 +172,10 @@ final class ServerRuntime implements AutoCloseable {
     private volatile String sourceHistoryLastFailureAt;
     private final Semaphore loadSlots,admissionSlots;
     private final Semaphore inspectionTaskSlots;
+    private final att.server.api.internal.WorkerInspectionArtifact.TransferBudget sourceOperationTransferBudget=
+            new att.server.api.internal.WorkerInspectionArtifact.TransferBudget(
+                    att.server.api.internal.WorkerInspectionArtifact.DEFAULT_MAX_IN_FLIGHT_OPERATIONS,
+                    att.server.api.internal.WorkerInspectionArtifact.DEFAULT_MAX_IN_FLIGHT_BYTES);
     private final Semaphore validationAdmissionSlots;
     private final ConcurrentHashMap<String,ValidationExecution> validationExecutions=new ConcurrentHashMap<>();
     private final ThreadLocal<ValidationExecution> reservedValidationInspection=new ThreadLocal<>();
@@ -315,8 +319,9 @@ final class ServerRuntime implements AutoCloseable {
             request.packageRoot=packageRoot.toAbsolutePath().normalize().toString();
             request.config=configFile.toAbsolutePath().normalize().toString();
             request.packageRegistryRevision=packageRegistry.snapshot().revision;
-            att.server.api.internal.WorkerInspectionArtifact.Contents result=executeSourceOperation(packageRoot,request);
-            return new ChangeSetCandidateValidator.OperationResponse(result.result(),result.payload());
+            try(att.server.api.internal.WorkerInspectionArtifact.Contents result=executeSourceOperation(packageRoot,request)) {
+                return new ChangeSetCandidateValidator.OperationResponse(result.takeResult(),result.takePayload(),result.takeLease());
+            }
         });
         configActivationCoordinator=ConfigActivationCoordinator.fileBacked(new ConfigActivationCoordinator.RuntimeGuard() {
             private volatile att.server.api.source.SourceManagementContracts.ActivationStatus observed;
@@ -1161,6 +1166,7 @@ final class ServerRuntime implements AutoCloseable {
     private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft,String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,JobProvenance provenance) throws Exception {
         admissionLifecycle.readLock().lock();
         sourcePublicationBarrier.readLock().lock();
+        JobSourceClosureStore.SourceProvenance sourceProvenance=null;
         try {
         if(closing)throw new QueueFullException("Server is shutting down");
         ensureRuntimeConfigDispatchable();
@@ -1356,12 +1362,11 @@ final class ServerRuntime implements AutoCloseable {
             if(exact!=null) {request.caseIds=JSON.convertValue(exact,List.class);request.tags=null;request.excludeTags=null;request.all=false;request.rerunFailed=false;}
         }
         configuration=configurationRevision(configuration,request.expectedExecutionRevisionDigest);request.configurationProvenance=configuration;
-        JobSourceClosureStore.SourceProvenance sourceProvenance=null;
         if(List.of("run","debug","load").contains(command)) {
             if(scheduledSnapshot!=null)sourceProvenance=jobSourceClosures.provenance(
                     JobSourceClosureStore.revisionsFromProvenance(scheduledSource.sourceProvenance),
                     JobSourceClosureStore.validationFingerprint(scheduledSource.sourceProvenance),
-                    scheduledSnapshot.dependencies,scheduledSnapshot.logicalPaths,scheduledSnapshot.compiledFilePlans);
+                    scheduledSnapshot.dependencies,scheduledSnapshot.logicalPaths,null);
             else sourceProvenance=jobSourceProvenance(packageId,registry,sourceClosurePackageRoot,selectedConfiguration,configuration,
                     request.expectedExecutionRevisionDigest,scheduleOccurrenceId,request);
         }
@@ -1498,7 +1503,10 @@ final class ServerRuntime implements AutoCloseable {
                 lease.release();if(failure instanceof QueueFullException)try{store.audit(principal,"SUBMIT",id,packageId,"REJECTED_QUEUE_FULL");}catch(Exception ignored){} }
             throw failure;
         }
-        } finally {sourcePublicationBarrier.readLock().unlock();admissionLifecycle.readLock().unlock();}
+        } finally {
+            if(sourceProvenance!=null)sourceProvenance.close();
+            sourcePublicationBarrier.readLock().unlock();admissionLifecycle.readLock().unlock();
+        }
     }
     @FunctionalInterface interface PlatformContextOperation<T> { T run() throws java.io.IOException; }
     static <T> T withPlatformContextClassLoader(PlatformContextOperation<T> operation) throws java.io.IOException {
@@ -5500,24 +5508,26 @@ final class ServerRuntime implements AutoCloseable {
         operation.sourceOperationLoadScenarioPath=selectedLoadPath;
         operation.sourceOperationInlineLoadScenario=selectedLoadScenario;
         operation.sourceExecutionSelections=sourceExecutionSelections(request,schedule);
-        att.server.api.internal.WorkerInspectionArtifact.Contents captured;
-        try { captured=executeSourceOperation(packageSnapshot,operation); }
-        catch(IllegalStateException unavailable) {
-            if(unavailable.getMessage()!=null&&unavailable.getMessage().contains("ATT-SOURCE-EXECUTION-ROOT-MISSING"))
-                throw new JobConflictException("ATT-SOURCE-EXECUTION-ROOT-MISSING",
-                        "A selected execution source is unavailable.");
-            throw unavailable;
-        }
+        att.server.api.internal.WorkerInspectionArtifact.Contents captured=executeSourceOperation(packageSnapshot,operation);
         att.server.api.source.SourceManagementContracts.EffectiveResolution closure;
         byte[] compiledPlans;
-        try {
-            closure=JSON.readValue(captured.result(),att.server.api.source.SourceManagementContracts.EffectiveResolution.class);
-            compiledPlans=captured.payload();
-        } catch(Exception malformed) {
-            throw new JobConflictException("ATT-SOURCE-CLOSURE-INCOMPLETE",
-                    "The Worker returned an invalid selected execution closure.");
+        att.server.api.internal.WorkerInspectionArtifact.Lease transferLease;
+        try(captured) {
+            try {
+                closure=JSON.readValue(captured.takeResult(),att.server.api.source.SourceManagementContracts.EffectiveResolution.class);
+                captured.checkDeadline();
+                compiledPlans=captured.takePayload();
+                transferLease=captured.takeLease();
+            } catch(att.server.api.internal.WorkerInspectionArtifact.ReadTimeoutException timeout) {
+                throw new InspectionTimeoutException();
+            } catch(Exception malformed) {
+                throw new JobConflictException("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                        "The Worker returned an invalid selected execution closure.");
+            }
         }
-        if(!packageId.equals(closure.packageId)||!environment.equals(closure.environment)
+        boolean transferToProvenance=false;
+        try {
+        if(closure==null||!packageId.equals(closure.packageId)||!environment.equals(closure.environment)
                 ||closure.revisions==null||closure.revisions.engineSchema==null
                 ||!sameRevisionIdentity(revisions.packageRegistration,closure.revisions.packageRegistration)
                 ||!sameRevisionIdentity(revisions.configSource,closure.revisions.configSource)
@@ -5550,12 +5560,16 @@ final class ServerRuntime implements AutoCloseable {
             addSnapshotPath(logicalPaths,schedule.scenario);
             if(schedule.runInput!=null) addRequestPaths(logicalPaths,JSON.convertValue(schedule.runInput,WorkerRequest.class));
         }
+        addRequestPaths(logicalPaths,request);
         RevisionSet acceptedRevisions=new RevisionSet(revisions.packageRegistration,revisions.businessSource,
                 revisions.changeSet,revisions.manifest,revisions.configSource,closure.revisions.effectiveConfig,
                 closure.revisions.environment,revisions.engineSchema,revisions.scheduleSnapshot,
                 revisions.packageSourceRevision,closure.revisions.executionRevisionDigest);
-        return jobSourceClosures.provenance(acceptedRevisions,validationFingerprint,dependencies,
-                List.copyOf(logicalPaths),compiledPlans);
+        JobSourceClosureStore.SourceProvenance result=jobSourceClosures.provenance(acceptedRevisions,validationFingerprint,
+                dependencies,List.copyOf(logicalPaths),compiledPlans,transferLease);
+        transferToProvenance=true;
+        return result;
+        } finally { if(!transferToProvenance&&transferLease!=null)transferLease.close(); }
     }
 
     private static List<WorkerRequest> sourceExecutionSelections(WorkerRequest request,LoadSchedule schedule) {
@@ -5596,12 +5610,8 @@ final class ServerRuntime implements AutoCloseable {
             Map<String,Object> occurrence=store.scheduleExecution(scheduleOccurrenceId);
             schedule=occurrence==null?null:store.schedule(String.valueOf(occurrence.get("scheduleId")));
         }
-        JobSourceClosureStore.SourceProvenance provenance=buildSourceProvenance(packageId,registry,packageSnapshot,
-                configurationSnapshot,configuration,validationFingerprint,schedule,request);
-        LinkedHashSet<String> paths=new LinkedHashSet<>(provenance.logicalPaths());
-        addRequestPaths(paths,request);
-        return jobSourceClosures.provenance(provenance.revisions,provenance.validationFingerprint,
-                provenance.dependencies,List.copyOf(paths),provenance.compiledFilePlans);
+        return buildSourceProvenance(packageId,registry,packageSnapshot,configurationSnapshot,
+                configuration,validationFingerprint,schedule,request);
     }
 
     private static void addRequestPaths(Set<String> paths,WorkerRequest request) {
@@ -5632,16 +5642,18 @@ final class ServerRuntime implements AutoCloseable {
         JobSourceClosureStore.SourceProvenance provenance=buildSourceProvenance(schedule.packageId,registry,packageSnapshot,
                 selected,configuration,schedule.expectedRevisionDigest,schedule,null);
         String owner=scheduleSourceOwner(schedule.id,schedule.snapshotVersion);
-        var lease=jobSourceClosures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
-                schedule.packageId,schedule.environment,provenance.revisions,provenance.logicalPaths(),owner));
+        att.server.api.source.SourceManagementContracts.SourceLease lease=null;
         try {
+            lease=jobSourceClosures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
+                    schedule.packageId,schedule.environment,provenance.revisions,provenance.logicalPaths(),owner));
             jobSourceClosures.bindWorkerConfiguration(lease.leaseId(),selected.sourceWorkerConfigPath,
                     provenance.dependencies,provenance.compiledFilePlans);
             schedule.sourceLeaseId=lease.leaseId();schedule.sourceProvenance=provenance.view();
             schedule.configuration=configuration;schedule.packageRootIdentity=packageRootIdentity(registry.packages.get(schedule.packageId));
             schedule.sourceStatus=null;schedule.currentSourceRevision=null;schedule.configurationStatus=null;
             return lease;
-        } catch(Exception failure) {lease.close();throw failure;}
+        } catch(Exception failure) {if(lease!=null)lease.close();throw failure;}
+        finally {provenance.close();}
     }
 
     private static String scheduleSourceOwner(String scheduleId,long snapshotVersion) {
@@ -6086,9 +6098,14 @@ final class ServerRuntime implements AutoCloseable {
                 java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
                         "ATT source operation failed operation="+String.valueOf(request.sourceOperation)
                                 +" code="+workerError+" summary="+summary);
-                if("execution-source-closure".equals(request.sourceOperation)
-                        &&"WORKER_REQUEST_INVALID".equals(workerError))
+                if("WORKER_REQUEST_INVALID".equals(workerError)
+                        ||"ATT-SOURCE-EXECUTION-ROOT-MISSING".equals(workerError))
                     throw new IllegalArgumentException(summary);
+                if("ATT-SOURCE-EXECUTION-REVISION-STALE".equals(workerError)
+                        ||"ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH".equals(workerError)
+                        ||"ATT-SOURCE-CLOSURE-INCOMPLETE".equals(workerError))
+                    throw new JobConflictException(workerError,
+                            "Selected execution sources changed or could not be captured completely. Review the current Package and Config, then validate and retry.");
             }
             throw new IllegalStateException("Package inspection Worker failed: "+workerError);
         }
@@ -6099,10 +6116,16 @@ final class ServerRuntime implements AutoCloseable {
     }
     private att.server.api.internal.WorkerInspectionArtifact.Contents executeSourceOperation(
             Path packageRoot, WorkerRequest request) throws Exception {
-        Path operationRoot=packageRoot.toRealPath();
-        Path candidateWorkspace=registerActiveSourceCandidateRoot(operationRoot,request.sourceOperation);
+        att.server.api.internal.WorkerInspectionArtifact.Lease transferLease=sourceOperationTransferBudget.tryAcquireOperation();
+        if(transferLease==null)throw new InspectionCapacityException();
+        Path operationRoot=null;
+        Path candidateWorkspace=null;
         Path operationDirectory=null;
+        att.server.api.internal.WorkerInspectionArtifact.Contents contents=null;
+        boolean transferred=false;
         try {
+            operationRoot=packageRoot.toRealPath();
+            candidateWorkspace=registerActiveSourceCandidateRoot(operationRoot,request.sourceOperation);
             Path tmpRoot = config.dataDir.resolve("tmp");
             Files.createDirectories(tmpRoot);
             if (Files.isSymbolicLink(tmpRoot) || !Files.isDirectory(tmpRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
@@ -6118,11 +6141,31 @@ final class ServerRuntime implements AutoCloseable {
             request.sourceOperationArtifactDirectory = operationDirectory.toAbsolutePath().normalize().toString();
             request.command = "inspect";
             request.inspectionAction = "source-operation";
+            long deadlineNanos=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(config.inspection.timeoutMs);
             Map<String,Object> inspection = executeInspection(operationRoot, request);
             Object raw = inspection.get("sourceOperationArtifact");
             if (!(raw instanceof Map<?,?>)) throw new IOException("Worker source operation returned no artifact");
-            return att.server.api.internal.WorkerInspectionArtifact.read(operationDirectory, (Map<?,?>) raw);
+            try {
+                contents=att.server.api.internal.WorkerInspectionArtifact.read(operationDirectory,(Map<?,?>)raw,
+                        transferLease,deadlineNanos);
+            } catch(att.server.api.internal.WorkerInspectionArtifact.TooLargeException oversized) {
+                throw new InspectionResponseTooLargeException();
+            } catch(att.server.api.internal.WorkerInspectionArtifact.CapacityException full) {
+                throw new InspectionCapacityException();
+            } catch(att.server.api.internal.WorkerInspectionArtifact.ReadTimeoutException timeout) {
+                throw new InspectionTimeoutException();
+            }
+            deleteSourceOperationDirectory(operationDirectory);
+            operationDirectory=null;
+            if(candidateWorkspace!=null)activeSourceCandidateRoots.remove(candidateWorkspace);
+            candidateWorkspace=null;
+            transferred=true;
+            return contents;
         } finally {
+            if(!transferred) {
+                if(contents!=null)contents.close();
+                transferLease.close();
+            }
             try { deleteSourceOperationDirectory(operationDirectory); }
             finally { if(candidateWorkspace!=null)activeSourceCandidateRoots.remove(candidateWorkspace); }
         }
@@ -6153,9 +6196,15 @@ final class ServerRuntime implements AutoCloseable {
         WorkerRequest request=internalSourceOperation(operation,packageRoot,configFile,environment,
                 registeredPackage,packageId,revisions,fingerprint);
         request.sourceOperationBaselineConfigPath=baselineConfig==null?null:baselineConfig.toAbsolutePath().normalize().toString();
-        att.server.api.internal.WorkerInspectionArtifact.Contents contents=executeSourceOperation(packageRoot,request);
-        att.server.api.source.SourceManagementContracts.CandidateValidation result=JSON.readValue(contents.result(),
-                att.server.api.source.SourceManagementContracts.CandidateValidation.class);
+        att.server.api.source.SourceManagementContracts.CandidateValidation result;
+        try(att.server.api.internal.WorkerInspectionArtifact.Contents contents=executeSourceOperation(packageRoot,request)) {
+            try {
+                result=JSON.readValue(contents.takeResult(),att.server.api.source.SourceManagementContracts.CandidateValidation.class);
+                contents.checkDeadline();
+            } catch(att.server.api.internal.WorkerInspectionArtifact.ReadTimeoutException timeout) {
+                throw new InspectionTimeoutException();
+            }
+        }
         String expectedDomain="candidate-package".equals(operation)
                 ?ChangeSetPublisher.PACKAGE_SOURCE:ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
         if(result==null||result.domain==null||!expectedDomain.equals(result.domain.name())
@@ -6179,9 +6228,15 @@ final class ServerRuntime implements AutoCloseable {
                 ?null:provenance.manifest.revision;
         request.sourceOperationExpectedSchemaRegistryDigest=provenance==null||provenance.engineSchema==null
                 ?workerSchemaRegistryDigest:provenance.engineSchema.revision;
-        att.server.api.internal.WorkerInspectionArtifact.Contents contents=executeSourceOperation(packageRoot,request);
-        att.server.api.source.SourceManagementContracts.EffectiveResolution result=JSON.readValue(contents.result(),
-                att.server.api.source.SourceManagementContracts.EffectiveResolution.class);
+        att.server.api.source.SourceManagementContracts.EffectiveResolution result;
+        try(att.server.api.internal.WorkerInspectionArtifact.Contents contents=executeSourceOperation(packageRoot,request)) {
+            try {
+                result=JSON.readValue(contents.takeResult(),att.server.api.source.SourceManagementContracts.EffectiveResolution.class);
+                contents.checkDeadline();
+            } catch(att.server.api.internal.WorkerInspectionArtifact.ReadTimeoutException timeout) {
+                throw new InspectionTimeoutException();
+            }
+        }
         if(result==null||!packageId.equals(result.packageId)||result.revisions==null
                 ||!sameRevisionIdentity(provenance==null?null:provenance.packageRegistration,
                         result.revisions.packageRegistration)
@@ -7297,9 +7352,10 @@ final class ServerRuntime implements AutoCloseable {
         JobSourceClosureStore.SourceProvenance provenance=buildSourceProvenance(execution.packageId,registry,packageSnapshot,
                 selected,configuration,execution.expectedRevisionDigest,execution,null);
         String owner=JobSourceClosureStore.SCHEDULE_OWNER_PREFIX+"execution:"+occurrenceId;
-        var lease=jobSourceClosures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
-                execution.packageId,execution.environment,provenance.revisions,provenance.logicalPaths(),owner));
+        att.server.api.source.SourceManagementContracts.SourceLease lease=null;
         try {
+            lease=jobSourceClosures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
+                    execution.packageId,execution.environment,provenance.revisions,provenance.logicalPaths(),owner));
             jobSourceClosures.bindWorkerConfiguration(lease.leaseId(),acceptedWorkerConfig,
                     provenance.dependencies,provenance.compiledFilePlans);
             LoadSchedule source=execution.copy();
@@ -7308,9 +7364,9 @@ final class ServerRuntime implements AutoCloseable {
             execution.configuration=configuration;execution.sourceLeaseId=lease.leaseId();execution.sourceProvenance=provenance.view();
             return new ScheduleSourceOverride(owner,source,jobSourceClosures.snapshotForOwner(owner));
         } catch(Exception failure) {
-            lease.close();
+            if(lease!=null)lease.close();
             throw failure;
-        }
+        } finally { provenance.close(); }
         } finally {sourcePublicationBarrier.readLock().unlock();}
     }
 
