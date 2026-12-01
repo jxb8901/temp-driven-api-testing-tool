@@ -447,9 +447,9 @@ final class ConfigImpactAnalyzer implements ImpactReportProvider {
                 CandidateValidation candidatePackage = null;
                 try {
                     basePackage = engine.validatePackage(pkg.root, baseRoot.resolve("config/config.yaml"), baseRoot,
-                            pkg.id, revisions(freshness), digest(draftFingerprint + "\nbase\n" + pkg.id));
+                            pkg.id, revisions(freshness, pkg.id), digest(draftFingerprint + "\nbase\n" + pkg.id));
                     candidatePackage = engine.validatePackage(pkg.root, candidateRoot.resolve("config/config.yaml"), candidateRoot,
-                            pkg.id, revisions(freshness), digest(draftFingerprint + "\nnew\n" + pkg.id));
+                            pkg.id, revisions(freshness, pkg.id), digest(draftFingerprint + "\nnew\n" + pkg.id));
                 } catch (Exception unresolved) {
                     partial = true;
                     blocked = true;
@@ -983,6 +983,17 @@ final class ConfigImpactAnalyzer implements ImpactReportProvider {
     private static RevisionSet revisions(ImpactFreshnessToken freshness) {
         return new RevisionSet(freshness.packageRegistry, null, null, null, freshness.candidateConfig,
                 null, null, freshness.engineSchema, null);
+    }
+
+    private static RevisionSet revisions(ImpactFreshnessToken freshness, String packageId) throws IOException {
+        RevisionIdentity packageSource = freshness.packageSources.stream()
+                .filter(item -> packageId.equals(item.scopeId)).findFirst()
+                .orElseThrow(() -> new IOException("Package source identity is unavailable"));
+        RevisionIdentity manifest = freshness.manifests.stream()
+                .filter(item -> packageId.equals(item.scopeId)).findFirst()
+                .orElseThrow(() -> new IOException("Package Manifest identity is unavailable"));
+        return new RevisionSet(freshness.packageRegistry, null, null, manifest, freshness.candidateConfig,
+                null, null, freshness.engineSchema, null, packageSource, null);
     }
 
     private static ImpactAcknowledgement acknowledgement(Map<String, Object> review) {
