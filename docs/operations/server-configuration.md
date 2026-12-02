@@ -1,4 +1,4 @@
-<!-- att-doc-status: current release-target=4.6.0 status=unpublished legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.6.2 status=current legacy-code-line=4.3.1 -->
 
 # ATT Server configuration
 

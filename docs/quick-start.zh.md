@@ -1,12 +1,12 @@
-# ATT v4.6.1 快速入門
+# ATT v4.6.2 快速入門
 
 [English Quick Start](quick-start.md) · [Reference Manual](reference.zh.md) · [遷移矩陣](maintenance/native-case-default-package-migration-s12.md)
 
 維護以較早模型編寫的 Package？請使用[舊版文件](legacy/README.zh.md)。
 
-本指南示範目前 default branch 上的 Native Case 流程。4.6.0 尚未發佈或建立 tag。inline 和 Excel Native RUN 已整合在此。Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) 的 Native RUN 驗收已關閉；關閉該 issue 並不是產品 release。Default Package 採納驗收由 [#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413) 跟進。報告驗收由 [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397) 跟進。共享編輯器部署驗收由獨立的 [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387) 跟進。
+本指南示範 ATT 4.6.2 的 Native Case 流程。inline 和 Excel Native RUN 均受支援。Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) 的 Native RUN 驗收已完成。Default Package 採納驗收由 [#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413) 跟進；報告驗收由 [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397) 跟進。共享編輯器部署驗收由獨立的 [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387) 跟進。
 
-Native LOAD Case target（[#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)）、進階 Testdata／generator（[#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)）及 Debug interoperability（[#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)）不屬於此發佈目標；現有直接 LOAD 和 Debug 路徑仍受支援。
+Native LOAD Case target（[#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)）、進階 Testdata／generator（[#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)）及 Debug interoperability（[#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)）仍然延後；現有直接 LOAD 和 Debug 路徑仍受支援。
 
 本指南從乾淨的 repository checkout 開始，用最小離線例子跑通一次 **Native Case**。內容先教新的作者模型：
 
@@ -161,7 +161,7 @@ Excel 檔案 `testdata/quick-start-native.xlsx` 只作為唯讀 Data Source。Pr
 
 | 能力 | 狀態 |
 |---|---|
-| Implicit Suite（`run native-suite`、tags、excludes、fail-fast、rerun-failed） | 已在這個 branch 實作並整合（`att-execution/v2`）。[#396](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/396) 驗收仍然開啟。這不是 4.6.0 release |
+| Implicit Suite（`run native-suite`、tags、excludes、fail-fast、rerun-failed） | 已在 default branch 實作並整合（`att-execution/v2`）。[#396](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/396) 驗收仍然開啟。 |
 | 標準 native XLSX 和選用的來源 Workbook 報告 | 已在這個 branch 實作並整合（`att-testcase/v1` 報告契約）。[#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397) 驗收仍然開啟 |
 | Native LOAD Case targets | 由 [#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418) 延後 |
 | n 對 m generator | 由 [#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419) 延後 |

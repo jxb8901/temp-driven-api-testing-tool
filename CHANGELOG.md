@@ -1,7 +1,7 @@
 Warning: truncated output (original token count: 13174)
 Total output lines: 396
 
-# ATT 4.6.1 — patch release
+# ATT 4.6.2 — patch release
 
 ## Validation and Server packaging
 
@@ -12,6 +12,8 @@ Total output lines: 396
 - Remove the duplicated standalone `att-engine` JAR from the Server WAR `WEB-INF/lib` (Engine remains unpacked inside the combined `att-server` application JAR), add a measured WAR inventory/size gate with reviewed duplicate-entry exceptions, Engine member/hash coverage evidence, and CI inventory artifacts, and document the Server versus Worker dependency matrix (#435 Phase 1).
 - Exclude Worker-only HikariCP, Apache HttpClient and optional IBM MQ runtime artifacts from the Server WAR with Maven dependency contracts; retain JSch for Server-side SSH-backed business-metric Package Tools. Enforce the excluded artifacts' absence in the packaged Server runtime tree and document the Server versus Worker usage audit (#435 Phase 2).
 - Route whole-Package source validation, Config-impact and effective resolution, testcase snapshots, and accepted execution-source closure through the matching Local Worker; transfer compiled plans through bounded private sidecars (#435 Phase 3).
+- Reuse the resolved File Expression plans and one Package inventory index during execution-source closure capture, while preserving accepted execution-revision checks and atomically creating source leases (#438).
+- Add a reproducible benchmark evidence comparator and release-gate workflow for the 4.6.1 baseline, and record the release owner's acceptance of the measured performance differences in #437 (#438).
 
 # ATT 4.6.0 — formal release (2026-11-23)
 

@@ -1,6 +1,6 @@
 # Validate configuration and Packages
 
-VALIDATE checks authored Native inputs without running business work. The shared CLI grammar is documented in the [CLI Reference](../reference/cli.md); this target remains unpublished.
+VALIDATE checks authored Native inputs without running business work. The shared CLI grammar is documented in the [CLI Reference](../reference/cli.md); the broader shared CLI proposal remains planned.
 
 ## Validate the Package
 

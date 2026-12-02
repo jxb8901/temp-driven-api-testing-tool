@@ -1,8 +1,8 @@
-# ATT 4.6.1 — API and integration testing (release target)
+# ATT 4.6.2 — API and integration testing
 
-**Release status: not published.** This documentation describes the 4.6.0 formal release target; no 4.6.0 release or tag exists. The 4.3.1 version identifies an earlier CLI code line and is not a verified GitHub Release.
+ATT 4.6.2 includes the integrated Native Case implementation and Server WAR packaging updates. The 4.3.1 version identifies an earlier CLI code line and is not a verified GitHub Release.
 
-The current default branch contains Native Case implementation for inline and Excel data, Studio editing and preview, implicit Suites, Native reports, and Default Package examples. That code is integrated here. Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed, which accepts Native RUN for that issue; closing it is not a published 4.6.0 release. Report acceptance ([#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397)) and Default Package adoption ([#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413)) remain open. Shared-editor deployment evidence is tracked separately in [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387). Native LOAD Case targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) stay deferred.
+Native RUN acceptance for [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is complete. Report acceptance ([#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397)) and remaining Default Package adoption ([#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413)) remain separately tracked. Shared-editor deployment evidence is tracked in [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387). Native LOAD Case targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) stay deferred.
 
 ATT is a Package-oriented platform for functional API and integration testing and controlled Load testing. A Package groups Native Case Definitions (`testcase.yaml`), Flows, Actions, Tools, Testdata and other business resources behind one registered root. Shared Runtime Configuration and Environment profiles bind those resources to SIT, UAT or another environment.
 
@@ -12,9 +12,9 @@ ATT supports Local execution, an optional ATT Server control plane, a browser St
 
 *Illustrative Studio UI-shell baseline with sample Package and Job data; the version badge belongs to that screenshot baseline.*
 
-## Quick Start: Native Case (4.6.0 release target)
+## Quick Start: Native Case (4.6.2)
 
-Primary happy path on the release-target stack; release and deployed acceptance remain pending:
+Primary Native Case workflow:
 
 ```text
 Package → Flow → testcase.yaml → Preview/Resolve → Select Case(s) → Validate → RUN
@@ -41,7 +41,7 @@ Open [Quick Start](docs/quick-start.md) for the offline Native fixtures (single 
 - [Concepts](docs/concepts/): Package, authoring, execution, configuration and Server lifecycle.
 - [Guides](docs/guides/): task-oriented RUN, LOAD and validation procedures.
 - [Current CLI Reference](docs/reference/cli.md) and [ATT Remote compatibility guide](docs/remote-client.md).
-- [Proposed CLI vNext](docs/interfaces/cli/vnext-proposed.md) is a plan for a later release and is not part of the 4.6.0 target.
+- [Proposed CLI vNext](docs/interfaces/cli/vnext-proposed.md) is a plan for a later release and is not part of the 4.6.2 target.
 - [Generated Reference Manual](docs/reference.md) and [繁體中文 Reference](docs/reference.zh.md).
 - [Server deployment](docs/operations/server-deployment.md), [Studio interfaces](docs/interfaces/studio/), and [Server API v1](docs/interfaces/server-api/).
 - [Documentation architecture and inventory](docs/system-design/documentation-architecture.md); [history archive](docs/history/README.md).

@@ -84,7 +84,7 @@ Retry immediately, in that same `--output-dir`. `--rerun-failed` reads the lates
   --rerun-failed
 ```
 
-Expect the two executed failures from `payments-all`: `payments.offline.authorize.auth-mismatch` and `payments.offline.settle.SETTLE-MISMATCH`. `total=2`, `failed=2`, `executionCount=2`, `skipped=0`. `run.yaml` `retryLineage.sourceSelectedCaseCount` stays 6, separate from this attempt. Issue [#396](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/396) remains open for Suite acceptance. No 4.6.0 release tag exists.
+Expect the two executed failures from `payments-all`: `payments.offline.authorize.auth-mismatch` and `payments.offline.settle.SETTLE-MISMATCH`. `total=2`, `failed=2`, `executionCount=2`, `skipped=0`. `run.yaml` `retryLineage.sourceSelectedCaseCount` stays 6, separate from this attempt. Issue [#396](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/396) remains open for Suite acceptance. Release publication is tracked under [#437](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/437).
 
 Stop after the first failure in a different output directory, so it does not replace the pointer used above:
 
