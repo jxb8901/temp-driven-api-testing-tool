@@ -41,15 +41,15 @@ public final class ExecutionSourceClosureResolver {
     public Result resolve(String packageId, String environment, Path packageRoot, Path configFile, Path runtimeRoot,
                           RevisionSet revisions, List<WorkerRequest> selections, String loadScenarioPath,
                           Map<String, Object> inlineLoadScenario) throws Exception {
-        FrameworkConfig framework = new FrameworkConfigLoader().loadDiscovery(configFile, runtimeRoot,
-                packageRoot, environment);
+        FrameworkConfigLoader loader = new FrameworkConfigLoader();
+        FrameworkConfig execution = loader.loadDiscovery(configFile, runtimeRoot, packageRoot, environment);
         Collection<SourceCandidateValidator.ExecutionFileRoot> roots = executionRoots(packageId, packageRoot,
-                framework, selections, loadScenarioPath, inlineLoadScenario);
-        EffectiveResolution resolution = candidates.resolveEffective(packageId, environment, packageRoot,
-                configFile, runtimeRoot, revisions, loadScenarioPath, inlineLoadScenario, roots);
-        byte[] compiledPlans = candidates.compileFileExpressionSnapshot(packageRoot, configFile, runtimeRoot,
-                environment, roots);
-        return new Result(resolution, compiledPlans, framework.effectiveConfiguration().identity());
+                execution, selections, loadScenarioPath, inlineLoadScenario);
+        // Effective resolution treats the explicit default alias as an implicit selection.
+        FrameworkConfig effective = !isBlank(environment) && "default".equalsIgnoreCase(environment.trim())
+                ? loader.loadDiscovery(configFile, runtimeRoot, packageRoot, null) : execution;
+        return candidates.captureExecution(packageId, packageRoot, configFile, runtimeRoot, revisions,
+                loadScenarioPath, inlineLoadScenario, effective, roots, execution.effectiveConfiguration().identity());
     }
 
     private static Collection<SourceCandidateValidator.ExecutionFileRoot> executionRoots(

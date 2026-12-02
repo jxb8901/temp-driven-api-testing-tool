@@ -235,6 +235,30 @@ public final class SourceCandidateValidator {
                 ? null : environment.trim();
         FrameworkConfig effective = new FrameworkConfigLoader().loadDiscovery(config, runtime, pkg,
                 requested);
+        return resolveEffective(packageId, pkg, config, runtime, provenance, loadScenarioPath, inlineLoadScenario,
+                effective, fileExpressionSnapshots(pkg, effective, executionRoots), true);
+    }
+
+    ExecutionSourceClosureResolver.Result captureExecution(String packageId, Path packageRoot, Path configFile,
+            Path runtimeRoot, RevisionSet provenance, String loadScenarioPath, Map<String, Object> inlineLoadScenario,
+            FrameworkConfig effective, Collection<ExecutionFileRoot> roots, String configurationIdentity) throws Exception {
+        Path pkg = canonicalDirectory(packageRoot, "Package source");
+        Path config = canonicalFile(configFile, "Runtime Config source");
+        Path runtime = canonicalDirectory(runtimeRoot, "Runtime Config root");
+        List<FileExpressionResolver.FileExpressionSnapshot> plans = fileExpressionSnapshots(pkg, effective, roots);
+        // The Worker verifies the approved execution revision before and after capture.
+        // Keep the supplied source identities for that execution instead of rebuilding a policy-neutral index.
+        EffectiveResolution resolution = resolveEffective(packageId, pkg, config, runtime, provenance,
+                loadScenarioPath, inlineLoadScenario, effective, plans, false);
+        return new ExecutionSourceClosureResolver.Result(resolution,
+                FileExpressionResolver.FileExpressionSnapshot.merge(pkg, plans).serialize(),
+                configurationIdentity);
+    }
+
+    private EffectiveResolution resolveEffective(String packageId, Path pkg, Path config, Path runtime,
+            RevisionSet provenance, String loadScenarioPath, Map<String, Object> inlineLoadScenario,
+            FrameworkConfig effective, List<FileExpressionResolver.FileExpressionSnapshot> plans,
+            boolean discoverSourceRevisions) throws Exception {
         String selected = effective.environment() == null || effective.environment().trim().isEmpty()
                 ? "default" : effective.environment().trim();
         Map<String, ResolutionOrigin> origins = new LinkedHashMap<String, ResolutionOrigin>();
@@ -245,7 +269,7 @@ public final class SourceCandidateValidator {
         List<DependencyReference> bindings = new ArrayList<DependencyReference>();
         collectEffectiveBindings(pkg, packageId, selected, runtime, effective, bindings);
         collectManifestDependencies(pkg, packageId, bindings);
-        collectFileDependencies(pkg, packageId, selected, effective, bindings, executionRoots);
+        collectFileDependencies(pkg, packageId, selected, bindings, plans);
         collectPackageResourceDependencies(pkg, config, effective, packageId, selected, bindings);
         if(loadScenarioPath!=null&&!loadScenarioPath.trim().isEmpty()) {
             PackageResourceResolver.PackageResource source=new PackageResourceResolver(pkg)
@@ -270,18 +294,20 @@ public final class SourceCandidateValidator {
         String envFingerprint = digest(selected + "\n" + effectiveDigest);
         RevisionSet resolvedRevisions = withResolvedRevisions(provenance, packageId, selected,
                 manifest.digest(), effectiveDigest, envFingerprint, schemaDigest, fileDigest(config));
-        Map<String, String> sourceDigests;
-        try (PackageResourceInspector inspector = new PackageResourceInspector(pkg, config, selected,
-                Collections.<String>emptyList(), 65536, 262144)) {
-            sourceDigests = inspector.sourceRevisionDigests(null);
+        if (discoverSourceRevisions) {
+            Map<String, String> sourceDigests;
+            try (PackageResourceInspector inspector = new PackageResourceInspector(pkg, config, selected,
+                    Collections.<String>emptyList(), 65536, 262144)) {
+                sourceDigests = inspector.sourceRevisionDigests(null);
+            }
+            RevisionIdentity packageSource = RevisionIdentity.of(RevisionKind.PACKAGE_SOURCE,
+                    packageId, sourceDigests.get("packageSourceRevision"));
+            RevisionIdentity businessSource = RevisionIdentity.of(RevisionKind.BUSINESS_SOURCE,
+                    packageId, sourceDigests.get("packageSourceRevision"));
+            RevisionIdentity executionRevision = RevisionIdentity.of(RevisionKind.EXECUTION_REVISION,
+                    packageId + "@" + selected, sourceDigests.get("executionRevisionDigest"));
+            resolvedRevisions = withExecutionRevisions(resolvedRevisions, businessSource, packageSource, executionRevision);
         }
-        RevisionIdentity packageSource = RevisionIdentity.of(RevisionKind.PACKAGE_SOURCE,
-                packageId, sourceDigests.get("packageSourceRevision"));
-        RevisionIdentity businessSource = RevisionIdentity.of(RevisionKind.BUSINESS_SOURCE,
-                packageId, sourceDigests.get("packageSourceRevision"));
-        RevisionIdentity executionRevision = RevisionIdentity.of(RevisionKind.EXECUTION_REVISION,
-                packageId + "@" + selected, sourceDigests.get("executionRevisionDigest"));
-        resolvedRevisions = withExecutionRevisions(resolvedRevisions, businessSource, packageSource, executionRevision);
         List<ValidationDiagnostic> diagnostics = new ArrayList<ValidationDiagnostic>();
         boolean complete = effective.helperDiscoveryFailures().isEmpty();
         List<DependencyReference> resolvedDependencies = deduplicate(bindings);
@@ -690,9 +716,14 @@ public final class SourceCandidateValidator {
                                                FrameworkConfig config,
                                                List<DependencyReference> output,
                                                Collection<ExecutionFileRoot> executionRoots) throws Exception {
+        collectFileDependencies(packageRoot, packageId, environment, output,
+                fileExpressionSnapshots(packageRoot, config, executionRoots));
+    }
+
+    private static void collectFileDependencies(Path packageRoot, String packageId, String environment,
+            List<DependencyReference> output, List<FileExpressionResolver.FileExpressionSnapshot> plans) throws Exception {
         Map<String, DependencyReference> found = new LinkedHashMap<String, DependencyReference>();
-        for (FileExpressionResolver.FileExpressionSnapshot snapshot : fileExpressionSnapshots(
-                packageRoot, config, executionRoots))
+        for (FileExpressionResolver.FileExpressionSnapshot snapshot : plans)
             collectFilePlans(packageRoot, packageId, environment, snapshot, found);
         output.addAll(found.values());
     }
@@ -822,33 +853,21 @@ public final class SourceCandidateValidator {
                 Collections.<String>emptySet(), 64 * 1024, 1024 * 1024, false,
                 false, "safe-package-files", Collections.<String>emptyList(), true,
                 Collections.<String>emptyList(), Collections.<String>emptyList())) {
-            for (String type : Arrays.asList("case", "template", "flow", "tool")) {
-                int offset = 0;
-                while (true) {
-                    Map<String, Object> page = inspector.inspect("list", type, null, null, offset, 100);
-                    Object raw = page.get("items");
-                    if (!(raw instanceof List)) break;
-                    List<?> items = (List<?>) raw;
-                    for (Object item : items) if (item instanceof Map) {
-                        Map<?, ?> resource = (Map<?, ?>) item;
-                        String resourceId = text(resource.get("resourceId"));
-                        String logicalId = text(resource.get("logicalId"));
-                        Object refs = resource.get("references");
-                        if (!(refs instanceof List)) continue;
-                        for (Object ref : (List<?>) refs) if (ref instanceof Map) {
-                            Map<?, ?> value = (Map<?, ?>) ref;
-                            String refType = text(value.get("type"));
-                            String refId = text(value.get("logicalId"));
-                            output.add(new DependencyReference("tool".equalsIgnoreCase(refType) ? DependencyKind.TOOL : DependencyKind.PACKAGE_RESOURCE,
-                                    packageId, environment, refId, null, null,
-                                    resourceId + "->" + refType + ":" + refId, logicalId, ReferenceCertainty.KNOWN));
-                        }
-                    }
-                    if (items.size() < 100) break;
-                    offset += items.size();
-                    if (offset > 20000) throw new IllegalArgumentException("Package dependency inventory exceeds its limit");
+            inspector.visitDependencyResources(resource -> {
+                String resourceId = text(resource.get("resourceId"));
+                String logicalId = text(resource.get("logicalId"));
+                Object refs = resource.get("references");
+                if (!(refs instanceof List)) return;
+                for (Object ref : (List<?>) refs) if (ref instanceof Map) {
+                    Map<?, ?> value = (Map<?, ?>) ref;
+                    String refType = text(value.get("type"));
+                    String refId = text(value.get("logicalId"));
+                    output.add(new DependencyReference("tool".equalsIgnoreCase(refType)
+                            ? DependencyKind.TOOL : DependencyKind.PACKAGE_RESOURCE,
+                            packageId, environment, refId, null, null,
+                            resourceId + "->" + refType + ":" + refId, logicalId, ReferenceCertainty.KNOWN));
                 }
-            }
+            });
         }
         collectTestcaseDataReferences(packageRoot, effectiveConfig, packageId, environment, output);
     }

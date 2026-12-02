@@ -348,6 +348,13 @@ jobs:
       - name: Verify documentation release gate
         run: python3 tools/verify_documentation.py
 
+      - name: Verify 4.6.2 benchmark evidence comparator
+        run: |
+          python3 tools/test_compare_issue_437_benchmarks.py
+          python3 tools/compare_issue_437_benchmarks.py \
+            --baseline tools/fixtures/issue-437/baseline.synthetic.json \
+            --candidate tools/fixtures/issue-437/candidate.synthetic.json > /dev/null
+
       - name: Verify assembled release
         # Java 8, frontend and Server unit tests have dedicated parallel jobs;
         # the packaged-WAR API smoke and release/launcher checks still run here.

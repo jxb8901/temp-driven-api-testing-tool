@@ -780,9 +780,7 @@ public final class WorkerMain {
             if (request.sourceOperationExpectedExecutionRevisionDigest == null
                     || !request.sourceOperationExpectedExecutionRevisionDigest.matches("[a-f0-9]{64}"))
                 throw new IllegalArgumentException("Execution source revision is unavailable");
-            String schemaDigest = att.validation.SchemaFiles.registryDigest();
-            if (request.sourceOperationExpectedSchemaRegistryDigest == null
-                    || !request.sourceOperationExpectedSchemaRegistryDigest.equals(schemaDigest))
+            if (request.sourceOperationExpectedSchemaRegistryDigest == null)
                 throw new att.validation.DiagnosticException("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
                         "The matching Local Engine schema identity changed.", null, null, null, null,
                         null, null, null, null, null, null);
@@ -816,14 +814,13 @@ public final class WorkerMain {
                         "The accepted effective Config identity changed before dependency capture.", null,
                         "Refresh the accepted source and retry the execution.");
             att.server.api.source.SourceManagementContracts.EffectiveResolution resolution = closure.resolution;
-            verifyEffectiveResolution(request, resolution, null, schemaDigest, packagePath);
+            verifyEffectiveResolution(request, resolution, request.sourceOperationExpectedExecutionRevisionDigest,
+                    installedSchemaDigest, packagePath);
             if (!resolution.complete)
                 throw att.validation.DiagnosticException.of("ATT-SOURCE-CLOSURE-INCOMPLETE",
                         "The selected execution dependency closure could not be captured completely.", null,
                         "Resolve the reported source dependencies before accepting this execution.");
             verifySourceOperationRevision(inspector, beforeRevision);
-            resolution = withExecutionRevision(resolution,
-                    request.sourceOperationExpectedExecutionRevisionDigest);
             resultBytes = mapper.writeValueAsBytes(resolution);
             payload = closure.compiledPlans();
         } else {
@@ -912,24 +909,6 @@ public final class WorkerMain {
                     "The approved Package source revision changed during dependency capture.", null,
                     "Refresh the accepted source and retry the execution.");
         }
-    }
-
-    private static att.server.api.source.SourceManagementContracts.EffectiveResolution withExecutionRevision(
-            att.server.api.source.SourceManagementContracts.EffectiveResolution resolution, String revision) {
-        att.server.api.source.SourceManagementContracts.RevisionSet source = resolution.revisions;
-        att.server.api.source.SourceManagementContracts.RevisionIdentity executionRevision =
-                att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
-                        att.server.api.source.SourceManagementContracts.RevisionKind.EXECUTION_REVISION,
-                        resolution.packageId + "@" + resolution.environment, revision);
-        att.server.api.source.SourceManagementContracts.RevisionSet revisions =
-                new att.server.api.source.SourceManagementContracts.RevisionSet(source.packageRegistration,
-                        source.businessSource, source.changeSet, source.manifest, source.configSource,
-                        source.effectiveConfig, source.environment, source.engineSchema, source.scheduleSnapshot,
-                        source.packageSourceRevision, executionRevision);
-        return new att.server.api.source.SourceManagementContracts.EffectiveResolution(resolution.packageId,
-                resolution.environment, resolution.effectiveFingerprint, resolution.complete, revisions,
-                resolution.origins, resolution.semanticFingerprints, resolution.bindings,
-                resolution.dependencies, resolution.diagnostics);
     }
 
     private static String sha256(byte[] bytes) throws Exception {

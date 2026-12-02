@@ -10,7 +10,7 @@ Total output lines: 396
 - Ship Apache POI (`poi` / `poi-ooxml` and required transitives) on the Server WAR classpath so Job Admission source-provenance/resource indexing no longer fails with `ClassNotFoundException: org.apache.poi.ss.usermodel.DataFormatter` (#433).
 - Return a structured Server error for submission `LinkageError` failures instead of relying on an unhandled container response (#433).
 - Remove the duplicated standalone `att-engine` JAR from the Server WAR `WEB-INF/lib` (Engine remains unpacked inside the combined `att-server` application JAR), add a measured WAR inventory/size gate with reviewed duplicate-entry exceptions, Engine member/hash coverage evidence, and CI inventory artifacts, and document the Server versus Worker dependency matrix (#435 Phase 1).
-- Exclude Worker-only HikariCP, Apache HttpClient, JSch and optional IBM MQ runtime artifacts from the Server WAR with Maven dependency contracts, enforce their absence in the packaged Server runtime tree, and document the Server versus Worker usage audit (#435 Phase 2).
+- Exclude Worker-only HikariCP, Apache HttpClient and optional IBM MQ runtime artifacts from the Server WAR with Maven dependency contracts; retain JSch for Server-side SSH-backed business-metric Package Tools. Enforce the excluded artifacts' absence in the packaged Server runtime tree and document the Server versus Worker usage audit (#435 Phase 2).
 - Route whole-Package source validation, Config-impact and effective resolution, testcase snapshots, and accepted execution-source closure through the matching Local Worker; transfer compiled plans through bounded private sidecars (#435 Phase 3).
 
 # ATT 4.6.0 — formal release (2026-11-23)

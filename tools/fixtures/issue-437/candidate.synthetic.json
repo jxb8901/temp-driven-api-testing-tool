@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "run": {
+    "run_id": "synthetic-candidate-do-not-use-for-acceptance",
+    "captured_at": "2026-12-01T00:10:00Z"
+  },
+  "software": {
+    "version": "4.6.1",
+    "commit_sha": "758d65e83fa6597523ba758d846a78e3718f5c4d",
+    "artifact_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "environment": {
+    "hardware_profile": "synthetic-fixture",
+    "os": "linux-x86_64",
+    "cpu_model": "Synthetic CPU",
+    "vcpu_count": 8,
+    "memory_mib": 32768,
+    "java_vendor": "Synthetic JVM",
+    "java_version": "17.0.13",
+    "tomcat_version": "11.0.3",
+    "database_profile": "synthetic-db",
+    "local_runtime_version": "4.6.1",
+    "local_runtime_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "workload": {
+    "scenario": "multi-package-multi-environment-config-impact",
+    "package_set_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "configuration_set_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "package_ids": ["payments", "settlements"],
+    "environment_ids": ["qa", "staging"],
+    "config_impact_concurrency": 4,
+    "inspection_concurrency": 4,
+    "admission_concurrency": 2,
+    "arrival_rate_per_second": 2,
+    "warmup_seconds": 60,
+    "measurement_seconds": 300,
+    "cancellation_rate_percent": 10,
+    "cancellation_timeout_seconds": 5
+  },
+  "operations": {
+    "config_impact": {
+      "latency_ms": [110, 130, 150, 330],
+      "attempted": 4,
+      "successful": 3,
+      "errors": 1,
+      "rejected": 0,
+      "cancelled": 0
+    },
+    "inspection": {
+      "latency_ms": [21, 26, 32, 44],
+      "attempted": 4,
+      "successful": 4,
+      "errors": 0,
+      "rejected": 0,
+      "cancelled": 0
+    },
+    "admission": {
+      "latency_ms": [11, 13, 15, 20],
+      "attempted": 4,
+      "successful": 4,
+      "errors": 0,
+      "rejected": 0,
+      "cancelled": 0
+    }
+  },
+  "resources": {
+    "cpu_percent": [29, 33, 35, 39],
+    "rss_mib": [930, 960, 990, 1040],
+    "jvm_heap_used_mib": [430, 450, 475, 510]
+  },
+  "resource_sampling": {
+    "method": "synthetic-ps-and-jmx-sampler",
+    "interval_ms": 1000,
+    "process_scope": "Tomcat-and-matching-Local-Worker-process-tree",
+    "cpu_definition": "process-tree CPU time normalized to total vCPU capacity; 100 percent is all vCPUs fully used",
+    "rss_definition": "sum of resident set size across Tomcat and matching Local Worker processes",
+    "jvm_heap_definition": "sum of used heap across Tomcat and matching Local Worker JVMs"
+  },
+  "cancellation": {
+    "requested": 1,
+    "acknowledged": 1,
+    "timed_out": 0,
+    "unresolved": 0,
+    "latency_ms": [45]
+  },
+  "temporary_directories": {
+    "created": 2,
+    "removed": 2,
+    "remaining": 0,
+    "settle_seconds": 60
+  }
+}

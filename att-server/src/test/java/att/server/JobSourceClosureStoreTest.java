@@ -36,10 +36,14 @@ class JobSourceClosureStoreTest {
         JobSourceClosureStore first=new JobSourceClosureStore(data);
         first.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageA);
         first.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configA);
-        SourceManagementContracts.SourceLease lease=first.acquire(new SourceManagementContracts.SourceLeaseRequest(
-                PACKAGE_ID,"SIT",revisions,List.of("templates/use.yaml","testdata/cases.yaml","files/query.sql","config.yaml"),"job:J0000000000000001"));
-        Path approvedConfig=configA.resolve("config.yaml");
-        first.bindWorkerConfiguration(lease.leaseId(),approvedConfig);
+        var request = new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID, "SIT", revisions,
+                List.of("templates/use.yaml", "testdata/cases.yaml", "files/query.sql"), "job:J0000000000000001");
+        Path approvedConfig = configA.resolve("config.yaml");
+        byte[] plans = att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageA).serialize();
+        assertThrows(SourceManagementContracts.StaleSourceException.class,
+                () -> first.acquire(request, configB.resolve("config.yaml"), List.of(), plans));
+        assertFalse(first.hasOwner("job:J0000000000000001"));
+        SourceManagementContracts.SourceLease lease = first.acquire(request, approvedConfig, List.of(), plans);
         JobSourceClosureStore.SourceSnapshot accepted=first.snapshotForOwner("job:J0000000000000001");
         // Executable-mode metadata is now mandatory: never reuse the legacy v1
         // identifier for archives that older Workers cannot safely interpret.

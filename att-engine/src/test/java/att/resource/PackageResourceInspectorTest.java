@@ -46,6 +46,28 @@ class PackageResourceInspectorTest {
         return new PackageResourceInspector(root,config,"SIT",Collections.<String>emptyList(),65536,262144);
     }
 
+    @Test void dependencyInventoryBuildsOneFreshIndexPerVisit() throws Exception {
+        Path root = packageWithTemplate("dependency-inventory", "PURE", "description: Source inventory fixture");
+        try (PackageResourceInspector inspector = new PackageResourceInspector(root, root.resolve("config/config.yaml"),
+                "SIT", Collections.<String>emptyList(), 65536, 262144)) {
+            List<Map<String, Object>> inventory = new java.util.ArrayList<>();
+            inspector.visitDependencyResources(inventory::add);
+            assertEquals(1, inspector.indexBuildCount());
+            assertTrue(inventory.stream().anyMatch(item -> "PURE".equals(item.get("logicalId"))));
+
+            List<Object> expected = new java.util.ArrayList<>();
+            for (String type : Arrays.asList("case", "template", "flow", "tool"))
+                expected.addAll((List<?>) inspector.inspect("list", type, null, null, 0, 100).get("items"));
+            assertEquals(expected, inventory);
+
+            long builds = inspector.indexBuildCount();
+            List<Map<String, Object>> refreshed = new java.util.ArrayList<>();
+            inspector.visitDependencyResources(refreshed::add);
+            assertEquals(builds + 1, inspector.indexBuildCount());
+            assertEquals(inventory, refreshed);
+        }
+    }
+
     @Test void prewarmCapabilityUsesEnvironmentSnapshotAndRechecksSourcesBeforeExecution() throws Exception {
         Path root=packageWithTemplate("prewarm-policy","PURE","description: Process-only package");
         Path config=root.resolve("config/config.yaml");
