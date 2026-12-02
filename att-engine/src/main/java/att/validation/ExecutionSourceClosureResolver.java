@@ -41,14 +41,15 @@ public final class ExecutionSourceClosureResolver {
     public Result resolve(String packageId, String environment, Path packageRoot, Path configFile, Path runtimeRoot,
                           RevisionSet revisions, List<WorkerRequest> selections, String loadScenarioPath,
                           Map<String, Object> inlineLoadScenario) throws Exception {
-        String requested = isBlank(environment) || "default".equalsIgnoreCase(environment.trim())
-                ? null : environment.trim();
-        FrameworkConfig framework = new FrameworkConfigLoader().loadDiscovery(configFile, runtimeRoot,
-                packageRoot, requested);
+        FrameworkConfigLoader loader = new FrameworkConfigLoader();
+        FrameworkConfig execution = loader.loadDiscovery(configFile, runtimeRoot, packageRoot, environment);
         Collection<SourceCandidateValidator.ExecutionFileRoot> roots = executionRoots(packageId, packageRoot,
-                framework, selections, loadScenarioPath, inlineLoadScenario);
+                execution, selections, loadScenarioPath, inlineLoadScenario);
+        // Effective resolution treats the explicit default alias as an implicit selection.
+        FrameworkConfig effective = !isBlank(environment) && "default".equalsIgnoreCase(environment.trim())
+                ? loader.loadDiscovery(configFile, runtimeRoot, packageRoot, null) : execution;
         return candidates.captureExecution(packageId, packageRoot, configFile, runtimeRoot, revisions,
-                loadScenarioPath, inlineLoadScenario, framework, roots);
+                loadScenarioPath, inlineLoadScenario, effective, roots, execution.effectiveConfiguration().identity());
     }
 
     private static Collection<SourceCandidateValidator.ExecutionFileRoot> executionRoots(

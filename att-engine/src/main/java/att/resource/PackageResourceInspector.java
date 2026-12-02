@@ -491,6 +491,24 @@ public final class PackageResourceInspector implements AutoCloseable {
         return detail(index, resource);
     }
 
+    /** Visits the bounded dependency catalog using one fresh index for all resource types and pages. */
+    public void visitDependencyResources(java.util.function.Consumer<Map<String, Object>> visitor) throws Exception {
+        Index snapshot = buildIndex();
+        for (String type : Arrays.asList("case", "template", "flow", "tool")) {
+            int offset = 0;
+            while (true) {
+                Map<String, Object> response = page(snapshot, type, null, offset, MAX_PAGE_SIZE, "name", "asc");
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> items = (List<Map<String, Object>>) response.get("items");
+                for (Map<String, Object> item : items) visitor.accept(item);
+                if (items.size() < MAX_PAGE_SIZE) break;
+                offset += items.size();
+                if (offset > 20000)
+                    throw new IllegalArgumentException("Package dependency inventory exceeds its limit");
+            }
+        }
+    }
+
     /** Builds a Package-wide, revision-fenced index from the same safe references used by source inspection. */
     private Map<String, Object> fileIndex(Index index, String query, int offset, int limit) {
         final String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);

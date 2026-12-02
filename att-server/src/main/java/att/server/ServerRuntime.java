@@ -5529,6 +5529,8 @@ final class ServerRuntime implements AutoCloseable {
         if(closure==null||!packageId.equals(closure.packageId)||!environment.equals(closure.environment)
                 ||closure.revisions==null||closure.revisions.engineSchema==null
                 ||!sameRevisionIdentity(revisions.packageRegistration,closure.revisions.packageRegistration)
+                ||!sameRevisionIdentity(revisions.packageSourceRevision,closure.revisions.packageSourceRevision)
+                ||!sameRevisionIdentity(revisions.businessSource,closure.revisions.businessSource)
                 ||!sameRevisionIdentity(revisions.configSource,closure.revisions.configSource)
                 ||!sameRevisionIdentity(revisions.scheduleSnapshot,closure.revisions.scheduleSnapshot)
                 ||!sameRevisionIdentity(revisions.engineSchema,closure.revisions.engineSchema)
