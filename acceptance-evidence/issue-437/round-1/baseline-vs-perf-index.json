@@ -1,0 +1,409 @@
+{
+  "cancellation": {
+    "acknowledged": {
+      "baseline": 12,
+      "candidate": 12
+    },
+    "latency_ms": {
+      "p50": {
+        "baseline": 3050.2466760008247,
+        "candidate": 3429.0284130001965,
+        "delta": {
+          "absolute": 378.7817369993718,
+          "relative_percent": 12.41806900338933
+        }
+      },
+      "p95": {
+        "baseline": 3763.4531098492516,
+        "candidate": 3606.287822349077,
+        "delta": {
+          "absolute": -157.1652875001746,
+          "relative_percent": -4.1760926179433655
+        }
+      },
+      "sample_count": {
+        "baseline": 12,
+        "candidate": 12
+      }
+    },
+    "over_timeout_budget": {
+      "baseline": 0,
+      "budget_ms": 10000,
+      "candidate": 0
+    },
+    "requested": {
+      "baseline": 12,
+      "candidate": 12
+    },
+    "timed_out": {
+      "baseline": 0,
+      "candidate": 0
+    },
+    "unresolved": {
+      "baseline": 0,
+      "candidate": 0
+    }
+  },
+  "decision_note": "A release owner must assess regressions and deployment smoke evidence.",
+  "matched_metadata": {
+    "environment": {
+      "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "database_profile": "fresh embedded H2 file store per run",
+      "hardware_profile": "Codex Cloud isolated sequential runs, Linux child subreaper, cgroup 2-vCPU quota, 3 schedulable CPUs",
+      "java_vendor": "Amazon Corretto",
+      "java_version": "17.0.21.1",
+      "local_runtime_version": "4.6.1",
+      "memory_mib": 8192,
+      "os": "Linux-6.18.64-x86_64-with-glibc2.41",
+      "tomcat_version": "10.1.24",
+      "vcpu_count": 2
+    },
+    "resource_sampling": {
+      "cpu_definition": "Delta of process-tree own and waited-child CPU / cgroup vCPU quota; excludes CPU reparented outside Tomcat tree",
+      "interval_ms": 1300,
+      "jvm_heap_definition": "Sum of HotSpot used heap space counters across observed Java processes; omit incomplete samples",
+      "method": "Linux procfs and HotSpot PerfData",
+      "process_scope": "Tomcat and its matching Local Worker descendants",
+      "rss_definition": "Sum of resident process-tree pages at poll time"
+    },
+    "workload": {
+      "admission_concurrency": 2,
+      "arrival_rate_per_second": 0.75,
+      "cancellation_rate_percent": 20,
+      "cancellation_timeout_seconds": 10,
+      "config_impact_concurrency": 2,
+      "configuration_set_sha256": "e7350068c13081707858d4273642882f7b22a74c419542f33d9c56827c843181",
+      "environment_ids": [
+        "SIT",
+        "UAT"
+      ],
+      "inspection_concurrency": 2,
+      "measurement_seconds": 240,
+      "package_ids": [
+        "payments",
+        "settlements"
+      ],
+      "package_set_sha256": "5481704c3ecd21af8d44466748ebda2114eebcb6c46332beb96ee27cdd2cb734",
+      "scenario": "multi-package-multi-environment-config-impact",
+      "warmup_seconds": 60
+    }
+  },
+  "metadata_match": {
+    "environment": true,
+    "resource_sampling": true,
+    "workload": true
+  },
+  "operations": {
+    "admission": {
+      "attempts": {
+        "baseline": {
+          "attempted": 60,
+          "cancelled": 0,
+          "errors": 0,
+          "rejected": 0,
+          "successful": 60
+        },
+        "candidate": {
+          "attempted": 60,
+          "cancelled": 0,
+          "errors": 0,
+          "rejected": 0,
+          "successful": 60
+        }
+      },
+      "error_rate_percent": {
+        "baseline": 0.0,
+        "candidate": 0.0,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": null
+        }
+      },
+      "latency_ms": {
+        "p50": {
+          "baseline": 367.9528720003873,
+          "candidate": 388.73875699937344,
+          "delta": {
+            "absolute": 20.78588499898615,
+            "relative_percent": 5.649061763258711
+          }
+        },
+        "p95": {
+          "baseline": 509.33879575022706,
+          "candidate": 784.4858630498492,
+          "delta": {
+            "absolute": 275.1470672996221,
+            "relative_percent": 54.02044171686276
+          }
+        }
+      },
+      "rejected_rate_percent": {
+        "baseline": 0.0,
+        "candidate": 0.0,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": null
+        }
+      },
+      "successful_throughput_per_second": {
+        "baseline": 0.25,
+        "candidate": 0.25,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": 0.0
+        }
+      }
+    },
+    "config_impact": {
+      "attempts": {
+        "baseline": {
+          "attempted": 60,
+          "cancelled": 0,
+          "errors": 0,
+          "rejected": 0,
+          "successful": 60
+        },
+        "candidate": {
+          "attempted": 60,
+          "cancelled": 0,
+          "errors": 0,
+          "rejected": 0,
+          "successful": 60
+        }
+      },
+      "error_rate_percent": {
+        "baseline": 0.0,
+        "candidate": 0.0,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": null
+        }
+      },
+      "latency_ms": {
+        "p50": {
+          "baseline": 485.49319300218485,
+          "candidate": 466.05188100147643,
+          "delta": {
+            "absolute": -19.44131200070842,
+            "relative_percent": -4.00444584618943
+          }
+        },
+        "p95": {
+          "baseline": 688.9757759488929,
+          "candidate": 828.27501364809,
+          "delta": {
+            "absolute": 139.29923769919708,
+            "relative_percent": 20.218307023544767
+          }
+        }
+      },
+      "rejected_rate_percent": {
+        "baseline": 0.0,
+        "candidate": 0.0,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": null
+        }
+      },
+      "successful_throughput_per_second": {
+        "baseline": 0.25,
+        "candidate": 0.25,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": 0.0
+        }
+      }
+    },
+    "inspection": {
+      "attempts": {
+        "baseline": {
+          "attempted": 60,
+          "cancelled": 0,
+          "errors": 0,
+          "rejected": 0,
+          "successful": 60
+        },
+        "candidate": {
+          "attempted": 60,
+          "cancelled": 0,
+          "errors": 0,
+          "rejected": 0,
+          "successful": 60
+        }
+      },
+      "error_rate_percent": {
+        "baseline": 0.0,
+        "candidate": 0.0,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": null
+        }
+      },
+      "latency_ms": {
+        "p50": {
+          "baseline": 37.18165400096041,
+          "candidate": 31.832193497393746,
+          "delta": {
+            "absolute": -5.349460503566661,
+            "relative_percent": -14.387365617001555
+          }
+        },
+        "p95": {
+          "baseline": 74.56345514892745,
+          "candidate": 54.96397659881039,
+          "delta": {
+            "absolute": -19.599478550117055,
+            "relative_percent": -26.285636188626892
+          }
+        }
+      },
+      "rejected_rate_percent": {
+        "baseline": 0.0,
+        "candidate": 0.0,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": null
+        }
+      },
+      "successful_throughput_per_second": {
+        "baseline": 0.25,
+        "candidate": 0.25,
+        "delta": {
+          "absolute": 0.0,
+          "relative_percent": 0.0
+        }
+      }
+    }
+  },
+  "release_gate_decision": "REVIEW_REQUIRED",
+  "resources": {
+    "cpu_percent": {
+      "max": {
+        "baseline": 101.2434,
+        "candidate": 101.75,
+        "delta": {
+          "absolute": 0.5066000000000059,
+          "relative_percent": 0.5003782962642562
+        }
+      },
+      "mean": {
+        "baseline": 30.605016304347828,
+        "candidate": 37.40746793478261,
+        "delta": {
+          "absolute": 6.802451630434781,
+          "relative_percent": 22.226590447750905
+        }
+      },
+      "p95": {
+        "baseline": 98.32650000000001,
+        "candidate": 100.253585,
+        "delta": {
+          "absolute": 1.927084999999991,
+          "relative_percent": 1.9598836529318047
+        }
+      },
+      "sample_count": {
+        "baseline": 184,
+        "candidate": 184
+      }
+    },
+    "jvm_heap_used_mib": {
+      "max": {
+        "baseline": 366.0802,
+        "candidate": 351.6473,
+        "delta": {
+          "absolute": -14.432900000000018,
+          "relative_percent": -3.9425513862809347
+        }
+      },
+      "mean": {
+        "baseline": 241.6152914772727,
+        "candidate": 222.60691340782122,
+        "delta": {
+          "absolute": -19.00837806945148,
+          "relative_percent": -7.867208218996141
+        }
+      },
+      "p95": {
+        "baseline": 337.69,
+        "candidate": 299.85572,
+        "delta": {
+          "absolute": -37.83427999999998,
+          "relative_percent": -11.203849684621984
+        }
+      },
+      "sample_count": {
+        "baseline": 176,
+        "candidate": 179
+      }
+    },
+    "rss_mib": {
+      "max": {
+        "baseline": 1069.7695,
+        "candidate": 1043.1562,
+        "delta": {
+          "absolute": -26.61330000000021,
+          "relative_percent": -2.487760213765695
+        }
+      },
+      "mean": {
+        "baseline": 952.55235,
+        "candidate": 935.8650472826088,
+        "delta": {
+          "absolute": -16.687302717391276,
+          "relative_percent": -1.7518515089896398
+        }
+      },
+      "p95": {
+        "baseline": 1046.7699300000002,
+        "candidate": 1022.573845,
+        "delta": {
+          "absolute": -24.196085000000153,
+          "relative_percent": -2.311499815437013
+        }
+      },
+      "sample_count": {
+        "baseline": 184,
+        "candidate": 184
+      }
+    }
+  },
+  "runs": {
+    "baseline": {
+      "artifact_sha256": "177bf538da8c30ea9f5cd43321bdb6c1f531ac65522453391b3b40b48a8f5908",
+      "captured_at": "2026-12-02T05:29:06.947584+00:00",
+      "commit_sha": "428245caafb4e85d96b8fbf0d14da3852315cc80",
+      "local_runtime_sha256": "2ae8451a76af47b164042ec9e26558a157306cff93be22636fc8a40501a36701",
+      "run_id": "cloud-baseline-2026-12-02T05:29:06.947584+00:00",
+      "version": "4.6.1"
+    },
+    "candidate": {
+      "artifact_sha256": "e833c208f5e195ab8d9fbc8f6a0fc6b733e8cf16a4edf9046e86a180790940a2",
+      "captured_at": "2026-12-02T05:40:11.036785+00:00",
+      "commit_sha": "66f68abbf4b941694b99c6806bd941da7a8ac45b",
+      "local_runtime_sha256": "015398b0b7537288dc8e14f92793d125364a530a1b3fb6373fa34e5da0ec6f11",
+      "run_id": "cloud-perf-index-2026-12-02T05:40:11.036785+00:00",
+      "version": "4.6.1"
+    }
+  },
+  "schema_version": 1,
+  "temporary_directories": {
+    "created": {
+      "baseline": 120,
+      "candidate": 1080
+    },
+    "remaining": {
+      "baseline": 0,
+      "candidate": 0
+    },
+    "remaining_delta": 0,
+    "removed": {
+      "baseline": 120,
+      "candidate": 1080
+    },
+    "settle_seconds": {
+      "baseline": 15,
+      "candidate": 15
+    }
+  }
+}

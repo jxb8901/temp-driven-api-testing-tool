@@ -1,0 +1,63 @@
+02-Dec-2026 06:06:32.922 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Server version name:   Apache Tomcat/10.1.24
+02-Dec-2026 06:06:32.925 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Server built:          May 9 2024 17:41:23 UTC
+02-Dec-2026 06:06:32.926 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Server version number: 10.1.24.0
+02-Dec-2026 06:06:32.926 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log OS Name:               Linux
+02-Dec-2026 06:06:32.926 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log OS Version:            6.18.64
+02-Dec-2026 06:06:32.926 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Architecture:          amd64
+02-Dec-2026 06:06:32.926 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Java Home:             /workspace/att-tools/jdk17
+02-Dec-2026 06:06:32.926 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log JVM Version:           17.0.21.1+2-LTS
+02-Dec-2026 06:06:32.926 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log JVM Vendor:            Amazon.com Inc.
+02-Dec-2026 06:06:32.926 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log CATALINA_BASE:         /workspace/att-tools/deploy-baseline/tomcat
+02-Dec-2026 06:06:32.927 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log CATALINA_HOME:         /workspace/att-tools/deploy-baseline/tomcat
+02-Dec-2026 06:06:32.941 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Djava.util.logging.config.file=/workspace/att-tools/deploy-baseline/tomcat/conf/logging.properties
+02-Dec-2026 06:06:32.941 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Djava.util.logging.manager=org.apache.juli.ClassLoaderLogManager
+02-Dec-2026 06:06:32.941 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Djdk.tls.ephemeralDHKeySize=2048
+02-Dec-2026 06:06:32.941 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Djava.protocol.handler.pkgs=org.apache.catalina.webresources
+02-Dec-2026 06:06:32.941 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Dorg.apache.catalina.security.SecurityListener.UMASK=0027
+02-Dec-2026 06:06:32.942 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: --add-opens=java.base/java.lang=ALL-UNNAMED
+02-Dec-2026 06:06:32.942 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: --add-opens=java.base/java.io=ALL-UNNAMED
+02-Dec-2026 06:06:32.942 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: --add-opens=java.base/java.util=ALL-UNNAMED
+02-Dec-2026 06:06:32.942 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: --add-opens=java.base/java.util.concurrent=ALL-UNNAMED
+02-Dec-2026 06:06:32.942 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: --add-opens=java.rmi/sun.rmi.transport=ALL-UNNAMED
+02-Dec-2026 06:06:32.942 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Xms128m
+02-Dec-2026 06:06:32.942 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Xmx768m
+02-Dec-2026 06:06:32.942 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Datt.server.config=/workspace/att-tools/deploy-baseline/server.yaml
+02-Dec-2026 06:06:32.943 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Datt.home=/workspace/att-tools/deploy-baseline/att-4.6.1-local
+02-Dec-2026 06:06:32.943 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Dcatalina.base=/workspace/att-tools/deploy-baseline/tomcat
+02-Dec-2026 06:06:32.943 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Dcatalina.home=/workspace/att-tools/deploy-baseline/tomcat
+02-Dec-2026 06:06:32.943 INFO [main] org.apache.catalina.startup.VersionLoggerListener.log Command line argument: -Djava.io.tmpdir=/workspace/att-tools/deploy-baseline/tmp
+02-Dec-2026 06:06:32.944 INFO [main] org.apache.catalina.core.AprLifecycleListener.lifecycleEvent The Apache Tomcat Native library which allows using OpenSSL was not found on the java.library.path: [/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib]
+02-Dec-2026 06:06:33.285 INFO [main] org.apache.coyote.AbstractProtocol.init Initializing ProtocolHandler ["http-nio-127.0.0.1-18090"]
+02-Dec-2026 06:06:33.345 INFO [main] org.apache.catalina.startup.Catalina.load Server initialization in [646] milliseconds
+02-Dec-2026 06:06:33.390 INFO [main] org.apache.catalina.core.StandardService.startInternal Starting service [Catalina]
+02-Dec-2026 06:06:33.391 INFO [main] org.apache.catalina.core.StandardEngine.startInternal Starting Servlet engine: [Apache Tomcat/10.1.24]
+02-Dec-2026 06:06:33.430 INFO [main] org.apache.catalina.startup.HostConfig.deployWAR Deploying web application archive [/workspace/att-tools/deploy-baseline/tomcat/webapps/att.war]
+02-Dec-2026 06:06:35.170 INFO [main] org.apache.jasper.servlet.TldScanner.scanJars At least one JAR was scanned for TLDs yet contained no TLDs. Enable debug logging for this logger for a complete list of JARs that were scanned but no TLDs were found in them. Skipping unneeded JARs during scanning can improve startup time and JSP compilation time.
+02-Dec-2026 06:06:37.648 WARNING [main] att.server.ServerRuntime.<init> Inspection masking is disabled; ordinary package values are visible to authorized callers, while classified secrets remain protected
+02-Dec-2026 06:06:37.652 WARNING [main] att.server.ServerRuntime.<init> server.security.checkCrossOrigin is disabled; configure trusted proxy origin handling and retain local-auth CSRF protection
+02-Dec-2026 06:06:37.679 INFO [main] org.apache.catalina.startup.HostConfig.deployWAR Deployment of web application archive [/workspace/att-tools/deploy-baseline/tomcat/webapps/att.war] has finished in [4,248] ms
+02-Dec-2026 06:06:37.679 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deploying web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/host-manager]
+02-Dec-2026 06:06:37.736 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deployment of web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/host-manager] has finished in [56] ms
+02-Dec-2026 06:06:37.736 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deploying web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/manager]
+02-Dec-2026 06:06:37.763 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deployment of web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/manager] has finished in [27] ms
+02-Dec-2026 06:06:37.763 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deploying web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/ROOT]
+02-Dec-2026 06:06:37.786 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deployment of web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/ROOT] has finished in [23] ms
+02-Dec-2026 06:06:37.786 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deploying web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/examples]
+02-Dec-2026 06:06:38.059 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deployment of web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/examples] has finished in [273] ms
+02-Dec-2026 06:06:38.059 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deploying web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/docs]
+02-Dec-2026 06:06:38.076 INFO [main] org.apache.catalina.startup.HostConfig.deployDirectory Deployment of web application directory [/workspace/att-tools/deploy-baseline/tomcat/webapps/docs] has finished in [17] ms
+02-Dec-2026 06:06:38.081 INFO [main] org.apache.coyote.AbstractProtocol.start Starting ProtocolHandler ["http-nio-127.0.0.1-18090"]
+02-Dec-2026 06:06:38.122 INFO [main] org.apache.catalina.startup.Catalina.start Server startup in [4776] milliseconds
+02-Dec-2026 06:12:01.968 INFO [Thread-2] org.apache.coyote.AbstractProtocol.pause Pausing ProtocolHandler ["http-nio-127.0.0.1-18090"]
+02-Dec-2026 06:12:01.977 INFO [Thread-2] org.apache.catalina.core.StandardService.stopInternal Stopping service [Catalina]
+02-Dec-2026 06:12:02.285 WARNING [Thread-2] org.apache.catalina.loader.WebappClassLoaderBase.clearReferencesThreads The web application [att] appears to have started a thread named [att-config-impact-1] but has failed to stop it. This is very likely to create a memory leak. Stack trace of thread:
+ java.base@17.0.21.1/jdk.internal.misc.Unsafe.park(Native Method)
+ java.base@17.0.21.1/java.util.concurrent.locks.LockSupport.parkNanos(LockSupport.java:252)
+ java.base@17.0.21.1/java.util.concurrent.SynchronousQueue$TransferStack.transfer(SynchronousQueue.java:401)
+ java.base@17.0.21.1/java.util.concurrent.SynchronousQueue.poll(SynchronousQueue.java:903)
+ java.base@17.0.21.1/java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1061)
+ java.base@17.0.21.1/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1122)
+ java.base@17.0.21.1/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:635)
+ java.base@17.0.21.1/java.lang.Thread.run(Thread.java:840)
+02-Dec-2026 06:12:02.299 INFO [Thread-2] org.apache.coyote.AbstractProtocol.stop Stopping ProtocolHandler ["http-nio-127.0.0.1-18090"]
+02-Dec-2026 06:12:02.316 INFO [Thread-2] org.apache.coyote.AbstractProtocol.destroy Destroying ProtocolHandler ["http-nio-127.0.0.1-18090"]

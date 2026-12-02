@@ -1,0 +1,47 @@
+{
+  "A": {
+    "commit": "428245caafb4e85d96b8fbf0d14da3852315cc80",
+    "local": {
+      "bytes": 24595369,
+      "sha256": "2ae8451a76af47b164042ec9e26558a157306cff93be22636fc8a40501a36701"
+    },
+    "server": {
+      "bytes": 29500341,
+      "sha256": "b1458bff492eac024ac2a9631724104a0412c130e6500b5cfa5338765847e9d4"
+    },
+    "war": {
+      "bytes": 29489447,
+      "sha256": "177bf538da8c30ea9f5cd43321bdb6c1f531ac65522453391b3b40b48a8f5908"
+    }
+  },
+  "B": {
+    "commit": "758d65e83fa6597523ba758d846a78e3718f5c4d",
+    "local": {
+      "bytes": 24626406,
+      "sha256": "bde05957e2460eca49b6489c1839030ce713e199d509b446e959c73ac2147b5e"
+    },
+    "server": {
+      "bytes": 10156079,
+      "sha256": "72cac54cb13e415c0ec94e842df6aba79ba42de16da48101f8b2e6c330e93d52"
+    },
+    "war": {
+      "bytes": 10149229,
+      "sha256": "50eb8f96ea6fa7c61c5d11ba03ac15630e7f48f9288d7c53b91002847ea85df1"
+    }
+  },
+  "C": {
+    "commit": "66f68abbf4b941694b99c6806bd941da7a8ac45b",
+    "local": {
+      "bytes": 24628709,
+      "sha256": "015398b0b7537288dc8e14f92793d125364a530a1b3fb6373fa34e5da0ec6f11"
+    },
+    "server": {
+      "bytes": 10157035,
+      "sha256": "b461ee7993844bd84cb305e9fea926afce65cd15cc2f9f72710fdf13a094ddbb"
+    },
+    "war": {
+      "bytes": 10150264,
+      "sha256": "e833c208f5e195ab8d9fbc8f6a0fc6b733e8cf16a4edf9046e86a180790940a2"
+    }
+  }
+}

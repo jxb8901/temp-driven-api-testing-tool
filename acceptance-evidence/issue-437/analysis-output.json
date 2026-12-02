@@ -1,0 +1,269 @@
+{
+  "baseline-vs-candidate": {
+    "config_impact": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 688.9757759488929,
+          "candidate_ms": 843.3374890997582,
+          "difference_ms": 154.36171315086528,
+          "change_percent": 22.404519656481447,
+          "major": true
+        },
+        {
+          "round": 2,
+          "baseline_ms": 654.817338898465,
+          "candidate_ms": 830.2302596977823,
+          "difference_ms": 175.41292079931736,
+          "change_percent": 26.788069035312557,
+          "major": true
+        },
+        {
+          "round": 3,
+          "baseline_ms": 721.3121208023948,
+          "candidate_ms": 1085.3625834479315,
+          "difference_ms": 364.05046264553664,
+          "change_percent": 50.47058716281702,
+          "major": true
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": true
+    },
+    "inspection": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 74.56345514892745,
+          "candidate_ms": 44.85027979826555,
+          "difference_ms": -29.7131753506619,
+          "change_percent": -39.849515142927636,
+          "major": false
+        },
+        {
+          "round": 2,
+          "baseline_ms": 70.90500019858155,
+          "candidate_ms": 41.811806752775716,
+          "difference_ms": -29.09319344580583,
+          "change_percent": -41.031229623193546,
+          "major": false
+        },
+        {
+          "round": 3,
+          "baseline_ms": 56.229341599282634,
+          "candidate_ms": 43.126960751760635,
+          "difference_ms": -13.102380847522,
+          "change_percent": -23.301679292096065,
+          "major": false
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": false
+    },
+    "admission": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 509.33879575022706,
+          "candidate_ms": 826.3859348009646,
+          "difference_ms": 317.04713905073754,
+          "change_percent": 62.24680736988534,
+          "major": true
+        },
+        {
+          "round": 2,
+          "baseline_ms": 519.2884424021031,
+          "candidate_ms": 725.1908519503556,
+          "difference_ms": 205.90240954825254,
+          "change_percent": 39.65087468455828,
+          "major": true
+        },
+        {
+          "round": 3,
+          "baseline_ms": 530.088700449778,
+          "candidate_ms": 897.1495018515263,
+          "difference_ms": 367.06080140174834,
+          "change_percent": 69.24516615621098,
+          "major": true
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": true
+    }
+  },
+  "candidate-vs-perf-index": {
+    "config_impact": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 843.3374890997582,
+          "candidate_ms": 828.27501364809,
+          "difference_ms": -15.062475451668206,
+          "change_percent": -1.7860554815068195,
+          "major": false
+        },
+        {
+          "round": 2,
+          "baseline_ms": 830.2302596977823,
+          "candidate_ms": 974.8134509998634,
+          "difference_ms": 144.5831913020811,
+          "change_percent": 17.41483035738926,
+          "major": false
+        },
+        {
+          "round": 3,
+          "baseline_ms": 1085.3625834479315,
+          "candidate_ms": 699.3960523996066,
+          "difference_ms": -385.9665310483249,
+          "change_percent": -35.56106843320539,
+          "major": false
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": false
+    },
+    "inspection": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 44.85027979826555,
+          "candidate_ms": 54.96397659881039,
+          "difference_ms": 10.113696800544844,
+          "change_percent": 22.54990792930563,
+          "major": false
+        },
+        {
+          "round": 2,
+          "baseline_ms": 41.811806752775716,
+          "candidate_ms": 37.681749352123,
+          "difference_ms": -4.130057400652717,
+          "change_percent": -9.877730051401185,
+          "major": false
+        },
+        {
+          "round": 3,
+          "baseline_ms": 43.126960751760635,
+          "candidate_ms": 42.891471300026744,
+          "difference_ms": -0.23548945173389058,
+          "change_percent": -0.5460376702392061,
+          "major": false
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": false
+    },
+    "admission": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 826.3859348009646,
+          "candidate_ms": 784.4858630498492,
+          "difference_ms": -41.90007175111543,
+          "change_percent": -5.070278908027045,
+          "major": false
+        },
+        {
+          "round": 2,
+          "baseline_ms": 725.1908519503556,
+          "candidate_ms": 892.7981281007304,
+          "difference_ms": 167.6072761503748,
+          "change_percent": 23.112160846983308,
+          "major": true
+        },
+        {
+          "round": 3,
+          "baseline_ms": 897.1495018515263,
+          "candidate_ms": 597.6275011033066,
+          "difference_ms": -299.52200074821974,
+          "change_percent": -33.38596300060021,
+          "major": false
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": false
+    }
+  },
+  "baseline-vs-perf-index": {
+    "config_impact": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 688.9757759488929,
+          "candidate_ms": 828.27501364809,
+          "difference_ms": 139.29923769919708,
+          "change_percent": 20.218307023544767,
+          "major": true
+        },
+        {
+          "round": 2,
+          "baseline_ms": 654.817338898465,
+          "candidate_ms": 974.8134509998634,
+          "difference_ms": 319.99611210139847,
+          "change_percent": 48.86799617122182,
+          "major": true
+        },
+        {
+          "round": 3,
+          "baseline_ms": 721.3121208023948,
+          "candidate_ms": 699.3960523996066,
+          "difference_ms": -21.916068402788255,
+          "change_percent": -3.0383613099983124,
+          "major": false
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": true
+    },
+    "inspection": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 74.56345514892745,
+          "candidate_ms": 54.96397659881039,
+          "difference_ms": -19.599478550117055,
+          "change_percent": -26.285636188626892,
+          "major": false
+        },
+        {
+          "round": 2,
+          "baseline_ms": 70.90500019858155,
+          "candidate_ms": 37.681749352123,
+          "difference_ms": -33.22325084645855,
+          "change_percent": -46.85600557564511,
+          "major": false
+        },
+        {
+          "round": 3,
+          "baseline_ms": 56.229341599282634,
+          "candidate_ms": 42.891471300026744,
+          "difference_ms": -13.33787029925589,
+          "change_percent": -23.720481015602097,
+          "major": false
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": false
+    },
+    "admission": {
+      "rounds": [
+        {
+          "round": 1,
+          "baseline_ms": 509.33879575022706,
+          "candidate_ms": 784.4858630498492,
+          "difference_ms": 275.1470672996221,
+          "change_percent": 54.02044171686276,
+          "major": true
+        },
+        {
+          "round": 2,
+          "baseline_ms": 519.2884424021031,
+          "candidate_ms": 892.7981281007304,
+          "difference_ms": 373.5096856986273,
+          "change_percent": 71.9272094658725,
+          "major": true
+        },
+        {
+          "round": 3,
+          "baseline_ms": 530.088700449778,
+          "candidate_ms": 597.6275011033066,
+          "difference_ms": 67.5388006535286,
+          "change_percent": 12.741037602994028,
+          "major": false
+        }
+      ],
+      "threshold_exceeded_in_two_rounds": true
+    }
+  }
+}

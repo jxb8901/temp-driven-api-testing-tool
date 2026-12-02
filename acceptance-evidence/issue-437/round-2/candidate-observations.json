@@ -1,0 +1,5831 @@
+{
+  "attempts": [
+    {
+      "environment": "SIT",
+      "index": 0,
+      "latency_ms": 25.70690500215278,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21338.418103228
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 0,
+      "latency_ms": 788.3668760005094,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21338.416223706
+    },
+    {
+      "environment": "SIT",
+      "index": 1,
+      "latency_ms": 22.343888998875627,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21342.41651902
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 1,
+      "latency_ms": 931.0733000020264,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21342.416976449
+    },
+    {
+      "environment": "SIT",
+      "index": 0,
+      "latency_ms": 798.32340899884,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21338.420303892
+    },
+    {
+      "environment": "SIT",
+      "index": 1,
+      "latency_ms": 840.3511340002296,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21342.415840083
+    },
+    {
+      "environment": "UAT",
+      "index": 2,
+      "latency_ms": 32.90915899924585,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21346.415486382
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 2,
+      "latency_ms": 798.7263070026529,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21346.416263719
+    },
+    {
+      "environment": "UAT",
+      "index": 2,
+      "latency_ms": 618.2827859993267,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21346.416081295
+    },
+    {
+      "environment": "UAT",
+      "index": 3,
+      "latency_ms": 36.63979199700407,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21350.415508261
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 3,
+      "latency_ms": 784.242906000145,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21350.416359496
+    },
+    {
+      "environment": "UAT",
+      "index": 3,
+      "latency_ms": 681.6086210019421,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21350.416588836
+    },
+    {
+      "environment": "SIT",
+      "index": 4,
+      "latency_ms": 20.115015999181196,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21354.41631268
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 4,
+      "latency_ms": 829.0283549977175,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21354.415447848
+    },
+    {
+      "environment": "SIT",
+      "index": 4,
+      "latency_ms": 721.3417700004356,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21354.415916652
+    },
+    {
+      "environment": "SIT",
+      "index": 5,
+      "latency_ms": 40.569052998762345,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21358.416493669
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 5,
+      "latency_ms": 688.6333109978295,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21358.416199037
+    },
+    {
+      "environment": "UAT",
+      "index": 6,
+      "latency_ms": 31.32658399772481,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21362.418086917
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 6,
+      "latency_ms": 773.5934789998282,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21362.416490078
+    },
+    {
+      "environment": "SIT",
+      "index": 5,
+      "latency_ms": 691.6223330008506,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21358.415465957
+    },
+    {
+      "environment": "UAT",
+      "index": 6,
+      "latency_ms": 645.8642350007722,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21362.417340825
+    },
+    {
+      "environment": "UAT",
+      "index": 7,
+      "latency_ms": 30.379340998479165,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21366.432324629
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 7,
+      "latency_ms": 737.7084229992761,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21366.422828297
+    },
+    {
+      "environment": "UAT",
+      "index": 7,
+      "latency_ms": 535.1211519991921,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21366.428269252
+    },
+    {
+      "environment": "SIT",
+      "index": 8,
+      "latency_ms": 129.98889600203256,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21370.423352208
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 8,
+      "latency_ms": 853.0664489990158,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21370.418419515
+    },
+    {
+      "environment": "SIT",
+      "index": 8,
+      "latency_ms": 618.2838429995172,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21370.422210955
+    },
+    {
+      "environment": "SIT",
+      "index": 9,
+      "latency_ms": 23.85136200246052,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21374.415461085
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 9,
+      "latency_ms": 575.5229870010226,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21374.415985571
+    },
+    {
+      "environment": "SIT",
+      "index": 9,
+      "latency_ms": 510.70315900142305,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21374.41652999
+    },
+    {
+      "environment": "UAT",
+      "index": 10,
+      "latency_ms": 41.48504400291131,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21378.418396093
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 10,
+      "latency_ms": 623.5444140002073,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21378.423231842
+    },
+    {
+      "environment": "UAT",
+      "index": 11,
+      "latency_ms": 48.020299000199884,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21382.415970317
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 11,
+      "latency_ms": 639.6435399983602,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21382.415466595
+    },
+    {
+      "environment": "UAT",
+      "index": 10,
+      "latency_ms": 644.1780240020307,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21378.422496797
+    },
+    {
+      "environment": "UAT",
+      "index": 11,
+      "latency_ms": 513.5318450011255,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21382.417084906
+    },
+    {
+      "environment": "SIT",
+      "index": 12,
+      "latency_ms": 28.470183999161236,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21386.417520137
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 12,
+      "latency_ms": 632.1650360005151,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21386.417236556
+    },
+    {
+      "environment": "SIT",
+      "index": 12,
+      "latency_ms": 551.5834520010685,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21386.415636463
+    },
+    {
+      "environment": "SIT",
+      "index": 13,
+      "latency_ms": 22.0279639979708,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21390.415458143
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 13,
+      "latency_ms": 583.953465000377,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21390.41664123
+    },
+    {
+      "environment": "SIT",
+      "index": 13,
+      "latency_ms": 510.9334340013447,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21390.415928805
+    },
+    {
+      "environment": "UAT",
+      "index": 14,
+      "latency_ms": 32.945005001238314,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21394.415476438
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 14,
+      "latency_ms": 984.6997220010962,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21394.415928451
+    },
+    {
+      "environment": "UAT",
+      "index": 14,
+      "latency_ms": 893.26986100059,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21394.416462639
+    },
+    {
+      "environment": "UAT",
+      "index": 15,
+      "latency_ms": 17.926054002600722,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21398.416508493
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 15,
+      "latency_ms": 660.4363320002449,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21398.416236546
+    },
+    {
+      "environment": "SIT",
+      "index": 16,
+      "latency_ms": 31.575975997839123,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21402.41587562
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 16,
+      "latency_ms": 527.8408550002496,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21402.415442676
+    },
+    {
+      "environment": "UAT",
+      "index": 15,
+      "latency_ms": 663.3301910005684,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21398.415476794
+    },
+    {
+      "environment": "SIT",
+      "index": 16,
+      "latency_ms": 481.4929879976262,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21402.416307383
+    },
+    {
+      "environment": "SIT",
+      "index": 17,
+      "latency_ms": 26.13877299882006,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21406.415495296
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 17,
+      "latency_ms": 613.2892890018411,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21406.416688635
+    },
+    {
+      "environment": "SIT",
+      "index": 17,
+      "latency_ms": 530.5798789995606,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21406.416330707
+    },
+    {
+      "environment": "UAT",
+      "index": 18,
+      "latency_ms": 15.819098000065424,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21410.416636611
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 18,
+      "latency_ms": 546.5825479986961,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21410.416192743
+    },
+    {
+      "environment": "UAT",
+      "index": 18,
+      "latency_ms": 462.9344940003648,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21410.415556719
+    },
+    {
+      "environment": "UAT",
+      "index": 19,
+      "latency_ms": 17.27821500026039,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21414.415924819
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 19,
+      "latency_ms": 592.4101409982541,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21414.41545237
+    },
+    {
+      "environment": "UAT",
+      "index": 19,
+      "latency_ms": 528.023208000377,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21414.416376789
+    },
+    {
+      "environment": "SIT",
+      "index": 20,
+      "latency_ms": 18.20500100075151,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21418.415965996
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 20,
+      "latency_ms": 454.2808639998839,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21418.415518012
+    },
+    {
+      "environment": "SIT",
+      "index": 21,
+      "latency_ms": 28.07875899816281,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21422.416109204
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 21,
+      "latency_ms": 490.79978999725427,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21422.415579305
+    },
+    {
+      "environment": "SIT",
+      "index": 20,
+      "latency_ms": 460.01981500012334,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21418.41644278
+    },
+    {
+      "environment": "SIT",
+      "index": 21,
+      "latency_ms": 421.96902800060343,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21422.415815312
+    },
+    {
+      "environment": "UAT",
+      "index": 22,
+      "latency_ms": 30.589863999921363,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21426.417337764
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 22,
+      "latency_ms": 775.870235000184,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21426.417053178
+    },
+    {
+      "environment": "UAT",
+      "index": 22,
+      "latency_ms": 705.7259899993369,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21426.415475949
+    },
+    {
+      "environment": "UAT",
+      "index": 23,
+      "latency_ms": 30.82571299819392,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21430.420531109
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 23,
+      "latency_ms": 529.5219809995615,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21430.4177154
+    },
+    {
+      "environment": "UAT",
+      "index": 23,
+      "latency_ms": 452.32347400087747,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21430.419880759
+    },
+    {
+      "environment": "SIT",
+      "index": 24,
+      "latency_ms": 23.62977300072089,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21434.417479214
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 24,
+      "latency_ms": 583.7191400023585,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21434.416927745
+    },
+    {
+      "environment": "SIT",
+      "index": 24,
+      "latency_ms": 475.021177000599,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21434.41587061
+    },
+    {
+      "environment": "SIT",
+      "index": 25,
+      "latency_ms": 19.124458001897437,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21438.417845932
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 25,
+      "latency_ms": 496.96486500033643,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21438.415995123
+    },
+    {
+      "environment": "UAT",
+      "index": 26,
+      "latency_ms": 24.47469799881219,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21442.417384699
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 26,
+      "latency_ms": 458.9374829993176,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21442.416258719
+    },
+    {
+      "environment": "SIT",
+      "index": 25,
+      "latency_ms": 505.43766200280515,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21438.417443707
+    },
+    {
+      "environment": "UAT",
+      "index": 26,
+      "latency_ms": 366.7047710005136,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21442.417062781
+    },
+    {
+      "environment": "UAT",
+      "index": 27,
+      "latency_ms": 19.972391000919743,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21446.415841047
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 27,
+      "latency_ms": 502.31843599976855,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21446.415447445
+    },
+    {
+      "environment": "UAT",
+      "index": 27,
+      "latency_ms": 418.6644370020076,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21446.416958989
+    },
+    {
+      "environment": "SIT",
+      "index": 28,
+      "latency_ms": 31.735126998682972,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21450.415540218
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 28,
+      "latency_ms": 421.0557049991621,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21450.416960898
+    },
+    {
+      "environment": "SIT",
+      "index": 28,
+      "latency_ms": 356.5646460010612,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21450.417413231
+    },
+    {
+      "environment": "SIT",
+      "index": 29,
+      "latency_ms": 18.973274000018137,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21454.415488511
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 29,
+      "latency_ms": 597.7891449983872,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21454.416581024
+    },
+    {
+      "environment": "SIT",
+      "index": 29,
+      "latency_ms": 536.1170229989511,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21454.416243296
+    },
+    {
+      "environment": "UAT",
+      "index": 30,
+      "latency_ms": 23.06676999796764,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21458.41712692
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 30,
+      "latency_ms": 532.7105540018238,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21458.415516772
+    },
+    {
+      "environment": "UAT",
+      "index": 31,
+      "latency_ms": 20.49111899759737,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21462.415849443
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 31,
+      "latency_ms": 533.0816929999855,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21462.416247603
+    },
+    {
+      "environment": "UAT",
+      "index": 30,
+      "latency_ms": 538.7777069990989,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21458.416557515
+    },
+    {
+      "environment": "UAT",
+      "index": 31,
+      "latency_ms": 453.3977729988692,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21462.415462519
+    },
+    {
+      "environment": "SIT",
+      "index": 32,
+      "latency_ms": 23.90426999772899,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21466.417338635
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 32,
+      "latency_ms": 627.2129890021461,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21466.415444387
+    },
+    {
+      "environment": "SIT",
+      "index": 32,
+      "latency_ms": 574.9988819989085,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21466.416697541
+    },
+    {
+      "environment": "SIT",
+      "index": 33,
+      "latency_ms": 29.09379500124487,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21470.415545018
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 33,
+      "latency_ms": 539.6230240003206,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21470.416067317
+    },
+    {
+      "environment": "SIT",
+      "index": 33,
+      "latency_ms": 445.9015199972782,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21470.416283279
+    },
+    {
+      "environment": "UAT",
+      "index": 34,
+      "latency_ms": 17.78405400182237,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21474.416591191
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 34,
+      "latency_ms": 436.3118199980818,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21474.416147879
+    },
+    {
+      "environment": "UAT",
+      "index": 34,
+      "latency_ms": 357.2092439972039,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21474.415439235
+    },
+    {
+      "environment": "UAT",
+      "index": 35,
+      "latency_ms": 22.079063001001487,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21478.416155368
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 35,
+      "latency_ms": 441.7404390005686,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21478.416398014
+    },
+    {
+      "environment": "UAT",
+      "index": 35,
+      "latency_ms": 444.2237170005683,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21478.415478024
+    },
+    {
+      "environment": "SIT",
+      "index": 36,
+      "latency_ms": 22.957411001698347,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21482.420093021
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 36,
+      "latency_ms": 567.2482539994235,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21482.415420263
+    },
+    {
+      "environment": "SIT",
+      "index": 36,
+      "latency_ms": 466.82471000167425,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21482.415887527
+    },
+    {
+      "environment": "SIT",
+      "index": 37,
+      "latency_ms": 29.6604950017354,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21486.416565375
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 37,
+      "latency_ms": 724.1012890008278,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21486.415473265
+    },
+    {
+      "environment": "SIT",
+      "index": 37,
+      "latency_ms": 640.1675550005166,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21486.417008394
+    },
+    {
+      "environment": "UAT",
+      "index": 38,
+      "latency_ms": 22.214344000531128,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21490.417492262
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 38,
+      "latency_ms": 636.6915910002717,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21490.417930646
+    },
+    {
+      "environment": "UAT",
+      "index": 38,
+      "latency_ms": 552.8632109999307,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21490.416171155
+    },
+    {
+      "environment": "UAT",
+      "index": 39,
+      "latency_ms": 24.37360499970964,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21494.416309409
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 39,
+      "latency_ms": 404.1053180008021,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21494.416489483
+    },
+    {
+      "environment": "UAT",
+      "index": 39,
+      "latency_ms": 328.92027399793733,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21494.415710439
+    },
+    {
+      "environment": "SIT",
+      "index": 40,
+      "latency_ms": 31.933333000779385,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21498.419834774
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 40,
+      "latency_ms": 483.8548379993881,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21498.415484701
+    },
+    {
+      "environment": "SIT",
+      "index": 41,
+      "latency_ms": 18.133347999537364,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21502.416258219
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 41,
+      "latency_ms": 521.195445999183,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21502.415491632
+    },
+    {
+      "environment": "SIT",
+      "index": 40,
+      "latency_ms": 485.82125900065876,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21498.419198976
+    },
+    {
+      "environment": "SIT",
+      "index": 41,
+      "latency_ms": 452.2390509991965,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21502.416566401
+    },
+    {
+      "environment": "UAT",
+      "index": 42,
+      "latency_ms": 27.67458300149883,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21506.416865313
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 42,
+      "latency_ms": 527.0613270004105,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21506.417203261
+    },
+    {
+      "environment": "UAT",
+      "index": 42,
+      "latency_ms": 437.6873159999377,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21506.415452758
+    },
+    {
+      "environment": "UAT",
+      "index": 43,
+      "latency_ms": 20.646947999921395,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21510.416626586
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 43,
+      "latency_ms": 481.7901599999459,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21510.416137532
+    },
+    {
+      "environment": "UAT",
+      "index": 43,
+      "latency_ms": 406.07056600129,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21510.415510893
+    },
+    {
+      "environment": "SIT",
+      "index": 44,
+      "latency_ms": 22.319240000797436,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21514.415474407
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 44,
+      "latency_ms": 600.6234960004804,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21514.416142996
+    },
+    {
+      "environment": "SIT",
+      "index": 44,
+      "latency_ms": 530.4767139969044,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21514.416533854
+    },
+    {
+      "environment": "SIT",
+      "index": 45,
+      "latency_ms": 24.41797699793824,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21518.415985561
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 45,
+      "latency_ms": 484.0926049982954,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21518.416368169
+    },
+    {
+      "environment": "UAT",
+      "index": 46,
+      "latency_ms": 32.293748001393396,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21522.416520755
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 46,
+      "latency_ms": 425.8802389995253,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21522.415430095
+    },
+    {
+      "environment": "SIT",
+      "index": 45,
+      "latency_ms": 488.8788509997539,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21518.415547633
+    },
+    {
+      "environment": "UAT",
+      "index": 46,
+      "latency_ms": 362.8155959995638,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21522.41580825
+    },
+    {
+      "environment": "UAT",
+      "index": 47,
+      "latency_ms": 23.554870000225492,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21526.418553147
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 47,
+      "latency_ms": 468.84354099893244,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21526.415445841
+    },
+    {
+      "environment": "UAT",
+      "index": 47,
+      "latency_ms": 387.6980720015126,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21526.416545047
+    },
+    {
+      "environment": "SIT",
+      "index": 48,
+      "latency_ms": 20.467351998377126,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21530.415508442
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 48,
+      "latency_ms": 432.41035099708824,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21530.416066565
+    },
+    {
+      "environment": "SIT",
+      "index": 48,
+      "latency_ms": 347.2674919976271,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21530.416227085
+    },
+    {
+      "environment": "SIT",
+      "index": 49,
+      "latency_ms": 20.316844998887973,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21534.416732021
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 49,
+      "latency_ms": 404.00248899823055,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21534.415524158
+    },
+    {
+      "environment": "SIT",
+      "index": 49,
+      "latency_ms": 324.41501699941,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21534.416167873
+    },
+    {
+      "environment": "UAT",
+      "index": 50,
+      "latency_ms": 17.427160000806907,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21538.416804827
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 50,
+      "latency_ms": 407.69332900163135,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21538.415782357
+    },
+    {
+      "environment": "UAT",
+      "index": 50,
+      "latency_ms": 415.99585699805175,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21538.416491755
+    },
+    {
+      "environment": "UAT",
+      "index": 51,
+      "latency_ms": 29.798196999763604,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21542.415455454
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 51,
+      "latency_ms": 468.66948699971545,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21542.415792266
+    },
+    {
+      "environment": "UAT",
+      "index": 51,
+      "latency_ms": 406.4801999993506,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21542.416111008
+    },
+    {
+      "environment": "SIT",
+      "index": 52,
+      "latency_ms": 36.25036200173781,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21546.419442141
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 52,
+      "latency_ms": 528.4800169974915,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21546.42017452
+    },
+    {
+      "environment": "SIT",
+      "index": 52,
+      "latency_ms": 412.49823899852345,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21546.41705479
+    },
+    {
+      "environment": "SIT",
+      "index": 53,
+      "latency_ms": 20.486979999986943,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21550.416505335
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 53,
+      "latency_ms": 402.1076409990201,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21550.416239793
+    },
+    {
+      "environment": "SIT",
+      "index": 53,
+      "latency_ms": 339.96817899969756,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21550.415499563
+    },
+    {
+      "environment": "UAT",
+      "index": 54,
+      "latency_ms": 24.938245998782804,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21554.415485441
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 54,
+      "latency_ms": 538.1903689994942,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21554.416532758
+    },
+    {
+      "environment": "UAT",
+      "index": 54,
+      "latency_ms": 472.88764599943534,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21554.41619178
+    },
+    {
+      "environment": "UAT",
+      "index": 55,
+      "latency_ms": 26.509037001233082,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21558.417074441
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 55,
+      "latency_ms": 457.70500100115896,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21558.416669149
+    },
+    {
+      "environment": "UAT",
+      "index": 55,
+      "latency_ms": 465.1696979999542,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21558.41556424
+    },
+    {
+      "environment": "SIT",
+      "index": 56,
+      "latency_ms": 41.17095900073764,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 21562.415470562
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 56,
+      "latency_ms": 480.97316599887563,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21562.420294233
+    },
+    {
+      "environment": "SIT",
+      "index": 56,
+      "latency_ms": 421.14536999724805,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21562.415872739
+    },
+    {
+      "environment": "SIT",
+      "index": 57,
+      "latency_ms": 57.52587700044387,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "SIT",
+      "started_monotonic": 21566.416135203
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 57,
+      "latency_ms": 609.4357440015301,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21566.41543515
+    },
+    {
+      "environment": "SIT",
+      "index": 57,
+      "latency_ms": 493.0454169989389,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21566.416501882
+    },
+    {
+      "environment": "UAT",
+      "index": 58,
+      "latency_ms": 16.766067001299234,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "UAT",
+      "started_monotonic": 21570.415887629
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 58,
+      "latency_ms": 493.0810960031522,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21570.415478081
+    },
+    {
+      "environment": "UAT",
+      "index": 58,
+      "latency_ms": 432.8610650009068,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "payments",
+      "started_monotonic": 21570.416510887
+    },
+    {
+      "environment": "UAT",
+      "index": 59,
+      "latency_ms": 17.304914003034355,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "settlements",
+      "response_environment": "UAT",
+      "started_monotonic": 21574.417154737
+    },
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "UAT",
+      "index": 59,
+      "latency_ms": 476.5214710023429,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "settlements",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 21574.416329268
+    },
+    {
+      "environment": "UAT",
+      "index": 59,
+      "latency_ms": 404.7577450000972,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 21574.417745377
+    }
+  ],
+  "cancellations": [
+    {
+      "job_id": "J39A0AAB5E9DB46D1",
+      "latency_ms": 3736.9443110001157,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "J220D68A803574DDD",
+      "latency_ms": 3652.2974760009674,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "JD09833C130C54856",
+      "latency_ms": 3530.5264130001888,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "J2B107237ED5847B5",
+      "latency_ms": 3405.3929949986923,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "JEE51223641F146A7",
+      "latency_ms": 3547.693160999188,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "JEA59617C5CFE4D88",
+      "latency_ms": 3498.7939669990737,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "J49F22D619A9540FC",
+      "latency_ms": 3547.2307380005077,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "J28964468AD4B41E1",
+      "latency_ms": 3052.368673001183,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "JFD135F8F454846FD",
+      "latency_ms": 3551.5287119997083,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "J506BF542F25E4EC8",
+      "latency_ms": 3497.7836270008993,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "JD0795226AE534CBD",
+      "latency_ms": 3033.684928999719,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    },
+    {
+      "job_id": "JDD02767F82114307",
+      "latency_ms": 3033.462732000771,
+      "response": "CANCELLED",
+      "terminal": "CANCELLED"
+    }
+  ],
+  "jobs": [
+    {
+      "expected": "CANCELLED",
+      "job_id": "J39A0AAB5E9DB46D1",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J3D2DADE3636F4D6E",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J6D86443EFF0B4B69",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JDFAFC2B9C3294218",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J3A0BB2FC1EA4440C",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "J220D68A803574DDD",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JF216E7D5C1A34E37",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J6035FFEEBDBD4820",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JF01FF1396CD8404D",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J22EE72DA117E422E",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "JD09833C130C54856",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JF080FB765F4D4F42",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JF95FB3C0EFF644FB",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J98207203B30E431E",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JB16B0932D3924894",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "J2B107237ED5847B5",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J825D2280436D4254",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J22865ABD60D54FBB",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JF8870D2F5A1D46C7",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J6D7A315E6CB34AEB",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "JEE51223641F146A7",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J331DA3F583D44BE6",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J5C96138E21D64347",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J13943EED5AB64D26",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J4180785C95C041D5",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "JEA59617C5CFE4D88",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JA80D488D61474498",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JB65B95ED451240FF",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J4315E3DEF2104F24",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J06854E3C82E94BD6",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "J49F22D619A9540FC",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J90514C52ADE54099",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J2F3AABEDA93F41B6",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J2E92F9F1988542A2",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JE7579C7220A544E2",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "J28964468AD4B41E1",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J26133731C4C94D52",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JA0BCDB331BFF4BA7",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JDC6F7756735C4555",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J8E17278FFC6A496A",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "JFD135F8F454846FD",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J5D28DA9A60484BA7",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JB819029529444CF4",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J3BE533904B4043B6",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JFB9AA74AC5E14566",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "J506BF542F25E4EC8",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JE83A338F5AA14590",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J39F29FC602764B11",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JEFE797F0BDE34D05",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J6A66AA8F12E646C2",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "JD0795226AE534CBD",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J34190CF30AA049D6",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J909489DFF2304006",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JD7A024A754654769",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JB8E7AD1E9E7F4248",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "CANCELLED",
+      "job_id": "JDD02767F82114307",
+      "measured": true,
+      "terminal": "CANCELLED"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JCA38CB53AEAC4924",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J7FE6E0E0488B4539",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "JD4AB6FA3453D4C1D",
+      "measured": true,
+      "terminal": "PASS"
+    },
+    {
+      "expected": "PASS",
+      "job_id": "J674B94D9DA6D49AA",
+      "measured": true,
+      "terminal": "PASS"
+    }
+  ],
+  "live_processes_after_settle": [
+    33299,
+    33411,
+    33388,
+    33364
+  ],
+  "monitoring_after_settle": {
+    "capturedAt": "2026-12-02T05:49:58.987066819Z",
+    "executionPool": {
+      "coldFallbacks": 0,
+      "enabled": false,
+      "idleCpuMetricsAvailable": true,
+      "idleCpuMs": 0.0,
+      "idleHeapCapBytes": 0,
+      "leases": 0,
+      "maxIdle": 0,
+      "owned": 0,
+      "ready": 0,
+      "recoveryUncertain": false,
+      "starts": 0,
+      "startupFailures": 0
+    },
+    "health": {
+      "status": "UP",
+      "uptimeMs": 328986,
+      "version": "4.6.1"
+    },
+    "http": {
+      "clientErrors": 0,
+      "recentP50Ms": 5,
+      "recentP95Ms": 483,
+      "redirectRequests": 0,
+      "requests": 976,
+      "serverErrors": 0,
+      "successfulRequests": 976
+    },
+    "inspection": {
+      "busyWorkers": 0,
+      "configCacheHits": 0,
+      "configCacheMisses": 0,
+      "enabled": true,
+      "failures": null,
+      "indexCacheHits": 7,
+      "indexCacheMisses": 8,
+      "inspectorCacheHits": 107,
+      "inspectorCacheMisses": 243,
+      "liveProcesses": 3,
+      "requests": 1568,
+      "serverStages": {
+        "CONFIG_EVICTION": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "CONFIG_HIT": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "CONFIG_LOAD": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "CONFIG_MISS": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "CONFIG_PARSE": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "DISPATCH": {
+          "count": 1568,
+          "totalDurationMs": 73201
+        },
+        "HTTP": {
+          "count": 155,
+          "totalDurationMs": 67566
+        },
+        "INDEX_BUILD": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "INDEX_HIT": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "INDEX_MISS": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "INSPECTOR_EVICTION": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "INSPECTOR_HIT": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "INSPECTOR_MISS": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "INVALIDATION": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "PROCESSING": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "QUEUE": {
+          "count": 1568,
+          "totalDurationMs": 1041
+        },
+        "READ_BYTES": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "RESPONSE_BYTES": {
+          "count": 6356457,
+          "totalDurationMs": 0
+        },
+        "SOURCE": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "STARTUP": {
+          "count": 3,
+          "totalDurationMs": 30
+        },
+        "WATCH_OVERFLOW": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "WORKBOOK_PARSE": {
+          "count": 0,
+          "totalDurationMs": 0
+        },
+        "YAML_PARSE": {
+          "count": 0,
+          "totalDurationMs": 0
+        }
+      },
+      "totalDurationMs": 73201,
+      "workerCount": 3,
+      "workerStarts": 3,
+      "workers": [
+        {
+          "busy": false,
+          "configCacheHits": 0,
+          "configCacheMisses": 0,
+          "heapUsedBytes": 54582944,
+          "indexCacheHits": 3,
+          "indexCacheMisses": 4,
+          "inspectorCacheHits": 44,
+          "inspectorCacheMisses": 85,
+          "processAlive": true,
+          "processCpuTimeMs": 34990,
+          "slot": 0
+        },
+        {
+          "busy": false,
+          "configCacheHits": 0,
+          "configCacheMisses": 0,
+          "heapUsedBytes": 85531168,
+          "indexCacheHits": 2,
+          "indexCacheMisses": 2,
+          "inspectorCacheHits": 28,
+          "inspectorCacheMisses": 74,
+          "processAlive": true,
+          "processCpuTimeMs": 34900,
+          "slot": 1
+        },
+        {
+          "busy": false,
+          "configCacheHits": 0,
+          "configCacheMisses": 0,
+          "heapUsedBytes": 46937480,
+          "indexCacheHits": 2,
+          "indexCacheMisses": 2,
+          "inspectorCacheHits": 35,
+          "inspectorCacheMisses": 84,
+          "processAlive": true,
+          "processCpuTimeMs": 34520,
+          "slot": 2
+        }
+      ]
+    },
+    "jobs": {
+      "CANCELLED": 15,
+      "ERROR": 0,
+      "FAIL": 0,
+      "INVALID": 0,
+      "PASS": 61,
+      "PREPARING": 0,
+      "QUEUED": 0,
+      "RUNNING": 0
+    },
+    "journal": {
+      "activeCompactionAttempts": 0,
+      "activeCompactionFailures": 0,
+      "activeJobs": 0,
+      "activeJournalBytes": 0,
+      "activeListenerDispatchFailures": 0,
+      "activeMemoryOverBudgetBytes": 0,
+      "activeRetainedEvents": 0,
+      "activeRetainedMemoryBytes": 0,
+      "appendBytesWritten": 0,
+      "cachedTerminalJobs": 0,
+      "cachedTerminalWeightBytes": 0,
+      "compactionBytesWritten": 0,
+      "compactionFailuresSinceStart": 0,
+      "degradedActiveJobs": 0,
+      "maxJournalBytesPerJob": 67108864,
+      "memoryBudgetBytesPerJob": 16777216,
+      "oldestActiveCompactionAgeMs": 0,
+      "storageHeadroomLow": false,
+      "storageUsableBytes": 1655173120,
+      "writeAmplification": null
+    },
+    "origin": "server-runtime",
+    "process": {
+      "availableProcessors": 2,
+      "daemonThreadCount": 41,
+      "gcCount": 69,
+      "gcTimeMs": 901,
+      "heapCommittedBytes": 134217728,
+      "heapMaxBytes": 805306368,
+      "heapUsedBytes": 46063296,
+      "nonHeapCommittedBytes": 80216064,
+      "nonHeapUsedBytes": 77255648,
+      "peakThreadCount": 47,
+      "processCpuLoad": 0.00418063624497735,
+      "processCpuTimeMs": 65340,
+      "processRssBytes": null,
+      "threadCount": 44
+    },
+    "requestId": "f9a2090e-64b8-4e28-b84b-bb9a1f1fd7b7",
+    "scheduledLoad": {
+      "activeLoads": null,
+      "enabled": false,
+      "maxConcurrentRuns": null,
+      "nextDueAt": null,
+      "occurrences": null,
+      "scheduleCount": null
+    },
+    "schemaVersion": "att-monitoring/v1",
+    "storage": {
+      "archiveFailuresSinceStart": 0,
+      "archiveQueueCapacity": 6,
+      "archiveQueueDepth": 0,
+      "archiveRetriesSinceStart": 0,
+      "archiveWritersActive": 0,
+      "artifactBytes": null,
+      "cleanupTargetBytes": null,
+      "deletedJobs": null,
+      "eligibleJobs": null,
+      "fileStoreTotalBytes": 8417406976,
+      "fileStoreUsableBytes": 1655173120,
+      "jobQuotaBytes": null,
+      "jobQuotaEnabled": false,
+      "jobStorageBytes": null,
+      "jobStorageMeasurementComplete": null,
+      "lastSweepAt": null,
+      "maxSingleJobBytes": null,
+      "pendingArchiveJobs": 0,
+      "protectedJobs": null,
+      "quotaUnmet": false,
+      "reclaimedBytes": null,
+      "state": "disabled"
+    },
+    "workers": {
+      "active": 0,
+      "activeLoadJobs": 0,
+      "activeSseConnections": 0,
+      "admissionCapacity": 6,
+      "admissionSlotsUsed": 0,
+      "completedSinceStart": 76,
+      "loadCapacityRejections": 0,
+      "loadSlotsUsed": 0,
+      "maxConcurrent": 2,
+      "maxConcurrentLoad": 2,
+      "queueCapacity": 4,
+      "queueCapacityRejections": 0,
+      "queued": 0,
+      "sseCapacity": 32,
+      "sseErrors": null,
+      "sseReconnects": null,
+      "workerAbnormalExits": null,
+      "workerTimeouts": null
+    }
+  },
+  "remaining_temp_directories": [],
+  "samples": [
+    {
+      "at_s": 1.3,
+      "cpu_percent": 100.60636765673344,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 227.2349090576172,
+      "rss_mib": 899.328125
+    },
+    {
+      "at_s": 2.6,
+      "cpu_percent": 72.70074103418213,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 262.5892562866211,
+      "rss_mib": 959.09375
+    },
+    {
+      "at_s": 3.9,
+      "cpu_percent": 6.53850154403776,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 266.5892562866211,
+      "rss_mib": 959.09375
+    },
+    {
+      "at_s": 5.2,
+      "cpu_percent": 0.0,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 174.98521423339844,
+      "rss_mib": 899.09375
+    },
+    {
+      "at_s": 6.5,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 181.96372985839844,
+      "rss_mib": 850.88671875
+    },
+    {
+      "at_s": 7.8,
+      "cpu_percent": 0.7691163069751445,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 182.96372985839844,
+      "rss_mib": 850.88671875
+    },
+    {
+      "at_s": 9.1,
+      "cpu_percent": 83.08689586926272,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 192.0770263671875,
+      "rss_mib": 918.0234375
+    },
+    {
+      "at_s": 10.4,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 194.05699920654297,
+      "rss_mib": 867.13671875
+    },
+    {
+      "at_s": 11.7,
+      "cpu_percent": 2.6919869896883784,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 196.05699920654297,
+      "rss_mib": 867.13671875
+    },
+    {
+      "at_s": 13.0,
+      "cpu_percent": 76.53442711431816,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 128.75324249267578,
+      "rss_mib": 920.44140625
+    },
+    {
+      "at_s": 14.3,
+      "cpu_percent": 97.6981756702909,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 167.40167999267578,
+      "rss_mib": 1002.81640625
+    },
+    {
+      "at_s": 15.6,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 134.75323486328125,
+      "rss_mib": 878.55078125
+    },
+    {
+      "at_s": 16.9,
+      "cpu_percent": 70.77249839001479,
+      "java_processes": 5,
+      "jvm_heap_used_mib": null,
+      "rss_mib": 902.4765625
+    },
+    {
+      "at_s": 18.2,
+      "cpu_percent": 98.07715770763704,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 315.6482238769531,
+      "rss_mib": 987.93359375
+    },
+    {
+      "at_s": 19.5,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 293.4826965332031,
+      "rss_mib": 865.7890625
+    },
+    {
+      "at_s": 20.8,
+      "cpu_percent": 60.01793229618312,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 210.76722717285156,
+      "rss_mib": 906.88671875
+    },
+    {
+      "at_s": 22.1,
+      "cpu_percent": 89.2219377689671,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 252.06556701660156,
+      "rss_mib": 985.703125
+    },
+    {
+      "at_s": 23.4,
+      "cpu_percent": 8.077693434122624,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 256.06556701660156,
+      "rss_mib": 985.703125
+    },
+    {
+      "at_s": 24.7,
+      "cpu_percent": 60.000453280225855,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 173.27909088134766,
+      "rss_mib": 990.203125
+    },
+    {
+      "at_s": 26.0,
+      "cpu_percent": 8.461516461608104,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 176.05985260009766,
+      "rss_mib": 958.7734375
+    },
+    {
+      "at_s": 27.3,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 159.98075103759766,
+      "rss_mib": 871.66796875
+    },
+    {
+      "at_s": 28.6,
+      "cpu_percent": 44.61595233620105,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 111.18733215332031,
+      "rss_mib": 872.16796875
+    },
+    {
+      "at_s": 29.901,
+      "cpu_percent": 97.23986510829539,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 202.59796905517578,
+      "rss_mib": 993.00390625
+    },
+    {
+      "at_s": 31.207,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 171.18732452392578,
+      "rss_mib": 865.9765625
+    },
+    {
+      "at_s": 32.5,
+      "cpu_percent": 38.663026960312756,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 232.21746063232422,
+      "rss_mib": 865.8515625
+    },
+    {
+      "at_s": 33.8,
+      "cpu_percent": 96.92593474699102,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 270.4981460571289,
+      "rss_mib": 958.02734375
+    },
+    {
+      "at_s": 35.1,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 182.35743713378906,
+      "rss_mib": 866.3515625
+    },
+    {
+      "at_s": 36.4,
+      "cpu_percent": 30.38498689950177,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 203.59224700927734,
+      "rss_mib": 867.2265625
+    },
+    {
+      "at_s": 37.7,
+      "cpu_percent": 99.2327019022697,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 291.66744232177734,
+      "rss_mib": 974.984375
+    },
+    {
+      "at_s": 39.0,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 262.59224700927734,
+      "rss_mib": 867.3515625
+    },
+    {
+      "at_s": 40.3,
+      "cpu_percent": 23.462583178145703,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 147.5455322265625,
+      "rss_mib": 868.3515625
+    },
+    {
+      "at_s": 41.601,
+      "cpu_percent": 97.24318364806908,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 207.0972900390625,
+      "rss_mib": 962.01171875
+    },
+    {
+      "at_s": 42.9,
+      "cpu_percent": 25.78645123912442,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 223.0972900390625,
+      "rss_mib": 993.2890625
+    },
+    {
+      "at_s": 44.2,
+      "cpu_percent": 24.613445511332888,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 310.0972900390625,
+      "rss_mib": 993.5390625
+    },
+    {
+      "at_s": 45.5,
+      "cpu_percent": 13.847146175241157,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 211.93952178955078,
+      "rss_mib": 948.65234375
+    },
+    {
+      "at_s": 46.8,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 199.88043975830078,
+      "rss_mib": 869.2265625
+    },
+    {
+      "at_s": 48.101,
+      "cpu_percent": 9.996386037294329,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 178.9473419189453,
+      "rss_mib": 869.4765625
+    },
+    {
+      "at_s": 49.4,
+      "cpu_percent": 98.5114690754304,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 207.45169830322266,
+      "rss_mib": 952.84765625
+    },
+    {
+      "at_s": 50.7,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 211.08988189697266,
+      "rss_mib": 879.4765625
+    },
+    {
+      "at_s": 52.002,
+      "cpu_percent": 0.7683681123033853,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 211.08988189697266,
+      "rss_mib": 879.4765625
+    },
+    {
+      "at_s": 53.3,
+      "cpu_percent": 100.88212151039487,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 213.13695526123047,
+      "rss_mib": 958.50390625
+    },
+    {
+      "at_s": 54.6,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 214.08763885498047,
+      "rss_mib": 881.8515625
+    },
+    {
+      "at_s": 55.9,
+      "cpu_percent": 1.1537918537402916,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 214.08763885498047,
+      "rss_mib": 881.8515625
+    },
+    {
+      "at_s": 57.2,
+      "cpu_percent": 92.6967067213498,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 217.54342651367188,
+      "rss_mib": 935.7265625
+    },
+    {
+      "at_s": 58.5,
+      "cpu_percent": 0.38461472574109523,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 223.54342651367188,
+      "rss_mib": 891.62109375
+    },
+    {
+      "at_s": 59.8,
+      "cpu_percent": 2.307692268635915,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 224.54342651367188,
+      "rss_mib": 886.3359375
+    },
+    {
+      "at_s": 61.1,
+      "cpu_percent": 83.06719571675241,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 224.64569091796875,
+      "rss_mib": 953.265625
+    },
+    {
+      "at_s": 62.4,
+      "cpu_percent": 71.16135701606349,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 257.9930419921875,
+      "rss_mib": 1021.63671875
+    },
+    {
+      "at_s": 63.7,
+      "cpu_percent": 5.384615657992069,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 262.9930419921875,
+      "rss_mib": 1008.2578125
+    },
+    {
+      "at_s": 65.0,
+      "cpu_percent": 0.0,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 161.1216278076172,
+      "rss_mib": 943.8046875
+    },
+    {
+      "at_s": 66.3,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 160.28446197509766,
+      "rss_mib": 873.859375
+    },
+    {
+      "at_s": 67.6,
+      "cpu_percent": 0.38458987802254635,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 160.28446197509766,
+      "rss_mib": 873.859375
+    },
+    {
+      "at_s": 68.9,
+      "cpu_percent": 67.69675089037783,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 159.53583526611328,
+      "rss_mib": 928.66015625
+    },
+    {
+      "at_s": 70.2,
+      "cpu_percent": 94.2306254928464,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 196.62665557861328,
+      "rss_mib": 1001.53125
+    },
+    {
+      "at_s": 71.5,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 95.58174896240234,
+      "rss_mib": 878.859375
+    },
+    {
+      "at_s": 72.805,
+      "cpu_percent": 57.8666062732627,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 245.59603881835938,
+      "rss_mib": 932.39453125
+    },
+    {
+      "at_s": 74.1,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 250.57601928710938,
+      "rss_mib": 882.109375
+    },
+    {
+      "at_s": 75.4,
+      "cpu_percent": 1.5381781622663346,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 250.57601928710938,
+      "rss_mib": 882.109375
+    },
+    {
+      "at_s": 76.7,
+      "cpu_percent": 53.08767655749982,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 252.29586029052734,
+      "rss_mib": 950.33984375
+    },
+    {
+      "at_s": 78.0,
+      "cpu_percent": 99.21707155098575,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 290.45455169677734,
+      "rss_mib": 1032.92578125
+    },
+    {
+      "at_s": 79.3,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 261.29586029052734,
+      "rss_mib": 912.1015625
+    },
+    {
+      "at_s": 80.6,
+      "cpu_percent": 37.702606130139706,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 181.85960388183594,
+      "rss_mib": 935.9921875
+    },
+    {
+      "at_s": 81.9,
+      "cpu_percent": 98.07642024678427,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 221.11741638183594,
+      "rss_mib": 1003.296875
+    },
+    {
+      "at_s": 83.2,
+      "cpu_percent": 6.537939182266882,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 225.11741638183594,
+      "rss_mib": 1003.296875
+    },
+    {
+      "at_s": 84.5,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 191.3145980834961,
+      "rss_mib": 892.88671875
+    },
+    {
+      "at_s": 85.8,
+      "cpu_percent": 98.45644886882559,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 228.3927230834961,
+      "rss_mib": 997.859375
+    },
+    {
+      "at_s": 87.101,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 202.3145980834961,
+      "rss_mib": 880.62890625
+    },
+    {
+      "at_s": 88.401,
+      "cpu_percent": 32.30436903299897,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 192.4704360961914,
+      "rss_mib": 880.87890625
+    },
+    {
+      "at_s": 89.7,
+      "cpu_percent": 97.75047697088367,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 214.99275970458984,
+      "rss_mib": 964.73046875
+    },
+    {
+      "at_s": 91.0,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 210.44568634033203,
+      "rss_mib": 897.62890625
+    },
+    {
+      "at_s": 92.305,
+      "cpu_percent": 21.076882232216974,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 289.02706146240234,
+      "rss_mib": 893.01953125
+    },
+    {
+      "at_s": 93.6,
+      "cpu_percent": 98.43716638117286,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 231.41392517089844,
+      "rss_mib": 991.81640625
+    },
+    {
+      "at_s": 94.9,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 220.07798767089844,
+      "rss_mib": 896.66796875
+    },
+    {
+      "at_s": 96.2,
+      "cpu_percent": 16.922906509402683,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 170.33746337890625,
+      "rss_mib": 896.91796875
+    },
+    {
+      "at_s": 97.5,
+      "cpu_percent": 96.53899213176436,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 168.5591812133789,
+      "rss_mib": 980.46484375
+    },
+    {
+      "at_s": 98.8,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 156.4590835571289,
+      "rss_mib": 887.4140625
+    },
+    {
+      "at_s": 100.1,
+      "cpu_percent": 9.232214853593177,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 220.4590835571289,
+      "rss_mib": 887.4140625
+    },
+    {
+      "at_s": 101.4,
+      "cpu_percent": 95.37072815926645,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 170.77769470214844,
+      "rss_mib": 972.09765625
+    },
+    {
+      "at_s": 102.7,
+      "cpu_percent": 38.46668414990998,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 194.77769470214844,
+      "rss_mib": 1007.515625
+    },
+    {
+      "at_s": 104.0,
+      "cpu_percent": 6.923042733903677,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 206.77769470214844,
+      "rss_mib": 1007.515625
+    },
+    {
+      "at_s": 105.3,
+      "cpu_percent": 0.0,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 179.94207000732422,
+      "rss_mib": 964.65234375
+    },
+    {
+      "at_s": 106.601,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 173.58562469482422,
+      "rss_mib": 888.640625
+    },
+    {
+      "at_s": 107.9,
+      "cpu_percent": 0.7696790936862143,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 173.58562469482422,
+      "rss_mib": 888.640625
+    },
+    {
+      "at_s": 109.2,
+      "cpu_percent": 84.61555280499427,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 257.8076171875,
+      "rss_mib": 962.3515625
+    },
+    {
+      "at_s": 110.5,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 254.7353515625,
+      "rss_mib": 888.890625
+    },
+    {
+      "at_s": 111.8,
+      "cpu_percent": 0.7690208513847113,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 254.7353515625,
+      "rss_mib": 888.890625
+    },
+    {
+      "at_s": 113.1,
+      "cpu_percent": 77.32886929440018,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 198.29103088378906,
+      "rss_mib": 969.4765625
+    },
+    {
+      "at_s": 114.4,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 189.18507385253906,
+      "rss_mib": 889.640625
+    },
+    {
+      "at_s": 115.7,
+      "cpu_percent": 0.7690172829339599,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 189.18507385253906,
+      "rss_mib": 889.640625
+    },
+    {
+      "at_s": 117.001,
+      "cpu_percent": 68.83302219989743,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 193.00130462646484,
+      "rss_mib": 946.734375
+    },
+    {
+      "at_s": 118.3,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 197.1129150390625,
+      "rss_mib": 890.37890625
+    },
+    {
+      "at_s": 119.601,
+      "cpu_percent": 0.7685354450636183,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 197.1129150390625,
+      "rss_mib": 890.37890625
+    },
+    {
+      "at_s": 120.9,
+      "cpu_percent": 66.98402635850086,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 188.15704345703125,
+      "rss_mib": 949.4453125
+    },
+    {
+      "at_s": 122.2,
+      "cpu_percent": 73.46124659427046,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 228.37770080566406,
+      "rss_mib": 1015.84765625
+    },
+    {
+      "at_s": 123.5,
+      "cpu_percent": 5.384631679346998,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 232.37770080566406,
+      "rss_mib": 1015.84765625
+    },
+    {
+      "at_s": 124.8,
+      "cpu_percent": 0.0,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 200.51510620117188,
+      "rss_mib": 943.77734375
+    },
+    {
+      "at_s": 126.1,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 130.50723266601562,
+      "rss_mib": 891.95703125
+    },
+    {
+      "at_s": 127.4,
+      "cpu_percent": 1.5382428748693562,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 130.50723266601562,
+      "rss_mib": 891.95703125
+    },
+    {
+      "at_s": 128.7,
+      "cpu_percent": 44.23726700470267,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 201.6268310546875,
+      "rss_mib": 929.76953125
+    },
+    {
+      "at_s": 130.0,
+      "cpu_percent": 3.0769186887622726,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 210.6268310546875,
+      "rss_mib": 892.20703125
+    },
+    {
+      "at_s": 131.3,
+      "cpu_percent": 0.7692364302197442,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 211.6268310546875,
+      "rss_mib": 892.20703125
+    },
+    {
+      "at_s": 132.6,
+      "cpu_percent": 42.307179967753434,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 137.0985565185547,
+      "rss_mib": 928.484375
+    },
+    {
+      "at_s": 133.9,
+      "cpu_percent": 98.84516417796637,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 173.2455291748047,
+      "rss_mib": 1009.953125
+    },
+    {
+      "at_s": 135.2,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 147.0985565185547,
+      "rss_mib": 893.45703125
+    },
+    {
+      "at_s": 136.5,
+      "cpu_percent": 39.234955208155824,
+      "java_processes": 5,
+      "jvm_heap_used_mib": null,
+      "rss_mib": 935.02734375
+    },
+    {
+      "at_s": 137.8,
+      "cpu_percent": 99.23054191666559,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 260.48783111572266,
+      "rss_mib": 1025.828125
+    },
+    {
+      "at_s": 139.1,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 233.30912017822266,
+      "rss_mib": 910.08203125
+    },
+    {
+      "at_s": 140.4,
+      "cpu_percent": 25.383570167338874,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 272.41712951660156,
+      "rss_mib": 910.33203125
+    },
+    {
+      "at_s": 141.7,
+      "cpu_percent": 97.31511378274132,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 319.59828186035156,
+      "rss_mib": 997.30078125
+    },
+    {
+      "at_s": 143.0,
+      "cpu_percent": 32.68851303370103,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 263.6800994873047,
+      "rss_mib": 1030.1328125
+    },
+    {
+      "at_s": 144.3,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 213.45169830322266,
+      "rss_mib": 905.12109375
+    },
+    {
+      "at_s": 145.6,
+      "cpu_percent": 88.84621063930072,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 254.71851348876953,
+      "rss_mib": 1004.2734375
+    },
+    {
+      "at_s": 146.901,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 236.39185333251953,
+      "rss_mib": 893.7578125
+    },
+    {
+      "at_s": 148.2,
+      "cpu_percent": 16.926710540941762,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 250.27163696289062,
+      "rss_mib": 894.6328125
+    },
+    {
+      "at_s": 149.5,
+      "cpu_percent": 90.40048352075178,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 171.39470672607422,
+      "rss_mib": 965.5390625
+    },
+    {
+      "at_s": 150.8,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 170.53838348388672,
+      "rss_mib": 901.2578125
+    },
+    {
+      "at_s": 152.1,
+      "cpu_percent": 10.384548596002725,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 166.61797332763672,
+      "rss_mib": 901.2578125
+    },
+    {
+      "at_s": 153.4,
+      "cpu_percent": 95.7695735504473,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 185.8287353515625,
+      "rss_mib": 980.609375
+    },
+    {
+      "at_s": 154.7,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 180.7696533203125,
+      "rss_mib": 903.83984375
+    },
+    {
+      "at_s": 156.0,
+      "cpu_percent": 3.0769331148256174,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 183.7696533203125,
+      "rss_mib": 903.83984375
+    },
+    {
+      "at_s": 157.3,
+      "cpu_percent": 93.0819630356666,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 279.58036041259766,
+      "rss_mib": 991.8984375
+    },
+    {
+      "at_s": 158.6,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 265.15457916259766,
+      "rss_mib": 904.21484375
+    },
+    {
+      "at_s": 159.9,
+      "cpu_percent": 0.7692095881585764,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 265.15457916259766,
+      "rss_mib": 904.21484375
+    },
+    {
+      "at_s": 161.2,
+      "cpu_percent": 91.15673042298201,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 265.13402557373047,
+      "rss_mib": 970.02734375
+    },
+    {
+      "at_s": 162.5,
+      "cpu_percent": 66.9251751301567,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 298.52626037597656,
+      "rss_mib": 1029.546875
+    },
+    {
+      "at_s": 163.8,
+      "cpu_percent": 6.1535029587851495,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 302.52626037597656,
+      "rss_mib": 1029.546875
+    },
+    {
+      "at_s": 165.1,
+      "cpu_percent": 0.0,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 207.53720092773438,
+      "rss_mib": 972.40234375
+    },
+    {
+      "at_s": 166.401,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 203.64901733398438,
+      "rss_mib": 905.0390625
+    },
+    {
+      "at_s": 167.7,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 203.64901733398438,
+      "rss_mib": 905.0390625
+    },
+    {
+      "at_s": 169.0,
+      "cpu_percent": 71.92481302195371,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 212.68816375732422,
+      "rss_mib": 965.80078125
+    },
+    {
+      "at_s": 170.3,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 212.80921173095703,
+      "rss_mib": 905.109375
+    },
+    {
+      "at_s": 171.6,
+      "cpu_percent": 0.38463994831355475,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 212.80921173095703,
+      "rss_mib": 905.109375
+    },
+    {
+      "at_s": 172.9,
+      "cpu_percent": 61.92324983191269,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 224.03661346435547,
+      "rss_mib": 965.19921875
+    },
+    {
+      "at_s": 174.201,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 225.16228485107422,
+      "rss_mib": 905.55859375
+    },
+    {
+      "at_s": 175.5,
+      "cpu_percent": 0.3847666600676013,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 225.16228485107422,
+      "rss_mib": 905.55859375
+    },
+    {
+      "at_s": 176.8,
+      "cpu_percent": 53.451903385848546,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 154.4741668701172,
+      "rss_mib": 955.09375
+    },
+    {
+      "at_s": 178.1,
+      "cpu_percent": 96.17078530600203,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 188.9834442138672,
+      "rss_mib": 1022.96484375
+    },
+    {
+      "at_s": 179.4,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 161.45413970947266,
+      "rss_mib": 905.68359375
+    },
+    {
+      "at_s": 180.7,
+      "cpu_percent": 48.45960932171919,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 223.50157165527344,
+      "rss_mib": 956.21875
+    },
+    {
+      "at_s": 182.0,
+      "cpu_percent": 89.23350437502107,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 263.67881774902344,
+      "rss_mib": 1030.3515625
+    },
+    {
+      "at_s": 183.3,
+      "cpu_percent": 6.923001600825625,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 267.67881774902344,
+      "rss_mib": 1030.3515625
+    },
+    {
+      "at_s": 184.6,
+      "cpu_percent": 0.0,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 165.05641174316406,
+      "rss_mib": 954.65625
+    },
+    {
+      "at_s": 185.9,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 169.05641174316406,
+      "rss_mib": 906.80859375
+    },
+    {
+      "at_s": 187.2,
+      "cpu_percent": 0.3845381317915899,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 169.05641174316406,
+      "rss_mib": 906.80859375
+    },
+    {
+      "at_s": 188.5,
+      "cpu_percent": 31.53565442855538,
+      "java_processes": 5,
+      "jvm_heap_used_mib": null,
+      "rss_mib": 922.55859375
+    },
+    {
+      "at_s": 189.8,
+      "cpu_percent": 96.95227738297915,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 282.63428497314453,
+      "rss_mib": 1037.1640625
+    },
+    {
+      "at_s": 191.1,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 255.54102325439453,
+      "rss_mib": 909.93359375
+    },
+    {
+      "at_s": 192.4,
+      "cpu_percent": 26.540657451241614,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 173.16734313964844,
+      "rss_mib": 910.18359375
+    },
+    {
+      "at_s": 193.7,
+      "cpu_percent": 98.46326376524111,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 221.20445251464844,
+      "rss_mib": 1030.34765625
+    },
+    {
+      "at_s": 195.0,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 193.16734313964844,
+      "rss_mib": 910.18359375
+    },
+    {
+      "at_s": 196.3,
+      "cpu_percent": 21.157296209059762,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 218.26351928710938,
+      "rss_mib": 913.05859375
+    },
+    {
+      "at_s": 197.6,
+      "cpu_percent": 93.07609498608437,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 232.20460510253906,
+      "rss_mib": 1016.02734375
+    },
+    {
+      "at_s": 198.9,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 207.98536682128906,
+      "rss_mib": 913.18359375
+    },
+    {
+      "at_s": 200.2,
+      "cpu_percent": 15.771156415293389,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 242.1073455810547,
+      "rss_mib": 913.55859375
+    },
+    {
+      "at_s": 201.5,
+      "cpu_percent": 90.38516749886918,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 223.46142578125,
+      "rss_mib": 1013.9765625
+    },
+    {
+      "at_s": 202.8,
+      "cpu_percent": 29.23106504918485,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 239.46142578125,
+      "rss_mib": 1029.7265625
+    },
+    {
+      "at_s": 204.1,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 202.2480926513672,
+      "rss_mib": 913.80859375
+    },
+    {
+      "at_s": 205.4,
+      "cpu_percent": 88.0755915774036,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 229.9073028564453,
+      "rss_mib": 995.40234375
+    },
+    {
+      "at_s": 206.7,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 217.4209747314453,
+      "rss_mib": 913.80859375
+    },
+    {
+      "at_s": 208.004,
+      "cpu_percent": 1.1504273677750994,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 217.4209747314453,
+      "rss_mib": 913.80859375
+    },
+    {
+      "at_s": 209.3,
+      "cpu_percent": 88.72418717138775,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 230.5306625366211,
+      "rss_mib": 989.19140625
+    },
+    {
+      "at_s": 210.6,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 229.2308578491211,
+      "rss_mib": 914.0390625
+    },
+    {
+      "at_s": 211.9,
+      "cpu_percent": 1.1538488733801373,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 230.2308578491211,
+      "rss_mib": 914.0390625
+    },
+    {
+      "at_s": 213.201,
+      "cpu_percent": 89.18038053208012,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 251.0519027709961,
+      "rss_mib": 991.8359375
+    },
+    {
+      "at_s": 214.5,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 242.9981918334961,
+      "rss_mib": 914.7890625
+    },
+    {
+      "at_s": 215.801,
+      "cpu_percent": 1.9214672508375226,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 242.9981918334961,
+      "rss_mib": 914.7890625
+    },
+    {
+      "at_s": 217.1,
+      "cpu_percent": 83.91641744979182,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 181.2479476928711,
+      "rss_mib": 979.2109375
+    },
+    {
+      "at_s": 218.401,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 178.34156036376953,
+      "rss_mib": 915.2734375
+    },
+    {
+      "at_s": 219.7,
+      "cpu_percent": 1.5388891472245967,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 178.34156036376953,
+      "rss_mib": 915.2734375
+    },
+    {
+      "at_s": 221.001,
+      "cpu_percent": 72.27671095105507,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 173.29441833496094,
+      "rss_mib": 979.875
+    },
+    {
+      "at_s": 222.3,
+      "cpu_percent": 78.11766805068443,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 205.5134735107422,
+      "rss_mib": 1040.19140625
+    },
+    {
+      "at_s": 223.6,
+      "cpu_percent": 6.9233562432359985,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 209.5134735107422,
+      "rss_mib": 1040.19140625
+    },
+    {
+      "at_s": 224.9,
+      "cpu_percent": 0.0,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 183.42115783691406,
+      "rss_mib": 974.40234375
+    },
+    {
+      "at_s": 226.2,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 186.54682159423828,
+      "rss_mib": 916.390625
+    },
+    {
+      "at_s": 227.5,
+      "cpu_percent": 1.1538855004523814,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 186.54682159423828,
+      "rss_mib": 916.390625
+    },
+    {
+      "at_s": 228.8,
+      "cpu_percent": 56.53871883320306,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 265.7766876220703,
+      "rss_mib": 976.1484375
+    },
+    {
+      "at_s": 230.1,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 272.7527618408203,
+      "rss_mib": 926.00390625
+    },
+    {
+      "at_s": 231.4,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 272.7527618408203,
+      "rss_mib": 926.00390625
+    },
+    {
+      "at_s": 232.7,
+      "cpu_percent": 50.76951375067357,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 200.75995635986328,
+      "rss_mib": 965.76953125
+    },
+    {
+      "at_s": 234.0,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 208.73993682861328,
+      "rss_mib": 917.859375
+    },
+    {
+      "at_s": 235.3,
+      "cpu_percent": 0.7691842182027591,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 208.73993682861328,
+      "rss_mib": 917.859375
+    },
+    {
+      "at_s": 236.6,
+      "cpu_percent": 37.3104772764782,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 282.8203811645508,
+      "rss_mib": 961.71484375
+    },
+    {
+      "at_s": 237.9,
+      "cpu_percent": 96.53836425756421,
+      "java_processes": 5,
+      "jvm_heap_used_mib": 252.42750549316406,
+      "rss_mib": 1041.3515625
+    },
+    {
+      "at_s": 239.2,
+      "cpu_percent": 0.0,
+      "java_processes": 4,
+      "jvm_heap_used_mib": 222.31568145751953,
+      "rss_mib": 917.984375
+    }
+  ],
+  "sampling_failures": [
+    {
+      "at_s": 16.9,
+      "pid": 34180,
+      "reason": "ValueError",
+      "tomcat": false
+    },
+    {
+      "at_s": 136.5,
+      "pid": 35210,
+      "reason": "ValueError",
+      "tomcat": false
+    },
+    {
+      "at_s": 188.5,
+      "pid": 35659,
+      "reason": "ValueError",
+      "tomcat": false
+    }
+  ],
+  "server_metrics_after_settle": {
+    "activeWorkers": 0,
+    "cancelled": 15,
+    "completedSinceStart": 76,
+    "error": 0,
+    "eventJournal": {
+      "activeCompactionAttempts": 0,
+      "activeCompactionFailures": 0,
+      "activeJobs": 0,
+      "activeJournalBytes": 0,
+      "activeListenerDispatchFailures": 0,
+      "activeMemoryBudgetBytes": 0,
+      "activeMemoryOverBudgetBytes": 0,
+      "activeRetainedEvents": 0,
+      "activeRetainedMemoryBytes": 0,
+      "appendBytesWritten": 0,
+      "cachedTerminalJobs": 0,
+      "cachedTerminalWeightBytes": 0,
+      "compactionBytesWritten": 0,
+      "compactionFailuresSinceStart": 0,
+      "degradedActiveJobs": 0,
+      "maxJournalBytesPerJob": 67108864,
+      "memoryBudgetBytesPerJob": 16777216,
+      "oldestActiveCompactionAgeMs": 0,
+      "storageHeadroomLow": false,
+      "storageUsableBytes": 1655173120,
+      "writeAmplification": null
+    },
+    "executionPool": {
+      "coldFallbacks": 0,
+      "enabled": false,
+      "idleCpuMetricsAvailable": true,
+      "idleCpuMs": 0.0,
+      "idleHeapCapMb": 0,
+      "leases": 0,
+      "maxIdle": 0,
+      "owned": 0,
+      "ready": 0,
+      "recoveryUncertain": false,
+      "starts": 0,
+      "startupFailures": 0
+    },
+    "fail": 0,
+    "inspection": {
+      "server": {
+        "CONFIG_EVICTION": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "CONFIG_HIT": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "CONFIG_LOAD": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "CONFIG_MISS": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "CONFIG_PARSE": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "DISPATCH": {
+          "count": 1568,
+          "totalNanos": 73201700763
+        },
+        "HTTP": {
+          "count": 155,
+          "totalNanos": 67566532593
+        },
+        "INDEX_BUILD": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "INDEX_HIT": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "INDEX_MISS": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "INSPECTOR_EVICTION": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "INSPECTOR_HIT": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "INSPECTOR_MISS": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "INVALIDATION": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "PROCESSING": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "QUEUE": {
+          "count": 1568,
+          "totalNanos": 1041781898
+        },
+        "READ_BYTES": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "RESPONSE_BYTES": {
+          "count": 6356457,
+          "totalNanos": 0
+        },
+        "SOURCE": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "STARTUP": {
+          "count": 3,
+          "totalNanos": 30840332
+        },
+        "WATCH_OVERFLOW": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "WORKBOOK_PARSE": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "YAML_PARSE": {
+          "count": 0,
+          "totalNanos": 0
+        },
+        "gcCount": 69,
+        "gcTimeMs": 901,
+        "heapPoolPeakBytes": 115798528,
+        "heapUsedBytes": 46063296,
+        "processCpuNanos": 65310000000
+      },
+      "workers": [
+        {
+          "CONFIG_EVICTION": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_HIT": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_LOAD": {
+            "count": 5794,
+            "totalNanos": 7354151819
+          },
+          "CONFIG_MISS": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_PARSE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "DISPATCH": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "HTTP": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "INDEX_BUILD": {
+            "count": 2264,
+            "totalNanos": 14471452672
+          },
+          "INDEX_HIT": {
+            "count": 3,
+            "totalNanos": 0
+          },
+          "INDEX_MISS": {
+            "count": 4,
+            "totalNanos": 0
+          },
+          "INSPECTOR_EVICTION": {
+            "count": 83,
+            "totalNanos": 0
+          },
+          "INSPECTOR_HIT": {
+            "count": 44,
+            "totalNanos": 0
+          },
+          "INSPECTOR_MISS": {
+            "count": 85,
+            "totalNanos": 0
+          },
+          "INVALIDATION": {
+            "count": 83,
+            "totalNanos": 0
+          },
+          "PROCESSING": {
+            "count": 531,
+            "totalNanos": 21886190429
+          },
+          "QUEUE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "READ_BYTES": {
+            "count": 12984377,
+            "totalNanos": 0
+          },
+          "RESPONSE_BYTES": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "SOURCE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "STARTUP": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "WATCH_OVERFLOW": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "WORKBOOK_PARSE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "YAML_PARSE": {
+            "count": 11951,
+            "totalNanos": 1949136677
+          },
+          "gcCount": 64,
+          "gcTimeMs": 500,
+          "heapPoolPeakBytes": 98297192,
+          "heapUsedBytes": 54582944,
+          "packageEnvironmentAggregates": {
+            "8mZi6cfNMVIwCa7Pppyt-n59YMbdJ5gwP8p_XCAlsJE": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 19347296
+            },
+            "F3W3J1JlgWZfs0xIFJ59djUSDQTnhQPers-pHxSj9ik": {
+              "configLoads": 18,
+              "indexBuilds": 7,
+              "readBytes": 40152,
+              "requests": 1,
+              "totalNanos": 36577624
+            },
+            "Fdzd9A9E6Het25TGgkUsEuJHBNTLb1rDVf_za3pu_1M": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27881,
+              "requests": 1,
+              "totalNanos": 17112132
+            },
+            "HTdNrdzVS0ue22p2mDWLtJ026tI-rXUFkXfPxBa4y1I": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 36565082
+            },
+            "ZnmBs1qKC8AEBxNtSgyifuTHVngFAXYfvp6fCEUD3J8": {
+              "configLoads": 18,
+              "indexBuilds": 7,
+              "readBytes": 40152,
+              "requests": 1,
+              "totalNanos": 48868755
+            },
+            "_eVVR0aeqa3qNmVx1iM6WW7bTKmKHtxR5tT3IFHekvM": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27881,
+              "requests": 1,
+              "totalNanos": 15858906
+            },
+            "cfDFbzIa_c3XDPs7wXaIe9WowWEV5oVsg-udS7dAiCQ": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 53028246
+            },
+            "fWGP3hCA9StCQlhpq3kSFps4K4eZpRhsnthCRVSXRRo": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27881,
+              "requests": 1,
+              "totalNanos": 41736373
+            },
+            "gAjaSXzWoctin4vFgLOmcognk6aQRReqtZvLZwk_u4c": {
+              "configLoads": 12,
+              "indexBuilds": 4,
+              "readBytes": 25005,
+              "requests": 3,
+              "totalNanos": 38981385
+            },
+            "hd3YTglGyTG1tDyjguyM0d_SaopD4MKGosJzjcFkn8s": {
+              "configLoads": 18,
+              "indexBuilds": 7,
+              "readBytes": 40152,
+              "requests": 1,
+              "totalNanos": 77928910
+            },
+            "oVS4HFZE8paVcvdQzqoYc5b90uCo2aE8yOEU4uFjSDo": {
+              "configLoads": 9,
+              "indexBuilds": 3,
+              "readBytes": 18870,
+              "requests": 2,
+              "totalNanos": 23423926
+            },
+            "ozI8HbUqfQNhtGBFdQDcSQvG7lm7CQGrkovmUOCxOm8": {
+              "configLoads": 2,
+              "indexBuilds": 0,
+              "readBytes": 780,
+              "requests": 1,
+              "totalNanos": 3867768
+            },
+            "qhMT2D0oTruwBj1eEs6ORDI8tRbuQq2l0rNn5QPQ_N8": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 17175641
+            },
+            "uRKVB6N6vEHWBvExfkEces6fbA24ynclNFmMXSKiYGM": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 16120077
+            },
+            "v-6D8XDlmbWzj_gc_swbliBdIXunBidePwh1zRfuVkg": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 37081272
+            },
+            "xKdKHWgGJYy8RKhPtWpHlrFlkns3uiYC-Vc-lndXHtI": {
+              "configLoads": 12,
+              "indexBuilds": 4,
+              "readBytes": 25005,
+              "requests": 3,
+              "totalNanos": 28774584
+            }
+          },
+          "processCpuNanos": 34990000000,
+          "retainedAffinityKeys": [
+            "mGbvn27EzxGAE-Mg2XvsYqgiCs17FY_3DDXHF-4_zpY",
+            "OakerOgrQf8zKBr0rcsfcYCt55GqwdUJz8SbrtIr0xQ"
+          ],
+          "retainedConfigSnapshots": 0,
+          "retainedConfigWeightBytes": 0,
+          "retainedInspectorKeys": [
+            {
+              "environment": "UAT",
+              "packageKey": "RZaqQN7De05Wenu5Lmy7JbcDZiN3XwY_EWKVKs4QqwI"
+            },
+            {
+              "environment": "UAT",
+              "packageKey": "RZaqQN7De05Wenu5Lmy7JbcDZiN3XwY_EWKVKs4QqwI"
+            }
+          ],
+          "retainedInspectors": 2,
+          "watchedDirectories": 26
+        },
+        {
+          "CONFIG_EVICTION": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_HIT": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_LOAD": {
+            "count": 5707,
+            "totalNanos": 6933078520
+          },
+          "CONFIG_MISS": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_PARSE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "DISPATCH": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "HTTP": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "INDEX_BUILD": {
+            "count": 2229,
+            "totalNanos": 13554090166
+          },
+          "INDEX_HIT": {
+            "count": 2,
+            "totalNanos": 0
+          },
+          "INDEX_MISS": {
+            "count": 2,
+            "totalNanos": 0
+          },
+          "INSPECTOR_EVICTION": {
+            "count": 72,
+            "totalNanos": 0
+          },
+          "INSPECTOR_HIT": {
+            "count": 28,
+            "totalNanos": 0
+          },
+          "INSPECTOR_MISS": {
+            "count": 74,
+            "totalNanos": 0
+          },
+          "INVALIDATION": {
+            "count": 72,
+            "totalNanos": 0
+          },
+          "PROCESSING": {
+            "count": 519,
+            "totalNanos": 20855590296
+          },
+          "QUEUE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "READ_BYTES": {
+            "count": 12771587,
+            "totalNanos": 0
+          },
+          "RESPONSE_BYTES": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "SOURCE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "STARTUP": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "WATCH_OVERFLOW": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "WORKBOOK_PARSE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "YAML_PARSE": {
+            "count": 11791,
+            "totalNanos": 1923633879
+          },
+          "gcCount": 63,
+          "gcTimeMs": 462,
+          "heapPoolPeakBytes": 97029216,
+          "heapUsedBytes": 85531168,
+          "packageEnvironmentAggregates": {
+            "5sp928Iz92uYZB0sWLkuncfb10jcJRaakN6TKEYnBZ0": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 80697129
+            },
+            "6V9oLJH7Q95jvFafk0vRjjXAuf94srXgUKmvo0wlUlA": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 25174880
+            },
+            "9pD88cnVkZuIACfS0hKoOK2l27QFmDcm7eWVPH1t8cc": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 17945825
+            },
+            "BjA_xpCTZOCjFhYE6aRumxCGOwC8eJ6-FjvVDp_vzmc": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 19821802
+            },
+            "JFpJ8KkpH38yZPQGmOuymlbpDccja5KVK31x_QK9l8Q": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27881,
+              "requests": 1,
+              "totalNanos": 21917766
+            },
+            "N7qJGjd7nJIlpr1xPszkKcYJ84yatxWTB_qFb65Ulow": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27881,
+              "requests": 1,
+              "totalNanos": 19558142
+            },
+            "RJe202D9QG6cf5nxef5uebljwhHRgVA3E2VheouJHas": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27881,
+              "requests": 1,
+              "totalNanos": 19388116
+            },
+            "RbfsHbPXzXfaT_JI7CFYzm5dFNZTbtw2lLQnkfnn5Fg": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 57322441
+            },
+            "Scf0VxYG3_VqBd_CyyKCFa5olpNtX2QX1rj7_jrQQXc": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 16054213
+            },
+            "TOsk6UzPL4V07gmWQ3wip3SygaF83j3WGyYFVLPv9ak": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 20357805
+            },
+            "UPx_nYpbt5-8YExas1KU-mqx0vddrNWHpDenoEdNkAA": {
+              "configLoads": 2,
+              "indexBuilds": 0,
+              "readBytes": 936,
+              "requests": 1,
+              "totalNanos": 5485355
+            },
+            "Y503AXVIgrhsWqQckI1cvouNrTm5De3f2POz71yb4kg": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 31964771
+            },
+            "cd0Qil62k2x01JaDvNbxfStkmZMmJBqRj7yx5Xy3e2U": {
+              "configLoads": 2,
+              "indexBuilds": 0,
+              "readBytes": 780,
+              "requests": 1,
+              "totalNanos": 1965497
+            },
+            "oVS4HFZE8paVcvdQzqoYc5b90uCo2aE8yOEU4uFjSDo": {
+              "configLoads": 4,
+              "indexBuilds": 1,
+              "readBytes": 6291,
+              "requests": 1,
+              "totalNanos": 14362908
+            },
+            "xKdKHWgGJYy8RKhPtWpHlrFlkns3uiYC-Vc-lndXHtI": {
+              "configLoads": 1,
+              "indexBuilds": 0,
+              "readBytes": 156,
+              "requests": 1,
+              "totalNanos": 1239839
+            },
+            "y8cdI9d9V3QYKES_OXmSBkOMbehqskMQ2niZVbqAVSM": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 18003333
+            }
+          },
+          "processCpuNanos": 34900000000,
+          "retainedAffinityKeys": [
+            "B3k-sOIIUTBqHpFQNM50PGME52uWT-CjdUKzbXZQ-gY",
+            "mGbvn27EzxGAE-Mg2XvsYqgiCs17FY_3DDXHF-4_zpY"
+          ],
+          "retainedConfigSnapshots": 0,
+          "retainedConfigWeightBytes": 0,
+          "retainedInspectorKeys": [
+            {
+              "environment": "SIT",
+              "packageKey": "yuZ8EymkomysnolYTpaxDlEb9xjJufksgPtUIow6jsk"
+            },
+            {
+              "environment": "UAT",
+              "packageKey": "RZaqQN7De05Wenu5Lmy7JbcDZiN3XwY_EWKVKs4QqwI"
+            }
+          ],
+          "retainedInspectors": 2,
+          "watchedDirectories": 26
+        },
+        {
+          "CONFIG_EVICTION": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_HIT": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_LOAD": {
+            "count": 5482,
+            "totalNanos": 6535403997
+          },
+          "CONFIG_MISS": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "CONFIG_PARSE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "DISPATCH": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "HTTP": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "INDEX_BUILD": {
+            "count": 2143,
+            "totalNanos": 13097467495
+          },
+          "INDEX_HIT": {
+            "count": 2,
+            "totalNanos": 0
+          },
+          "INDEX_MISS": {
+            "count": 2,
+            "totalNanos": 0
+          },
+          "INSPECTOR_EVICTION": {
+            "count": 82,
+            "totalNanos": 0
+          },
+          "INSPECTOR_HIT": {
+            "count": 35,
+            "totalNanos": 0
+          },
+          "INSPECTOR_MISS": {
+            "count": 84,
+            "totalNanos": 0
+          },
+          "INVALIDATION": {
+            "count": 82,
+            "totalNanos": 0
+          },
+          "PROCESSING": {
+            "count": 518,
+            "totalNanos": 19970460431
+          },
+          "QUEUE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "READ_BYTES": {
+            "count": 12285944,
+            "totalNanos": 0
+          },
+          "RESPONSE_BYTES": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "SOURCE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "STARTUP": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "WATCH_OVERFLOW": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "WORKBOOK_PARSE": {
+            "count": 0,
+            "totalNanos": 0
+          },
+          "YAML_PARSE": {
+            "count": 11307,
+            "totalNanos": 1892896949
+          },
+          "gcCount": 61,
+          "gcTimeMs": 385,
+          "heapPoolPeakBytes": 97723968,
+          "heapUsedBytes": 46937480,
+          "packageEnvironmentAggregates": {
+            "0nOBguhWTIT5WZx_CQqEX3j-PqPLbsyQY3U59RJ1JRU": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 41271300
+            },
+            "2RbEIG_copDlF1QhNxKyoOAQvwiwp4qOWMB4qTP9F3Y": {
+              "configLoads": 4,
+              "indexBuilds": 1,
+              "readBytes": 6291,
+              "requests": 1,
+              "totalNanos": 25944669
+            },
+            "AFpRK8STHe7fYbWifyCfAJJUyrpKEdu2Jp-3rvItgEE": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 38764264
+            },
+            "EZdssUyWV863QNpekM5WNLhQhcoV0HkczfJ84Wi_qGQ": {
+              "configLoads": 4,
+              "indexBuilds": 1,
+              "readBytes": 6291,
+              "requests": 1,
+              "totalNanos": 17806556
+            },
+            "TSHQXEVvrobWLnDRXeXf_TKxFgqq2CiCEiqCjo7WMRA": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 30203641
+            },
+            "Z378uxCyxL-jN7XrHjymICoffq0NKGezGqaUGbxCvmU": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 70417100
+            },
+            "ZXEWMWfvFzRYjzsYMsOmAx6z3YV73W0rv0jtWhdqSqk": {
+              "configLoads": 2,
+              "indexBuilds": 0,
+              "readBytes": 780,
+              "requests": 1,
+              "totalNanos": 2891498
+            },
+            "aDHRczc05x5WcmpqZIk80Ta-RNdorDFPT1ADIGL8Uh0": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 17152881
+            },
+            "bZBCcy-iyS4OkLetbVeQt457OTlqtgHkUoBTAtsIX0c": {
+              "configLoads": 2,
+              "indexBuilds": 0,
+              "readBytes": 780,
+              "requests": 1,
+              "totalNanos": 4202193
+            },
+            "crpWznKRSRJyJWdaXDySca-19e2C5R9_-2pY3_RtLHc": {
+              "configLoads": 2,
+              "indexBuilds": 0,
+              "readBytes": 936,
+              "requests": 1,
+              "totalNanos": 3991106
+            },
+            "fODnfmqz6AaVE9Fa0nlOcIfCNSiJzNGrZINU-52ZKnE": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 51469356
+            },
+            "lIpUoP1Rvy1YnXbsvqDxqn88r1X9E4OmA68rf_-55Vc": {
+              "configLoads": 24,
+              "indexBuilds": 9,
+              "readBytes": 52103,
+              "requests": 1,
+              "totalNanos": 39574649
+            },
+            "mtiRPphiGP850frzcIVwRq7JT2p5HkUYCpmSDXS7stE": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 18314951
+            },
+            "oVS4HFZE8paVcvdQzqoYc5b90uCo2aE8yOEU4uFjSDo": {
+              "configLoads": 1,
+              "indexBuilds": 0,
+              "readBytes": 156,
+              "requests": 1,
+              "totalNanos": 2488094
+            },
+            "qeq6H97LJYw5AgM0hczbCut4yf1xvwnyOKRDpejWmKA": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 15342598
+            },
+            "zGhZTxQll5oZOD3aI3dSsED2QEJEAUwctxr6_L5Qg5I": {
+              "configLoads": 11,
+              "indexBuilds": 5,
+              "readBytes": 27726,
+              "requests": 1,
+              "totalNanos": 16999869
+            }
+          },
+          "processCpuNanos": 34520000000,
+          "retainedAffinityKeys": [
+            "RvmKgHiWND9vwjIOnghlu1GsglAoRwcQwUfs_Xh7HIs",
+            "3hR03MEbk8L44gJU2L-VBLzm-5Z5U79RBBFbAA1LCUw"
+          ],
+          "retainedConfigSnapshots": 0,
+          "retainedConfigWeightBytes": 0,
+          "retainedInspectorKeys": [
+            {
+              "environment": "UAT",
+              "packageKey": "yuZ8EymkomysnolYTpaxDlEb9xjJufksgPtUIow6jsk"
+            },
+            {
+              "environment": "UAT",
+              "packageKey": "Cx2hzGzF4adGiCBATTtLz4SS6ikbfQ4H-Ne2mIFBX04"
+            }
+          ],
+          "retainedInspectors": 2,
+          "watchedDirectories": 26
+        }
+      ]
+    },
+    "invalid": 0,
+    "jobStorage": {
+      "cleanupIntervalMinutes": 60,
+      "cleanupTargetBytes": null,
+      "deletedJobs": null,
+      "eligibleJobs": null,
+      "enabled": false,
+      "lastSweepAt": null,
+      "maxSingleJobBytes": null,
+      "maxTotalBytes": null,
+      "measurementComplete": null,
+      "minRetentionHours": 24,
+      "protectedJobs": null,
+      "quotaUnmet": false,
+      "reclaimedBytes": null,
+      "state": "disabled",
+      "totalBytes": null
+    },
+    "loadSchedulingEnabled": false,
+    "pass": 61,
+    "preparing": 0,
+    "queueDepth": 0,
+    "queued": 0,
+    "requestId": "3a721988-9f3f-4b95-bf7f-a5c5c413e50b",
+    "running": 0,
+    "sourceHistoryRetention": {
+      "cleanupAttemptsSinceStart": 3,
+      "cleanupFailuresSinceStart": 0,
+      "cleanupSuccessesSinceStart": 3,
+      "historyTransactionLimit": 500,
+      "lastSuccessAt": "2026-12-02T05:44:32.438713826Z",
+      "removedSnapshotsSinceStart": 0,
+      "scopes": [
+        {
+          "domain": "CENTRAL_RUNTIME_CONFIG",
+          "historySnapshots": 0,
+          "historyTransactionLimit": 500,
+          "inventoryAvailable": true,
+          "pinnedJobScheduleSnapshots": 0,
+          "removedSnapshots": 0,
+          "retainedSnapshots": 0,
+          "scopeId": "central-runtime-config",
+          "state": "OK"
+        },
+        {
+          "domain": "PACKAGE_SOURCE",
+          "historySnapshots": 0,
+          "historyTransactionLimit": 500,
+          "inventoryAvailable": true,
+          "pinnedJobScheduleSnapshots": 0,
+          "removedSnapshots": 0,
+          "retainedSnapshots": 0,
+          "scopeId": "payments",
+          "state": "OK"
+        },
+        {
+          "domain": "PACKAGE_SOURCE",
+          "historySnapshots": 0,
+          "historyTransactionLimit": 500,
+          "inventoryAvailable": true,
+          "pinnedJobScheduleSnapshots": 0,
+          "removedSnapshots": 0,
+          "retainedSnapshots": 0,
+          "scopeId": "settlements",
+          "state": "OK"
+        }
+      ],
+      "state": "OK"
+    }
+  }
+}

@@ -1,0 +1,281 @@
+{
+  "collection": {
+    "collectionProgress": {
+      "business": "COMPLETE",
+      "prometheus": "COMPLETE"
+    },
+    "complete": true,
+    "coverage": {
+      "artifactBytes": 3402,
+      "businessCallBudgetTimedOut": 0,
+      "businessCallCount": 1,
+      "businessCallDurationMs": 226,
+      "businessCallFailed": 0,
+      "businessCallNativeTimedOut": 0,
+      "businessCallSkipped": 0,
+      "businessCallStarted": 1,
+      "businessCallSubmitted": 1,
+      "businessCallSucceeded": 1,
+      "businessCallTimedOut": 0,
+      "emptyQueries": 0,
+      "failedQueries": 0,
+      "observationCount": 1,
+      "partialQueries": 0,
+      "queryCount": 1,
+      "sampleCount": 0,
+      "successfulQueries": 1
+    },
+    "diagnostics": [],
+    "eligibleAt": "2026-12-02T00:47:01.902Z",
+    "files": [
+      {
+        "callCount": 1,
+        "callGroupId": "att-call/fixture/fixture/result",
+        "category": "custom",
+        "collectionDurationMs": 226,
+        "groupIds": [],
+        "lengthBytes": 3402,
+        "mappingStatus": "JOB_SHARED",
+        "metricId": "orders",
+        "metricSourceId": "table-count",
+        "mixId": null,
+        "observationCount": 1,
+        "observationKind": "timed-snapshot",
+        "path": "series-0000.json",
+        "profile": "fixture",
+        "profilePath": "fixture",
+        "queryId": "att-call/fixture/job/orders",
+        "queryStatus": "READY",
+        "sampleCount": 0,
+        "scope": "job",
+        "seriesCount": 1,
+        "sha256": "1107481c8f3d354c271e0e48ed988f8d316ec3b5502e61d0bb19dffaf40e892d",
+        "sourceId": "package-tool:reporter",
+        "targetId": "job",
+        "targetType": "job",
+        "title": "Count",
+        "unit": "count",
+        "unmatchedRowCount": 0,
+        "valueCount": 1,
+        "workloadId": null
+      }
+    ],
+    "finishedAt": "2026-12-02T00:47:01.902Z",
+    "jobId": "J9908AAFB7E364856",
+    "phaseWindows": [],
+    "queries": [
+      {
+        "bindingId": "fixture",
+        "callColumn": "answer",
+        "callGroupId": "att-call/fixture/fixture/result",
+        "category": "custom",
+        "id": "att-call/fixture/job/orders",
+        "kind": "gauge",
+        "mapping": {
+          "labels": {},
+          "mixColumn": null,
+          "rows": "rows",
+          "workloadColumn": null
+        },
+        "metricGroupIds": [],
+        "metricId": "orders",
+        "mixId": null,
+        "observationKind": "timed-snapshot",
+        "observationType": "business-call",
+        "profile": "fixture",
+        "profilePath": "fixture",
+        "profileRevision": "89d1171383b3dcbda3e602ec717529c02df9f5359bbb19316ddf3ce0c722cbc4",
+        "sampling": "afterDrain",
+        "scope": "job",
+        "sourceId": "package-tool:reporter",
+        "sourceName": "Package Tool reporter",
+        "sourceRevision": "dc576d546ea8b464980cf9bfa133bd76df09877d723124333b5a6686d6368fb2",
+        "sourceType": "PACKAGE_TOOL",
+        "targetId": "job",
+        "targetRevision": "e1a90b8a472845859ad804b83e3d30e729b063b01e764830920a59799e4df8f5",
+        "targetType": "job",
+        "title": "Count",
+        "unit": "count",
+        "workloadId": null
+      }
+    ],
+    "schemaVersion": "att-sut-metrics-manifest/v1",
+    "snapshotId": "8e39249b4cec45343f6b7ba18ba87aabf6dad79a53e9ae6bdd84fd5dbaf0f446",
+    "startedAt": "2026-12-02T00:46:59.880Z",
+    "state": "READY",
+    "step": "15s",
+    "updatedAt": "2026-12-02T00:47:02.618238422Z",
+    "windowEnd": "2026-12-02T00:47:01.902Z",
+    "windowStart": "2026-12-02T00:46:59.880Z"
+  },
+  "groups": [],
+  "items": [
+    {
+      "callCount": 1,
+      "callGroupId": "att-call/fixture/fixture/result",
+      "category": "custom",
+      "kind": "gauge",
+      "mappingStatus": "JOB_SHARED",
+      "metricId": "orders",
+      "mixId": null,
+      "normalizedObservationsV2": [
+        {
+          "acquisition": {
+            "execution": {
+              "completedAt": "2026-12-02T00:47:02.559690309Z",
+              "diagnostics": [],
+              "durationMs": 226,
+              "requestCount": 1,
+              "startedAt": "2026-12-02T00:47:01.902Z",
+              "state": "SUCCEEDED"
+            },
+            "fetch": {
+              "id": "fetch-69c83789c11b21f0014180bc5b86788eda38675b",
+              "revision": "c2511c01cddcdcd237b03ab511f799b09a124e46349ece6c320b9357a44e1cb2"
+            },
+            "invocationId": "94b89fc180d30d354e711806170d099c6a6e7ed1d1adf4cde13e8ce3bae38385",
+            "job": {
+              "jobId": "J9908AAFB7E364856",
+              "snapshotId": "8e39249b4cec45343f6b7ba18ba87aabf6dad79a53e9ae6bdd84fd5dbaf0f446"
+            },
+            "source": {
+              "connectionKind": "PACKAGE_TOOL",
+              "id": "table-count",
+              "revision": "dc576d546ea8b464980cf9bfa133bd76df09877d723124333b5a6686d6368fb2"
+            }
+          },
+          "data": {
+            "diagnostics": [],
+            "freshness": "FRESH",
+            "state": "AVAILABLE",
+            "value": 42.0
+          },
+          "identity": {
+            "binding": {
+              "fetchId": "fetch-69c83789c11b21f0014180bc5b86788eda38675b",
+              "sourceId": "table-count"
+            },
+            "labels": {},
+            "metricId": "orders",
+            "subject": {
+              "scope": "job"
+            },
+            "target": {
+              "id": "job",
+              "type": "job"
+            },
+            "window": {
+              "endAt": "2026-12-02T00:47:02.559690309Z",
+              "kind": "timed-snapshot",
+              "semantics": "after-drain",
+              "startAt": "2026-12-02T00:47:01.902Z",
+              "step": null
+            }
+          },
+          "metric": {
+            "id": "orders",
+            "kind": "gauge",
+            "name": "Count",
+            "unit": "count"
+          },
+          "observationId": "a095b9728273238a16413ceaa9103ffc54aeab0d6badd91f9a4aa374b000b5ef",
+          "schemaVersion": "att-sut-metrics-observation/v2"
+        }
+      ],
+      "observation": {
+        "availability": {
+          "callCount": 1,
+          "collectionDurationMs": 226,
+          "diagnostics": [],
+          "freshness": "FRESH",
+          "mappingStatus": "JOB_SHARED",
+          "quality": "SINGLE_VALUE",
+          "state": "AVAILABLE",
+          "unmatchedRowCount": 0
+        },
+        "effectiveBindingId": "att-call/fixture/job/orders",
+        "kind": "timed-snapshot",
+        "metric": {
+          "category": "custom",
+          "id": "orders",
+          "kind": "gauge",
+          "name": "Count",
+          "unit": "count"
+        },
+        "profile": {
+          "id": "fixture",
+          "path": "fixture",
+          "revision": "89d1171383b3dcbda3e602ec717529c02df9f5359bbb19316ddf3ce0c722cbc4"
+        },
+        "provenance": {
+          "association": "explicit-binding",
+          "callGroupId": "att-call/fixture/fixture/result",
+          "jobId": "J9908AAFB7E364856",
+          "mixId": null,
+          "packageRevision": "e1a90b8a472845859ad804b83e3d30e729b063b01e764830920a59799e4df8f5",
+          "provider": "att-call",
+          "queryId": "att-call/fixture/job/orders",
+          "runtimeConfigRevision": "dc576d546ea8b464980cf9bfa133bd76df09877d723124333b5a6686d6368fb2",
+          "scope": "job",
+          "snapshotId": "8e39249b4cec45343f6b7ba18ba87aabf6dad79a53e9ae6bdd84fd5dbaf0f446",
+          "sourceName": "reporter",
+          "sourceType": "PACKAGE_TOOL",
+          "workloadId": null
+        },
+        "schemaVersion": "att-sut-metrics-observation/v1",
+        "source": {
+          "id": "package-tool:reporter",
+          "name": "Package Tool reporter",
+          "revision": "dc576d546ea8b464980cf9bfa133bd76df09877d723124333b5a6686d6368fb2"
+        },
+        "target": {
+          "id": "job",
+          "revision": "e1a90b8a472845859ad804b83e3d30e729b063b01e764830920a59799e4df8f5",
+          "type": "job"
+        },
+        "window": {
+          "delayFromExecutionEndMs": 657,
+          "executionFinishedAt": "2026-12-02T00:47:01.902Z",
+          "executionStartedAt": "2026-12-02T00:46:59.880Z",
+          "kind": "after-drain",
+          "observedAt": "2026-12-02T00:47:02.559690309Z"
+        }
+      },
+      "profile": "fixture",
+      "profilePath": "fixture",
+      "queryId": "att-call/fixture/job/orders",
+      "queryStatus": "READY",
+      "schemaVersion": "att-sut-metrics-observation/v1",
+      "scope": "job",
+      "sourceId": "package-tool:reporter",
+      "sourceName": "Package Tool reporter",
+      "targetId": "job",
+      "targetType": "job",
+      "title": "Count",
+      "unit": "count",
+      "unmatchedRowCount": 0,
+      "value": 42.0,
+      "workloadId": null
+    }
+  ],
+  "jobId": "J9908AAFB7E364856",
+  "livePreview": {
+    "defaultRange": "15m",
+    "enabled": false,
+    "refreshInterval": "30s"
+  },
+  "nextOffset": null,
+  "provisional": false,
+  "requestId": "ea9e039c-e5ec-48dc-b45f-d7f9c97635a7",
+  "schemaVersion": "att-sut-metrics-job/v1",
+  "snapshotId": "8e39249b4cec45343f6b7ba18ba87aabf6dad79a53e9ae6bdd84fd5dbaf0f446",
+  "state": "READY",
+  "thresholdEvaluation": {
+    "complete": true,
+    "items": [],
+    "jobId": "J9908AAFB7E364856",
+    "schemaVersion": "att-sut-threshold-evaluation/v1",
+    "state": "DISABLED",
+    "targets": []
+  }
+}

@@ -1,0 +1,71 @@
+[
+  {
+    "check": "clean Tomcat deployment",
+    "version": {
+      "apiVersion": "1",
+      "authMode": "container",
+      "authenticationRequired": true,
+      "buildTime": "2026-12-02T00:40:43Z",
+      "gitCommit": "66f68abb",
+      "inlineLoadEnabled": false,
+      "javaMinimum": 17,
+      "loadSchedulingEnabled": true,
+      "requestId": "95f60ada-24ad-4c93-b6d0-5531953b7f8a",
+      "unifiedRunVersion": "att-execution/v1",
+      "unifiedRunVersions": [
+        "att-execution/v1",
+        "att-execution/v2"
+      ],
+      "validationApiVersion": "att-validation/v1",
+      "validationRecordsApiVersion": "att-validation-records/v1",
+      "version": "4.6.1"
+    }
+  },
+  {
+    "archive": "READY",
+    "check": "RUN with enabled H2 DBHelper",
+    "job": "J3B1B27C9AA924F09",
+    "status": "PASS"
+  },
+  {
+    "archive": "READY",
+    "check": "DEBUG with enabled H2 DBHelper",
+    "job": "JCD869A6017514DD6",
+    "status": "PASS"
+  },
+  {
+    "archive": "READY",
+    "check": "LOAD with packaged Local runtime",
+    "job": "J9908AAFB7E364856",
+    "status": "PASS"
+  },
+  {
+    "check": "business metrics Package Tool",
+    "job": "J9908AAFB7E364856",
+    "state": "READY",
+    "successful_calls": 1,
+    "value": 42.0
+  },
+  {
+    "archive": "READY",
+    "check": "replay and rerun",
+    "job": "J8AC3A3E119CD4AAD",
+    "status": "PASS"
+  },
+  {
+    "archive": "READY",
+    "check": "scheduled RUN",
+    "job": "J0FDB01CC9F86494A",
+    "status": "PASS"
+  },
+  {
+    "check": "Config Impact before source publication",
+    "coverage": "COMPLETE",
+    "provider": "AVAILABLE"
+  },
+  {
+    "activation": "ACTIVE",
+    "check": "central Config source publication",
+    "revision": "868656565a22a3ac26621523d25173c70a38e3b3e9f3130765efdfcd7b01b03d"
+  }
+]

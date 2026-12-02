@@ -1,0 +1,146 @@
+{
+  "checks": [
+    {
+      "affected": [
+        [
+          "payments",
+          "SIT"
+        ],
+        [
+          "payments",
+          "UAT"
+        ],
+        [
+          "settlements",
+          "SIT"
+        ],
+        [
+          "settlements",
+          "UAT"
+        ]
+      ],
+      "coverage": "COMPLETE",
+      "environment": "SIT",
+      "index": 0,
+      "latency_ms": 4155.992101001175,
+      "operation": "config_impact",
+      "outcome": "successful",
+      "package": "payments",
+      "provider_state": "AVAILABLE",
+      "started_monotonic": 22263.386340105
+    },
+    {
+      "environment": "SIT",
+      "index": 0,
+      "latency_ms": 158.1988200014166,
+      "operation": "inspection",
+      "outcome": "successful",
+      "package": "payments",
+      "response_environment": "SIT",
+      "started_monotonic": 22267.542345772
+    },
+    {
+      "environment": "SIT",
+      "index": 1,
+      "latency_ms": 597.3274569987552,
+      "operation": "admission",
+      "outcome": "successful",
+      "package": "settlements",
+      "started_monotonic": 22267.700556664
+    }
+  ],
+  "validation": {
+    "baseSourceRevision": "96e6740c365c88fcd05f294bfbf2ee6ee97020deb3529cde3c00bc598e49d6d4",
+    "categories": [],
+    "changeSetId": "C1CE57FFD75BE45779FDE00E7BD81EE25",
+    "changedFiles": [
+      {
+        "automatic": false,
+        "contentDiff": [
+          "--- config/config.yaml",
+          "+++ config/config.yaml",
+          "@@ -6,1 +6,1 @@",
+          "-timeoutMs: 10000",
+          "+timeoutMs: 11000"
+        ],
+        "inboundReferences": [],
+        "newBytes": 156,
+        "newHash": "83fda0494609963059f169d55ff2f6fa64f374dc2cd7ddc5cc2b696c1fc4e433",
+        "oldBytes": 156,
+        "oldHash": "f9a46c9d516ea8f213653bac18a069c6ca23490cab7f383d7a389094fc02e1c5",
+        "operation": "replace",
+        "path": "config/config.yaml"
+      }
+    ],
+    "configRevision": "b1bb84725d84a949bf834c7f5f9346895cfedb3ab29046a8e3eac02270f9517d",
+    "diagnostics": [],
+    "domain": "CENTRAL_RUNTIME_CONFIG",
+    "etag": "40f239c3217968bcde5931a2181c98ea73dbd2c9423aeba766473e7249dbe99f",
+    "expiresAt": "2026-12-02T06:16:07.131133108Z",
+    "inboundReferences": [],
+    "manifestMetadataChanged": false,
+    "manifestRevision": null,
+    "noStore": true,
+    "registryRevision": null,
+    "requestId": "3956e152-0759-4c9a-b2e0-1805b1edba68",
+    "revisions": {
+      "businessSource": null,
+      "changeSet": {
+        "kind": "CHANGE_SET",
+        "qualifier": null,
+        "revision": "7b38a252b863c66bd5b1b5a8bf99522e5023fd049a2b35118bae184e9e27f57e",
+        "schemaVersion": "att-source-revision/v1",
+        "scopeId": "central-runtime-config"
+      },
+      "configSource": {
+        "kind": "CONFIG_SOURCE",
+        "qualifier": null,
+        "revision": "4ca785c80e7afd6e4d2730e761481c69b1bd8b410cf4b276b10d0a3dfbd7f584",
+        "schemaVersion": "att-source-revision/v1",
+        "scopeId": "central-runtime-config"
+      },
+      "effectiveConfig": null,
+      "engineSchema": {
+        "kind": "ENGINE_SCHEMA",
+        "qualifier": null,
+        "revision": "6ba4e9530f0147ead048bcb3927f984388a07bf41613dd769ae3d5b7c49e9592",
+        "schemaVersion": "att-source-revision/v1",
+        "scopeId": "installed-engine"
+      },
+      "environment": null,
+      "executionRevisionDigest": null,
+      "manifest": null,
+      "packageRegistration": null,
+      "packageSourceRevision": null,
+      "scheduleSnapshot": null,
+      "schemaVersion": "att-source-revision-set/v1"
+    },
+    "schemaRevision": "6ba4e9530f0147ead048bcb3927f984388a07bf41613dd769ae3d5b7c49e9592",
+    "schemaVersion": "att-source-change-set/v1",
+    "scopeId": "central-runtime-config",
+    "snapshotGenerated": null,
+    "snapshotPath": null,
+    "snapshotSha256": null,
+    "state": "validated",
+    "validationRevision": "7b38a252b863c66bd5b1b5a8bf99522e5023fd049a2b35118bae184e9e27f57e"
+  },
+  "version": {
+    "apiVersion": "1",
+    "authMode": "container",
+    "authenticationRequired": true,
+    "buildTime": "2026-12-02T00:40:43Z",
+    "gitCommit": "66f68abb",
+    "inlineLoadEnabled": false,
+    "javaMinimum": 17,
+    "loadSchedulingEnabled": false,
+    "requestId": "0a5137db-85e3-4c5b-a081-b1681a8eb60a",
+    "unifiedRunVersion": "att-execution/v1",
+    "unifiedRunVersions": [
+      "att-execution/v1",
+      "att-execution/v2"
+    ],
+    "validationApiVersion": "att-validation/v1",
+    "validationRecordsApiVersion": "att-validation-records/v1",
+    "version": "4.6.1"
+  }
+}

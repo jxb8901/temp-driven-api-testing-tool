@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=/workspace/att-evidence/three-version
+for round in 1 2 3; do
+  case "$round" in
+    1) order=(baseline candidate perf-index) ;;
+    2) order=(candidate perf-index baseline) ;;
+    3) order=(perf-index baseline candidate) ;;
+  esac
+  export ATT_THREE_EVIDENCE="$root/round-$round"
+  mkdir -p "$ATT_THREE_EVIDENCE"
+  for label in "${order[@]}"; do
+    if [[ -s "$ATT_THREE_EVIDENCE/$label.json" && -s "$ATT_THREE_EVIDENCE/$label-observations.json" ]]; then
+      continue
+    fi
+    /workspace/att-tools/run-benchmark-three "$label" 2>&1 | tee "$ATT_THREE_EVIDENCE/$label-run.log"
+  done
+done

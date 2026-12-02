@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+label=$1
+root=/workspace/att-tools/deploy-$label
+case "$label" in
+  perf-index) repo=/workspace/att-438 ;;
+  *) repo=/workspace/att-437-${label/baseline/base} ;;
+esac
+mkdir "$root"
+tar -xzf "$repo/att-dist/target/att-4.6.1-local.tar.gz" -C "$root"
+local_home=$root/att-4.6.1-local
+cp -a /workspace/att-tools/apache-tomcat-10.1.24 "$root/tomcat"
+install "$repo/att-server/target/att-server-4.6.1.war" "$root/tomcat/webapps/att.war"
+mkdir -p "$root/packages" "$root/data/tmp" "$root/tmp"
+cat > "$local_home/config/config.yaml" <<'EOT'
+schemaVersion: att-config/v2.15
+environment: SIT
+environments:
+  SIT: {}
+  UAT: {}
+timeoutMs: 10000
+testcase: {root: testcase}
+templates: {root: templates}
+EOT
+for pkg in payments settlements; do
+  dir=$root/packages/$pkg
+  mkdir -p "$dir/templates/SMOKE" "$dir/testcase" "$dir/load"
+  printf '%s\n' 'schemaVersion: att-package/v1' > "$dir/package.yaml"
+  cat > "$dir/templates/SMOKE/template.yaml" <<'EOT'
+schemaVersion: att-template/v3.6
+name: SMOKE
+description: Loopback release acceptance fixture
+actions:
+  message: {type: log, message: release acceptance}
+EOT
+  cat > "$dir/load/scenario.yaml" <<'EOT'
+schemaVersion: att-load/v1.6
+workloads:
+  - id: cancellation-fixture
+    target: {type: template, id: SMOKE}
+    load: {users: 1, duration: 30s}
+    execution: {thinkTime: 1s}
+EOT
+done
+cat > "$root/server.yaml" <<EOT
+server:
+  runtimeConfigPath: $local_home/config/config.yaml
+  dataDir: $root/data
+  authenticationRequired: true
+  centralConfigurationEditingEnabled: true
+  inspection:
+    enabled: true
+    maxConcurrent: 3
+    queuedLimit: 6
+    timeoutMs: 30000
+    heapMaxMb: 256
+workers:
+  maxConcurrent: 2
+  queuedLimit: 4
+  maxConcurrentLoad: 2
+  heapMaxMb: 384
+  gracefulStopMs: 3000
+packages:
+  allowedRoots: [$root/packages]
+  entries:
+    payments: $root/packages/payments
+    settlements: $root/packages/settlements
+EOT
+sed -i 's/<Server port="8005"/<Server port="-1"/; s/<Connector port="8080"/<Connector address="127.0.0.1" port="18090"/' "$root/tomcat/conf/server.xml"
+cat > "$root/tomcat/conf/tomcat-users.xml" <<'EOT'
+<tomcat-users>
+  <role rolename="ATT_USER"/><role rolename="ATT_ADMIN"/>
+  <user username="fixture" password="fixture" roles="ATT_USER"/><user username="admin" password="fixture" roles="ATT_ADMIN"/>
+</tomcat-users>
+EOT
+export JAVA_HOME=/workspace/att-tools/jdk17
+export ATT_HOME="$local_home"
+export CATALINA_OPTS="-Xms128m -Xmx768m -Datt.server.config=$root/server.yaml -Datt.home=$local_home"
+export CATALINA_TMPDIR="$root/tmp"
+exec "$root/tomcat/bin/catalina.sh" run

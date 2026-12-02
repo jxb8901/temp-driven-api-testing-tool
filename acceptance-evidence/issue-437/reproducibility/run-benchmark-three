@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+label=$1
+case "$label" in
+  perf-index) repo=/workspace/att-438 ;;
+  *) repo=/workspace/att-437-${label/baseline/base} ;;
+esac
+commit=$(git -C "$repo" rev-parse HEAD)
+deployment=/workspace/att-tools/deploy-$label
+if [[ -d "$deployment" ]]; then
+  mv "$deployment" "$deployment-$(date -u +%Y%m%dT%H%M%S)"
+fi
+pid_file=$(mktemp /workspace/att-tools/tomcat-pid.XXXXXX)
+python3 /workspace/att-tools/reaper.py "$pid_file" /workspace/att-tools/deploy-benchmark-perf-index "$label" > "${ATT_THREE_EVIDENCE}/$label-tomcat.log" 2>&1 &
+supervisor=$!
+trap 'kill -TERM "$supervisor" 2>/dev/null || true; wait "$supervisor" || true; rm -f "$pid_file"' EXIT
+for n in {1..50}; do
+  [[ -s "$pid_file" ]] && break
+  sleep 0.1
+done
+pid=$(cat "$pid_file")
+[[ "$pid" =~ ^[0-9]+$ ]]
+python3 /workspace/att-tools/benchmark-three.py "$label" "$pid" "$commit"

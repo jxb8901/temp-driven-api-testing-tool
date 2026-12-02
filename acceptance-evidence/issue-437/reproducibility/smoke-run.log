@@ -1,0 +1,9 @@
+clean Tomcat deployment {'version': {'version': '4.6.1', 'apiVersion': '1', 'validationApiVersion': 'att-validation/v1', 'validationRecordsApiVersion': 'att-validation-records/v1', 'buildTime': '2026-12-02T00:40:43Z', 'gitCommit': '66f68abb', 'javaMinimum': 17, 'inlineLoadEnabled': False, 'loadSchedulingEnabled': True, 'unifiedRunVersion': 'att-execution/v1', 'unifiedRunVersions': ['att-execution/v1', 'att-execution/v2'], 'authMode': 'container', 'authenticationRequired': True, 'requestId': '95f60ada-24ad-4c93-b6d0-5531953b7f8a'}}
+RUN with enabled H2 DBHelper {'job': 'J3B1B27C9AA924F09', 'status': 'PASS', 'archive': 'READY'}
+DEBUG with enabled H2 DBHelper {'job': 'JCD869A6017514DD6', 'status': 'PASS', 'archive': 'READY'}
+LOAD with packaged Local runtime {'job': 'J9908AAFB7E364856', 'status': 'PASS', 'archive': 'READY'}
+business metrics Package Tool {'job': 'J9908AAFB7E364856', 'value': 42.0, 'successful_calls': 1, 'state': 'READY'}
+replay and rerun {'job': 'J8AC3A3E119CD4AAD', 'status': 'PASS', 'archive': 'READY'}
+scheduled RUN {'job': 'J0FDB01CC9F86494A', 'status': 'PASS', 'archive': 'READY'}
+Config Impact before source publication {'provider': 'AVAILABLE', 'coverage': 'COMPLETE'}
+central Config source publication {'revision': '868656565a22a3ac26621523d25173c70a38e3b3e9f3130765efdfcd7b01b03d', 'activation': 'ACTIVE'}
