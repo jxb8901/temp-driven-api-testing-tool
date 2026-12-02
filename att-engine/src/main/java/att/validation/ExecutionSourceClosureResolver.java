@@ -41,15 +41,14 @@ public final class ExecutionSourceClosureResolver {
     public Result resolve(String packageId, String environment, Path packageRoot, Path configFile, Path runtimeRoot,
                           RevisionSet revisions, List<WorkerRequest> selections, String loadScenarioPath,
                           Map<String, Object> inlineLoadScenario) throws Exception {
+        String requested = isBlank(environment) || "default".equalsIgnoreCase(environment.trim())
+                ? null : environment.trim();
         FrameworkConfig framework = new FrameworkConfigLoader().loadDiscovery(configFile, runtimeRoot,
-                packageRoot, environment);
+                packageRoot, requested);
         Collection<SourceCandidateValidator.ExecutionFileRoot> roots = executionRoots(packageId, packageRoot,
                 framework, selections, loadScenarioPath, inlineLoadScenario);
-        EffectiveResolution resolution = candidates.resolveEffective(packageId, environment, packageRoot,
-                configFile, runtimeRoot, revisions, loadScenarioPath, inlineLoadScenario, roots);
-        byte[] compiledPlans = candidates.compileFileExpressionSnapshot(packageRoot, configFile, runtimeRoot,
-                environment, roots);
-        return new Result(resolution, compiledPlans, framework.effectiveConfiguration().identity());
+        return candidates.captureExecution(packageId, packageRoot, configFile, runtimeRoot, revisions,
+                loadScenarioPath, inlineLoadScenario, framework, roots);
     }
 
     private static Collection<SourceCandidateValidator.ExecutionFileRoot> executionRoots(

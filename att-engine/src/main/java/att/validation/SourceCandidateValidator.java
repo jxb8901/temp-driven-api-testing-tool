@@ -235,6 +235,27 @@ public final class SourceCandidateValidator {
                 ? null : environment.trim();
         FrameworkConfig effective = new FrameworkConfigLoader().loadDiscovery(config, runtime, pkg,
                 requested);
+        return resolveEffective(packageId, pkg, config, runtime, provenance, loadScenarioPath, inlineLoadScenario,
+                effective, fileExpressionSnapshots(pkg, effective, executionRoots));
+    }
+
+    ExecutionSourceClosureResolver.Result captureExecution(String packageId, Path packageRoot, Path configFile,
+            Path runtimeRoot, RevisionSet provenance, String loadScenarioPath, Map<String, Object> inlineLoadScenario,
+            FrameworkConfig effective, Collection<ExecutionFileRoot> roots) throws Exception {
+        Path pkg = canonicalDirectory(packageRoot, "Package source");
+        Path config = canonicalFile(configFile, "Runtime Config source");
+        Path runtime = canonicalDirectory(runtimeRoot, "Runtime Config root");
+        List<FileExpressionResolver.FileExpressionSnapshot> plans = fileExpressionSnapshots(pkg, effective, roots);
+        EffectiveResolution resolution = resolveEffective(packageId, pkg, config, runtime, provenance,
+                loadScenarioPath, inlineLoadScenario, effective, plans);
+        return new ExecutionSourceClosureResolver.Result(resolution,
+                FileExpressionResolver.FileExpressionSnapshot.merge(pkg, plans).serialize(),
+                effective.effectiveConfiguration().identity());
+    }
+
+    private EffectiveResolution resolveEffective(String packageId, Path pkg, Path config, Path runtime,
+            RevisionSet provenance, String loadScenarioPath, Map<String, Object> inlineLoadScenario,
+            FrameworkConfig effective, List<FileExpressionResolver.FileExpressionSnapshot> plans) throws Exception {
         String selected = effective.environment() == null || effective.environment().trim().isEmpty()
                 ? "default" : effective.environment().trim();
         Map<String, ResolutionOrigin> origins = new LinkedHashMap<String, ResolutionOrigin>();
@@ -245,7 +266,7 @@ public final class SourceCandidateValidator {
         List<DependencyReference> bindings = new ArrayList<DependencyReference>();
         collectEffectiveBindings(pkg, packageId, selected, runtime, effective, bindings);
         collectManifestDependencies(pkg, packageId, bindings);
-        collectFileDependencies(pkg, packageId, selected, effective, bindings, executionRoots);
+        collectFileDependencies(pkg, packageId, selected, bindings, plans);
         collectPackageResourceDependencies(pkg, config, effective, packageId, selected, bindings);
         if(loadScenarioPath!=null&&!loadScenarioPath.trim().isEmpty()) {
             PackageResourceResolver.PackageResource source=new PackageResourceResolver(pkg)
@@ -690,9 +711,14 @@ public final class SourceCandidateValidator {
                                                FrameworkConfig config,
                                                List<DependencyReference> output,
                                                Collection<ExecutionFileRoot> executionRoots) throws Exception {
+        collectFileDependencies(packageRoot, packageId, environment, output,
+                fileExpressionSnapshots(packageRoot, config, executionRoots));
+    }
+
+    private static void collectFileDependencies(Path packageRoot, String packageId, String environment,
+            List<DependencyReference> output, List<FileExpressionResolver.FileExpressionSnapshot> plans) throws Exception {
         Map<String, DependencyReference> found = new LinkedHashMap<String, DependencyReference>();
-        for (FileExpressionResolver.FileExpressionSnapshot snapshot : fileExpressionSnapshots(
-                packageRoot, config, executionRoots))
+        for (FileExpressionResolver.FileExpressionSnapshot snapshot : plans)
             collectFilePlans(packageRoot, packageId, environment, snapshot, found);
         output.addAll(found.values());
     }

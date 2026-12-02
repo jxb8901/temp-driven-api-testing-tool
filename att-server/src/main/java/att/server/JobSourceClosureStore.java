@@ -210,6 +210,11 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     }
 
     @Override public synchronized SourceLease acquire(SourceLeaseRequest request) throws IOException, StaleSourceException {
+        return acquire(request, null, List.of(), null);
+    }
+
+    synchronized SourceLease acquire(SourceLeaseRequest request, Path workerConfigPath,
+                                     List<Map<String, Object>> dependencies, byte[] compiledFilePlans) throws IOException {
         if (request == null || request.packageId == null || request.packageId.isBlank())
             throw new IOException("A Package source scope is required");
         RevisionIdentity business = request.expectedRevisions.packageSourceRevision;
@@ -236,9 +241,15 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         record.logicalPaths = List.copyOf(request.logicalPaths);
         record.dependencies = List.of();
         record.owners = new LinkedHashSet<>(Set.of(request.ownerReference));
-        createSnapshotArchive(record,null);
-        try { persist(record); }
-        catch(IOException failure) { deleteSnapshotFiles(record); throw failure; }
+        if (workerConfigPath != null)
+            configureSnapshot(record, workerConfigPath, dependencies, compiledFilePlans);
+        try {
+            createSnapshotArchive(record, compiledFilePlans);
+            persist(record);
+        } catch (IOException failure) {
+            deleteSnapshotFiles(record);
+            throw failure;
+        }
         leases.put(record.id, record);
         return new LeaseHandle(record.id, request.ownerReference);
     }
@@ -341,6 +352,13 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                                                List<Map<String,Object>> dependencies,byte[] compiledFilePlans) throws IOException {
         LeaseRecord record=leases.get(leaseId);
         if(record==null)throw new IOException("The immutable source lease is unavailable");
+        configureSnapshot(record, workerConfigPath, dependencies, compiledFilePlans);
+        createSnapshotArchive(record,compiledFilePlans);
+        persist(record);
+    }
+
+    private static void configureSnapshot(LeaseRecord record, Path workerConfigPath,
+                                          List<Map<String, Object>> dependencies, byte[] compiledFilePlans) throws IOException {
         if(compiledFilePlans==null||compiledFilePlans.length==0||compiledFilePlans.length>128L*1024L*1024L)
             throw new IOException("The approved File-expression plans are unavailable or oversized");
         Path root=Path.of(record.configRoot).toRealPath(),file=workerConfigPath.toRealPath();
@@ -352,8 +370,6 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         }
         record.dependencies=dependencies==null?List.of():List.copyOf(dependencies);
         record.compiledFilePlansSha256=digest(compiledFilePlans);
-        createSnapshotArchive(record,compiledFilePlans);
-        persist(record);
     }
 
     synchronized SourceLease retainOwner(String ownerReference,String newOwner) throws IOException {

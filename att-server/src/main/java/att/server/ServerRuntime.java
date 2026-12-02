@@ -1426,8 +1426,7 @@ final class ServerRuntime implements AutoCloseable {
                         var leaseRequest=new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(packageId,
                                 configuration.get("environment") instanceof String?(String)configuration.get("environment"):null,
                                 sourceProvenance.revisions,sourceProvenance.logicalPaths(),JobSourceClosureStore.JOB_OWNER_PREFIX+id);
-                        sourceLease=jobSourceClosures.acquire(leaseRequest);
-                        jobSourceClosures.bindWorkerConfiguration(sourceLease.leaseId(),selectedConfiguration.sourceWorkerConfigPath,
+                        sourceLease=jobSourceClosures.acquire(leaseRequest,selectedConfiguration.sourceWorkerConfigPath,
                                 sourceProvenance.dependencies,sourceProvenance.compiledFilePlans);
                     }
                     workerSnapshot=jobSourceClosures.snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
@@ -5645,8 +5644,8 @@ final class ServerRuntime implements AutoCloseable {
         att.server.api.source.SourceManagementContracts.SourceLease lease=null;
         try {
             lease=jobSourceClosures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
-                    schedule.packageId,schedule.environment,provenance.revisions,provenance.logicalPaths(),owner));
-            jobSourceClosures.bindWorkerConfiguration(lease.leaseId(),selected.sourceWorkerConfigPath,
+                    schedule.packageId,schedule.environment,provenance.revisions,provenance.logicalPaths(),owner),
+                    selected.sourceWorkerConfigPath,
                     provenance.dependencies,provenance.compiledFilePlans);
             schedule.sourceLeaseId=lease.leaseId();schedule.sourceProvenance=provenance.view();
             schedule.configuration=configuration;schedule.packageRootIdentity=packageRootIdentity(registry.packages.get(schedule.packageId));
@@ -7356,8 +7355,8 @@ final class ServerRuntime implements AutoCloseable {
         att.server.api.source.SourceManagementContracts.SourceLease lease=null;
         try {
             lease=jobSourceClosures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
-                    execution.packageId,execution.environment,provenance.revisions,provenance.logicalPaths(),owner));
-            jobSourceClosures.bindWorkerConfiguration(lease.leaseId(),acceptedWorkerConfig,
+                    execution.packageId,execution.environment,provenance.revisions,provenance.logicalPaths(),owner),
+                    acceptedWorkerConfig,
                     provenance.dependencies,provenance.compiledFilePlans);
             LoadSchedule source=execution.copy();
             source.configuration=configuration;
