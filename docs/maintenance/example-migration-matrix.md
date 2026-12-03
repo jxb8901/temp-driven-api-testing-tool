@@ -6,6 +6,8 @@ The machine-readable copy is [example-inventory.json](../example-inventory.json)
 
 | Path | Migration | Runtime support | Offline CI fixture | Reason |
 |---|---|---|---|---|
+| `packages/default/package.yaml` | current | package-owned | no | Registers the Default Package and its Native Cases. |
+| `packages/default/sql/orders-by-date.sql` | current | package-owned | no | Package-owned SQL dependency of tools/orders/findByDate.yaml. Executing the query requires the configured orders database. |
 | `docs/maintenance/native-case-default-package-migration-s12.md` | planned | deferred | no | Native LOAD Case targets remain deferred. This documentation entry is not an executable example. |
 | `examples/environments/README.md` | current | documentation | no | Current example note. |
 | `examples/history/config/sut-metrics-v2.14.yaml` | legacy | archived | no | Historical inline config kept as a migration input. |

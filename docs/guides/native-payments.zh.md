@@ -31,9 +31,13 @@ packages/default/testdata/payments-offline-settle.xlsx
 
 ## CLI
 
-在 repository root、Local CLI 已建置後：
+在解壓縮後的 Local 發行包目錄，或建置 CLI 後的 repository root 執行。若發行包的 Helper 設定所引用的四個環境變數尚未設定，請先設成測試用佔位值。離線付款 Flow 使用本機測試資料，執行時不會呼叫 DB 或 MQ。
 
 ```sh
+export ORDERS_DB_USERNAME="${ORDERS_DB_USERNAME:-docs-example-user}"
+export ORDERS_DB_PASSWORD="${ORDERS_DB_PASSWORD:-docs-example-password}"
+export PAYMENT_MQ_USERNAME="${PAYMENT_MQ_USERNAME:-docs-example-user}"
+export PAYMENT_MQ_PASSWORD="${PAYMENT_MQ_PASSWORD:-docs-example-password}"
 ./att.sh validate --package
 ```
 

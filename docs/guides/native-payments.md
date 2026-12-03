@@ -31,9 +31,13 @@ packages/default/testdata/payments-offline-settle.xlsx
 
 ## CLI
 
-From the repository root, after the Local CLI is built:
+From the extracted Local distribution or the repository root after building the CLI, set placeholder values for the four environment variables referenced by the shipped helper configuration if they are unset. The offline payment Flows use local fixtures and make no DB or MQ calls.
 
 ```sh
+export ORDERS_DB_USERNAME="${ORDERS_DB_USERNAME:-docs-example-user}"
+export ORDERS_DB_PASSWORD="${ORDERS_DB_PASSWORD:-docs-example-password}"
+export PAYMENT_MQ_USERNAME="${PAYMENT_MQ_USERNAME:-docs-example-user}"
+export PAYMENT_MQ_PASSWORD="${PAYMENT_MQ_PASSWORD:-docs-example-password}"
 ./att.sh validate --package
 ```
 

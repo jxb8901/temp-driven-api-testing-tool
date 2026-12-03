@@ -2,13 +2,13 @@
 
 - **狀態：** Proposed（提案中，尚未接受為已實作契約）
 - **日期：** 2026-11-20
-- **適用範圍：** ATT 下一代 Test Authoring 提案；本文記錄架構方向，不會自動定義 runtime compatibility
-- **Native Case 狀態：** 目前的 default branch 包含 S03 inline resolution 和 RUN 實作。Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) 已關閉，代表該 RUN issue 的驗收完成。ATT 4.6.2 已納入這項實作。
+- **適用範圍：** 以 Flow 為核心的 Native Case 編寫、解析、RUN 與 Legacy 相容性
+- **Native Case 狀態：** ATT 4.6.2 已發布 Inline 與 Excel 解析、Studio 的 Package Change Set 編輯流程、Native Case RUN 與 Suite 選取，以及 Native Case 報表。
 - **相關工作：** [Issue #388](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/388)、[Source Management #233](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/233)、[PR #386](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/386)
 - **英文主文件：** [ADR-0001](0001-flow-centric-testcase-resolution.md)
 - **S10 相容性證據：** [Template–Flow–Stage 矩陣及 golden fixture](../system-design/template-flow-stage-compatibility.zh.md)
 
-> **架構決策：** Test Case Definition 綁定 Flow、Data Source 及 Resolution Rules；長期模型可解析出 **0..m 個 Resolved Test Cases**，但零案例必須在 RUN 前成為驗證錯誤。RUN／LOAD 對選定的 Cases 執行。**產生案例與執行案例是不同的生命週期。**
+> **架構決策：** Test Case Definition 已將可重用的 Flow 綁定至 Data Source 與解析規則。長期模型可解析出 **0..m 個 Resolved Test Cases**。已發布的 RUN 契約執行選定的 Case；解析結果為零筆時，RUN 前會回傳驗證錯誤。Native Case 的 LOAD target 由後續工作處理。Case 解析與執行各有獨立的生命週期。
 
 ## 背景與問題
 
@@ -121,7 +121,7 @@ V1 Schema 必須拒絕空白／格式錯誤 IDs、空 `records`、不支援或�
 
 ### Test Suite 是選取集合
 
-單一 Definition 產生的多個 Resolved Cases 可自然形成**隱式 Suite**，不需要強制建立 `suite.yaml`。有跨 Definition／Flow 組織及持久保存選取的需要時，再考慮明確 Suite Descriptor。
+已發布的 `run native-suite` 可從一個或多個 Definition 選取 Case，也支援綁定不同 Flow 的 Definition。可選取全部 Case、指定 qualified Case ID，或依 tag 選取並排除指定 tag。單一 Definition 可直接形成隱式 Suite，無須建立 `suite.yaml`。持久保存選取的 Suite Descriptor 仍是後續設計選項。
 
 Resolved Case 可以被多個 Suites 選取，但不需要複製其 Definition。
 
@@ -129,7 +129,7 @@ Resolved Case 可以被多個 Suites 選取，但不需要複製其 Definition�
 
 **RUN：** 選取 `m` 個 Resolved Cases，通常每個執行一次。
 
-**LOAD：** 選取 `k` 個 Resolved Case Targets，由 Scheduler 控制重複執行。**每次 Iteration 不會產生新的 Resolved Case。**
+**未來的 Native LOAD（[#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)）：** 選取 `k` 個 Resolved Case Targets，由 Scheduler 控制重複執行。**每次 Iteration 不會產生新的 Resolved Case。**
 
 | 操作 | Resolved Cases 數 | 實際 Executions／Iterations |
 | --- | ---: | ---: |
@@ -159,7 +159,7 @@ Excel 有兩個**邏輯上分離的角色**：
 1. **Data Source：** 提供 Case ID、Inputs 和 Expected Values。
 2. **Report Layout：** 可選擇複製來源 Workbook 的格式，並把結果寫入**新的結果 Workbook**，不可更改原始 Excel。
 
-沒有 Excel 來源的 Inline／Generated／Testdata Cases，仍應可輸出 HTML、CI／JUnit 和標準 XLSX 報告。報告由標準化 Case Execution Results 產生，不應依賴 Excel 作為唯一來源。
+已發布的 Inline Case 可在無 Excel 輸入時輸出 HTML、CI／JUnit 和標準 XLSX 報告。Generated 與 Testdata 資料來源由 [#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419) 追蹤。報告由標準化 Case Execution Results 產生，不應依賴 Excel 作為唯一來源。
 
 ## Resolution 生命週期與安全約束
 
@@ -212,6 +212,6 @@ View／Validate／Preview 不可改動 Source、產生有副作用的 Legacy Sna
 - Inline Definition → 1 Resolved Case → 1 次 RUN Execution。
 - Excel 3 行 → 3 個可獨立選取的 Cases，個別 Result／Rerun、可選新 Workbook Report。
 - 未來版本化擴展：一條 Boundary Rule → 6 個穩定 IDs；過濾／展開呈現 n→m。零案例必須在 RUN 前成為驗證錯誤。
-- LOAD 選定 1 Case × 100 Iterations → **1 Case ID、100 Execution IDs**；每次 Testdata 不同亦不改 Case 身份。
-- LOAD 選定 3 Cases，各執行 100 次 → **3 Cases、300 Executions**；Weighted Mix 報告實際 Target 分布。
+- 未來的 Native LOAD 選定 1 Case × 100 Iterations → **1 Case ID、100 Execution IDs**；每次 Testdata 不同亦不改 Case 身份。
+- 未來的 Native LOAD 選定 3 Cases，各執行 100 次 → **3 Cases、300 Executions**；Weighted Mix 報告實際 Target 分布。
 - Legacy 五 Stage Case（Prepare、Invoke、Verify、Rollback、Cleanup）及 Job／Schedule／Snapshot／報告相容無回歸。

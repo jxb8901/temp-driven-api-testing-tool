@@ -902,8 +902,7 @@ def check_example_inventory():
     if not executable:
         fail("example inventory does not name an executable current Native Suite fixture")
     expected = []
-    for base in ("packages/default/flows", "packages/default/testcase", "packages/default/testdata",
-                 "packages/default/tools", "packages/legacy", "examples"):
+    for base in ("packages/default", "packages/legacy", "examples"):
         base_path = ROOT / base
         if not base_path.is_dir():
             continue
