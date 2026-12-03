@@ -1,4 +1,4 @@
-<!-- att-doc-status: current release=4.6.1 -->
+<!-- att-doc-status: current release=4.6.2 -->
 
 # Server versus Worker dependency matrix
 
@@ -58,7 +58,7 @@ The same reactor package command rebuilt the exact Phase 2 PR head and the Phase
 | Embedded third-party JARs | 23 | 11 |
 | Difference | — | approximately 16.38 MB smaller (61.8%) |
 
-The baseline and current inventories both passed the same WAR gate. These local same-reactor measurements used the same Maven package command; the exact current-head size and build identity are recorded in the inventory JSON and hosted CI artifact.
+The baseline and current inventories both passed the same WAR gate. These local same-reactor measurements used the same Maven package command; the exact current-head size and build identity are recorded in the inventory JSON and hosted CI artifact. The filenames and byte counts above are historical measurements from the 4.6.1 release line, not measurements of the 4.6.2 release artifacts.
 
 ## Current Server runtime dependency posture
 

@@ -1,12 +1,12 @@
-# ATT v4.6.1 quick start
+# ATT v4.6.2 quick start
 
 [中文快速入門](quick-start.zh.md) · [Reference Manual](reference.md) · [Migration matrix](maintenance/native-case-default-package-migration-s12.md)
 
 Maintaining a Package authored with an earlier model? See the [Legacy documentation](legacy/README.md).
 
-This guide follows the Native Case workflow on the current default branch. No 4.6.0 release or tag has been published. Inline and Excel Native RUN are integrated here. Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed for Native RUN acceptance; that closure is not a product release. Default Package adoption remains open under [#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413). Report acceptance remains open under [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397). Shared-editor deployment evidence remains separate under [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387).
+This guide follows the Native Case workflow included in ATT 4.6.2. Inline and Excel Native RUN are supported. Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed for Native RUN acceptance. Default Package adoption remains open under [#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413); report acceptance remains open under [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397). Shared-editor deployment evidence remains separate under [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387).
 
-Native LOAD Case targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) are excluded from this target. Existing direct LOAD and Debug paths remain supported.
+Native LOAD Case targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) remain deferred. Existing direct LOAD and Debug paths remain supported.
 
 This guide gets you from a clean checkout to a successful **Native Case** run with the smallest offline example. It teaches the new authoring model first:
 
@@ -148,7 +148,7 @@ The Excel file `testdata/quick-start-native.xlsx` is a read-only Data Source. Pr
 
 ## Studio Preview (when Server/Studio is available)
 
-With ATT Server and Studio built from the 4.6.0 release-target stack (not yet published):
+With ATT Server and Studio from the 4.6.2 line:
 
 1. Open the Default Package in Explorer.
 2. Open or create a `testcase.yaml` under `testcase/`.
@@ -161,7 +161,7 @@ See [Test authoring — Native Case](reference/test-authoring.md).
 
 | Capability | Status |
 |---|---|
-| Implicit Suite (`run native-suite`, tags, excludes, fail-fast, rerun-failed) | Implemented and integrated on this branch (`att-execution/v2`). [#396](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/396) acceptance remains open. Not a 4.6.0 release |
+| Implicit Suite (`run native-suite`, tags, excludes, fail-fast, rerun-failed) | Implemented and integrated on the default branch (`att-execution/v2`). [#396](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/396) acceptance remains open. |
 | Standard native XLSX and optional source-workbook report | Implemented and integrated on this branch (`att-testcase/v1` report contract). [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397) acceptance remains open |
 | Native LOAD Case targets | Deferred under [#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418) |
 | n-to-m generators | Deferred under [#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419) |

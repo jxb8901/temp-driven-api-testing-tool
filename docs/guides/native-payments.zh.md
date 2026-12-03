@@ -84,7 +84,7 @@ packages/default/testdata/payments-offline-settle.xlsx
   --rerun-failed
 ```
 
-預期重跑 `payments-all` 的兩個已執行失敗：`payments.offline.authorize.auth-mismatch` 和 `payments.offline.settle.SETTLE-MISMATCH`。`total=2`、`failed=2`、`executionCount=2`、`skipped=0`。`run.yaml` 的 `retryLineage.sourceSelectedCaseCount` 仍是 6，和這次嘗試分開。Issue [#396](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/396) 的 Suite 驗收仍然開啟。沒有 4.6.0 release tag。
+預期重跑 `payments-all` 的兩個已執行失敗：`payments.offline.authorize.auth-mismatch` 和 `payments.offline.settle.SETTLE-MISMATCH`。`total=2`、`failed=2`、`executionCount=2`、`skipped=0`。`run.yaml` 的 `retryLineage.sourceSelectedCaseCount` 仍是 6，和這次嘗試分開。Issue [#396](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/396) 的 Suite 驗收仍然開啟。4.6.2 發佈進度由 [#437](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/437) 跟進。
 
 在另一個輸出目錄於第一個失敗後停止，才不會取代上面使用的 pointer：
 

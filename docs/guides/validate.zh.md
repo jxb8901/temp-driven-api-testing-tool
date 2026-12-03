@@ -1,6 +1,6 @@
 # 驗證 Configuration 和 Package
 
-VALIDATE 會檢查 Native authored input，不會執行 business work。共用 CLI grammar 見 [CLI Reference](../reference.zh/cli.md)；此 release target 尚未發佈。
+VALIDATE 會檢查 Native authored input，不會執行 business work。共用 CLI grammar 見 [CLI Reference](../reference.zh/cli.md)；更廣泛的共用 CLI proposal 仍屬規劃中。
 
 ## 驗證 Package
 

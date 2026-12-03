@@ -1,8 +1,8 @@
-<!-- att-doc-status: current release-target=4.6.1 status=unpublished legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.6.2 legacy-code-line=4.3.1 -->
 
 # Documentation architecture and truth matrix
 
-This page records documentation owners, feature/interface availability and migration decisions against the ATT 4.6.1 release target. No formal 4.6.0 release or tag has been published; 4.3.1 identifies the prior CLI code line and is not a verified GitHub Release. Product claims distinguish implementation in the open target stack from deployed acceptance. Open or unverified acceptance remains Pending.
+This page records documentation owners, feature/interface availability and migration decisions against the ATT 4.6.2 release line. The changelog records 4.6.0 as the previous formal release entry; 4.6.1 was used as the benchmark baseline and was not published as a separate release. The 4.3.1 code line identifies a prior CLI interface and is not a verified GitHub Release. Product claims distinguish included implementation from deployed acceptance. Open or unverified acceptance remains Pending.
 
 ## Inventory and link impact
 
@@ -17,7 +17,7 @@ The documentation release gate checks local links and anchors from current entry
 
 ## Feature, interface and availability matrix
 
-| Capability | ATT 4.6.1 target Local CLI | ATT Remote compatibility CLI | Studio and REST | Engine or Server | Status |
+| Capability | ATT 4.6.2 Local CLI | ATT Remote compatibility CLI | Studio and REST | Engine or Server | Status |
 |---|---|---|---|---|---|
 | Legacy Workbook Case execution | `./att.sh run` selects workbook Cases | `att remote run` submits legacy Server work | Existing Case and batch routes remain available | Engine executes the legacy Case adapter | Compatibility behavior retained |
 | Native Case and implicit Suite RUN | Target CLI exposes `run native-case` and `run native-suite` | `att remote` remains legacy; the target CLI's `--server` path requires validated Native drafts | Native authoring, preview and RUN draft flows are present in the target stack | Engine resolves/runs selected Cases; Server validates `att-execution/v2` drafts and owns Jobs | Implemented in target stack; deployed acceptance pending |
@@ -30,7 +30,7 @@ The documentation release gate checks local links and anchors from current entry
 | #294 CLI management resources | Not available | Not included in the proposed grammar | Server and Studio resources remain separately available | Future P3 proposal | Planned future work |
 | Workbook Snapshot generation | Current explicit snapshot authoring command | Not applicable | Studio authoring tools are separate | Snapshot generation is not a VALIDATE side effect | Current |
 
-The product feature, interface and release status are separate facts. A Server or Studio capability does not imply a command on the legacy CLI. The target CLI provides explicit Native Case/Suite commands while the broader grammar remains proposed. The 4.6.0 target stack is unpublished; implementation does not close deployed acceptance.
+The product feature, interface and release status are separate facts. A Server or Studio capability does not imply a command on the legacy CLI. The 4.6.2 CLI line provides explicit Native Case/Suite commands while the broader grammar remains proposed. Implementation does not close feature-specific deployed acceptance.
 
 ## Semantic ownership matrix
 
@@ -60,7 +60,7 @@ The product feature, interface and release status are separate facts. A Server o
 |---|---|---|
 | Root README | Rewrite around the Package-oriented platform and a runnable current workflow | [README](../../README.md) |
 | docs/README.md | Replace single workflow navigation with audiences, tasks and availability | [Documentation map](../README.md) |
-| docs/reference/cli.md and Chinese pair | Keep legacy verbs and target-stack Native Case/Suite commands Current; label unpublished target behavior | [CLI Reference](../reference/cli.md) |
+| docs/reference/cli.md and Chinese pair | Keep legacy verbs and 4.6.2 Native Case/Suite commands Current; label broader proposed behavior | [CLI Reference](../reference/cli.md) |
 | vNext portion of CLI Reference and proposed examples | Move and label Planned until a release is verified | [Proposed CLI vNext](../interfaces/cli/vnext-proposed.md) |
 | docs/remote-client.md and Chinese pair | Keep as the legacy ATT Remote profile, Job and artifact guide | [ATT Remote guide](../remote-client.md) |
 | docs/server-deployment.md and Chinese pair | Keep old paths and heading anchors as compatibility stubs | [Deployment](../operations/server-deployment.md), [configuration](../operations/server-configuration.md), [security](../operations/security.md), and [API v1](../interfaces/server-api/README.md) |
@@ -75,18 +75,18 @@ The product feature, interface and release status are separate facts. A Server o
 
 ## Current and Planned CLI migration
 
-The previous Local CLI baseline retains explicit workbook Snapshot authoring, Package validation and legacy Case execution. The 4.6.0 target Quick Start uses explicit `run native-case` commands documented in the [current CLI Reference](../reference/cli.md). VALIDATE reads and checks authored files; it never generates or refreshes a Snapshot. The target remains unpublished.
+The previous Local CLI baseline retains explicit workbook Snapshot authoring, Package validation and legacy Case execution. The 4.6.2 Quick Start uses explicit `run native-case` commands documented in the [current CLI Reference](../reference/cli.md). VALIDATE reads and checks authored files; it never generates or refreshes a Snapshot. Feature-specific acceptance remains separately tracked.
 
 | Interface path | Current target or proposed syntax | Status |
 |---|---|---|
 | `./att.sh run --suite ...` and legacy Case selection | Workbook/Sidecar Case adapter | Retained compatibility behavior |
-| `run native-case` and `run native-suite` | Explicit Native Case and implicit Suite selectors | Implemented in the 4.6.0 target stack; release and deployed acceptance pending |
+| `run native-case` and `run native-suite` | Explicit Native Case and implicit Suite selectors | Included in the 4.6.2 line; feature-specific deployed acceptance tracked separately |
 | standalone Debug, direct LOAD, Snapshot, docs, report, build and clean | Existing command paths | Retained compatibility behavior |
 | `att remote` Jobs, events, artifacts and management | Existing Remote profile and REST/SSE client | Retained compatibility behavior |
 | Broader shared Local/Server run, load and validate grammar | See the separate [Proposed CLI vNext](../interfaces/cli/vnext-proposed.md) | Planned beyond the Native target commands |
 | #294 CLI management resources | Not part of the minimal proposal | Future work |
 
-This map describes current target-stack coverage, not complete migration or semantic parity. The 4.6.0 release/tag does not exist yet; deployed acceptance for Native RUN, reports, shared editors and Default Package adoption remains separately tracked. Broader migration requires its own implementation and release verification.
+This map describes current 4.6.2 line coverage, not complete migration or semantic parity. Deployed acceptance for Native RUN, reports, shared editors and Default Package adoption remains separately tracked. Broader migration requires its own implementation and release verification.
 
 ## Documentation-as-code contract
 

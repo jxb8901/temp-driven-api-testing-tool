@@ -2,7 +2,7 @@
 
 Use this page for compatibility commands that operate on earlier Package formats. For the current Native Case and Flow commands, see the [current CLI Reference](../reference/cli.md).
 
-<!-- att-doc-status: current release-target=4.6.0 status=unpublished legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.6.2 status=current legacy-code-line=4.3.1 -->
 
 
 ## Choose a command

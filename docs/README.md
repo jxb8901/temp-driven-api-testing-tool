@@ -1,6 +1,6 @@
 # ATT documentation
 
-This is the documentation map for ATT's 4.6.0 development line. No 4.6.0 release or tag has been published. The map separates task guidance from normative Reference contracts.
+This is the documentation map for ATT's 4.6.2 release line. ATT 4.6.2 includes this implementation. The map separates task guidance from normative Reference contracts.
 
 The current branch includes Native Case resolution and RUN for inline and Excel sources, Studio editing and preview, implicit Suites, and reports. Native RUN acceptance under [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed. Report acceptance ([#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397)) and Default Package adoption ([#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413)) remain open. Native LOAD Case targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) remain deferred.
 

@@ -1,8 +1,8 @@
-<!-- att-doc-status: current release-target=4.6.1 status=unpublished legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.6.2 status=current legacy-code-line=4.3.1 -->
 
 # Documentation architecture and truth matrix
 
-本頁記錄 ATT 4.6.1 release target 的文件 owner、feature/interface availability 及 migration 決策。尚未發佈正式 4.6.0 release 或 tag；4.3.1 只用來標識較早的 CLI code line，並非已核實的 GitHub Release。產品 capability 會區分開啟中的目標 stack implementation 與部署驗收；未完成或未核實的 acceptance 仍標示為 Pending。
+本頁記錄 ATT 4.6.2 release line 的文件 owner、feature/interface availability 及 migration 決策。CHANGELOG 記錄 4.6.0 為上一個正式 release entry；4.6.1 作為 benchmark baseline，沒有另行發佈。4.3.1 code line 標識較早的 CLI interface，並非已核實的 GitHub Release。產品 capability 會區分已納入的 implementation 與 feature-specific 部署驗收；未完成或未核實的 acceptance 仍標示為 Pending。
 
 ## Inventory 與 link impact
 
@@ -17,7 +17,7 @@ Documentation release gate 會檢查目前 entry point、配對 source module、
 
 ## Feature、interface 及 availability matrix
 
-| Capability | ATT 4.6.1 目標 Local CLI | ATT Remote 相容 CLI | Studio 及 REST | Engine 或 Server | Status |
+| Capability | ATT 4.6.2 Local CLI | ATT Remote 相容 CLI | Studio 及 REST | Engine 或 Server | Status |
 |---|---|---|---|---|---|
 | Legacy Workbook Case execution | `./att.sh run` 選擇 workbook Case | `att remote run` 提交舊版 Server 工作 | 現有 Case 和 batch route 繼續可用 | Engine 執行 legacy Case adapter | 保留相容行為 |
 | Native Case 和 implicit Suite RUN | 目標 CLI 提供 `run native-case` 和 `run native-suite` | `att remote` 保留舊版行為；目標 CLI 的 `--server` 路徑使用已驗證 Native draft | 目標 stack 已有 Native authoring、preview 和 RUN draft flow | Engine 解析及執行選取的 Case；Server 驗證 `att-execution/v2` draft 並擁有 Job | 已在目標 stack 實作；部署驗收待完成 |
@@ -30,7 +30,7 @@ Documentation release gate 會檢查目前 entry point、配對 source module、
 | #294 CLI management resource | 不提供 | 不包括在 proposed grammar | Server 及 Studio resource 分開提供 | 未來 P3 proposal | Planned future work |
 | Workbook Snapshot generation | Current 明確的 snapshot authoring command | 不適用 | Studio authoring tool 分開處理 | Snapshot generation 不是 VALIDATE 副作用 | Current |
 
-產品 feature、interface 及 release status 是不同事實。Server 或 Studio capability 不代表舊版 CLI 有對應 command。目標 CLI 提供明確 Native Case/Suite command，而更廣泛的 grammar 仍屬 proposal。4.6.0 target stack 尚未發佈；有 implementation 不代表部署驗收已完成。
+產品 feature、interface 及 release status 是不同事實。Server 或 Studio capability 不代表舊版 CLI 有對應 command。4.6.2 CLI line 提供明確 Native Case/Suite command，而更廣泛的 grammar 仍屬 proposal。有 implementation 不代表 feature-specific 部署驗收已完成。
 
 ## Semantic ownership matrix
 
@@ -60,7 +60,7 @@ Documentation release gate 會檢查目前 entry point、配對 source module、
 |---|---|---|
 | Root README | 以 Package-oriented platform 及可執行的 current workflow 重寫 | [README](../../README.md) |
 | docs/README.md | 以讀者、任務及 availability 導航取代單一 workflow | [Documentation map](../README.md) |
-| docs/reference/cli.md 及中文配對 | 保留 legacy verb 和目標 stack Native Case/Suite command 為 Current；清楚標示尚未發佈的 target behavior | [CLI Reference](../reference.zh/cli.md) |
+| docs/reference/cli.md 及中文配對 | 保留 legacy verb 和 4.6.2 Native Case/Suite command 為 Current；清楚標示更廣泛的 proposal | [CLI Reference](../reference.zh/cli.md) |
 | CLI Reference 的 vNext 部分及 proposed example | 移至獨立 Planned 文件，直到核實 release | [Proposed CLI vNext](../interfaces/cli/vnext-proposed.zh.md) |
 | docs/remote-client.md 及中文配對 | 保留為 legacy ATT Remote profile、Job 及 artifact 指南 | [ATT Remote guide](../remote-client.zh.md) |
 | docs/server-deployment.md 及中文配對 | 保留舊路徑與 heading anchor 作為 compatibility stub | [Deployment](../operations/server-deployment.zh.md)、[Configuration](../operations/server-configuration.zh.md)、[Security](../operations/security.zh.md) 及 [API v1](../interfaces/server-api/README.zh.md) |
@@ -75,18 +75,18 @@ Documentation release gate 會檢查目前 entry point、配對 source module、
 
 ## Current 與 Planned CLI migration
 
-上一個 Local CLI 基線保留明確的 workbook Snapshot authoring、Package validation 及 legacy Case execution。4.6.0 target Quick Start 使用明確的 `run native-case` command，見[目前 CLI Reference](../reference.zh/cli.md)。VALIDATE 會讀取並檢查 authored file，絕不產生或更新 Snapshot。此目標尚未發佈。
+上一個 Local CLI 基線保留明確的 workbook Snapshot authoring、Package validation 及 legacy Case execution。4.6.2 Quick Start 使用明確的 `run native-case` command，見[目前 CLI Reference](../reference.zh/cli.md)。VALIDATE 會讀取並檢查 authored file，絕不產生或更新 Snapshot。各 feature 的 acceptance 另行跟進。
 
 | Interface 路徑 | 目前目標或規劃語法 | 狀態 |
 |---|---|---|
 | `./att.sh run --suite ...` 及 legacy Case selection | Workbook/Sidecar Case adapter | 保留相容行為 |
-| `run native-case` 和 `run native-suite` | 明確 Native Case 及 implicit Suite selector | 已在 4.6.0 目標 stack 實作；release 和部署驗收待完成 |
+| `run native-case` 和 `run native-suite` | 明確 Native Case 及 implicit Suite selector | 已納入 4.6.2；feature-specific 部署驗收另行跟進 |
 | standalone Debug、直接 LOAD、Snapshot、docs、report、build 和 clean | 現有 command 路徑 | 保留相容行為 |
 | `att remote` Job、event、artifact 及管理 | 現有 Remote profile 和 REST/SSE client | 保留相容行為 |
 | 更廣泛的共用 Local/Server run、load 和 validate grammar | 見獨立的[Proposed CLI vNext](../interfaces/cli/vnext-proposed.zh.md) | Native target command 以外仍屬規劃中 |
 | #294 CLI management resource | 不屬於精簡 proposal | 未來工作 |
 
-本表說明目前 target-stack coverage，不代表已完成 migration 或語義等價。4.6.0 release/tag 尚不存在；Native RUN、report、shared-editor 和 Default Package adoption 的部署驗收分別跟進。更廣泛的 migration 需要獨立 implementation 及 release 核實。
+本表說明目前 4.6.2 line coverage，不代表已完成 migration 或語義等價。Native RUN、report、shared-editor 和 Default Package adoption 的部署驗收分別跟進。更廣泛的 migration 需要獨立 implementation 及 release 核實。
 
 ## Documentation-as-code contract
 

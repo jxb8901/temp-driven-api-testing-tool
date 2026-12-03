@@ -2,7 +2,7 @@
 
 本頁記錄仍支援的較早 CLI surface。現行 Native selector 和 Server draft 語義請參閱[目前的 Test Authoring Reference](../reference/test-authoring.md)與[Unified RUN](../reference/execution-modes/unified-run.md)。
 
-<!-- att-doc-status: current release-target=4.6.0 status=unpublished legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.6.2 status=current legacy-code-line=4.3.1 -->
 
 
 ## 選擇命令
@@ -22,7 +22,7 @@
 | `clean` | 刪除文檔化的 ATT 生成輸出 | 否 |
 | `remote` | 透過 ATT Server REST/SSE API 提交及管理工作 | ATT Server |
 
-上表列出舊版 CLI command。目前的 default branch 加入明確的 Native Case 和 Native Suite RUN command（`att-testcase/v1`、`att-execution/v2`）。這些 command 已整合在此。Native RUN 已在這個 branch 實作。4.6.0 release 和 tag 尚未發佈。implicit Suite 驗收仍然開啟。更廣泛的共用 vNext grammar 另列於[規劃中 proposal](../interfaces/cli/vnext-proposed.zh.md)。
+上表列出舊版 CLI command。目前的 default branch 加入明確的 Native Case 和 Native Suite RUN command（`att-testcase/v1`、`att-execution/v2`）。這些 command 已整合在此。Native RUN 已在這個 branch 實作。ATT 4.6.2 line 已包含這些 command；implicit Suite 驗收仍然開啟。更廣泛的共用 vNext grammar 另列於[規劃中 proposal](../interfaces/cli/vnext-proposed.zh.md)。
 
 ## CLI 狀態與可用性
 
