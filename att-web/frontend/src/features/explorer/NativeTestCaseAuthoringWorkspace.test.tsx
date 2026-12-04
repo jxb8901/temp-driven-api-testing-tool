@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
 import { AppShellContext, type AppShellContextValue } from '../../AppShell';
 import { NativeTestCaseAuthoringWorkspace } from './NativeTestCaseAuthoringWorkspace';
 import type { ExplorerApi } from './types';
@@ -100,6 +101,66 @@ dataSource:
     await settle();
     expect(submitRun).toHaveBeenCalledWith({ packageId: 'payments', draftId: 'R-native' });
     expect(onJobAccepted).toHaveBeenCalledWith('J-native');
+  });
+
+  it('publishes a new inline Definition through the Package Change Set workflow', async () => {
+    const path = 'testcase/new-case/testcase.yaml';
+    let publishedSource = '';
+    const draft = { changeSetId: 'CS-native', domain: 'PACKAGE_SOURCE', scopeId: 'payments',
+      state: 'draft', baseSourceRevision: 'base-1', registryRevision: 'registry-1', changedFiles: [] };
+    const stage = vi.fn(async (_domain: string, _scope: string, _base: string, _registry: string,
+      operations: { operation: string; path: string; content: string }[], _signal: AbortSignal) => {
+      expect(parse(operations[0].content)).toMatchObject({ id: 'new-case', flow: 'checkout.v1', inputs: {} });
+      return draft;
+    });
+    const source = vi.fn(async (_packageId: string, query: { kind: string }) => ({
+      available: true, present: query.kind === 'manifest' || Boolean(publishedSource),
+      logicalPath: query.kind === 'manifest' ? 'package.yaml' : path,
+      format: 'yaml', text: query.kind === 'manifest' ? 'resources:\n  testcaseRoot: testcase\n' : publishedSource,
+      sourceEtag: 'etag', revision: 'revision', baseSourceRevision: publishedSource ? 'base-2' : 'base-1',
+      registryRevision: 'registry-1',
+    }));
+    const actions = vi.fn(async (_domain: string, _scope: string, _id: string, action: string) => {
+      if (action === 'validate') return { ...draft, state: 'validated' };
+      if (action === 'review') return { ...draft, state: 'reviewed' };
+      publishedSource = stage.mock.calls[0][4][0].content;
+      return { published: true, domain: 'PACKAGE_SOURCE', scopeId: 'payments', changeSetId: draft.changeSetId,
+        beforeRevision: 'base-1', revision: 'base-2' };
+    });
+    const api = {
+      listResources: vi.fn(async () => ({ items: [{ type: 'flow', resourceId: 'f1', logicalId: 'checkout.v1', name: 'Checkout' }], total: 1 })),
+      getManagedPackageAuthoringSource: source, stageSourceChangeSet: stage, sourceChangeSetAction: actions,
+    } as unknown as ExplorerApi;
+
+    await act(async () => root.render(<AppShellContext.Provider value={context()}>
+      <NativeTestCaseAuthoringWorkspace api={api} packageId="payments" />
+    </AppShellContext.Provider>));
+    await settle();
+    await act(async () => {
+      const entryFlow = host.querySelector<HTMLSelectElement>('select[aria-label="Entry Flow"]')!;
+      entryFlow.value = 'checkout.v1';
+      entryFlow.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => button('Add to Change Set').click());
+    await settle();
+    await act(async () => button('Stage candidate (1 files)').click());
+    await settle();
+    expect(stage).toHaveBeenCalledWith('PACKAGE_SOURCE', 'payments', 'base-1', 'registry-1', [
+      { operation: 'create', path, content: expect.any(String) },
+    ], expect.any(AbortSignal));
+    expect(button('Publish').disabled).toBe(true);
+    await act(async () => button('Validate').click());
+    expect(button('Publish').disabled).toBe(true);
+    await act(async () => button('Review changed files').click());
+    expect(button('Publish').disabled).toBe(false);
+    await act(async () => button('Publish').click());
+    await act(async () => button('Publish source').click());
+    await settle();
+    expect(actions.mock.calls.map(call => call[3])).toEqual(['validate', 'review', 'publish']);
+    expect(source).toHaveBeenLastCalledWith('payments', { kind: 'native-testcase', path }, expect.any(AbortSignal));
+    expect(host.querySelector('[aria-label="Package Change Set workflow"]')).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Definition path"]')?.disabled).toBe(true);
+    expect(host.querySelector('[aria-label="Resolved Case design-time preview"]')).toBeNull();
   });
 
   it('keeps RUN disabled until the Server advertises v2 support', async () => {

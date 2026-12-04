@@ -3,6 +3,34 @@
   "description": "Example inventory. migrationStatus is current, planned, legacy, or blocked. runtimeSupport says whether ATT can execute or read the resource today. ciRunnable is only the offline native-suite fixture set and does not mean the resource is non-executable. status mirrors migrationStatus. executable mirrors ciRunnable. Nonconvertible workbook-based assets live in the registerable packages/legacy Package.",
   "entries": [
     {
+      "id": "asset-default-manifest",
+      "path": "packages/default/package.yaml",
+      "status": "current",
+      "kind": "package-manifest",
+      "owner": "default-package",
+      "environment": "offline",
+      "expectedResult": "Default Package registration and resource discovery",
+      "executable": false,
+      "reason": "Registers the Default Package and its Native Cases.",
+      "migrationStatus": "current",
+      "runtimeSupport": "package-owned",
+      "ciRunnable": false
+    },
+    {
+      "id": "asset-default-orders-sql",
+      "path": "packages/default/sql/orders-by-date.sql",
+      "status": "current",
+      "kind": "sql",
+      "owner": "default-package",
+      "environment": "external",
+      "expectedResult": "Parameterized query used by the orders.findByDate Tool",
+      "executable": false,
+      "reason": "Package-owned SQL dependency of tools/orders/findByDate.yaml. Executing the query requires the configured orders database.",
+      "migrationStatus": "current",
+      "runtimeSupport": "package-owned",
+      "ciRunnable": false
+    },
+    {
       "id": "asset-001",
       "path": "packages/legacy/templates/FPP_CTO_RTI_USMF/CT001_Precheck.xml",
       "status": "legacy",

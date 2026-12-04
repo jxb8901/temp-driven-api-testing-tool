@@ -2,13 +2,13 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-20
-- **Scope:** Proposed next-generation ATT authoring, after the existing Source Management workflow
-- **Native Case status:** The current default branch contains the S03 inline resolution and RUN implementation. Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed, which accepts that RUN issue. ATT 4.6.2 includes this implementation.
+- **Scope:** Flow-centric Native Case authoring, resolution, RUN, and legacy compatibility
+- **Native Case status:** ATT 4.6.2 ships inline and Excel resolution, Studio authoring through Package Change Sets, Native Case RUN and Suite selection, and reports for Native Cases.
 - **Related:** [Issue #388](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/388), [#233](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/233), [PR #386](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/386)
 - **Translation:** [繁體中文版](0001-flow-centric-testcase-resolution.zh.md)
 - **S10 compatibility evidence:** [Template–Flow–Stage matrix and golden fixture](../system-design/template-flow-stage-compatibility.md)
 
-> **Decision:** A Test Case Definition binds reusable Flow logic to a Data Source and resolution rules. The long-term model may resolve **0..m Resolved Test Cases**; a zero-case result is a validation error before RUN. RUN/LOAD executes selected cases. Case generation and execution are different lifecycles.
+> **Decision:** A Test Case Definition binds reusable Flow logic to a Data Source and resolution rules. The long-term model may resolve **0..m Resolved Test Cases**; a zero-case result is a validation error before RUN. The released RUN contract executes selected Cases. Native Case targets for LOAD are a follow-up. Case resolution and execution have separate lifecycles.
 
 ## Context
 
@@ -99,7 +99,7 @@ The top-level fields are `schemaVersion`, Package-scoped `id`, optional `name`, 
 
 The V1 schema accepts only the `inline` and `excel` Data Source types. A validator must reject an unknown or unrecognized `dataSource.type` as unsupported; an `x-` extension property does not add a Data Source type. ATT Testdata as a case-generation source, generated records, and transformed records require a future schema version or a separately approved, versioned extension. Each such source must first normalize to ordered records with a stable record ID, typed values, and source revision/provenance before V1-style binding and Case ID rules can apply.
 
-The examples are [inline single](examples/att-testcase-v1/inline-single.yaml), [inline multi](examples/att-testcase-v1/inline-multi.yaml), [Excel](examples/att-testcase-v1/excel.yaml), and [Excel with omitted `dataColumns`](examples/att-testcase-v1/excel-omitted-data-columns.yaml). Proposed-schema-invalid fixtures cover empty records, ambiguous `caseId`, runtime-only references, inline Actions/Steps, dynamic Flow IDs, map-shaped Excel `dataColumns`, unsafe Excel paths, and incompatible report templates. The [resolution-invalid duplicate-ID fixture](examples/att-testcase-v1/resolution-invalid-duplicate-ids.yaml) documents S03 inline collision behavior; the S04 adapter also rejects Excel source and resolved ID collisions.
+The examples are [inline single](examples/att-testcase-v1/inline-single.yaml), [inline multi](examples/att-testcase-v1/inline-multi.yaml), [Excel](examples/att-testcase-v1/excel.yaml), and [Excel with omitted `dataColumns`](examples/att-testcase-v1/excel-omitted-data-columns.yaml). Schema-invalid fixtures cover empty records, ambiguous `caseId`, runtime-only references, inline Actions/Steps, dynamic Flow IDs, map-shaped Excel `dataColumns`, unsafe Excel paths, and incompatible report templates. The [resolution-invalid duplicate-ID fixture](examples/att-testcase-v1/resolution-invalid-duplicate-ids.yaml) documents S03 inline collision behavior; the S04 adapter also rejects Excel source and resolved ID collisions.
 
 `flow` must be a static canonical Flow ID ending in `.vN`, such as `payment.transfer.v1`; the Flow registry must resolve it. The schema rejects expression-based Flow IDs and unknown top-level fields, including `actions` and `steps`. Flow existence and dependency checks remain resolver responsibilities.
 
@@ -136,13 +136,13 @@ One Definition plus three Excel rows resolves into **three Cases**, all calling 
 
 ### Suite is selection, not another execution language
 
-A Definition resolving into multiple Cases naturally forms an **implicit Suite**; no mandatory `suite.yaml`. Explicit Suites may select Cases from multiple Definitions/Flows. A Resolved Case can belong to multiple Suites without copying its source.
+The shipped `run native-suite` command selects Cases from one or more Definitions, including Definitions bound to different Flows. It supports all Cases, qualified Case IDs, or tag selection with optional exclusions. One Definition can form an implicit Suite without a `suite.yaml`. A persistent Suite descriptor remains a design option. A Resolved Case can be selected by multiple Suites without copying its source.
 
 ### RUN and LOAD cardinality
 
 **RUN:** Select `m` Resolved Cases, normally execute each once.
 
-**LOAD:** Select `k` Resolved Case targets, repeat each according to the scheduler; a repeated iteration is **not** another Resolved Case.
+**Future Native LOAD ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)):** Select `k` Resolved Case targets, repeat each according to the scheduler; a repeated iteration is **not** another Resolved Case.
 
 | Operation | Resolved Case count | Executions/iterations |
 | --- | ---: | ---: |
@@ -161,7 +161,7 @@ A Definition resolving to many Cases does **not** automatically select all of th
 
 ### Excel has separate data and report roles
 
-Excel may provide input data **and optionally** a workbook-shaped report layout. Report generation copies the source layout into a **new output workbook** and inserts results; never modifies author-owned input. Native inline/generated/Testdata Cases must produce HTML/CI/JUnit and standard XLSX without an Excel input. Results should be projected from normalized execution results, not inferred from workbook authoring.
+Excel may provide input data **and optionally** a workbook-shaped report layout. Report generation copies the source layout into a **new output workbook** and inserts results; never modifies author-owned input. Shipped inline Cases produce HTML, CI/JUnit, and standard XLSX without an Excel input. Generated and Testdata sources remain deferred under [#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419). Results should be projected from normalized execution results, not inferred from workbook authoring.
 
 ## Lifecycle and invariants
 
@@ -212,6 +212,6 @@ These are delegated to focused follow-up design/issues. Status remains **Propose
 - Inline Definition → one Resolved Case → one RUN execution.
 - Excel three rows → three uniquely selectable Cases, independent results/replay and optional new output workbook.
 - Future versioned extension: one boundary rule → six stable Cases; filtering/expansion demonstrates n→m. A result of zero cases is a validation error before RUN.
-- LOAD one selected Case × 100 iterations → **one Case ID, 100 execution IDs**, even when per-iteration Testdata changes.
-- LOAD three selected Cases × 100 iterations each → **3 Cases, 300 executions**; weighted mix reports actual unequal counts.
+- Future Native LOAD: one selected Case × 100 iterations → **one Case ID, 100 execution IDs**, even when per-iteration Testdata changes.
+- Future Native LOAD: three selected Cases × 100 iterations each → **3 Cases, 300 executions**; weighted mix reports actual unequal counts.
 - Legacy five-Stage workbook, rollback/cleanup, source snapshots, Job/Schedule/Debug/LOAD compatibility and evidence remain unchanged.

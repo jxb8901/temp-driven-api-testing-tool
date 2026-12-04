@@ -12,9 +12,12 @@ Offline checks from the repository root. `./att.sh` changes into the package nam
 
 ```sh
 ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh validate --package
-ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh run --suite testcase/payment_regression.xlsx --dry-run
-ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh debug template PAYMENT_INVOKE
-ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh load ../../examples/legacy/load/closed-minimal.yaml --users 1 --duration 100ms
+ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh --local run suite testcase/payment_regression.xlsx --dry-run
+debug_input=$(mktemp)
+printf 'schemaVersion: att-debug/v1.2\ninputs: {}\n' > "$debug_input"
+ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh --local run template V3_FLOW_EXAMPLE --input "$debug_input"
+rm -f "$debug_input"
+ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh --local load scenario "$PWD/examples/legacy/load/closed-minimal.yaml" --users 1 --duration 100ms
 ```
 
 `payment_regression` dry-run selects 22 Cases and skips all 22. It does not call FPP, MQ, or DB. A live business run of these Templates is outside this package move.
