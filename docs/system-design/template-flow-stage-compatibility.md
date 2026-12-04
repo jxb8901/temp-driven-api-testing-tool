@@ -1,10 +1,10 @@
 # Template, Flow and Stage compatibility (S10 / #398)
 
-- **Status:** Compatibility analysis and focused golden fixture; not an accepted replacement contract.
+- **Status:** Approved compatibility baseline and staged migration plan.
 - **Scope:** Existing workbook/Sidecar Stage execution versus Native Case execution through one Flow.
 - **Release track:** ATT 4.6.2 release line.
 - **Runtime changes:** None in this slice. The golden fixture exercises the current public APIs and pins observed differences.
-- **Acceptance status:** S10 remains an analysis baseline, not an accepted replacement contract. Native RUN acceptance ([#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393)) is closed and the implementation is included in the 4.6.2 line. Report acceptance ([#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397)) and Default Package adoption ([#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413)) remain open. Shared-editor deployment evidence is separate ([#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387)).
+- **Approved:** 2026-12-04 by Jeffrey JIANG (@jxb8901). Approval covers the matrix, paired golden fixture, and staged plan. The existing Legacy Stage execution path remains supported.
 - **Related:** [Issue #398](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/398), [ADR-0001](../adr/0001-flow-centric-testcase-resolution.md), [Traditional Chinese](template-flow-stage-compatibility.zh.md).
 
 ## Acceptance summary
@@ -13,7 +13,7 @@ The current evidence supports a phased compatibility effort, not a whole-engine 
 
 This fixture uses log actions as rollback and cleanup markers. It does not prove a database transaction was reversed, an external service was compensated, or every helper's teardown behavior is equivalent. Those require separate side-effect fixtures.
 
-Representative Helper rollback and teardown effects are deferred to [#421](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/421). Final ADR approval and architecture closure follow the current release line under [#422](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/422); this follow-up is not a release blocker.
+Representative Helper rollback and teardown effects remain under [#421](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/421). The architecture decision is recorded in [ADR-0001](../adr/0001-flow-centric-testcase-resolution.md).
 
 ## Current execution paths
 
@@ -40,7 +40,7 @@ The Stage path remains a supported execution contract. S10 does not remove workb
 | Identity and reference checks | Case identity comes from Workbook/Sidecar selectors; Template and referenced Flow IDs are resolved by the legacy execution plan. | Definition, Qualified Case, source revision, and entry Flow are resolved and captured by the Native resolver. | **Different identity contracts.** Keep legacy IDs/replay stable; compare version, cycle, depth, and reference-failure cases separately. |
 | Resource finalization | Case finalization owns cleanup for the resources opened by the legacy execution. | Native RUN has its own Case finalization path for selected Flow execution. | **Not proven equivalent.** This log-marker fixture does not exercise a DB transaction or external resource teardown. |
 | Retries, timeouts, nested Flow errors | Existing Template Actions and nested Flow calls use the shared runner, while Stage progression is handled outside it. | Native Flow also uses the shared action/Flow runner, with native source identity and provenance. | **Shared machinery, incomplete paired proof.** Preserve existing tests and add golden cases for each migration boundary. |
-| LOAD, Testdata/generators, Debug | Existing Stage/Template and direct LOAD/Debug behaviors remain current contracts. | Native Case LOAD targets, advanced Testdata/generators, and Debug interoperability are separate follow-ups. | **Deferred from 4.6.2.** S08 ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), S09 ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and S11 ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) remain out of scope; #388 stays open. |
+| LOAD, Testdata/generators, Debug | Existing Stage/Template and direct LOAD/Debug behaviors remain current contracts. | Native Case LOAD targets, advanced Testdata/generators, and Debug interoperability are separate follow-ups. | **Deferred from 4.6.2.** S08 ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), S09 ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and S11 ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) are tracked separately. |
 
 ## Golden fixture
 

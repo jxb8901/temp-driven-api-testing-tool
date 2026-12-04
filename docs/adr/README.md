@@ -4,7 +4,7 @@ ADRs record major technical decisions, the alternatives considered, migration im
 
 | ADR | Decision | Status |
 | --- | --- | --- |
-| [ADR-0001](0001-flow-centric-testcase-resolution.md) · [繁體中文](0001-flow-centric-testcase-resolution.zh.md) | Flow-centric Test Case definitions, Case Resolution, RUN/LOAD cardinality | **Proposed** |
+| [ADR-0001](0001-flow-centric-testcase-resolution.md) · [繁體中文](0001-flow-centric-testcase-resolution.zh.md) | Flow-centric Test Case definitions, Case Resolution, RUN/LOAD cardinality | **Accepted** |
 
 ## Status conventions
 

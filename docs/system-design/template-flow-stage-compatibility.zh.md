@@ -1,10 +1,10 @@
 # Template、Flow 與 Stage 相容性（S10 / #398）
 
-- **狀態：** 相容性分析及聚焦 golden fixture；尚未成為已接受的替代契約。
+- **狀態：** 已核准的相容性基準與分階段遷移方案。
 - **範圍：** 現有 Workbook／Sidecar Stage 執行與透過單一 Flow 執行 Native Case 的比較。
 - **版本線：** ATT 4.6.2 發佈線。
 - **Runtime 變更：** 本階段沒有。Golden fixture 使用現有公開 API，記錄已觀察到的差異。
-- **驗收狀態：** S10 仍是相容性分析基線，並非已接受的替代契約。Native RUN 驗收（[#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393)）已關閉，實作已納入 4.6.2 line。報告驗收（[#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397)）及 Default Package 採納（[#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413)）仍然開啟。共享編輯器部署證據由獨立的 [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387) 跟進。
+- **核准：** 2026-12-04，Jeffrey JIANG（@jxb8901）。核准範圍為相容性矩陣、配對 golden fixture 與分階段方案。現有 Legacy Stage 執行路徑持續受支援。
 - **相關文件：** [Issue #398](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/398)、[ADR-0001](../adr/0001-flow-centric-testcase-resolution.md)、[English](template-flow-stage-compatibility.md)。
 
 ## 驗收摘要
@@ -13,7 +13,7 @@
 
 Fixture 以 log action 作 rollback 和 cleanup 標記。它沒有證明資料庫交易已回滾、外部服務已補償，或所有 helper teardown 行為都相同。這些情況需要另外建立副作用測試。
 
-代表性 Helper rollback 和 teardown 效果由後續 [#421](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/421) 驗證。最終 ADR approval 和 architecture closure 會在目前 release line 之後由 [#422](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/422) 跟進；這項後續工作不是 release blocker。
+具代表性的 Helper rollback 與 teardown 仍由 [#421](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/421) 追蹤。架構決策記錄於 [ADR-0001](../adr/0001-flow-centric-testcase-resolution.zh.md)。
 
 ## 現有執行路徑
 

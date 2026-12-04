@@ -1,6 +1,7 @@
 # ADR-0001: Flow-centric Test Case definitions and resolution
 
-- **Status:** Proposed
+- **Status:** Accepted
+- **Approved:** 2026-12-04 by Jeffrey JIANG (@jxb8901)
 - **Date:** 2026-11-20
 - **Scope:** Flow-centric Native Case authoring, resolution, RUN, and legacy compatibility
 - **Native Case status:** ATT 4.6.2 ships inline and Excel resolution, Studio authoring through Package Change Sets, Native Case RUN and Suite selection, and reports for Native Cases.
@@ -16,7 +17,7 @@ ATT's established authoring path is **XLSX + att-sidecar/v2.2 + generated XML sn
 
 Existing Flow definitions already contain ordered Actions and nested Flow calls; Debug can execute a Flow with temporary input, and LOAD already repeats Flow/Template/Tool targets. Introducing an independent Steps model would duplicate the same execution language.
 
-This ADR remains **Proposed** and records the architecture direction and staged implementation boundary. The current default branch contains the S03–S07 and S12 implementation for Native Case RUN, Excel sources, Studio editing, implicit Suites, reports, and Default Package examples. That code is integrated on master; it is not an open stacked PR. Native RUN acceptance ([#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393)) is closed. Report acceptance ([#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397)) and S12 adoption ([#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413)) remain open. Shared-editor deployment evidence is tracked separately in [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387). S10/#398 is limited to compatibility analysis and a golden fixture; it makes no FrameworkEngine runtime-semantic changes. Native LOAD targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)), and Helper rollback/teardown proof ([#421](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/421)) are follow-ups outside the target. ADR approval and architecture closure are tracked separately in [#422](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/422); they do not block the release.
+ADR-0001 records the accepted Flow-centric Native Case contract for the shipped S03–S07 and S12 scope. [#398](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/398) records the Template, Flow and Stage compatibility baseline and staged migration plan. [#422](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/422) tracks approval of this ADR. The remaining work is Native LOAD targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)), and external Helper rollback and teardown verification ([#421](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/421)).
 
 ## Decision
 
@@ -193,9 +194,9 @@ Legacy path **must remain operational**: XLSX + att-sidecar/v2.2 + canonical XML
 
 Reuse the existing Package Source / Change Sets / Validate / Review / Publish / Revision / History / Restore workflow and immutable Job source closure. Do not create a second authoring/publishing subsystem.
 
-The original rollout plan kept PR #386 independent from Native Test Cases, dynamic generators, Flow/Template consolidation and new LOAD targets. The current 4.6.2 target includes the scoped S03–S07 and S12 implementation; S08/S09/S11 and Helper rollback verification remain follow-ups. This ADR still requires architecture review and approval under #422 after the target work; that closure does not block the release target.
+ATT 4.6.2 includes the scoped S03–S07 and S12 implementation. The staged compatibility plan retains the supported legacy execution paths.
 
-## Open architecture questions after S01
+## Follow-up design questions
 
 1. Migration of legacy `workbookId.groupId.rowCaseId` into native Definition/Case identities and historical replay behavior.
 2. Generator seed/limits, external or nondeterministic sources, and precise replay guarantees.
@@ -205,7 +206,7 @@ The original rollout plan kept PR #386 independent from Native Test Cases, dynam
 6. Exact compatibility of Stage scope/failure/cleanup versus Flow Action semantics, and Template-to-Flow transition ([S10 matrix](../system-design/template-flow-stage-compatibility.md)).
 7. Debug-to-Case conversion details, confidential input evidence and optional Excel report template behavior.
 
-These are delegated to focused follow-up design/issues. Status remains **Proposed** until review and first-implementation contracts are agreed.
+These questions belong to the relevant follow-up work.
 
 ## Required acceptance examples
 
