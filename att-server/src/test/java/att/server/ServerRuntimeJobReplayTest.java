@@ -313,6 +313,7 @@ class ServerRuntimeJobReplayTest {
             String id=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
                     "packageId","p","environment","SIT","scenario","load/selected-group.yaml")),"alice").get("jobId"));
             await(runtime,id);
+            assertExecutionRevisionAliases(runtime.jobs.get(id));
             assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
             JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
                     ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);

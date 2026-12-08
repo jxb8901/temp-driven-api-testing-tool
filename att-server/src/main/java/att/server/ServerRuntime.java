@@ -1401,6 +1401,23 @@ final class ServerRuntime implements AutoCloseable {
                 throw failure;
             }
         }
+        if(sourceProvenance!=null&&sourceProvenance.revisions.executionRevisionDigest!=null) {
+            String acceptedRevision=sourceProvenance.revisions.executionRevisionDigest.revision;
+            if(request.expectedExecutionRevisionDigest!=null
+                    &&!request.expectedExecutionRevisionDigest.equals(acceptedRevision))
+                throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
+                        "The Worker request revision does not match the accepted source snapshot.");
+            Object configuredRevision=configuration.get("executionRevisionDigest");
+            if(configuredRevision instanceof String&&!acceptedRevision.equals(configuredRevision))
+                throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
+                        "The accepted source snapshot does not match the pinned execution Config.");
+            // Some direct Load requests cannot retain an exact replay definition. The
+            // source closure still establishes the immutable revision that the Worker
+            // must verify before executing the accepted snapshot.
+            request.setExpectedExecutionRevisionDigest(acceptedRevision);
+            configuration=configurationRevision(configuration,acceptedRevision);
+            request.configurationProvenance=configuration;
+        }
         if(executionSpec==null&&replayUnavailable==null)replayUnavailable="This job type or Server capability does not support safe replay. Configure a new run.";
         if(rerunOfJobId!=null&&prevalidatedSpec!=null&&prevalidatedSpec.value.path("replay").isObject()) {
             JsonNode replay=prevalidatedSpec.value.path("replay");
