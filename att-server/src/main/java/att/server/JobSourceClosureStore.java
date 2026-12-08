@@ -906,8 +906,10 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                     Set<String> capturedPackagePaths=new LinkedHashSet<>(),capturedConfigPaths=new LinkedHashSet<>();
                     for(CapturedEntry entry:packageEntries)capturedPackagePaths.add(entry.path);
                     for(CapturedEntry entry:configEntries)capturedConfigPaths.add(entry.path);
-                    if(!capturedPackagePaths.containsAll(packagePaths)||!capturedConfigPaths.containsAll(configPaths))
-                        throw new StaleSourceException();
+                    if(!capturedPackagePaths.containsAll(packagePaths))
+                        throw new MissingSnapshotSourceException(firstMissing(packagePaths, capturedPackagePaths));
+                    if(!capturedConfigPaths.containsAll(configPaths))
+                        throw new MissingSnapshotSourceException(firstMissing(configPaths, capturedConfigPaths));
                     verifyCapturedTree(packageRoot,packageEntries);
                     verifyCapturedTree(configRoot,configEntries);
                     String packageDigest=treeDigest(packageEntries),configDigest=treeDigest(configEntries);
@@ -987,7 +989,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         for(String relative:entries) {
             Path file=root.resolve(relative).normalize();
             if(!file.startsWith(root))throw new StaleSourceException();
-            if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))continue;
+            if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))throw new MissingSnapshotSourceException(relative);
             if(!Files.isSymbolicLink(file)&&!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))
                 throw new IOException("A selected source dependency is not a regular file");
             if(Files.isSymbolicLink(file)) {
@@ -1013,6 +1015,17 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             if(copied!=declared||executable!=Files.isExecutable(file))throw new StaleSourceException();
             total[0]=total[0]-declared+copied;
             captured.add(new CapturedEntry(relative,"F",java.util.HexFormat.of().formatHex(content.digest()),executable));
+        }
+    }
+
+    private static String firstMissing(Set<String> expected, Set<String> captured) {
+        for(String path:expected)if(!captured.contains(path))return path;
+        return "unknown";
+    }
+
+    static final class MissingSnapshotSourceException extends IOException {
+        MissingSnapshotSourceException(String logicalPath) {
+            super("Selected source dependency is missing: " + logicalPath);
         }
     }
 

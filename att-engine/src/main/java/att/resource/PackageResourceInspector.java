@@ -545,7 +545,7 @@ public final class PackageResourceInspector implements AutoCloseable {
      */
     public List<Map<String, Object>> executionDependencyResources(Collection<ExecutionResourceRoot> roots) throws Exception {
         if (roots == null) return Collections.emptyList();
-        Index snapshot = index();
+        Index snapshot = buildExecutionIndex(roots);
         ArrayDeque<Resource> pending = new ArrayDeque<Resource>();
         for (ExecutionResourceRoot root : roots) {
             if (root == null) continue;
@@ -1574,7 +1574,19 @@ public final class PackageResourceInspector implements AutoCloseable {
         finally { InspectionMetrics.JVM.record(INDEX_BUILD,System.nanoTime()-buildStarted); }
     }
 
+    private Index buildExecutionIndex(Collection<ExecutionResourceRoot> roots) throws Exception {
+        indexBuildCount++;
+        long buildStarted = System.nanoTime();
+        try { return buildIndexContents(roots); }
+        finally { InspectionMetrics.JVM.record(INDEX_BUILD,System.nanoTime()-buildStarted); }
+    }
+
     private Index buildIndexContents() throws Exception {
+        return buildIndexContents(null);
+    }
+
+    private Index buildIndexContents(Collection<ExecutionResourceRoot> executionRoots) throws Exception {
+        boolean executionScoped = executionRoots != null;
         Index index = new Index();
         FileStamp configStampBefore=validationConfigStamp();
         Path configFile = resolveConfigFile();
@@ -1590,21 +1602,27 @@ public final class PackageResourceInspector implements AutoCloseable {
         Path templatesCandidate = config.templatesRoot().isAbsolute()
                 ? config.templatesRoot() : packageRoot.resolve(config.templatesRoot());
         Path templatesRoot = optionalPackageDirectory(templatesCandidate, "resources.templatesRoot");
-        if (templatesRoot != null) indexTemplates(index, config, templatesRoot);
-        indexFlows(index, config);
-        indexTools(index, config);
-        indexRuntimeConfigFiles(index);
-        indexCases(index, config);
-        indexDebugSidecars(index, config);
-        indexQuickLoadPolicies(index);
+        if (executionScoped) {
+            indexExecutionClosure(index, config, templatesRoot, executionRoots);
+        } else {
+            if (templatesRoot != null) indexTemplates(index, config, templatesRoot, null);
+            indexFlows(index, config, null);
+            indexTools(index, config, null);
+            indexRuntimeConfigFiles(index);
+            indexCases(index, config, null, null);
+            indexDebugSidecars(index, config);
+            indexQuickLoadPolicies(index);
+        }
         resolveReferences(index, config);
         resolveReadiness(index, config);
-        att.config.PackageConfig manifest=att.config.PackageConfig.load(packageRoot);
-        index.packageManifestDigest=manifest.digest();
-        Map<Path,FileStamp> sharedConfigStamps=sharedConfigFileStamps(index.sharedConfigFiles);
-        index.revisionDigest = digestFiles(index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
-        index.sharedConfigStamps=sharedConfigStamps;
-        index.sharedConfigStable=sharedConfigStamps!=null&&sameFileStamps(sharedConfigStamps);
+        if (!executionScoped) {
+            att.config.PackageConfig manifest=att.config.PackageConfig.load(packageRoot);
+            index.packageManifestDigest=manifest.digest();
+            Map<Path,FileStamp> sharedConfigStamps=sharedConfigFileStamps(index.sharedConfigFiles);
+            index.revisionDigest = digestFiles(index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
+            index.sharedConfigStamps=sharedConfigStamps;
+            index.sharedConfigStable=sharedConfigStamps!=null&&sameFileStamps(sharedConfigStamps);
+        }
         FileStamp configStampAfter=validationConfigStamp();
         index.configStamp=configStampAfter;
         index.validationConfigStable=configStampBefore.equals(configStampAfter);
@@ -1614,6 +1632,42 @@ public final class PackageResourceInspector implements AutoCloseable {
             }
         });
         return index;
+    }
+
+    private void indexExecutionClosure(Index index, FrameworkConfig config, Path templatesRoot,
+                                       Collection<ExecutionResourceRoot> roots) throws Exception {
+        Set<String> templates = new LinkedHashSet<String>();
+        Set<String> flows = new LinkedHashSet<String>();
+        Set<String> tools = new LinkedHashSet<String>();
+        Map<Path, Set<String>> cases = new LinkedHashMap<Path, Set<String>>();
+        for (ExecutionResourceRoot root : roots) {
+            if (root == null) continue;
+            if ("template".equals(root.type)) templates.add(root.logicalId);
+            else if ("flow".equals(root.type)) flows.add(root.logicalId);
+            else if ("tool".equals(root.type)) tools.add(root.logicalId);
+            else if ("case".equals(root.type) && root.sourcePath != null) {
+                Path workbook=resources.resolvePackageRelative(root.sourcePath,PackageResourceResolver.Kind.FILE).canonicalPath();
+                cases.computeIfAbsent(workbook, ignored -> new LinkedHashSet<String>()).add(root.logicalId);
+            }
+        }
+        int previousSize = -1;
+        while (previousSize != index.ordered.size()) {
+            previousSize = index.ordered.size();
+            if (templatesRoot != null) indexTemplates(index, config, templatesRoot, templates);
+            indexFlows(index, config, flows);
+            indexTools(index, config, tools);
+            for (Map.Entry<Path, Set<String>> selected : cases.entrySet())
+                indexCases(index, config, Collections.singleton(selected.getKey()), selected.getValue());
+            for (Resource resource : index.ordered) for (Relation relation : resource.relations) {
+                if ("tool".equals(relation.type) && configuredHelperCall(relation.logicalId, config)) continue;
+                if ("template".equals(relation.type)) templates.add(relation.logicalId);
+                else if ("flow".equals(relation.type)) flows.add(relation.logicalId);
+                else if ("tool".equals(relation.type)) tools.add(relation.logicalId);
+            }
+            if (index.ordered.size() > 1024)
+                throw new UnresolvedExecutionDependencyException("execution", "selected-closure",
+                        "Selected execution dependency closure exceeds its resource limit");
+        }
     }
 
     /** Returns a safe, fixed-target Debug form projection and its private package revision. */
@@ -2502,10 +2556,12 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (watch != null) watch.close();
     }
 
-    private void indexTemplates(Index index, FrameworkConfig config, Path templatesRoot) {
+    private void indexTemplates(Index index, FrameworkConfig config, Path templatesRoot, Set<String> selectedIds) {
         try {
             StageTemplateLoader loader = new StageTemplateLoader(packageRoot, templatesRoot, false);
             for (String relative : loader.paths()) {
+                if (selectedIds != null && !selectedIds.contains(relative)) continue;
+                if (index.byId.containsKey(resourceId("template", relative))) continue;
                 if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
                 Path descriptor = templatesRoot.resolve(relative).resolve("template.yaml");
                 Path authoredDescriptor=descriptor;
@@ -2545,10 +2601,12 @@ public final class PackageResourceInspector implements AutoCloseable {
         }
     }
 
-    private void indexFlows(Index index, FrameworkConfig config) {
+    private void indexFlows(Index index, FrameworkConfig config, Set<String> selectedIds) {
         try {
             FlowRegistry registry = new FlowRegistry(packageRoot, config, false);
             for (String id : registry.ids()) {
+                if (selectedIds != null && !selectedIds.contains(id)) continue;
+                if (index.byId.containsKey(resourceId("flow", id))) continue;
                 if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
                 Resource resource = new Resource("flow", resourceId("flow", id), id);
                 index.flowAliases.put(alias("flow", id), resource);
@@ -2584,10 +2642,12 @@ public final class PackageResourceInspector implements AutoCloseable {
         }
     }
 
-    private void indexTools(Index index, FrameworkConfig config) {
+    private void indexTools(Index index, FrameworkConfig config, Set<String> selectedIds) {
         List<String> keys = new ArrayList<String>(config.tools().keySet());
         Collections.sort(keys);
         for (String key : keys) {
+            if (selectedIds != null && !selectedIds.contains(key)) continue;
+            if (index.byId.containsKey(resourceId("tool", key))) continue;
             if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
             ToolConfig tool = config.tools().get(key);
             Resource resource = new Resource("tool", resourceId("tool", key), key);
@@ -2641,16 +2701,17 @@ public final class PackageResourceInspector implements AutoCloseable {
         }
     }
 
-    private void indexCases(Index index, FrameworkConfig config) {
+    private void indexCases(Index index, FrameworkConfig config, Set<Path> selectedWorkbooks, Set<String> selectedCaseIds) {
         Path testcasesRoot = config.testcasesRoot().isAbsolute()
                 ? config.testcasesRoot() : packageRoot.resolve(config.testcasesRoot());
         testcasesRoot = optionalPackageDirectory(testcasesRoot, "resources.testcaseRoot");
         if (testcasesRoot == null) return;
-        indexNativeCaseSources(index, testcasesRoot);
+        if (selectedWorkbooks == null) indexNativeCaseSources(index, testcasesRoot);
         List<Path> workbooks = new ArrayList<Path>();
         try (Stream<Path> paths = Files.walk(testcasesRoot)) {
             paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                     .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xlsx"))
+                    .filter(path -> selectedWorkbooks == null || selectedWorkbooks.contains(path.toAbsolutePath().normalize()))
                     .forEach(path -> {
                         if (workbooks.size() >= MAX_WORKBOOKS)
                             throw new ResourceLimitException("resourceInspector.maxWorkbooks", MAX_WORKBOOKS, workbooks.size() + 1L);
@@ -2685,9 +2746,11 @@ public final class PackageResourceInspector implements AutoCloseable {
                 List<TestCase> cases = new ExcelTestSuiteLoader(suiteConfig).load(canonical);
                 InspectionMetrics.JVM.record(WORKBOOK_PARSE, System.nanoTime() - workbookStarted);
                 for (TestCase testCase : cases) {
+                    if (selectedCaseIds != null && !selectedCaseIds.contains(testCase.caseId())) continue;
                     if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
                     Resource resource = new Resource("case",
                             resourceId("case", suite + "\n" + testCase.caseId()), testCase.caseId());
+                    if (index.byId.containsKey(resource.resourceId)) continue;
                     resource.workbookSource = canonical;
                     resource.name = testCase.caseName();
                     resource.state = "ready";
@@ -2852,29 +2915,32 @@ public final class PackageResourceInspector implements AutoCloseable {
     }
 
     static boolean configuredHelperCall(String expression, FrameworkConfig config) {
-        if (expression == null || config == null) return false;
+        return configuredHelperBindingId(expression, config) != null;
+    }
+
+    public static String configuredHelperBindingId(String expression, FrameworkConfig config) {
+        if (expression == null || config == null) return null;
         String[] parts = expression.split("\\.", -1);
         if (parts.length == 2) {
             ToolConfig alias = config.tool(expression);
-            if (alias == null || !alias.callBacked()) return false;
+            if (alias == null || !alias.callBacked()) return null;
             try {
-                String target = new att.template.ToolCallParser().parse(alias.call()).name();
-                return configuredNamespacedHelperCall(target, config);
-            } catch (RuntimeException invalidAlias) { return false; }
+                expression = new att.template.ToolCallParser().parse(alias.call()).name();
+                parts = expression.split("\\.", -1);
+            } catch (RuntimeException invalidAlias) { return null; }
         }
-        return configuredNamespacedHelperCall(expression, config);
+        return configuredNamespacedHelperBindingId(parts, config);
     }
 
-    private static boolean configuredNamespacedHelperCall(String expression, FrameworkConfig config) {
-        String[] parts = expression.split("\\.", -1);
-        if (parts.length != 3 || parts[1].isEmpty()) return false;
+    private static String configuredNamespacedHelperBindingId(String[] parts, FrameworkConfig config) {
+        if (parts.length != 3 || parts[1].isEmpty()) return null;
         String namespace = parts[0], id = parts[1], method = parts[2];
-        if (!HelperCallOperations.supports(namespace, method)) return false;
-        if ("db".equals(namespace)) return config.dbHelper(id) != null;
-        if ("mq".equals(namespace)) return config.mqHelper(id) != null;
-        if ("ssh".equals(namespace)) return config.sshHelper(id) != null;
-        if ("http".equals(namespace)) return config.httpHelper(id) != null;
-        return false;
+        if (!HelperCallOperations.supports(namespace, method)) return null;
+        if ("db".equals(namespace) && config.dbHelper(id) != null) return namespace + "." + id;
+        if ("mq".equals(namespace) && config.mqHelper(id) != null) return namespace + "." + id;
+        if ("ssh".equals(namespace) && config.sshHelper(id) != null) return namespace + "." + id;
+        if ("http".equals(namespace) && config.httpHelper(id) != null) return namespace + "." + id;
+        return null;
     }
 
     private void resolveReadiness(Index index, FrameworkConfig config) {

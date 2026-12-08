@@ -292,6 +292,41 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void selectedGroupedToolRunsFromSnapshotWithoutAnUnrelatedMemberScript() throws Exception {
+        Fixture fixture=fixture();
+        Path group=Files.createDirectories(fixture.root.resolve("tools/sample"));
+        Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: sample\n"
+                +"name: Sample\ndescription: Selected Tool group\ntools: [selected.yaml, broken.yaml]\n");
+        Files.writeString(group.resolve("selected.yaml"),"schemaVersion: att-tool/v1\nid: selected\n"
+                +"name: Selected\ndescription: Selected member\ncall: \"#{upper('ok')}\"\narguments: {}\n");
+        Files.writeString(group.resolve("broken.yaml"),"schemaVersion: att-tool/v1\nid: broken\n"
+                +"name: Broken\ndescription: Unselected failing member\ncommand: [./tools/unrelated-member.sh]\n"
+                +"stdoutFormat: text\n");
+        Files.writeString(fixture.root.resolve("tools/unrelated-member.sh"),"#!/bin/sh\nexit 9\n");
+        Files.writeString(Files.createDirectories(fixture.root.resolve("load")).resolve("selected-group.yaml"),
+                "schemaVersion: att-load/v1.9\nload: {warmup: 0ms, rampUp: 0ms, duration: 1s, rampDown: 0ms}\n"
+                +"workloads:\n  - id: selected\n    target: {type: tool, id: sample.selected}\n    load: {users: 1}\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            assumeSourceSnapshotIsolationAvailable();
+            String id=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","environment","SIT","scenario","load/selected-group.yaml")),"alice").get("jobId"));
+            await(runtime,id);
+            assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/tools/sample/tool-group.yaml"));
+                assertNotNull(archive.getEntry("package/tools/sample/selected.yaml"));
+                assertNotNull(archive.getEntry("package/tools/sample/broken.yaml"),
+                        "The immutable original group manifest retains every declared member descriptor");
+                assertNull(archive.getEntry("package/tools/unrelated-member.sh"),
+                        "The selected execution does not capture the unrelated member's script");
+            }
+        }
+    }
+
     @Test void scheduledDebugIgnoresUnrelatedMissingFileExpression() throws Exception {
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("flows/broken"));

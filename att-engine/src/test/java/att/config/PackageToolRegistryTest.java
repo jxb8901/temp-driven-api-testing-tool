@@ -107,6 +107,36 @@ class PackageToolRegistryTest {
         assertTrue(selected.valid(), selected.diagnostics.isEmpty() ? "" : selected.diagnostics.get(0).toMap().toString());
     }
 
+    @Test void discoverySkipsAnInvalidUnselectedGroupMemberButStrictLoadRejectsIt() throws Exception {
+        Path pkg=temp.resolve("packages/group-discovery");
+        tool(pkg,"sample/tool-group.yaml","schemaVersion: att-tool-group/v3.0\nid: sample\n"
+                +"name: Sample\ndescription: Group\ntools: [selected.yaml, broken.yaml]\n");
+        tool(pkg,"sample/selected.yaml","schemaVersion: att-tool/v1\nid: selected\nname: Selected\n"
+                +"description: Selected member\ncall: \"#{upper('ok')}\"\narguments: {}\n");
+        tool(pkg,"sample/broken.yaml","schemaVersion: att-tool/v1\nid: broken\nname: Broken\n"
+                +"description: Invalid unrelated member\ncall: \"#{upper('bad')}\"\ncommand: [echo, bad]\n");
+        att.TestSchemas.install(temp);
+
+        assertEquals(java.util.Collections.singleton("sample.selected"),PackageToolRegistry.loadDiscovery(pkg).keySet());
+        assertThrows(Exception.class,()->PackageToolRegistry.load(pkg),
+                "Full Package validation remains strict for malformed group members");
+    }
+
+    @Test void discoverySkipsAnUnrelatedToolWhoseScriptExceedsTheExecutionLimit() throws Exception {
+        Path pkg=temp.resolve("packages/oversized-discovery");
+        Path script=tool(pkg,"oversized.sh","");
+        try(java.io.RandomAccessFile sparse=new java.io.RandomAccessFile(script.toFile(),"rw")) {
+            sparse.setLength(8L*1024L*1024L+1L);
+        }
+        tool(pkg,"oversized.yaml","schemaVersion: att-tool/v1\nid: oversized\nname: Oversized\n"
+                +"description: Unrelated oversized script\ncommand: [./tools/oversized.sh]\nstdoutFormat: text\n");
+        Path central=config();
+
+        assertTrue(new FrameworkConfigLoader().loadDiscovery(central,temp,pkg,null).tools().isEmpty());
+        assertThrows(Exception.class,()->new FrameworkConfigLoader().load(central,temp,pkg,null),
+                "Strict Package validation continues rejecting the oversized selected Tool dependency");
+    }
+
     @Test void reservedGlobalHelperCallableNamesFail() throws Exception {
         Path pkg = temp.resolve("packages/helper");
         tool(pkg, "query.yaml", "schemaVersion: att-tool/v1\nid: db.orders.query\n"

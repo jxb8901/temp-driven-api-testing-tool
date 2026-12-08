@@ -10,6 +10,7 @@ import att.server.api.source.SourceManagementContracts.RevisionKind;
 import att.server.api.source.SourceManagementContracts.RevisionSet;
 import att.server.api.source.SourceManagementContracts.ValidationState;
 import att.server.api.WorkerRequest;
+import att.resource.PackageResourceInspector;
 import att.config.SuiteConfigResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -429,6 +431,132 @@ class SourceCandidateValidatorTest {
         CandidateValidation whole=validator.validatePackage(firstPackage,configFile,runtimeRoot,
                 "first",revisions("first"),FINGERPRINT);
         assertNotEquals(ValidationState.VALID,whole.state,describe(whole));
+    }
+
+    @Test void selectedHelperCallRemainsAHelperDependencyAndDoesNotEnterToolLookup() throws Exception {
+        Path helper=runtimeRoot.resolve("config/dbhelpers/orders.yaml");
+        write(helper,
+                "schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\ndescription: Orders\n"
+                +"connection: {url: 'jdbc:att-test:unused', username: unused, password: unused, driverClass: org.postgresql.Driver, readOnly: true, isolation: readCommitted, properties: {}}\n"
+                +"statement: {timeoutSeconds: 30}\ntransaction: {scope: case, onEnd: rollback}\n"
+                +"evidence: {sql: hash, parameters: masked}\n");
+        write(configFile,"schemaVersion: att-config/v2.13\nenvironment: SIT\nenvironments:\n  SIT:\n    dbhelpers: [config/dbhelpers/orders.yaml]\n");
+        Path selected=Files.createDirectories(firstPackage.resolve("templates/Selected"));
+        write(selected.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: Selected\n"
+                +"description: Configured helper dependency\nactions:\n"
+                +"  query: {type: tool, call: \"#{db.orders.scalar(sql='select 1')}\"}\n");
+        write(firstPackage.resolve("tools/unrelated.yaml"),"schemaVersion: att-tool/v1\nid: unrelated\n"
+                +"name: Unrelated\ndescription: Invalid unrelated Tool\ncall: \"#{upper('bad')}\"\ncommand: [echo, bad]\n");
+
+        WorkerRequest selection=new WorkerRequest();
+        selection.target=java.util.Map.of("type","template","id","Selected");
+        EffectiveResolution selectedResolution=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null)
+                .resolution;
+
+        assertTrue(selectedResolution.complete,selectedResolution.diagnostics.toString());
+        assertTrue(selectedResolution.bindings.stream().anyMatch(binding->binding.kind==DependencyKind.HELPER
+                &&"orders".equals(binding.logicalId)),selectedResolution.bindings.toString());
+        assertFalse(selectedResolution.bindings.stream().anyMatch(binding->binding.kind==DependencyKind.TOOL
+                &&"db.orders.scalar".equals(binding.logicalId)),selectedResolution.bindings.stream()
+                        .map(binding->binding.kind+":"+binding.logicalId+":"+binding.relationship).toList().toString());
+        assertTrue(selectedResolution.bindings.stream().anyMatch(binding->binding.kind==DependencyKind.HELPER
+                &&"config/dbhelpers/orders.yaml".equals(binding.canonicalPath)),selectedResolution.bindings.toString());
+        assertThrows(Exception.class,()->new att.config.FrameworkConfigLoader().load(
+                configFile,runtimeRoot,firstPackage,"SIT"),
+                "Strict effective configuration still rejects an unrelated schema-invalid Tool");
+    }
+
+    @Test void selectedResourceClosureIgnoresUnrelatedWorkbookLimit() throws Exception {
+        Path selected=Files.createDirectories(firstPackage.resolve("templates/Selected"));
+        write(selected.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: Selected\n"
+                +"description: Scoped execution target\nactions:\n  show: {type: log, message: selected}\n");
+        for(int i=0;i<501;i++) write(firstPackage.resolve("testcase/unrelated-"+i+".xlsx"),"");
+
+        PackageResourceInspector.ExecutionResourceRoot root=
+                new PackageResourceInspector.ExecutionResourceRoot("template","Selected");
+        try(PackageResourceInspector inspector=new PackageResourceInspector(firstPackage,configFile,"SIT",
+                Collections.<String>emptyList(),65536,262144)) {
+            List<java.util.Map<String,Object>> selectedResources=inspector.executionDependencyResources(Collections.singletonList(root));
+            assertEquals(Collections.singletonList("Selected"),selectedResources.stream()
+                    .map(item->String.valueOf(item.get("logicalId"))).toList());
+            PackageResourceInspector.ResourceLimitException fullInventory=assertThrows(
+                    PackageResourceInspector.ResourceLimitException.class,
+                    ()->inspector.visitDependencyResources(item->{}));
+            assertEquals("resourceInspector.maxWorkbooks",fullInventory.limitName,
+                    "Full inspection continues enforcing the whole-package workbook limit");
+        }
+    }
+
+    @Test void selectedGroupedToolCapturesOriginalManifestAndMemberDescriptorsOnly() throws Exception {
+        Path group=firstPackage.resolve("tools/sample");
+        write(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: sample\n"
+                +"name: Sample\ndescription: Group closure\ntools: [selected.yaml, unrelated.yaml]\n");
+        write(group.resolve("selected.yaml"),"schemaVersion: att-tool/v1\nid: selected\nname: Selected\n"
+                +"description: Selected member\ncall: \"#{upper('ok')}\"\narguments: {}\n");
+        write(group.resolve("unrelated.yaml"),"schemaVersion: att-tool/v1\nid: unrelated\nname: Unrelated\n"
+                +"description: Unselected member\ncommand: [./tools/unrelated-member.sh]\nstdoutFormat: text\n");
+        write(firstPackage.resolve("tools/unrelated-member.sh"),"#!/bin/sh\nexit 9\n");
+        WorkerRequest selection=new WorkerRequest();
+        selection.target=java.util.Map.of("type","tool","id","sample.selected");
+
+        ExecutionSourceClosureResolver.Result closure=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
+
+        assertTrue(closure.resolution.complete,closure.resolution.diagnostics.toString());
+        assertTrue(closure.sourcePaths.contains("tools/sample/tool-group.yaml"),closure.sourcePaths.toString());
+        assertTrue(closure.sourcePaths.contains("tools/sample/selected.yaml"),closure.sourcePaths.toString());
+        assertTrue(closure.sourcePaths.contains("tools/sample/unrelated.yaml"),
+                "The immutable original manifest still has every declared member descriptor");
+        assertFalse(closure.sourcePaths.contains("tools/unrelated-member.sh"),closure.sourcePaths.toString());
+    }
+
+    @Test void selectedGroupedToolCanSkipAMissingUnrelatedMemberDescriptor() throws Exception {
+        Path group=firstPackage.resolve("tools/sample");
+        write(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: sample\n"
+                +"name: Sample\ndescription: Group closure\ntools: [selected.yaml, missing.yaml]\n");
+        write(group.resolve("selected.yaml"),"schemaVersion: att-tool/v1\nid: selected\nname: Selected\n"
+                +"description: Selected member\ncall: \"#{upper('ok')}\"\narguments: {}\n");
+        WorkerRequest selection=new WorkerRequest();
+        selection.target=java.util.Map.of("type","tool","id","sample.selected");
+
+        ExecutionSourceClosureResolver.Result closure=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
+
+        assertTrue(closure.resolution.complete,closure.resolution.diagnostics.toString());
+        assertTrue(closure.sourcePaths.contains("tools/sample/tool-group.yaml"),closure.sourcePaths.toString());
+        assertTrue(closure.sourcePaths.contains("tools/sample/selected.yaml"),closure.sourcePaths.toString());
+        assertFalse(closure.sourcePaths.contains("tools/sample/missing.yaml"),closure.sourcePaths.toString());
+    }
+
+    @Test void selectedResourceClosureIgnoresUnrelatedRevisionByteLimit() throws Exception {
+        Path selected=Files.createDirectories(firstPackage.resolve("templates/Selected"));
+        write(selected.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: Selected\n"
+                +"description: Scoped execution target\nactions:\n  show: {type: log, message: selected}\n");
+        Files.createDirectories(firstPackage.resolve("tools"));
+        for(int i=0;i<33;i++) {
+            String name=String.format(java.util.Locale.ROOT,"unrelated-%02d",i);
+            Path script=firstPackage.resolve("tools/"+name+".sh");
+            try(java.io.RandomAccessFile sparse=new java.io.RandomAccessFile(script.toFile(),"rw")) {
+                sparse.setLength(8L*1024L*1024L);
+            }
+            write(firstPackage.resolve("tools/"+name+".yaml"),"schemaVersion: att-tool/v1\nid: "+name+"\n"
+                    +"name: Unrelated\ndescription: Large unrelated script\ncommand: [./tools/"+name+".sh]\nstdoutFormat: text\n");
+        }
+        PackageResourceInspector.ExecutionResourceRoot root=
+                new PackageResourceInspector.ExecutionResourceRoot("template","Selected");
+
+        try(PackageResourceInspector inspector=new PackageResourceInspector(firstPackage,configFile,"SIT",
+                Collections.<String>emptyList(),65536,262144)) {
+            List<java.util.Map<String,Object>> selectedResources=inspector.executionDependencyResources(Collections.singletonList(root));
+            assertEquals(Collections.singletonList("Selected"),selectedResources.stream()
+                    .map(item->String.valueOf(item.get("logicalId"))).toList());
+            PackageResourceInspector.ResourceLimitException fullInventory=assertThrows(
+                    PackageResourceInspector.ResourceLimitException.class,
+                    ()->inspector.visitDependencyResources(item->{}));
+            assertEquals("resourceInspector.maxRevisionBytes",fullInventory.limitName,
+                    "Full inspection continues enforcing the whole-package revision byte limit");
+        }
     }
 
     @Test void acceptedExecutionClosureContainsOnlySelectedReachableResourcesAndFiles() throws Exception {

@@ -365,12 +365,20 @@ public final class SourceCandidateValidator {
         for (Map<String, Object> resource : resources) {
             String resourceType = text(resource.get("type"));
             String logicalId = text(resource.get("logicalId"));
-            if ("tool".equals(resourceType) && logicalId != null) result.tools.add(logicalId);
+            String helperBindingId = null;
+            if ("tool".equals(resourceType) && logicalId != null)
+                helperBindingId = PackageResourceInspector.configuredHelperBindingId(logicalId, effective);
+            if ("tool".equals(resourceType) && logicalId != null && helperBindingId == null) result.tools.add(logicalId);
             addSelectedPackagePath(packageRoot, result.paths, text(resource.get("sourcePath")));
             Object provenanceValue = resource.get("provenance");
-            if (provenanceValue instanceof Map<?, ?>)
+            if (provenanceValue instanceof Map<?, ?>) {
+                Map<?, ?> provenance = (Map<?, ?>) provenanceValue;
                 addSelectedPackagePath(packageRoot, result.paths,
-                        text(((Map<?, ?>) provenanceValue).get("toolGroupManifest")));
+                        text(provenance.get("toolGroupManifest")));
+                if ("tool".equals(resourceType))
+                    addToolGroupMemberDescriptors(packageRoot, result.paths,
+                            text(provenance.get("toolGroupManifest")));
+            }
             Object referencesValue = resource.get("references");
             if (!(referencesValue instanceof List<?>)) continue;
             for (Object rawReference : (List<?>) referencesValue) {
@@ -378,19 +386,20 @@ public final class SourceCandidateValidator {
                 Map<?, ?> reference = (Map<?, ?>) rawReference;
                 String type = text(reference.get("type"));
                 String referenceId = text(reference.get("logicalId"));
-                if ("tool".equalsIgnoreCase(type) && referenceId != null) result.tools.add(referenceId);
-                if ("helper".equals(reference.get("targetKind")) && referenceId != null) {
-                    String[] parts = referenceId.split("\\.", -1);
-                    if (parts.length == 3) result.helpers.add(parts[0] + "." + parts[1]);
-                }
+                String helperId = "helper".equals(reference.get("targetKind")) && referenceId != null
+                        ? PackageResourceInspector.configuredHelperBindingId(referenceId, effective) : null;
+                if ("tool".equalsIgnoreCase(type) && referenceId != null && helperId == null)
+                    result.tools.add(referenceId);
+                if (helperId != null) result.helpers.add(helperId);
                 if ("file".equalsIgnoreCase(type)) {
                     if (Boolean.TRUE.equals(reference.get("available")) && "resolved".equals(reference.get("resolution")))
                         addSelectedPackagePath(packageRoot, result.paths, referenceId);
                     continue;
                 }
-                result.resourceDependencies.add(new DependencyReference("tool".equalsIgnoreCase(type)
-                        ? DependencyKind.TOOL : DependencyKind.PACKAGE_RESOURCE, packageId, effective.environment(),
-                        referenceId, null, null, "execution-resource-reference", logicalId, ReferenceCertainty.KNOWN));
+                result.resourceDependencies.add(new DependencyReference(helperId != null ? DependencyKind.HELPER
+                        : "tool".equalsIgnoreCase(type) ? DependencyKind.TOOL : DependencyKind.PACKAGE_RESOURCE,
+                        packageId, effective.environment(), helperId == null ? referenceId : helperId,
+                        null, null, "execution-resource-reference", logicalId, ReferenceCertainty.KNOWN));
             }
         }
         for (String toolId : result.tools) {
@@ -413,6 +422,28 @@ public final class SourceCandidateValidator {
         PackageResourceResolver.PackageResource file = new PackageResourceResolver(packageRoot)
                 .resolvePackageRelative(path, PackageResourceResolver.Kind.FILE);
         paths.add(file.logicalName());
+    }
+
+    private static void addToolGroupMemberDescriptors(Path packageRoot, Set<String> paths,
+                                                       String manifestLogicalPath) throws Exception {
+        if (manifestLogicalPath == null || !manifestLogicalPath.startsWith("tools/")) return;
+        Path manifestPath = new PackageResourceResolver(packageRoot)
+                .resolvePackageRelative(manifestLogicalPath, PackageResourceResolver.Kind.FILE).canonicalPath();
+        Object parsed = YamlSupport.load(manifestPath);
+        if (!(parsed instanceof Map<?, ?>)) return;
+        Object members = ((Map<?, ?>) parsed).get("tools");
+        if (!(members instanceof Iterable<?>)) return;
+        Path parent = manifestPath.getParent();
+        for (Object member : (Iterable<?>) members) {
+            if (!(member instanceof String)) continue;
+            String filename = (String) member;
+            if (!filename.matches("[A-Za-z_][A-Za-z0-9_.-]*[.]yaml")) continue;
+            Path candidate = parent.resolve(filename).normalize();
+            if (!candidate.startsWith(packageRoot) || Files.isSymbolicLink(candidate)
+                    || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) continue;
+            addSelectedPackagePath(packageRoot, paths,
+                    packageRoot.relativize(candidate).toString().replace('\\', '/'));
+        }
     }
 
     private static void collectSelectedCaseDataReferences(Path packageRoot, FrameworkConfig config, String packageId,

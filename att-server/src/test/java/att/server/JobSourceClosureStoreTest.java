@@ -56,6 +56,29 @@ class JobSourceClosureStoreTest {
         assertEquals("Selected Config collision",new String(Files.readAllBytes(snapshot.configRoot.resolve("templates/use.yaml")),StandardCharsets.UTF_8));
     }
 
+    @Test void missingSelectedSnapshotDependencyIsAnAdmissionFailureNotAStaleRevision() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("missing-selected-data"));
+        Path packageRoot=sourceTree("R25000000000000000000000000000001","Selected Package",true);
+        Path configRoot=sourceTree("R25000000000000000000000000000002","Selected Config",false);
+        RevisionSet revisions=revisions(packageRoot,configRoot);
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        var request=new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
+                List.of("templates/missing.yaml"),List.of(),"job:J0000000000000009");
+
+        java.io.IOException missing=assertThrows(java.io.IOException.class,()->store.acquire(request,
+                configRoot.resolve("config.yaml"),List.of(),
+                att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize()));
+
+        assertFalse(missing instanceof SourceManagementContracts.StaleSourceException,missing.toString());
+        Exception mapped=ServerRuntime.sourceSnapshotAdmissionFailure("req-missing",missing);
+        assertInstanceOf(ServerRuntime.SubmissionFailureException.class,mapped);
+        assertEquals("ATT-SERVER-SOURCE-SNAPSHOT-FAILED",((ServerRuntime.SubmissionFailureException)mapped).code);
+        assertSame(missing,mapped.getCause());
+        assertTrue(missing.getMessage().contains("templates/missing.yaml"));
+    }
+
     @Test void snapshotAndLeaseMetadataWritersEnforceTheSharedLimitBeforePublishing() throws Exception {
         Path data=Files.createDirectories(temp.resolve("metadata-limit-data"));
         Path packageRoot=sourceTree("R21000000000000000000000000000001","Limited Package",true);

@@ -5636,7 +5636,11 @@ final class ServerRuntime implements AutoCloseable {
         try {
             Path configFile=configurationSnapshot.sourceWorkerConfigPath.toRealPath();
             configLogicalPaths.add(configurationSnapshot.sourceRoot.toRealPath().relativize(configFile).toString().replace(java.io.File.separatorChar,'/'));
-        } catch(Exception unavailable) { throw new JobConflictException("ATT-SOURCE-REVISION-STALE","The approved Config source is unavailable."); }
+        } catch(Exception unavailable) {
+            logSubmissionFailure(request == null ? null : request.requestId, "source-closure.capture", unavailable);
+            throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
+                    "The approved Config source is unavailable.", unavailable);
+        }
         if(schedule!=null) {
             addSnapshotPath(packageLogicalPaths,schedule.scenario);
             if(schedule.runInput!=null) addRequestPaths(packageLogicalPaths,JSON.convertValue(schedule.runInput,WorkerRequest.class));
@@ -5757,7 +5761,10 @@ final class ServerRuntime implements AutoCloseable {
             schedule.configuration=configuration;schedule.packageRootIdentity=packageRootIdentity(registry.packages.get(schedule.packageId));
             schedule.sourceStatus=null;schedule.currentSourceRevision=null;schedule.configurationStatus=null;
             return lease;
-        } catch(Exception failure) {if(lease!=null)lease.close();throw failure;}
+        } catch(Exception failure) {
+            if(lease!=null)lease.close();
+            throw sourceSnapshotAdmissionFailure(requestId, failure);
+        }
         finally {provenance.close();}
     }
 
