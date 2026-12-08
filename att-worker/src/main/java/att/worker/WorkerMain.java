@@ -845,7 +845,10 @@ public final class WorkerMain {
                         "The selected execution dependency closure could not be captured completely.", null,
                         "Resolve the reported source dependencies before accepting this execution.");
             verifySourceOperationRevision(inspector, beforeRevision);
-            resultBytes = mapper.writeValueAsBytes(Map.of("resolution", resolution, "sourcePaths", closure.sourcePaths));
+            Map<String,Object> closureResult = new LinkedHashMap<String,Object>();
+            closureResult.put("resolution", resolution);
+            closureResult.put("sourcePaths", closure.sourcePaths);
+            resultBytes = mapper.writeValueAsBytes(closureResult);
             payload = closure.compiledPlans();
         } else {
             throw new IllegalArgumentException("Unsupported internal source operation");
