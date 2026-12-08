@@ -97,7 +97,12 @@ public final class ExecutionSourceClosureResolver {
                         entry.getValue());
             }
         }
-        if (request.caseIds != null && !request.caseIds.isEmpty())
+        boolean explicitSuiteScope = request.suites != null && !request.suites.isEmpty()
+                || request.suiteDirectory != null;
+        boolean defaultRun = "run".equals(request.command) && request.target == null
+                && isBlank(request.nativeCaseSourcePath)
+                && (request.nativeSuiteSourcePaths == null || request.nativeSuiteSourcePaths.isEmpty());
+        if (request.caseIds != null && !request.caseIds.isEmpty() || explicitSuiteScope || defaultRun)
             addExcelCaseTemplateRoots(roots, resourceRoots, selectedPaths, packageRoot, framework, request);
     }
 
@@ -138,6 +143,14 @@ public final class ExecutionSourceClosureResolver {
             addExecutionRoot(roots, "flow", flowId);
             resourceRoots.add(new PackageResourceInspector.ExecutionResourceRoot("flow", flowId));
             selectedPaths.add(source.logicalName());
+            if ("excel".equals(resolved.definition().dataSourceType())) {
+                Object rawPath = resolved.definition().dataSourceFields().get("path");
+                if (!(rawPath instanceof String))
+                    throw new SourceCandidateValidator.UnresolvedExecutionRootException("case", relativePath,
+                            "Native Case Excel Data Source does not declare a workbook path");
+                selectedPaths.add(resources.resolvePackageRelative((String) rawPath,
+                        PackageResourceResolver.Kind.FILE).logicalName());
+            }
         } catch (SourceCandidateValidator.UnresolvedExecutionRootException unresolved) {
             throw unresolved;
         } catch (Exception failure) {
@@ -150,8 +163,9 @@ public final class ExecutionSourceClosureResolver {
             List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots, Set<String> selectedPaths,
             Path packageRoot, FrameworkConfig framework, WorkerRequest request) throws Exception {
         LinkedHashSet<String> selected = new LinkedHashSet<>();
-        for (String caseId : request.caseIds) if (!isBlank(caseId)) selected.add(caseId.trim());
-        if (selected.isEmpty()) return;
+        if (request.caseIds != null)
+            for (String caseId : request.caseIds) if (!isBlank(caseId)) selected.add(caseId.trim());
+        boolean allCases = selected.isEmpty();
         List<Path> workbooks = excelSuiteWorkbooks(packageRoot, framework, request);
         if (workbooks.isEmpty())
             throw new SourceCandidateValidator.UnresolvedExecutionRootException("template", String.join(",", selected),
@@ -163,9 +177,13 @@ public final class ExecutionSourceClosureResolver {
             PackageResourceResolver.PackageResource workbookSource = new PackageResourceResolver(packageRoot)
                     .fromInternalPath(workbook, PackageResourceResolver.Kind.FILE);
             for (TestCase testCase : new ExcelTestSuiteLoader(suiteConfig).load(workbook)) {
-                if (!selected.contains(testCase.caseId())) continue;
+                if (!allCases && !selected.contains(testCase.caseId())) continue;
                 matched.add(testCase.caseId());
                 selectedPaths.add(workbookSource.logicalName());
+                Path snapshot = new att.snapshot.TestcaseSnapshotService().snapshotPath(workbook);
+                if (Files.exists(snapshot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    selectedPaths.add(new PackageResourceResolver(packageRoot)
+                            .fromInternalPath(snapshot, PackageResourceResolver.Kind.FILE).logicalName());
                 Path sidecar = workbook.resolveSibling(workbook.getFileName().toString().replaceFirst("(?i)\\.xlsx$", ".yaml"));
                 selectedPaths.add(new PackageResourceResolver(packageRoot)
                         .fromInternalPath(sidecar, PackageResourceResolver.Kind.FILE).logicalName());
@@ -177,7 +195,7 @@ public final class ExecutionSourceClosureResolver {
                 }
             }
         }
-        if (!matched.containsAll(selected)) {
+        if (!allCases && !matched.containsAll(selected)) {
             LinkedHashSet<String> missing = new LinkedHashSet<>(selected);
             missing.removeAll(matched);
             throw new SourceCandidateValidator.UnresolvedExecutionRootException("template", String.join(",", missing),

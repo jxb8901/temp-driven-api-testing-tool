@@ -88,11 +88,11 @@ public final class PackageResourceInspector implements AutoCloseable {
 
         public ExecutionResourceRoot(String type, String logicalId) { this(type, logicalId, null); }
         public ExecutionResourceRoot(String type, String logicalId, String sourcePath) {
-            if (type == null || type.isBlank() || logicalId == null || logicalId.isBlank())
+            if (type == null || type.trim().isEmpty() || logicalId == null || logicalId.trim().isEmpty())
                 throw new IllegalArgumentException("Execution resource roots require a type and logical ID");
             this.type = type.trim().toLowerCase(Locale.ROOT);
             this.logicalId = logicalId.trim();
-            this.sourcePath = sourcePath == null || sourcePath.isBlank() ? null : sourcePath;
+            this.sourcePath = sourcePath == null || sourcePath.trim().isEmpty() ? null : sourcePath;
         }
     }
 

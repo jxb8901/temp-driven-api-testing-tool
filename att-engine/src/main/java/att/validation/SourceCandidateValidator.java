@@ -279,8 +279,7 @@ public final class SourceCandidateValidator {
         collectEffectiveBindings(pkg, packageId, selected, runtime, effective, bindings,
                 executionClosure == null ? null : executionClosure.tools,
                 executionClosure == null ? null : executionClosure.helpers);
-        if (executionClosure == null) collectManifestDependencies(pkg, packageId, bindings);
-        else collectPackageManifestDependency(pkg, packageId, bindings);
+        collectManifestDependencies(pkg, packageId, bindings);
         collectFileDependencies(pkg, packageId, selected, bindings, plans);
         if (executionClosure == null)
             collectPackageResourceDependencies(pkg, config, effective, packageId, selected, bindings);
@@ -410,20 +409,10 @@ public final class SourceCandidateValidator {
     }
 
     private static void addSelectedPackagePath(Path packageRoot, Set<String> paths, String path) throws Exception {
-        if (path == null || path.isBlank()) return;
+        if (path == null || path.trim().isEmpty()) return;
         PackageResourceResolver.PackageResource file = new PackageResourceResolver(packageRoot)
                 .resolvePackageRelative(path, PackageResourceResolver.Kind.FILE);
         paths.add(file.logicalName());
-    }
-
-    private static void collectPackageManifestDependency(Path packageRoot, String packageId,
-            List<DependencyReference> output) throws Exception {
-        PackageConfig manifest = PackageConfig.load(packageRoot);
-        if (!manifest.present()) return;
-        Path file = packageRoot.resolve(PackageConfig.FILE_NAME);
-        output.add(new DependencyReference(DependencyKind.MANIFEST, packageId, null,
-                "package.yaml", "package.yaml", fileDigest(file), "package-manifest", null,
-                ReferenceCertainty.KNOWN));
     }
 
     private static void collectSelectedCaseDataReferences(Path packageRoot, FrameworkConfig config, String packageId,

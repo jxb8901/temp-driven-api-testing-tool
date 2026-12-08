@@ -30,6 +30,19 @@ public final class PackageToolRegistry {
     private PackageToolRegistry() {}
 
     public static Map<String, ToolConfig> load(Path packageRoot) throws IOException {
+        return load(packageRoot, false);
+    }
+
+    /**
+     * Loads healthy Package Tools for metadata discovery. Execution config remains strict;
+     * discovery can ignore an unrelated broken standalone descriptor so selected resources
+     * are not blocked by files outside their dependency closure.
+     */
+    public static Map<String, ToolConfig> loadDiscovery(Path packageRoot) throws IOException {
+        return load(packageRoot, true);
+    }
+
+    private static Map<String, ToolConfig> load(Path packageRoot, boolean tolerateInvalidStandalone) throws IOException {
         Path root = packageRoot.toAbsolutePath().normalize();
         Path toolsRoot = root.resolve("tools");
         if (!Files.exists(toolsRoot, LinkOption.NOFOLLOW_LINKS)) return Collections.emptyMap();
@@ -60,7 +73,11 @@ public final class PackageToolRegistry {
         int count = 0;
         for (Path candidate : standalone) {
             if (++count > MAX_TOOLS) throw new IOException("Package Tool count exceeds " + MAX_TOOLS);
-            loadTool(root, toolsRoot, toolSchema, candidate, "", Collections.<String>emptyList(), "", "", result);
+            try {
+                loadTool(root, toolsRoot, toolSchema, candidate, "", Collections.<String>emptyList(), "", "", result);
+            } catch (att.validation.DiagnosticException invalid) {
+                if (!tolerateInvalidStandalone || !isYamlSyntaxFailure(invalid)) throw invalid;
+            }
         }
         for (Path folder : groupDirs) {
             Path manifest = folder.resolve(GROUP_FILENAME);
@@ -106,6 +123,14 @@ public final class PackageToolRegistry {
             }
         }
         return Collections.unmodifiableMap(result);
+    }
+
+    private static boolean isYamlSyntaxFailure(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            if (current instanceof org.yaml.snakeyaml.parser.ParserException
+                    || current instanceof org.yaml.snakeyaml.scanner.ScannerException) return true;
+        }
+        return false;
     }
 
     private static List<String> command(Object raw) throws IOException {

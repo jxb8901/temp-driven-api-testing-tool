@@ -5563,7 +5563,7 @@ final class ServerRuntime implements AutoCloseable {
         WorkerRequest operation=inspectionRequest(packageId,packageSnapshot,environment,
                 configurationSnapshot.sourceWorkerConfigPath);
         operation.sourceOperation="execution-source-closure";
-        operation.requestId=request.requestId;
+        operation.requestId=request==null?null:request.requestId;
         operation.sourceOperationPackageId=packageId;
         operation.sourceOperationEnvironment=environment;
         operation.sourceOperationRevisions=revisions;
@@ -5631,6 +5631,8 @@ final class ServerRuntime implements AutoCloseable {
                 else packageLogicalPaths.add(path);
             }
         }
+        addSutMetricsConfigPaths(configLogicalPaths,configurationSnapshot.sourceRoot,
+                configurationSnapshot.sourceWorkerConfigPath,environment);
         try {
             Path configFile=configurationSnapshot.sourceWorkerConfigPath.toRealPath();
             configLogicalPaths.add(configurationSnapshot.sourceRoot.toRealPath().relativize(configFile).toString().replace(java.io.File.separatorChar,'/'));
@@ -5649,6 +5651,17 @@ final class ServerRuntime implements AutoCloseable {
         transferToProvenance=true;
         return result;
         } finally { if(!transferToProvenance&&transferLease!=null)transferLease.close(); }
+    }
+
+    private static void addSutMetricsConfigPaths(Set<String> configPaths,Path configRoot,Path configFile,
+                                                  String environment) throws Exception {
+        String source=Files.readString(configFile,StandardCharsets.UTF_8);
+        att.config.FrameworkConfigLoader.SutMetricsRuntimeConfiguration metricsConfig=
+                new att.config.FrameworkConfigLoader().loadSutMetricsRuntimeConfiguration(
+                        configFile,configRoot,source);
+        Map<String,String> descriptors=metricsConfig.dataSourceDescriptorDigestsByEnvironment()
+                .get(environment.toLowerCase(java.util.Locale.ROOT));
+        if(descriptors!=null)configPaths.addAll(descriptors.keySet());
     }
 
     private static List<WorkerRequest> sourceExecutionSelections(WorkerRequest request,LoadSchedule schedule) {
@@ -5670,6 +5683,7 @@ final class ServerRuntime implements AutoCloseable {
 
     private static WorkerRequest selectionOnly(WorkerRequest source) {
         WorkerRequest selection=new WorkerRequest();
+        selection.command=source.command;
         if(source.target!=null&&source.target.get("type") instanceof String&&source.target.get("id") instanceof String)
             selection.target=Map.of("type",source.target.get("type"),"id",source.target.get("id"));
         selection.caseIds=source.caseIds==null?null:List.copyOf(source.caseIds);

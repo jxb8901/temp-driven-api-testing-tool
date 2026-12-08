@@ -258,8 +258,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         RevisionIdentity config = request.expectedRevisions.configSource;
         if (business == null || config == null || business.kind != RevisionKind.PACKAGE_SOURCE
                 || config.kind != RevisionKind.CONFIG_SOURCE || !request.packageId.equals(business.scopeId)
-                || !"central-runtime-config".equals(config.scopeId) || request.packageLogicalPaths.isEmpty()
-                || request.logicalPaths.isEmpty())
+                || !"central-runtime-config".equals(config.scopeId) || request.logicalPaths.isEmpty())
             throw new StaleSourceException();
         String packageKey = revisionKey(business), configKey = revisionKey(config);
         if (retired.contains(packageKey) || retired.contains(configKey)) throw new StaleSourceException();

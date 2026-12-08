@@ -227,7 +227,12 @@ public final class WorkerMain {
                 Path root=Paths.get(request.packageRoot).toAbsolutePath().normalize();
                 Path config=att.config.RuntimeConfigPath.resolve(path(request.config),root);
                 att.config.FrameworkConfig current=new att.config.FrameworkConfigLoader().load(config,att.config.RuntimeConfigPath.root(config),root,request.environment);
-                if(!current.effectiveConfiguration().identity().equals(configuration.get("configurationIdentity")))
+                // The Server verified this identity against the full immutable source before it
+                // captured the selected execution closure. A retained closure intentionally omits
+                // unrelated descriptors, so recomputing the whole-config identity from that
+                // reduced tree would reject valid pinned jobs.
+                if(sourceSnapshot==null
+                        &&!current.effectiveConfiguration().identity().equals(configuration.get("configurationIdentity")))
                     throw new PackageResourceInspector.StaleResourceCursorException();
             }
             OperationResult result=dispatch(request);

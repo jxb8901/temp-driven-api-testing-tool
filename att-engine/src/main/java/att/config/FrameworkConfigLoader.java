@@ -584,7 +584,8 @@ public final class FrameworkConfigLoader {
             if (validateSutMetrics && currentConfig) loadDataSourceDescriptors(map.get("sutMetrics"), runtimeConfigRoot);
             rejectLegacyGlobalTools(map);
             validateGlobalMappings(map);
-            Map<String, ToolConfig> tools = packageAware ? PackageToolRegistry.load(packageRoot)
+            Map<String, ToolConfig> tools = packageAware ? (references.isDiscovery()
+                    ? PackageToolRegistry.loadDiscovery(packageRoot) : PackageToolRegistry.load(packageRoot))
                     : Collections.<String, ToolConfig>emptyMap();
             Map<String, SshHelperConfig> sshHelpers = (v29 || v28 || v27)
                     ? HelperDiscoveryLoader.load("ssh", map.get("sshhelpers"), runtimeConfigRoot, references,

@@ -62,6 +62,20 @@ class DiscoveryConfigurationTest {
         assertEquals(System.getenv("PATH"), new FrameworkConfigLoader().load(config, root).dbHelper("orders").password());
     }
 
+    @Test void discoveryIgnoresMalformedUnrelatedPackageToolWhileExecutionLoadRemainsStrict() throws Exception {
+        write("tools/healthy.yaml", "schemaVersion: att-tool/v1\nid: healthy\nname: Healthy\n"
+                + "description: Healthy Tool\ncall: \"#{upper('ok')}\"\narguments: {}\n");
+        write("tools/unrelated.yaml", "schemaVersion: [malformed Tool descriptor\n");
+        Path config = config("");
+
+        FrameworkConfig metadata = discovery(config, null);
+        assertTrue(metadata.discoveryOnly());
+        assertNotNull(metadata.tool("healthy"));
+        assertNull(metadata.tool("unrelated"));
+        assertThrows(Exception.class, () -> new FrameworkConfigLoader().load(config, root, root, null),
+                "Normal execution configuration must continue to reject malformed Package Tools");
+    }
+
     @Test void discoveryPreservesStructuralProfileAndPathSecurityChecks() throws Exception {
         Path config = config("dbhelpers: [config/db.yaml]\n");
         write("config/db.yaml", "schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\ndescription: Invalid\nconnection: {url: 42}\n");
