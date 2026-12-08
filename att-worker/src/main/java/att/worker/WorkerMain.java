@@ -169,7 +169,14 @@ public final class WorkerMain {
                 sourceSnapshot.guardExecution(Thread.currentThread());
             }
         } catch(Exception invalidSnapshot) {
-            return fail("WORKER_SOURCE_SNAPSHOT_INVALID","The accepted source snapshot is unavailable or failed integrity verification");
+            String detail=invalidSnapshot.getMessage();
+            if(detail==null||detail.trim().isEmpty())detail=invalidSnapshot.getClass().getSimpleName();
+            detail=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
+                    att.server.api.internal.DiagnosticSanitizer.redactText(detail));
+            detail=detail.replace('\r',' ').replace('\n',' ').replace('\t',' ');
+            if(detail.length()>512)detail=detail.substring(0,512)+"...";
+            return fail("WORKER_SOURCE_SNAPSHOT_INVALID",
+                    "The accepted source snapshot is unavailable or failed integrity verification: "+detail);
         }
         currentCommand=request.command;
         currentWorkerRequest=request;
