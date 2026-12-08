@@ -30,6 +30,45 @@ import static org.junit.jupiter.api.Assertions.*;
 class ServerRuntimeNativeRunTest {
     @TempDir Path temp;
 
+    @Test void acceptedNativeCaseSchedulePreflightKeepsItsValidatedRevision() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("native-schedule-allowed"));
+        Path packageRoot=Files.createDirectories(allowed.resolve("p"));
+        Path flow=Files.createDirectories(packageRoot.resolve("flows/payments/transfer/v1")).resolve("flow.yaml");
+        Files.createDirectories(packageRoot.resolve("testcase/payments/transfer"));
+        Files.writeString(flow,"schemaVersion: att-flow/v3.6\nid: payments.transfer.v1\nname: Transfer\n"
+                +"description: Native schedule revision fixture\nactions:\n"
+                +"  verify: {type: assert, assert: '#{${EXEC.INPUT.amount} <= 13}'}\n");
+        Files.writeString(packageRoot.resolve("testcase/payments/transfer/testcase.yaml"),definitionYaml(7,13));
+
+        Path runtimeConfig=Files.createDirectories(temp.resolve("native-schedule-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path serverConfig=temp.resolve("native-schedule-server.yaml");
+        Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("native-schedule-data"))
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  auth: {mode: local}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
+                +"  scheduling: {enabled: true, minimumIntervalMinutes: 1, maxConcurrentRuns: 1}\n"
+                +"workers: {maxConcurrent: 1, queuedLimit: 2}\npackages:\n  allowedRoots: ["
+                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+        Path libs=Files.createDirectories(temp.resolve("native-schedule-libs"));
+        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
+            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString())) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            Map<String,Object> draft=runtime.createRunDraft(nativeRun("first"),"alice");
+            LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
+                    "name","Native Case preflight","packageId","p","executionType","run",
+                    "draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
+            LoadSchedule prepared=runtime.prepareScheduledExecution(schedule,"alice");
+            assertEquals(schedule.expectedRevisionDigest,prepared.expectedRevisionDigest);
+        }
+    }
+
     @Test void nativeSuiteRetryRejectsWorkbookOnlyChangeWithStableCaseIdentity() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("excel-retry-allowed"));
         Path packageRoot=Files.createDirectories(allowed.resolve("p"));
@@ -354,6 +393,7 @@ class ServerRuntimeNativeRunTest {
             assertEquals("payments.transfer",schedule.runInput.get("nativeCaseDefinitionId"));
             assertEquals(List.of("second"),schedule.runInput.get("nativeResolvedCaseIds"));
             Map<String,Object> occurrence=runtime.triggerLoadSchedule(schedule.id,"alice");
+            assertEquals("submitted",occurrence.get("status"),occurrence.toString());
             String scheduledJobId=String.valueOf(occurrence.get("jobId"));
             assertEquals("native-second",runtime.jobs.get(scheduledJobId).request.runId,
                     "The scheduled Native RUN retains its selected runId");

@@ -85,6 +85,28 @@ class PackageToolRegistryTest {
         assertThrows(Exception.class, () -> PackageToolRegistry.load(pkg));
     }
 
+    @Test void discoveryIgnoresMalformedUnselectedStandaloneTool() throws Exception {
+        Path pkg = temp.resolve("packages/discovery");
+        tool(pkg, "broken.yaml", "schemaVersion: [invalid tool definition\n");
+        tool(pkg, "version.yaml", "schemaVersion: att-tool/v1\nid: version\nname: Version\n"
+                + "description: Version\ncall: \"#{upper('ok')}\"\narguments: {}\n");
+        Path flow = pkg.resolve("templates/flows/simple/flow.yaml");
+        Files.createDirectories(flow.getParent());
+        Path data = pkg.resolve("files/value.txt");
+        Files.createDirectories(data.getParent());
+        Files.writeString(data, "selected\n");
+        Files.writeString(flow, "schemaVersion: att-flow/v3.6\nid: simple.flow.v1\nname: Simple\ndescription: Simple\nactions:\n"
+                + "  show: {type: log, message: '&{../../../files/value.txt}'}\n");
+
+        assertEquals(java.util.Collections.singleton("version"), PackageToolRegistry.loadDiscovery(pkg).keySet());
+        assertEquals(java.util.Collections.singleton("version"),
+                new FrameworkConfigLoader().loadDiscovery(config(), temp, pkg, null).tools().keySet());
+        FrameworkConfig discovery = new FrameworkConfigLoader().loadDiscovery(config(), temp, pkg, null);
+        att.validation.PackageValidator.ValidationSummary selected = new att.validation.PackageValidator(pkg, discovery, config())
+                .validateSelectedResource("flow", "simple.flow.v1");
+        assertTrue(selected.valid(), selected.diagnostics.isEmpty() ? "" : selected.diagnostics.get(0).toMap().toString());
+    }
+
     @Test void reservedGlobalHelperCallableNamesFail() throws Exception {
         Path pkg = temp.resolve("packages/helper");
         tool(pkg, "query.yaml", "schemaVersion: att-tool/v1\nid: db.orders.query\n"

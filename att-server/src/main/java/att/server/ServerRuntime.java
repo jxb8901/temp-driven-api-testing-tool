@@ -5671,6 +5671,7 @@ final class ServerRuntime implements AutoCloseable {
             if(schedule.debugTargetType!=null&&schedule.debugTargetId!=null) {
                 WorkerRequest target=new WorkerRequest();
                 target.target=Map.of("type",schedule.debugTargetType,"id",schedule.debugTargetId);
+                if(schedule.inlineDebugInput!=null)target.inlineDebugInput=Collections.emptyMap();
                 selections.add(target);
             }
             if(schedule.runInput!=null) {
@@ -5690,6 +5691,7 @@ final class ServerRuntime implements AutoCloseable {
         selection.suites=source.suites==null?null:List.copyOf(source.suites);
         selection.suiteDirectory=source.suiteDirectory;
         selection.nativeCaseSourcePath=source.nativeCaseSourcePath;
+        if(source.inlineDebugInput!=null)selection.inlineDebugInput=Collections.emptyMap();
         selection.nativeSuiteQualifiedCaseIds=source.nativeSuiteQualifiedCaseIds==null?null:List.copyOf(source.nativeSuiteQualifiedCaseIds);
         if(source.nativeSuiteSourcePaths!=null)selection.nativeSuiteSourcePaths=Map.copyOf(source.nativeSuiteSourcePaths);
         return selection;
@@ -6207,8 +6209,12 @@ final class ServerRuntime implements AutoCloseable {
                                 +" code="+workerError+" summary="+summary);
                 if("WORKER_REQUEST_INVALID".equals(workerError))
                     throw new IllegalArgumentException(summary);
-                if("ATT-SOURCE-EXECUTION-ROOT-MISSING".equals(workerError))
-                    throw new JobConflictException(workerError,"A selected execution source is unavailable.");
+                if("ATT-SOURCE-EXECUTION-ROOT-MISSING".equals(workerError)) {
+                    if(diagnostics.isEmpty())diagnostics=List.of(Map.of("code",workerError,
+                            "summary","A selected execution source is unavailable.",
+                            "suggestion","Restore the selected source or choose a valid execution target."));
+                    throw new DraftValidationException(diagnostics);
+                }
                 if("ATT-SOURCE-EXECUTION-REVISION-STALE".equals(workerError)
                         ||"ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH".equals(workerError)
                         ||"ATT-SOURCE-CLOSURE-INCOMPLETE".equals(workerError))
@@ -7569,27 +7575,39 @@ final class ServerRuntime implements AutoCloseable {
         LoadSchedule execution=original.copy();
         String snapshotValidationRevision=null;
         if(original.expectedRevisionDigest!=null) {
-            WorkerRequest request=inspectionRequest(original.packageId,root,original.environment,approvedConfigPath);
+            Path activeConfigPath=workerConfigPath();
+            WorkerRequest request=inspectionRequest(original.packageId,root,original.environment,activeConfigPath);
             request.inspectionAction="revision";
             String current=String.valueOf(executeInspection(root,request).get("revisionDigest"));
+            if(original.expectedRevisionDigest.equals(current)) {
+                // The Schedule Config snapshot can live at a different path from the active
+                // immutable Config revision. Its effective identity is path-sensitive, so
+                // validate the retained execution against a location-specific digest while
+                // preserving the Schedule's approved digest.
+                WorkerRequest snapshotRequest=inspectionRequest(original.packageId,root,original.environment,approvedConfigPath);
+                snapshotRequest.inspectionAction="revision";
+                String retainedConfigRevision=String.valueOf(executeInspection(root,snapshotRequest).get("revisionDigest"));
+                if(retainedConfigRevision.matches("[a-f0-9]{64}")
+                        &&!original.expectedRevisionDigest.equals(retainedConfigRevision))
+                    snapshotValidationRevision=retainedConfigRevision;
+            }
             if(!current.matches("[a-f0-9]{64}"))throw new IllegalStateException("Schedule revision validation did not return a revision");
             if(!current.equals(original.expectedRevisionDigest)) {
                 String policy=effectivePackageChangePolicy(original);
                 if(!"ignore".equals(policy)) {
-                    // A restored tree can have a new immutable storage path. Validate the approved
-                    // snapshot itself so path-derived config identity does not make restored bytes stale.
+                    // A restored tree can have a new immutable storage path. Compare full immutable
+                    // Package revisions; the Job source snapshot is intentionally only the selected
+                    // closure and cannot be compared as a full Package tree.
                     if(original.sourceProvenance!=null)try {
                         JobSourceClosureStore.SourceSnapshot approved=jobSourceClosures.snapshotForOwner(
                                 scheduleSourceOwner(original.id,original.snapshotVersion));
-                        String approvedTree=SourceRevisionStore.treeDigest(approved.packageRoot),currentTree=SourceRevisionStore.treeDigest(root);
-                        if(approvedTree.equals(currentTree)) {
-                            var approvedRevisions=JobSourceClosureStore.revisionsFromProvenance(original.sourceProvenance);
-                            Path configured=packageRegistry.snapshot().packages.get(original.packageId);
-                            if(approvedRevisions.businessSource==null||configured==null)throw new java.io.IOException("Approved Package revision is unavailable");
-                            Path retainedPackageRoot=sourceFileTransaction.revisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,
-                                    original.packageId,configured,approvedRevisions.businessSource.revision);
-                            if(!approvedTree.equals(SourceRevisionStore.treeDigest(retainedPackageRoot)))
-                                throw new java.io.IOException("Approved Package revision bytes do not match the retained source snapshot");
+                        var approvedRevisions=JobSourceClosureStore.revisionsFromProvenance(original.sourceProvenance);
+                        Path configured=packageRegistry.snapshot().packages.get(original.packageId);
+                        if(approvedRevisions.businessSource==null||configured==null)throw new java.io.IOException("Approved Package revision is unavailable");
+                        Path retainedPackageRoot=sourceFileTransaction.revisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,
+                                original.packageId,configured,approvedRevisions.businessSource.revision);
+                        String retainedTree=SourceRevisionStore.treeDigest(retainedPackageRoot);
+                        if(retainedTree.equals(SourceRevisionStore.treeDigest(root))) {
                             root=retainedPackageRoot;
                             request=inspectionRequest(original.packageId,root,original.environment,approved.workerConfigPath);
                             request.inspectionAction="revision";

@@ -816,6 +816,24 @@ public final class SourceCandidateValidator {
         output.add(new DependencyReference(DependencyKind.MANIFEST, packageId, null,
                 "package.yaml", "package.yaml", fileDigest(file), "package-manifest", null,
                 ReferenceCertainty.KNOWN));
+        Object observabilityValue = manifest.declared(packageRoot).get("observability");
+        if (observabilityValue instanceof Map<?, ?>) {
+            PackageResourceResolver resolver = new PackageResourceResolver(packageRoot);
+            Map<?, ?> observability = (Map<?, ?>) observabilityValue;
+            for (String inventory : Arrays.asList("metricSources", "groups", "profiles")) {
+                Object pathsValue = observability.get(inventory);
+                if (!(pathsValue instanceof List<?>)) continue;
+                for (Object pathValue : (List<?>) pathsValue) {
+                    if (!(pathValue instanceof String))
+                        throw new IllegalArgumentException("Package observability inventory paths must be strings");
+                    PackageResourceResolver.PackageResource resource = resolver.resolvePackageRelative(
+                            (String) pathValue, PackageResourceResolver.Kind.FILE);
+                    output.add(new DependencyReference(DependencyKind.PACKAGE_RESOURCE, packageId, null,
+                            resource.logicalName(), resource.logicalName(), fileDigest(resource.canonicalPath()),
+                            "manifest-observability-" + inventory, null, ReferenceCertainty.KNOWN));
+                }
+            }
+        }
         int layer = 0;
         for (List<Path> paths : manifest.descriptorLayers()) {
             for (Path descriptor : paths) {

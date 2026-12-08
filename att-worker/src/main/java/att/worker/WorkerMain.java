@@ -828,8 +828,18 @@ public final class WorkerMain {
                         request.sourceOperationLoadScenarioPath,
                         request.sourceOperationInlineLoadScenario);
             } catch (att.validation.SourceCandidateValidator.UnresolvedExecutionRootException missing) {
+                String detail=missing.getMessage();
+                for(Throwable cause=missing.getCause();cause!=null;cause=cause.getCause()) {
+                    String causeMessage=cause.getMessage();
+                    if(causeMessage!=null&&causeMessage.startsWith("Package resource not found:")) {
+                        String safe=att.core.PathPresentation.displayDiagnosticText(
+                                att.security.SecretProtection.text(causeMessage),packagePath);
+                        detail=detail+"; "+safe;
+                        break;
+                    }
+                }
                 throw new att.validation.DiagnosticException("ATT-SOURCE-EXECUTION-ROOT-MISSING",
-                        "A selected execution source is unavailable.", missing.getMessage(), null, null, null,
+                        "A selected execution source is unavailable.", detail, null, null, null,
                         null, null, null, null, "Restore the selected source or choose a valid execution target.", missing);
             }
             if (request.sourceOperationExpectedConfigurationIdentity == null
@@ -962,7 +972,7 @@ public final class WorkerMain {
             throw new IllegalArgumentException("Native Test Case preview requires a registered Package");
 
         Path selectedConfig=RuntimeConfigPath.resolve(config,root);
-        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().load(selectedConfig,
+        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().loadDiscovery(selectedConfig,
                 RuntimeConfigPath.root(selectedConfig),root,request.environment);
         att.resource.PackageResourceResolver resources=new att.resource.PackageResourceResolver(root);
         Path testcaseRoot=effective.testcasesRoot().isAbsolute()?effective.testcasesRoot():root.resolve(effective.testcasesRoot());
@@ -1081,7 +1091,7 @@ public final class WorkerMain {
             selectedQualified.add(request.nativeCaseDefinitionId+"."+local);
         }
         Path selectedConfig=RuntimeConfigPath.resolve(config,root);
-        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().load(selectedConfig,
+        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().loadDiscovery(selectedConfig,
                 RuntimeConfigPath.root(selectedConfig),root,request.environment);
         att.testcase.TestCaseDefinitionResolver resolver=new att.testcase.TestCaseDefinitionResolver(
                 att.validation.SchemaFiles.resolve(root,"att-testcase-v1.schema.json"));
@@ -1132,7 +1142,7 @@ public final class WorkerMain {
                 ||request.registeredPackageId==null)
             throw new IllegalArgumentException("Native Suite RUN requires between 1 and 100 Definition IDs");
         Path selectedConfig=RuntimeConfigPath.resolve(config,root);
-        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().load(selectedConfig,
+        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().loadDiscovery(selectedConfig,
                 RuntimeConfigPath.root(selectedConfig),root,request.environment);
         att.testcase.TestCaseSuiteResolver resolver=new att.testcase.TestCaseSuiteResolver(
                 att.validation.SchemaFiles.resolve(root,"att-testcase-v1.schema.json"));

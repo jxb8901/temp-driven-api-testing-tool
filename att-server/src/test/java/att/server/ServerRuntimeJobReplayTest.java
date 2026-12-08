@@ -429,7 +429,6 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void nativeRunSelectionIgnoresUnrelatedMissingFileExpression() throws Exception {
-        assumeSourceSnapshotIsolationAvailable();
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("templates/flows/broken"));
         Files.writeString(broken.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: unrelated.broken.v1\nname: Broken\n"
@@ -454,6 +453,8 @@ class ServerRuntimeJobReplayTest {
             target.put("type","nativeCase");target.put("definitionId","native.simple");
             target.putObject("selection").putArray("resolvedCaseIds").add("C1");
             Map<String,Object> draft=runtime.createRunDraft(runDefinition,"alice");
+            assertNotNull(draft.get("draftId"),draft.toString());
+            assumeSourceSnapshotIsolationAvailable();
             String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
             await(runtime,id);
             assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());

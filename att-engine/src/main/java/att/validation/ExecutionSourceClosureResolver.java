@@ -2,10 +2,14 @@ package att.validation;
 
 import att.config.FrameworkConfig;
 import att.config.FrameworkConfigLoader;
+import att.config.PackageConfig;
 import att.config.SuiteConfigResolver;
+import att.config.ToolConfig;
 import att.core.StageCaseData;
 import att.core.TestCase;
 import att.excel.ExcelTestSuiteLoader;
+import att.flow.FlowDefinition;
+import att.flow.FlowRegistry;
 import att.load.LoadMixEntry;
 import att.load.LoadScenario;
 import att.load.LoadScenarioLoader;
@@ -15,6 +19,8 @@ import att.resource.PackageResourceInspector;
 import att.server.api.WorkerRequest;
 import att.server.api.source.SourceManagementContracts.EffectiveResolution;
 import att.server.api.source.SourceManagementContracts.RevisionSet;
+import att.template.StageTemplate;
+import att.template.StageTemplateLoader;
 import att.testcase.TestCaseDefinitionResolver;
 import att.testcase.TestCaseResolutionResult;
 
@@ -22,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -64,9 +71,11 @@ public final class ExecutionSourceClosureResolver {
             List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots,
             Set<String> selectedPaths) throws Exception {
         LinkedHashSet<SourceCandidateValidator.ExecutionFileRoot> roots = new LinkedHashSet<>();
+        addManifestInventoryPaths(packageRoot, selectedPaths);
         if (selections != null) for (WorkerRequest selection : selections) {
             if (selection == null) continue;
             addExecutionTarget(roots, resourceRoots, selection.target);
+            addInlineDebugSidecar(packageRoot, framework, selection, selectedPaths);
             addRunSelectionRoots(roots, resourceRoots, selectedPaths, packageId, packageRoot, framework, selection);
         }
         if (!isBlank(loadScenarioPath)) {
@@ -80,6 +89,76 @@ public final class ExecutionSourceClosureResolver {
             addLoadScenarioRoots(roots, resourceRoots, new LoadScenarioLoader(packageRoot).loadInline(copy));
         }
         return roots.isEmpty() ? null : roots;
+    }
+
+    private static void addManifestInventoryPaths(Path packageRoot, Set<String> selectedPaths) throws Exception {
+        PackageConfig manifest = PackageConfig.load(packageRoot);
+        Object observabilityValue = manifest.declared(packageRoot).get("observability");
+        if (!(observabilityValue instanceof Map<?, ?>)) return;
+        PackageResourceResolver resolver = new PackageResourceResolver(packageRoot);
+        Map<?, ?> observability = (Map<?, ?>) observabilityValue;
+        for (String inventory : Arrays.asList("metricSources", "groups", "profiles")) {
+            Object pathsValue = observability.get(inventory);
+            if (!(pathsValue instanceof List<?>)) continue;
+            for (Object pathValue : (List<?>) pathsValue) {
+                if (!(pathValue instanceof String))
+                    throw new IllegalArgumentException("Package observability inventory paths must be strings");
+                PackageResourceResolver.PackageResource resource = resolver.resolvePackageRelative(
+                        (String) pathValue, PackageResourceResolver.Kind.FILE);
+                selectedPaths.add(resource.logicalName());
+            }
+        }
+    }
+
+    private static void addInlineDebugSidecar(Path packageRoot, FrameworkConfig framework,
+            WorkerRequest selection, Set<String> selectedPaths) throws Exception {
+        if (selection.inlineDebugInput == null || selection.target == null
+                || !(selection.target.get("type") instanceof String)
+                || !(selection.target.get("id") instanceof String)) return;
+        String type = ((String) selection.target.get("type")).trim().toLowerCase(Locale.ROOT);
+        String id = ((String) selection.target.get("id")).trim();
+        if (id.isEmpty() || !Arrays.asList("template", "flow", "tool").contains(type)) return;
+        Path sidecar;
+        try {
+            if ("template".equals(type)) {
+                StageTemplate template = new StageTemplateLoader(packageRoot, framework.templatesRoot(), false)
+                        .loadSelected(id);
+                sidecar = template.directory().resolve("debug.yaml");
+            } else if ("flow".equals(type)) {
+                FlowDefinition flow = new FlowRegistry(packageRoot, framework, false).get(id);
+                if (flow == null) throw new IllegalArgumentException("Selected Flow is unavailable");
+                sidecar = flow.directory().resolve("debug.yaml");
+            } else {
+                ToolConfig tool = framework.tool(id);
+                if (tool == null) {
+                    for (ToolConfig candidate : framework.tools().values()) {
+                        if (!candidate.localKey().equals(id)) continue;
+                        if (tool != null) throw new IllegalArgumentException("Selected Tool ID is ambiguous");
+                        tool = candidate;
+                    }
+                }
+                if (tool == null) throw new IllegalArgumentException("Selected Tool is unavailable");
+                sidecar = packageRoot.resolve("tools/debug").resolve(tool.key() + ".yaml");
+            }
+        } catch (Exception unavailable) {
+            throw new SourceCandidateValidator.UnresolvedExecutionRootException(type, id,
+                    "Selected " + type + " Debug input could not be resolved", unavailable);
+        }
+        if (!Files.exists(sidecar, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        try {
+            Path boundary = packageRoot.toRealPath();
+            if (Files.isSymbolicLink(sidecar)) throw new IllegalArgumentException("Debug input sidecar is a symbolic link");
+            Path canonical = sidecar.toRealPath();
+            if (!canonical.startsWith(boundary) || !Files.isRegularFile(canonical))
+                throw new IllegalArgumentException("Debug input sidecar is outside the Package or not a regular file");
+            String relative = boundary.relativize(canonical).toString().replace('\\', '/');
+            PackageResourceResolver.PackageResource resource = new PackageResourceResolver(packageRoot)
+                    .resolvePackageRelative(relative, PackageResourceResolver.Kind.FILE);
+            selectedPaths.add(resource.logicalName());
+        } catch (Exception unavailable) {
+            throw new SourceCandidateValidator.UnresolvedExecutionRootException(type, id,
+                    "Selected " + type + " Debug input is unavailable", unavailable);
+        }
     }
 
     private static void addRunSelectionRoots(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
@@ -102,8 +181,11 @@ public final class ExecutionSourceClosureResolver {
         boolean defaultRun = "run".equals(request.command) && request.target == null
                 && isBlank(request.nativeCaseSourcePath)
                 && (request.nativeSuiteSourcePaths == null || request.nativeSuiteSourcePaths.isEmpty());
-        if (request.caseIds != null && !request.caseIds.isEmpty() || explicitSuiteScope || defaultRun)
-            addExcelCaseTemplateRoots(roots, resourceRoots, selectedPaths, packageRoot, framework, request);
+        boolean explicitCaseSelection = request.caseIds != null && !request.caseIds.isEmpty() || explicitSuiteScope;
+        if (explicitCaseSelection)
+            addExcelCaseTemplateRoots(roots, resourceRoots, selectedPaths, packageRoot, framework, request, false);
+        else if (defaultRun && defaultTestcaseRootExists(packageRoot, framework))
+            addExcelCaseTemplateRoots(roots, resourceRoots, selectedPaths, packageRoot, framework, request, true);
     }
 
     public static LinkedHashSet<String> selectedNativeSuiteDefinitions(WorkerRequest request) {
@@ -161,15 +243,16 @@ public final class ExecutionSourceClosureResolver {
 
     private static void addExcelCaseTemplateRoots(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
             List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots, Set<String> selectedPaths,
-            Path packageRoot, FrameworkConfig framework, WorkerRequest request) throws Exception {
+            Path packageRoot, FrameworkConfig framework, WorkerRequest request, boolean allowEmptyDefaultSuite) throws Exception {
         LinkedHashSet<String> selected = new LinkedHashSet<>();
         if (request.caseIds != null)
             for (String caseId : request.caseIds) if (!isBlank(caseId)) selected.add(caseId.trim());
         boolean allCases = selected.isEmpty();
         List<Path> workbooks = excelSuiteWorkbooks(packageRoot, framework, request);
-        if (workbooks.isEmpty())
+        if (workbooks.isEmpty() && !allowEmptyDefaultSuite)
             throw new SourceCandidateValidator.UnresolvedExecutionRootException("template", String.join(",", selected),
                     "Selected Excel Cases have no suite workbook");
+        if (workbooks.isEmpty()) return;
         SuiteConfigResolver resolver = new SuiteConfigResolver(packageRoot, framework);
         LinkedHashSet<String> matched = new LinkedHashSet<>();
         for (Path workbook : workbooks) {
@@ -201,6 +284,15 @@ public final class ExecutionSourceClosureResolver {
             throw new SourceCandidateValidator.UnresolvedExecutionRootException("template", String.join(",", missing),
                     "Selected Excel Case '" + missing.iterator().next() + "' is unavailable");
         }
+    }
+
+    private static boolean defaultTestcaseRootExists(Path packageRoot, FrameworkConfig framework) {
+        Path configured = framework.testcasesRoot();
+        Path boundary = packageRoot.toAbsolutePath().normalize();
+        Path candidate = (configured.isAbsolute() ? configured : boundary.resolve(configured))
+                .toAbsolutePath().normalize();
+        return candidate.startsWith(boundary)
+                && Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS);
     }
 
     /** Mirrors FrameworkEngine suite discovery for the selected RUN. */

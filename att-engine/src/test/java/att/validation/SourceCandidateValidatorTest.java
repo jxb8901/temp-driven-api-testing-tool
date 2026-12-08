@@ -62,6 +62,33 @@ class SourceCandidateValidatorTest {
                 configFile,runtimeRoot,revisions("first")));
     }
 
+    @Test void defaultRunWithoutAnExcelSuiteDoesNotRequireATestcaseDirectory() throws Exception {
+        Files.delete(firstPackage.resolve("testcase"));
+        WorkerRequest selection=new WorkerRequest();selection.command="run";
+
+        ExecutionSourceClosureResolver.Result captured=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
+
+        assertTrue(captured.resolution.complete,captured.resolution.diagnostics.toString());
+    }
+
+    @Test void packageManifestMetricInventoriesAreIncludedInTheSourceClosure() throws Exception {
+        String[] paths={"load/sut-metrics/sources/prom.yaml","load/sut-metrics/groups/app.yaml",
+                "load/sut-metrics/profiles/smoke.yaml"};
+        for(String path:paths)write(firstPackage.resolve(path),"schemaVersion: fixture/v1\nid: fixture\n");
+        write(firstPackage.resolve("package.yaml"),"schemaVersion: att-package/v2\ndefaultEnvironment: SIT\n"
+                +"observability:\n  metricSources: [load/sut-metrics/sources/prom.yaml]\n"
+                +"  groups: [load/sut-metrics/groups/app.yaml]\n"
+                +"  profiles: [load/sut-metrics/profiles/smoke.yaml]\n");
+
+        EffectiveResolution resolution=validator.resolveEffective("first","SIT",firstPackage,
+                configFile,runtimeRoot,revisions("first"));
+
+        for(String path:paths)assertTrue(resolution.dependencies.stream().anyMatch(dependency->
+                dependency.kind==DependencyKind.PACKAGE_RESOURCE&&path.equals(dependency.canonicalPath)),
+                "Missing Package manifest dependency " + path);
+    }
+
     @Test void validatesWholePackageAndKeepsSameNamedTestdataReferencesPackageScoped() throws Exception {
         Path secondPackage = Files.createDirectories(temp.resolve("packages/second"));
         att.TestSchemas.install(secondPackage);
@@ -412,6 +439,7 @@ class SourceCandidateValidatorTest {
                 +"description: Selected execution\nactions:\n"
                 +"  read: {type: log, message: '&{../../files/selected.txt}'}\n"
                 +"  nested: {type: flow, use: selected.nested.v1}\n");
+        write(selected.resolve("debug.yaml"),"schemaVersion: att-debug/v1.2\ntestdata: [testdata/customers.yaml]\n");
         Path nested=Files.createDirectories(firstPackage.resolve("flows/nested"));
         write(nested.resolve("payload.xml"),"<selected/>\n");
         write(nested.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: selected.nested.v1\nname: Nested\n"
@@ -437,6 +465,8 @@ class SourceCandidateValidatorTest {
         assertTrue(captured.sourcePaths.contains("flows/nested/flow.yaml"),captured.sourcePaths.toString());
         assertTrue(captured.sourcePaths.contains("flows/nested/payload.xml"),captured.sourcePaths.toString());
         assertTrue(captured.sourcePaths.contains("files/selected.txt"),captured.sourcePaths.toString());
+        assertFalse(captured.sourcePaths.contains("templates/Selected/debug.yaml"),
+                "A normal RUN does not capture an unused Debug sidecar");
         assertFalse(captured.sourcePaths.stream().anyMatch(path->path.contains("flows/broken")
                 ||path.contains("does-not-exist")||path.contains("tools/broken")||path.contains("unrelated-report")),
                 captured.sourcePaths.toString());
@@ -447,6 +477,12 @@ class SourceCandidateValidatorTest {
         assertThrows(SourceCandidateValidator.UnresolvedExecutionRootException.class,
                 ()->new ExecutionSourceClosureResolver().resolve("first","SIT",firstPackage,configFile,runtimeRoot,
                         revisions("first"),Collections.singletonList(brokenSelection),null,null));
+
+        WorkerRequest debugSelection=new WorkerRequest();debugSelection.target=target;
+        debugSelection.inlineDebugInput=Collections.emptyMap();
+        ExecutionSourceClosureResolver.Result debugCaptured=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(debugSelection),null,null);
+        assertTrue(debugCaptured.sourcePaths.contains("templates/Selected/debug.yaml"),debugCaptured.sourcePaths.toString());
     }
 
     @Test void acceptedToolClosureContainsItsScriptAndRejectsAMissingSelectedScript() throws Exception {
