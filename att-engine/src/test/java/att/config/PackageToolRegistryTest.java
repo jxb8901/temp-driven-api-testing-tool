@@ -94,9 +94,9 @@ class PackageToolRegistryTest {
         Files.createDirectories(flow.getParent());
         Path data = pkg.resolve("files/value.txt");
         Files.createDirectories(data.getParent());
-        Files.writeString(data, "selected\n");
-        Files.writeString(flow, "schemaVersion: att-flow/v3.6\nid: simple.flow.v1\nname: Simple\ndescription: Simple\nactions:\n"
-                + "  show: {type: log, message: '&{../../../files/value.txt}'}\n");
+        Files.write(data, "selected\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(flow, ("schemaVersion: att-flow/v3.6\nid: simple.flow.v1\nname: Simple\ndescription: Simple\nactions:\n"
+                + "  show: {type: log, message: '&{../../../files/value.txt}'}\n").getBytes(StandardCharsets.UTF_8));
 
         assertEquals(java.util.Collections.singleton("version"), PackageToolRegistry.loadDiscovery(pkg).keySet());
         assertEquals(java.util.Collections.singleton("version"),
