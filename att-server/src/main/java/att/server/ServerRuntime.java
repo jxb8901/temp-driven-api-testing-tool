@@ -1212,7 +1212,7 @@ final class ServerRuntime implements AutoCloseable {
                 if(java.util.Objects.equals(approvedFingerprint,scheduledSource.expectedRevisionDigest)) {
                     scheduledSourceOwner=scheduleSourceOwner(scheduledSource.id,scheduledSource.snapshotVersion);
                     try {scheduledSnapshot=jobSourceClosures.snapshotForOwner(scheduledSourceOwner);}
-                    catch(Exception stale) {throw new JobConflictException("ATT-SOURCE-REVISION-STALE","The approved Schedule source snapshot is unavailable. Review and replace the Schedule snapshot.");}
+                    catch(Exception unavailable) {throw sourceSnapshotAdmissionFailure(requestId,unavailable);}
                     if(!packageId.equals(scheduledSource.packageId))throw new JobConflictException("ATT-SOURCE-REVISION-STALE","The approved Schedule source scope changed.");
                 }
             }
@@ -7690,8 +7690,7 @@ final class ServerRuntime implements AutoCloseable {
         try {
             return jobSourceClosures.snapshotForOwner(scheduleSourceOwner(schedule.id,schedule.snapshotVersion)).workerConfigPath;
         } catch(Exception unavailable) {
-            throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
-                    "The approved Schedule source snapshot is unavailable. Review and replace the Schedule snapshot.");
+            throw sourceSnapshotAdmissionFailure(null,unavailable);
         }
     }
     private void refreshScheduleConfiguration(LoadSchedule execution,LoadSchedule approved,Path root) throws Exception {

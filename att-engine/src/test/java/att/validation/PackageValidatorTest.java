@@ -14,6 +14,23 @@ import static org.junit.jupiter.api.Assertions.*;
 class PackageValidatorTest {
     @TempDir Path tempDir;
 
+    @Test void malformedDiagnosticPathDoesNotThrowDuringFormatting() throws Exception {
+        FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 1000, tempDir,
+                Collections.<String,ToolConfig>emptyMap(), null, null);
+        PackageValidator validator = new PackageValidator(tempDir, config);
+        DiagnosticException malformed = new DiagnosticException(DiagnosticCodes.CONFIG_INVALID, "Invalid path",
+                "Unable to format source", "bad\u0000path", null, null, null, null, null, null, null, null);
+        java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod(
+                "diagnostic", String.class, Exception.class, Path.class);
+        method.setAccessible(true);
+
+        Diagnostic result = (Diagnostic) method.invoke(validator, DiagnosticCodes.CONFIG_INVALID, malformed,
+                tempDir.resolve("fallback.yaml"));
+
+        assertNotNull(result);
+        assertEquals(DiagnosticCodes.CONFIG_INVALID, result.code());
+    }
+
     @Test void selectedResourceValidationRejectsAValidTemplateWithAnUnresolvedFlow() throws Exception {
         Path root = Files.createDirectories(tempDir.resolve("selected-resource"));
         Path config = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
@@ -1263,6 +1280,9 @@ class PackageValidatorTest {
         assertEquals("CT", error.sheet());
         assertEquals(Integer.valueOf(3), error.row());
         assertEquals("testcase/payment2.xlsx!CT:3", error.context().toMap().get("caseFile"));
+        assertEquals("testcase/payment2.xlsx", error.context().toMap().get("casePath"));
+        assertEquals("CT", error.context().toMap().get("caseSheet"));
+        assertEquals(Integer.valueOf(3), error.context().toMap().get("caseRow"));
         assertTrue(error.format().contains("testcase/payment2.xlsx!CT:3"));
     }
 

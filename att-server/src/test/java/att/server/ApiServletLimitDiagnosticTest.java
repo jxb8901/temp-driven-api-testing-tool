@@ -16,6 +16,8 @@ class ApiServletLimitDiagnosticTest {
     @Test void admissionAndInspectionHttpFailuresCarrySubmissionTaxonomy() throws Exception {
         assertContract(413,"ATT-SERVER-REQUEST-TOO-LARGE","server.maxRequestBytes");
         assertContract(413,"ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE","server.inspection.maxResponseBytes");
+        assertContract(413,"ATT-SOURCE-SNAPSHOT-MANIFEST-LIMIT","server.sourceSnapshot.maxMetadataBytes");
+        assertContract(413,"ATT-SOURCE-LEASE-METADATA-LIMIT","server.sourceSnapshot.maxMetadataBytes");
         assertContract(429,"ATT-SERVER-DRAFT-CAPACITY","server.drafts.capacity");
         assertContract(503,"ATT-SERVER-INSPECTION-CAPACITY","server.inspection.capacity");
         assertContract(504,"ATT-SERVER-INSPECTION-TIMEOUT","server.inspection.timeoutMs");

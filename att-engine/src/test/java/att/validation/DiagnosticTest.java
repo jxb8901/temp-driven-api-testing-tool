@@ -79,6 +79,12 @@ class DiagnosticTest {
                 java.util.Collections.<String>emptyList());
         assertEquals(physical, legacy.physicalCaseFile());
         assertEquals(physical + "!debug:1", legacy.caseLocation());
+
+        DiagnosticContext mixedLegacy = new DiagnosticContext(physical + "!debug:1", "debug", null, null,
+                java.util.Collections.<String>emptyList(), "debug", Integer.valueOf(1));
+        assertEquals(physical, mixedLegacy.physicalCaseFile());
+        assertEquals(physical, mixedLegacy.toMap().get("casePath"));
+        assertEquals(physical + "!debug:1", mixedLegacy.caseLocation());
     }
 
     @Test void packageDiagnosticsDoNotExposePhysicalPackageRoot() {

@@ -1843,9 +1843,13 @@ public final class ApiServlet extends HttpServlet {
         if(status==429&&!"ATT-SERVER-CAPACITY-EXCEEDED".equals(code)&&!"ATT-SERVER-DRAFT-CAPACITY".equals(code))return null;
         if(status==504&&!"ATT-SERVER-INSPECTION-TIMEOUT".equals(code))return null;
         if(status==413&&!"ATT-SERVER-REQUEST-TOO-LARGE".equals(code)
-                &&!"ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE".equals(code))return null;
+                &&!"ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE".equals(code)
+                &&!"ATT-SOURCE-SNAPSHOT-MANIFEST-LIMIT".equals(code)
+                &&!"ATT-SOURCE-LEASE-METADATA-LIMIT".equals(code))return null;
         if(code.contains("INSPECTION-RESPONSE")||code.contains("RESPONSE-TOO-LARGE")){
             limitName="server.inspection.maxResponseBytes";remediation="Request a smaller paginated or bounded inspection response.";
+        }else if(code.contains("SOURCE-SNAPSHOT")||code.contains("SOURCE-LEASE")){
+            limitName="server.sourceSnapshot.maxMetadataBytes";remediation="Reduce the selected source dependency metadata and retry the operation.";
         }else if(code.contains("TIMEOUT")){
             limitName="server.inspection.timeoutMs";remediation="Narrow the inspection request and reduce package scan work before reviewing its deadline.";
         }else if(status==413){

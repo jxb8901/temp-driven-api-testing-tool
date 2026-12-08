@@ -1044,19 +1044,19 @@ public final class PackageValidator {
     private Diagnostic diagnostic(String code, Exception exception, Path file) {
         DiagnosticException typed = DiagnosticException.find(exception);
         if (typed != null) {
-            String locatedFile = typed.file() == null ? portable(file) : portable(java.nio.file.Paths.get(typed.file()));
+            String locatedFile = typed.file() == null ? portable(file) : portableDiagnosticPath(typed.file());
             locatedFile = att.core.PathPresentation.displayDiagnosticText(locatedFile, projectRoot);
             String summary = att.core.PathPresentation.displayDiagnosticText(typed.summary(), projectRoot);
             String detail = att.core.PathPresentation.displayDiagnosticText(typed.detail(), projectRoot);
             String message = detail == null ? summary : summary + ": " + detail;
             att.validation.SourceLocation source = typed.source() == null ? null : new att.validation.SourceLocation(
-                    portable(java.nio.file.Paths.get(typed.source().file())), typed.source().line(), typed.source().column(),
+                    portableDiagnosticPath(typed.source().file()), typed.source().line(), typed.source().column(),
                     typed.source().endLine(), typed.source().endColumn(),
                     att.core.PathPresentation.displayDiagnosticText(typed.source().excerpt(), projectRoot),
                     typed.source().excerptStartLine());
             att.validation.DiagnosticContext context = typed.context();
             att.validation.DiagnosticContext safeContext = new att.validation.DiagnosticContext(
-                    context.physicalCaseFile() == null ? null : portableCaseFile(java.nio.file.Paths.get(context.physicalCaseFile())),
+                    context.physicalCaseFile() == null ? null : portableDiagnosticPath(context.physicalCaseFile()),
                     context.caseId(), context.stage(), context.flowId(), context.callChain(),
                     context.caseSheet(), context.caseRow());
             return new Diagnostic(typed.code(), Diagnostic.Severity.ERROR, message, locatedFile, typed.field(),
@@ -1076,6 +1076,14 @@ public final class PackageValidator {
         Path absolute = file.isAbsolute() ? file.toAbsolutePath().normalize() : projectRoot.resolve(file).toAbsolutePath().normalize();
         Path root = projectRoot.toAbsolutePath().normalize();
         return absolute.startsWith(root) ? root.relativize(absolute).toString().replace('\\', '/') : absolute.toString();
+    }
+
+    private String portableDiagnosticPath(String value) {
+        if (value == null) return null;
+        try { return portable(java.nio.file.Paths.get(value)); }
+        catch (java.nio.file.InvalidPathException ignored) {
+            return att.core.PathPresentation.displayDiagnosticText(value, projectRoot);
+        }
     }
 
     /** Uses the canonical Package root so symlinked temporary roots still produce relative Case paths. */
@@ -1926,12 +1934,12 @@ public final class PackageValidator {
             } catch (Exception e) {
                 DiagnosticException typed = DiagnosticException.find(e);
                 String caseSource = caseFile == null ? null : portable(caseFile) + "!" + testCase.sheetName() + ":" + testCase.rowNumber();
-                if (typed != null) throw sourceDiagnostic(typed, sourceFile, sourceField, testCase, template, action, caseFile, caseSource);
+                if (typed != null) throw sourceDiagnostic(typed, sourceFile, sourceField, testCase, template, action, caseFile);
                 throw sourceDiagnostic(new DiagnosticException(DiagnosticCodes.TEMPLATE_INVALID,
                         "Invalid runtime-rendered value in template action", appendCaseSource(e.getMessage(), caseSource), sourceFile.toString(),
                         sourceField, testCase.sheetName(), testCase.rowNumber(), null, template.name(), action.id(),
                         "Check every Context path, inline call, action field, and render payload used by this action.", e),
-                        sourceFile, sourceField, testCase, template, action, caseFile, caseSource);
+                        sourceFile, sourceField, testCase, template, action, caseFile);
             } finally {
                 completedActions.add(action.id());
             }
@@ -1942,7 +1950,7 @@ public final class PackageValidator {
 
     private DiagnosticException sourceDiagnostic(DiagnosticException error, Path sourceFile, String sourceField,
                                                  TestCase testCase, StageTemplate template, TemplateAction action,
-                                                 Path caseFile, String caseSource) {
+                                                 Path caseFile) {
         DiagnosticException located = sourceFile.equals(template.sourceFile())
                 ? att.config.YamlSupport.locate(error, sourceFile, sourceField)
                 : att.config.YamlSupport.locateText(error, sourceFile, sourceField);

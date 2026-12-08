@@ -35,7 +35,7 @@ public final class DiagnosticContext {
     public Map<String, Object> toMap() {
         Map<String, Object> map = new LinkedHashMap<String, Object>();
         if (caseFile != null) map.put("caseFile", caseLocation());
-        if (caseFile != null && (caseSheet != null || caseRow != null)) map.put("casePath", caseFile);
+        if (caseFile != null && (caseSheet != null || caseRow != null)) map.put("casePath", physicalCaseFile());
         if (caseSheet != null) map.put("caseSheet", caseSheet);
         if (caseRow != null) map.put("caseRow", caseRow);
         if (caseId != null) map.put("caseId", caseId);
@@ -45,10 +45,10 @@ public final class DiagnosticContext {
         return map;
     }
     public String caseFile() { return caseFile; }
-    public String casePath() { return caseFile; }
+    public String casePath() { return physicalCaseFile(); }
     /** Returns the filesystem path, excluding a legacy presentation-only !Sheet:row suffix. */
     public String physicalCaseFile() {
-        if (caseFile == null || caseSheet != null || caseRow != null) return caseFile;
+        if (caseFile == null) return null;
         int marker = caseFile.lastIndexOf('!');
         if (marker < 0) return caseFile;
         int colon = caseFile.lastIndexOf(':');
@@ -60,7 +60,7 @@ public final class DiagnosticContext {
     public Integer caseRow() { return caseRow; }
     public String caseLocation() {
         if (caseFile == null || caseSheet == null || caseRow == null) return caseFile;
-        return caseFile + "!" + caseSheet + ":" + caseRow;
+        return physicalCaseFile() + "!" + caseSheet + ":" + caseRow;
     }
     public String caseId() { return caseId; }
     public String stage() { return stage; }
