@@ -1056,8 +1056,9 @@ public final class PackageValidator {
                     typed.source().excerptStartLine());
             att.validation.DiagnosticContext context = typed.context();
             att.validation.DiagnosticContext safeContext = new att.validation.DiagnosticContext(
-                    context.caseFile() == null ? null : portable(java.nio.file.Paths.get(context.caseFile())),
-                    context.caseId(), context.stage(), context.flowId(), context.callChain());
+                    context.physicalCaseFile() == null ? null : portableCaseFile(java.nio.file.Paths.get(context.physicalCaseFile())),
+                    context.caseId(), context.stage(), context.flowId(), context.callChain(),
+                    context.caseSheet(), context.caseRow());
             return new Diagnostic(typed.code(), Diagnostic.Severity.ERROR, message, locatedFile, typed.field(),
                     typed.sheet(), typed.row(), typed.column(), typed.template(), typed.action(),
                     att.core.PathPresentation.displayDiagnosticText(typed.suggestion(), projectRoot),
@@ -1075,6 +1076,19 @@ public final class PackageValidator {
         Path absolute = file.isAbsolute() ? file.toAbsolutePath().normalize() : projectRoot.resolve(file).toAbsolutePath().normalize();
         Path root = projectRoot.toAbsolutePath().normalize();
         return absolute.startsWith(root) ? root.relativize(absolute).toString().replace('\\', '/') : absolute.toString();
+    }
+
+    /** Uses the canonical Package root so symlinked temporary roots still produce relative Case paths. */
+    private String portableCaseFile(Path file) {
+        if (file == null) return null;
+        try {
+            Path root = projectRoot.toRealPath().normalize();
+            Path candidate = (file.isAbsolute() ? file : projectRoot.resolve(file)).toRealPath().normalize();
+            if (candidate.startsWith(root)) return root.relativize(candidate).toString().replace('\\', '/');
+        } catch (Exception unavailable) {
+            // Keep the established lexical formatter when a path has disappeared or cannot be resolved.
+        }
+        return portable(file);
     }
 
     private String suggestion(String code) {
@@ -1912,12 +1926,12 @@ public final class PackageValidator {
             } catch (Exception e) {
                 DiagnosticException typed = DiagnosticException.find(e);
                 String caseSource = caseFile == null ? null : portable(caseFile) + "!" + testCase.sheetName() + ":" + testCase.rowNumber();
-                if (typed != null) throw sourceDiagnostic(typed, sourceFile, sourceField, testCase, template, action, caseSource);
+                if (typed != null) throw sourceDiagnostic(typed, sourceFile, sourceField, testCase, template, action, caseFile, caseSource);
                 throw sourceDiagnostic(new DiagnosticException(DiagnosticCodes.TEMPLATE_INVALID,
                         "Invalid runtime-rendered value in template action", appendCaseSource(e.getMessage(), caseSource), sourceFile.toString(),
                         sourceField, testCase.sheetName(), testCase.rowNumber(), null, template.name(), action.id(),
                         "Check every Context path, inline call, action field, and render payload used by this action.", e),
-                        sourceFile, sourceField, testCase, template, action, caseSource);
+                        sourceFile, sourceField, testCase, template, action, caseFile, caseSource);
             } finally {
                 completedActions.add(action.id());
             }
@@ -1928,13 +1942,15 @@ public final class PackageValidator {
 
     private DiagnosticException sourceDiagnostic(DiagnosticException error, Path sourceFile, String sourceField,
                                                  TestCase testCase, StageTemplate template, TemplateAction action,
-                                                 String caseSource) {
+                                                 Path caseFile, String caseSource) {
         DiagnosticException located = sourceFile.equals(template.sourceFile())
                 ? att.config.YamlSupport.locate(error, sourceFile, sourceField)
                 : att.config.YamlSupport.locateText(error, sourceFile, sourceField);
+        String physicalCaseFile = caseFile == null ? null : portableCaseFile(caseFile);
         return located.withLocation(null, null, testCase.sheetName(), testCase.rowNumber(), null,
-                template.name(), action.id()).withContext(new DiagnosticContext(caseSource, testCase.caseId(),
-                null, null, java.util.Collections.<String>emptyList()));
+                template.name(), action.id()).withContext(new DiagnosticContext(physicalCaseFile, testCase.caseId(),
+                null, null, java.util.Collections.<String>emptyList(),
+                caseFile == null ? null : testCase.sheetName(), caseFile == null ? null : testCase.rowNumber()));
     }
 
     private String appendCaseSource(String detail, String caseSource) {

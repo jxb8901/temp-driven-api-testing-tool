@@ -582,17 +582,27 @@ public final class DebugEngine {
         } finally {
             long finalizationPhase = performanceProfile == null ? 0L : performanceProfile.begin();
             try {
+                Exception finalizationFailure=null;
                 if (context != null) {
                     context.put("CASE.durationMs", Duration.between(started, Instant.now()).toMillis());
                     if (stageStarted && !stageFinished) {
-                        try { context.finishStage(status.name(), Duration.between(started, Instant.now()).toMillis()); } catch (Exception ignored) { }
+                        try { context.finishStage(status.name(), Duration.between(started, Instant.now()).toMillis()); }
+                        catch (Exception failure) { finalizationFailure=appendFinalizationFailure(finalizationFailure,failure); }
                     }
                     try { Files.write(artifacts.resolve("case.yaml"), log.protectSnapshotText(new Yaml().dump(att.security.SecretProtection.value(att.core.PathPresentation.displayStructure(context.caseTree(), projectRoot)))).getBytes(StandardCharsets.UTF_8)); }
-                    catch (Exception ignored) { /* result.yaml still records the primary outcome */ }
+                    catch (Exception failure) { finalizationFailure=appendFinalizationFailure(finalizationFailure,failure); }
                 }
-                if (log != null) try { log.close(); } catch (Exception ignored) { }
-                if (db != null) db.close();
-                if (http != null) http.close();
+                if (log != null) try { log.close(); } catch (Exception failure) { finalizationFailure=appendFinalizationFailure(finalizationFailure,failure); }
+                if (db != null) try { db.close(); } catch (Exception failure) { finalizationFailure=appendFinalizationFailure(finalizationFailure,failure); }
+                if (http != null) try { http.close(); } catch (Exception failure) { finalizationFailure=appendFinalizationFailure(finalizationFailure,failure); }
+                if(finalizationFailure!=null) {
+                    if(diagnostic!=null)diagnostic.addSuppressed(finalizationFailure);
+                    else diagnostic=new DiagnosticException(DiagnosticCodes.RUN_FAILED,"Debug cleanup failed",
+                            "Debug output or resource cleanup failed",null,"debug",null,null,null,targetId,null,
+                            "Inspect the protected diagnostic cause and retry after resolving the cleanup failure.",finalizationFailure);
+                    status=ResultStatus.ERROR;exitCode=3;
+                    if(context!=null)context.put("CASE.status",status.name());
+                }
             } finally {
                 if (performanceProfile != null) performanceProfile.end("debugFinalizationMs", finalizationPhase);
             }
@@ -610,6 +620,12 @@ public final class DebugEngine {
         Files.write(resultPath, new Yaml().dump(att.core.PathPresentation.displayStructure(result, projectRoot)).getBytes(StandardCharsets.UTF_8));
         if (performanceProfile != null) performanceProfile.end("debugResultWriteMs", resultPersistencePhase);
         return new Result(status, exitCode, durationMs, debugDirectory, logPath, resultPath, diagnostic);
+    }
+
+    private static Exception appendFinalizationFailure(Exception primary,Exception next) {
+        if(primary==null)return next;
+        primary.addSuppressed(next);
+        return primary;
     }
 
     private ResolvedTarget resolveTarget(String type, String id, DebugInput input) throws Exception {
@@ -932,7 +948,8 @@ public final class DebugEngine {
 
     private void appendError(CaseExecutionLog log, DiagnosticException error) {
         if (log == null) return;
-        try { log.append("DEBUG ERROR", error.toDiagnostic().toMap()); } catch (Exception ignored) { }
+        try { log.append("DEBUG ERROR", error.toDiagnostic().toMap()); }
+        catch (Exception persistenceFailure) { error.addSuppressed(persistenceFailure); }
     }
 
     private static void consoleLine(java.io.PrintStream output, String line) {

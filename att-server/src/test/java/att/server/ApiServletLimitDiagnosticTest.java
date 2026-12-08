@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.lang.reflect.Proxy;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -29,6 +30,23 @@ class ApiServletLimitDiagnosticTest {
         assertTrue(response.path("diagnostics").isMissingNode(),
                 "a state-less generic error must not guess that an archive failed");
         assertFalse(response.toString().contains("/private/"));
+    }
+
+    @Test void internalSubmissionFailureReturnsOnlySafeSummaryAndRequestId() throws Exception {
+        ServerRuntime.SubmissionFailureException failure=new ServerRuntime.SubmissionFailureException(500,
+                "ATT-SERVER-SOURCE-SNAPSHOT-FAILED","The approved source snapshot could not be captured or restored.",
+                new IOException("restore failed at /private/server/token=visible-canary"));
+        CapturingResponse capture=new CapturingResponse();
+        ApiServlet.error(capture.response(),failure.status,failure.code,failure.summary,"req-snapshot-13");
+
+        JsonNode response=ServerRuntime.JSON.readTree(capture.body());
+        assertEquals(500,capture.status);
+        assertEquals("ATT-SERVER-SOURCE-SNAPSHOT-FAILED",response.path("error").path("code").asText());
+        assertEquals("req-snapshot-13",response.path("error").path("requestId").asText());
+        assertTrue(response.path("error").path("summary").asText().contains("could not be captured"));
+        assertFalse(response.toString().contains("visible-canary"));
+        assertFalse(response.toString().contains("/private/"));
+        assertFalse(response.toString().contains("restore failed"));
     }
 
     private static void assertContract(int status,String code,String limitName) throws Exception {

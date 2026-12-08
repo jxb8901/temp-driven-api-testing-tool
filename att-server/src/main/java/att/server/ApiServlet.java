@@ -510,23 +510,24 @@ public final class ApiServlet extends HttpServlet {
             if(input==null||!input.isObject())throw new IllegalArgumentException("A JSON object is required");
             RequestIdentity identity=RequestIdentity.resolve(runtime.config.authenticationRequired,authorizationPrincipal,input);
             if(createReplayDraft){Map<String,Object> draft=runtime.createJobReplayDraft(segment(path,2),identity.authorizationPrincipal(),input);draft.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,201,draft);return;}
-            if(rerunJob){Map<String,Object> job=runtime.rerunJob(segment(path,2),input,identity.authorizationPrincipal());job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);return;}
+            if(rerunJob){Map<String,Object> job=runtime.rerunJob(segment(path,2),input,identity.authorizationPrincipal(),requestId);job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);return;}
             if(createRunDraft){Map<String,Object> draft=runtime.createRunDraft(input,identity.authorizationPrincipal());draft.put("requestId",requestId);json(res,201,draft);return;}
             if(createDebugDraft){DebugDraft draft=ServerRuntime.JSON.convertValue(runtime.createDebugDraft(input,identity.authorizationPrincipal()),DebugDraft.class);draft.requestId=requestId;json(res,201,draft);return;}
             if(createQuickLoadDraft){LoadDraft draft=ServerRuntime.JSON.convertValue(runtime.createQuickLoadDraft(input,identity.authorizationPrincipal()),LoadDraft.class);draft.requestId=requestId;json(res,201,draft);return;}
             if(createAdvancedLoadDraft){boolean administrator=systemAdminCapability(req,identity.authorizationPrincipal());LoadDraft draft=ServerRuntime.JSON.convertValue(runtime.createAdvancedLoadDraft(input,identity.authorizationPrincipal(),administrator),LoadDraft.class);draft.requestId=requestId;json(res,201,draft);return;}
             JsonNode workerInput=RequestIdentity.withoutSubmittedPrincipal(input);
             if("run".equals(command)&&input.has("draftId")){
-                Map<String,Object> job=runtime.submitRunDraft(input,identity.authorizationPrincipal(),identity.persistedPrincipal());job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);return;
+                Map<String,Object> job=runtime.submitRunDraft(input,identity.authorizationPrincipal(),identity.persistedPrincipal(),requestId);job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);return;
             }
             if("debug".equals(command)&&input.has("draftId")){
-                Map<String,Object> job=runtime.submitDebugDraft(input,identity.authorizationPrincipal(),identity.persistedPrincipal());job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);return;
+                Map<String,Object> job=runtime.submitDebugDraft(input,identity.authorizationPrincipal(),identity.persistedPrincipal(),requestId);job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);return;
             }
             if("load".equals(command)&&input.has("draftId")){
-                Map<String,Object> job=runtime.submitLoadDraft(input,identity.authorizationPrincipal(),identity.persistedPrincipal());job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);return;
+                Map<String,Object> job=runtime.submitLoadDraft(input,identity.authorizationPrincipal(),identity.persistedPrincipal(),requestId);job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);return;
             }
-            Map<String,Object> job=runtime.submit(command,workerInput,identity.persistedPrincipal());job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);
-        } catch(ServerRuntime.JobConflictException e){error(res,409,e.code,safeDetail(new IllegalArgumentException(e.getMessage())),requestId);}
+            Map<String,Object> job=runtime.submit(command,workerInput,identity.persistedPrincipal(),requestId);job.put("requestId",requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/jobs/"+job.get("jobId"));json(res,202,job);
+        } catch(ServerRuntime.SubmissionFailureException e){error(res,e.status,e.code,e.summary,requestId);}
+          catch(ServerRuntime.JobConflictException e){error(res,409,e.code,safeDetail(new IllegalArgumentException(e.getMessage())),requestId);}
           catch(ServerRuntime.ReplayDraftExpiredException e){error(res,410,"ATT-SERVER-REPLAY-DRAFT-EXPIRED","The replay draft or confirmation expired or was lost after Server restart. Reopen the Job and create a new draft.",requestId);}
           catch(ServerRuntime.ReplayInputMissingException e){error(res,422,"ATT-SERVER-REPLAY-INPUT-MISSING",safeDetail(e),requestId);}
           catch(ServerRuntime.ReplayResourceMissingException e){error(res,422,"ATT-SERVER-REPLAY-RESOURCE-MISSING",safeDetail(new IllegalArgumentException(e.getMessage())),requestId);}
@@ -883,7 +884,7 @@ public final class ApiServlet extends HttpServlet {
         if(!checkOrigin(req,res,requestId,false))return;
         String[] parts=path.split("/");
         try {
-            if(parts.length==2){JsonNode body=scheduleBody(req,res,requestId);if(body==null)return;LoadSchedule item=runtime.createLoadSchedule(body,principal);res.setHeader("Location",req.getContextPath()+"/api/v1/load-schedules/"+item.id);Map<String,Object> view=runtime.loadScheduleView(item,principal);view.put("requestId",requestId);json(res,201,view);return;}
+            if(parts.length==2){JsonNode body=scheduleBody(req,res,requestId);if(body==null)return;LoadSchedule item=runtime.createLoadSchedule(body,principal,requestId);res.setHeader("Location",req.getContextPath()+"/api/v1/load-schedules/"+item.id);Map<String,Object> view=runtime.loadScheduleView(item,principal);view.put("requestId",requestId);json(res,201,view);return;}
             if(parts.length==3&&"preview".equals(parts[2])){JsonNode body=scheduleBody(req,res,requestId);if(body==null)return;Map<String,Object> preview=new LinkedHashMap<>(runtime.previewLoadSchedule(body));preview.put("requestId",requestId);json(res,200,preview);return;}
             if(parts.length==4&&"execution-draft".equals(parts[3])){JsonNode body=scheduleBody(req,res,requestId);if(body==null)return;Map<String,Object> review=runtime.createScheduleExecutionDraft(parts[2],body,principal);review.put("requestId",requestId);json(res,201,review);return;}
             if(parts.length==4&&"trigger".equals(parts[3])){Map<String,Object> result=runtime.triggerLoadSchedule(parts[2],principal);result.put("requestId",requestId);json(res,202,result);return;}

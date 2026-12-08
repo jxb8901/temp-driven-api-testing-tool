@@ -18,6 +18,7 @@ import att.load.LoadScenario;
 import att.load.LoadScenarioLoader;
 import att.resource.PackageResourceInspector;
 import att.resource.PackageResourceResolver;
+import att.resource.PackageResourceInspector;
 import att.server.api.AttValidationReport;
 import att.server.api.source.SourceManagementContracts;
 import att.server.api.source.SourceManagementContracts.CandidateValidation;
@@ -236,29 +237,37 @@ public final class SourceCandidateValidator {
         FrameworkConfig effective = new FrameworkConfigLoader().loadDiscovery(config, runtime, pkg,
                 requested);
         return resolveEffective(packageId, pkg, config, runtime, provenance, loadScenarioPath, inlineLoadScenario,
-                effective, fileExpressionSnapshots(pkg, effective, executionRoots), true);
+                effective, fileExpressionSnapshots(pkg, effective, executionRoots), true, null);
     }
 
     ExecutionSourceClosureResolver.Result captureExecution(String packageId, Path packageRoot, Path configFile,
             Path runtimeRoot, RevisionSet provenance, String loadScenarioPath, Map<String, Object> inlineLoadScenario,
-            FrameworkConfig effective, Collection<ExecutionFileRoot> roots, String configurationIdentity) throws Exception {
+            FrameworkConfig effective, Collection<ExecutionFileRoot> roots,
+            Collection<PackageResourceInspector.ExecutionResourceRoot> resourceRoots,
+            Collection<String> selectedPaths, String configurationIdentity) throws Exception {
         Path pkg = canonicalDirectory(packageRoot, "Package source");
         Path config = canonicalFile(configFile, "Runtime Config source");
         Path runtime = canonicalDirectory(runtimeRoot, "Runtime Config root");
         List<FileExpressionResolver.FileExpressionSnapshot> plans = fileExpressionSnapshots(pkg, effective, roots);
+        SelectedExecutionClosure selected = selectedExecutionClosure(packageId, pkg, config, effective,
+                resourceRoots, selectedPaths);
         // The Worker verifies the approved execution revision before and after capture.
         // Keep the supplied source identities for that execution instead of rebuilding a policy-neutral index.
         EffectiveResolution resolution = resolveEffective(packageId, pkg, config, runtime, provenance,
-                loadScenarioPath, inlineLoadScenario, effective, plans, false);
+                loadScenarioPath, inlineLoadScenario, effective, plans, false, selected);
+        FileExpressionResolver.FileExpressionSnapshot mergedPlans =
+                FileExpressionResolver.FileExpressionSnapshot.merge(pkg, plans);
+        for (FileExpressionResolver.CompiledFileDependency dependency : mergedPlans.dependencies())
+            addSelectedPackagePath(pkg, selected.paths, dependency.logicalPath());
         return new ExecutionSourceClosureResolver.Result(resolution,
-                FileExpressionResolver.FileExpressionSnapshot.merge(pkg, plans).serialize(),
-                configurationIdentity);
+                mergedPlans.serialize(),
+                configurationIdentity, selected.paths);
     }
 
     private EffectiveResolution resolveEffective(String packageId, Path pkg, Path config, Path runtime,
             RevisionSet provenance, String loadScenarioPath, Map<String, Object> inlineLoadScenario,
             FrameworkConfig effective, List<FileExpressionResolver.FileExpressionSnapshot> plans,
-            boolean discoverSourceRevisions) throws Exception {
+            boolean discoverSourceRevisions, SelectedExecutionClosure executionClosure) throws Exception {
         String selected = effective.environment() == null || effective.environment().trim().isEmpty()
                 ? "default" : effective.environment().trim();
         Map<String, ResolutionOrigin> origins = new LinkedHashMap<String, ResolutionOrigin>();
@@ -267,10 +276,18 @@ public final class SourceCandidateValidator {
                 origins.put(entry.getKey(), origin(entry.getValue()));
         }
         List<DependencyReference> bindings = new ArrayList<DependencyReference>();
-        collectEffectiveBindings(pkg, packageId, selected, runtime, effective, bindings);
-        collectManifestDependencies(pkg, packageId, bindings);
+        collectEffectiveBindings(pkg, packageId, selected, runtime, effective, bindings,
+                executionClosure == null ? null : executionClosure.tools,
+                executionClosure == null ? null : executionClosure.helpers);
+        if (executionClosure == null) collectManifestDependencies(pkg, packageId, bindings);
+        else collectPackageManifestDependency(pkg, packageId, bindings);
         collectFileDependencies(pkg, packageId, selected, bindings, plans);
-        collectPackageResourceDependencies(pkg, config, effective, packageId, selected, bindings);
+        if (executionClosure == null)
+            collectPackageResourceDependencies(pkg, config, effective, packageId, selected, bindings);
+        else {
+            bindings.addAll(executionClosure.resourceDependencies);
+            collectSelectedCaseDataReferences(pkg, effective, packageId, executionClosure.caseRoots, bindings);
+        }
         if(loadScenarioPath!=null&&!loadScenarioPath.trim().isEmpty()) {
             PackageResourceResolver.PackageResource source=new PackageResourceResolver(pkg)
                     .resolvePackageRelative(loadScenarioPath,PackageResourceResolver.Kind.FILE);
@@ -309,7 +326,9 @@ public final class SourceCandidateValidator {
             resolvedRevisions = withExecutionRevisions(resolvedRevisions, businessSource, packageSource, executionRevision);
         }
         List<ValidationDiagnostic> diagnostics = new ArrayList<ValidationDiagnostic>();
-        boolean complete = effective.helperDiscoveryFailures().isEmpty();
+        // A selected resource closure resolves only the helpers it references. An invalid
+        // unrelated Helper discovered during whole-config indexing must not block this Job.
+        boolean complete = executionClosure != null || effective.helperDiscoveryFailures().isEmpty();
         List<DependencyReference> resolvedDependencies = deduplicate(bindings);
         complete &= !hasUnknown(resolvedDependencies);
         if (!complete) diagnostics.add(diagnostic("ATT-EFFECTIVE-DEPENDENCY-UNKNOWN", Severity.WARNING,
@@ -317,6 +336,114 @@ public final class SourceCandidateValidator {
                 "Review the helper descriptor diagnostics before relying on a complete impact result."));
         return new EffectiveResolution(packageId, selected, effectiveDigest, complete, resolvedRevisions,
                 origins, semanticFingerprints, bindings, resolvedDependencies, diagnostics);
+    }
+
+    private static final class SelectedExecutionClosure {
+        final Set<String> tools = new LinkedHashSet<String>();
+        final Set<String> helpers = new LinkedHashSet<String>();
+        final List<PackageResourceInspector.ExecutionResourceRoot> caseRoots = new ArrayList<>();
+        final List<DependencyReference> resourceDependencies = new ArrayList<>();
+        final LinkedHashSet<String> paths = new LinkedHashSet<String>();
+    }
+
+    private static SelectedExecutionClosure selectedExecutionClosure(String packageId, Path packageRoot, Path configFile,
+            FrameworkConfig effective, Collection<PackageResourceInspector.ExecutionResourceRoot> resourceRoots,
+            Collection<String> selectedPaths) throws Exception {
+        SelectedExecutionClosure result = new SelectedExecutionClosure();
+        if (selectedPaths != null) for (String path : selectedPaths) addSelectedPackagePath(packageRoot, result.paths, path);
+        if (resourceRoots == null) return result;
+        for (PackageResourceInspector.ExecutionResourceRoot root : resourceRoots)
+            if (root != null && "case".equals(root.type)) result.caseRoots.add(root);
+
+        List<Map<String, Object>> resources;
+        try (PackageResourceInspector inspector = new PackageResourceInspector(packageRoot, configFile,
+                effective.environment(), Collections.<String>emptyList(), 65536, 262144)) {
+            resources = inspector.executionDependencyResources(resourceRoots);
+        } catch (PackageResourceInspector.UnresolvedExecutionDependencyException unavailable) {
+            throw new UnresolvedExecutionRootException(unavailable.type, unavailable.logicalId,
+                    unavailable.getMessage(), unavailable);
+        }
+        for (Map<String, Object> resource : resources) {
+            String resourceType = text(resource.get("type"));
+            String logicalId = text(resource.get("logicalId"));
+            if ("tool".equals(resourceType) && logicalId != null) result.tools.add(logicalId);
+            addSelectedPackagePath(packageRoot, result.paths, text(resource.get("sourcePath")));
+            Object provenanceValue = resource.get("provenance");
+            if (provenanceValue instanceof Map<?, ?>)
+                addSelectedPackagePath(packageRoot, result.paths,
+                        text(((Map<?, ?>) provenanceValue).get("toolGroupManifest")));
+            Object referencesValue = resource.get("references");
+            if (!(referencesValue instanceof List<?>)) continue;
+            for (Object rawReference : (List<?>) referencesValue) {
+                if (!(rawReference instanceof Map<?, ?>)) continue;
+                Map<?, ?> reference = (Map<?, ?>) rawReference;
+                String type = text(reference.get("type"));
+                String referenceId = text(reference.get("logicalId"));
+                if ("tool".equalsIgnoreCase(type) && referenceId != null) result.tools.add(referenceId);
+                if ("helper".equals(reference.get("targetKind")) && referenceId != null) {
+                    String[] parts = referenceId.split("\\.", -1);
+                    if (parts.length == 3) result.helpers.add(parts[0] + "." + parts[1]);
+                }
+                if ("file".equalsIgnoreCase(type)) {
+                    if (Boolean.TRUE.equals(reference.get("available")) && "resolved".equals(reference.get("resolution")))
+                        addSelectedPackagePath(packageRoot, result.paths, referenceId);
+                    continue;
+                }
+                result.resourceDependencies.add(new DependencyReference("tool".equalsIgnoreCase(type)
+                        ? DependencyKind.TOOL : DependencyKind.PACKAGE_RESOURCE, packageId, effective.environment(),
+                        referenceId, null, null, "execution-resource-reference", logicalId, ReferenceCertainty.KNOWN));
+            }
+        }
+        for (String toolId : result.tools) {
+            att.config.ToolConfig tool = effective.tools().get(toolId);
+            if (tool == null) throw new UnresolvedExecutionRootException("tool", toolId,
+                    "Selected Tool '" + toolId + "' is unavailable in the effective Runtime Config");
+            try {
+                for (Path dependency : PackageToolScripts.referenced(packageRoot, tool))
+                    addSelectedPackagePath(packageRoot, result.paths, logicalPath(packageRoot, dependency));
+            } catch (Exception unavailable) {
+                throw new UnresolvedExecutionRootException("tool", toolId,
+                        "A script dependency of selected Tool '" + toolId + "' is unavailable", unavailable);
+            }
+        }
+        return result;
+    }
+
+    private static void addSelectedPackagePath(Path packageRoot, Set<String> paths, String path) throws Exception {
+        if (path == null || path.isBlank()) return;
+        PackageResourceResolver.PackageResource file = new PackageResourceResolver(packageRoot)
+                .resolvePackageRelative(path, PackageResourceResolver.Kind.FILE);
+        paths.add(file.logicalName());
+    }
+
+    private static void collectPackageManifestDependency(Path packageRoot, String packageId,
+            List<DependencyReference> output) throws Exception {
+        PackageConfig manifest = PackageConfig.load(packageRoot);
+        if (!manifest.present()) return;
+        Path file = packageRoot.resolve(PackageConfig.FILE_NAME);
+        output.add(new DependencyReference(DependencyKind.MANIFEST, packageId, null,
+                "package.yaml", "package.yaml", fileDigest(file), "package-manifest", null,
+                ReferenceCertainty.KNOWN));
+    }
+
+    private static void collectSelectedCaseDataReferences(Path packageRoot, FrameworkConfig config, String packageId,
+            List<PackageResourceInspector.ExecutionResourceRoot> caseRoots,
+            List<DependencyReference> output) throws Exception {
+        if (caseRoots == null || caseRoots.isEmpty()) return;
+        TestdataRegistry registry = new TestdataRegistry(packageRoot, config.testdataDescriptors(), Collections.<Path>emptyList());
+        for (PackageResourceInspector.ExecutionResourceRoot selected : caseRoots) {
+            PackageResourceResolver.PackageResource source = new PackageResourceResolver(packageRoot)
+                    .resolvePackageRelative(selected.sourcePath, PackageResourceResolver.Kind.FILE);
+            FrameworkConfig suiteConfig = new SuiteConfigResolver(packageRoot, config).resolve(source.canonicalPath());
+            for (TestCase testCase : new ExcelTestSuiteLoader(suiteConfig).load(source.canonicalPath())) {
+                if (!selected.logicalId.equals(testCase.caseId())) continue;
+                String callSite = source.logicalName() + ":" + testCase.sheetName() + ":" + testCase.rowNumber();
+                addTestdataUses(packageRoot, registry, packageId, config.environment(), testCase.caseData(), callSite + ":inputs", output);
+                for (StageCaseData stage : testCase.stages().values())
+                    addTestdataUses(packageRoot, registry, packageId, config.environment(), stage.values(),
+                            callSite + ":stage:" + stage.key(), output);
+            }
+        }
     }
 
     /** Builds an explicitly requested Testcase XML snapshot from the candidate's native authoring unit. */
@@ -399,7 +526,10 @@ public final class SourceCandidateValidator {
         public final String rootType;
         public final String rootId;
         public UnresolvedExecutionRootException(String rootType, String rootId, String detail) {
-            super(detail);
+            this(rootType, rootId, detail, null);
+        }
+        public UnresolvedExecutionRootException(String rootType, String rootId, String detail, Throwable cause) {
+            super(detail, cause);
             this.rootType = rootType;
             this.rootId = rootId;
         }
@@ -575,8 +705,16 @@ public final class SourceCandidateValidator {
     private static void collectEffectiveBindings(Path packageRoot, String packageId, String environment,
                                                 Path runtimeRoot, FrameworkConfig config,
                                                 List<DependencyReference> output) throws Exception {
+        collectEffectiveBindings(packageRoot, packageId, environment, runtimeRoot, config, output, null, null);
+    }
+
+    private static void collectEffectiveBindings(Path packageRoot, String packageId, String environment,
+                                                Path runtimeRoot, FrameworkConfig config,
+                                                List<DependencyReference> output, Set<String> selectedTools,
+                                                Set<String> selectedHelpers) throws Exception {
         Set<String> packageToolSources = new LinkedHashSet<String>();
         for (att.config.ToolConfig tool : config.tools().values()) {
+            if (selectedTools != null && !selectedTools.contains(tool.key())) continue;
             Path source = tool.sourceFile();
             addPackageToolSource(output, packageToolSources, packageRoot, packageId, environment,
                     source, tool.key(), "package-tool-descriptor", null);
@@ -590,13 +728,17 @@ public final class SourceCandidateValidator {
                         script, logicalPath(packageRoot, script), "package-tool-script", tool.key());
         }
         for (att.config.DbHelperConfig helper : config.dbHelpers().values())
+            if (selectedHelpers == null || selectedHelpers.contains("db." + helper.id()))
             addConfigBinding(output, packageId, environment, runtimeRoot, helper.sourceFile(), helper.id(), "db-helper");
         for (att.config.MqHelperConfig helper : config.mqHelpers().values())
+            if (selectedHelpers == null || selectedHelpers.contains("mq." + helper.id()))
             addConfigBinding(output, packageId, environment, runtimeRoot, helper.sourceFile(), helper.id(), "mq-helper");
         for (att.config.HttpHelperConfig helper : config.httpHelpers().values())
-            addLocatedHelperBinding(output, packageId, environment, runtimeRoot, helper.id(), "config/httphelpers", "http-helper");
+            if (selectedHelpers == null || selectedHelpers.contains("http." + helper.id()))
+                addLocatedHelperBinding(output, packageId, environment, runtimeRoot, helper.id(), "config/httphelpers", "http-helper");
         for (att.config.SshHelperConfig helper : config.sshHelpers().values())
-            addLocatedHelperBinding(output, packageId, environment, runtimeRoot, helper.id(), "config/sshhelpers", "ssh-helper");
+            if (selectedHelpers == null || selectedHelpers.contains("ssh." + helper.id()))
+                addLocatedHelperBinding(output, packageId, environment, runtimeRoot, helper.id(), "config/sshhelpers", "ssh-helper");
     }
 
     private static void addPackageToolSource(List<DependencyReference> output, Set<String> seen,
@@ -786,24 +928,34 @@ public final class SourceCandidateValidator {
             try { template = templates.loadSelected(root.id); }
             catch (IllegalArgumentException unknownSelectedTemplate) {
                 throw new UnresolvedExecutionRootException("template", root.id,
-                        "Unknown Template '" + root.id + "'");
+                        "Unknown Template '" + root.id + "'", unknownSelectedTemplate);
             }
             // Resolved Template with zero &{...} authors returns an empty snapshot list intentionally.
-            return fileActionSnapshots(packageRoot, template, flows);
+            try { return fileActionSnapshots(packageRoot, template, flows); }
+            catch (UnresolvedExecutionRootException failure) { throw failure; }
+            catch (Exception failure) {
+                throw new UnresolvedExecutionRootException("template", root.id,
+                        "A File Expression dependency of selected Template '" + root.id + "' is unavailable", failure);
+            }
         }
         if ("flow".equals(root.type)) {
             FlowDefinition flow;
             try { flow = flows.get(root.id); }
             catch (IllegalArgumentException unknownSelectedFlow) {
                 throw new UnresolvedExecutionRootException("flow", root.id,
-                        "Unknown Flow '" + root.id + "'");
+                        "Unknown Flow '" + root.id + "'", unknownSelectedFlow);
             }
             if (flow == null)
                 throw new UnresolvedExecutionRootException("flow", root.id,
                         "Unknown Flow '" + root.id + "'");
             StageTemplate body = new StageTemplate(flow.name(), flow.directory(), flow.actions(),
                     flow.templateSchemaVersion(), flow.directory().resolve("flow.yaml"));
-            return fileActionSnapshots(packageRoot, body, flows);
+            try { return fileActionSnapshots(packageRoot, body, flows); }
+            catch (UnresolvedExecutionRootException failure) { throw failure; }
+            catch (Exception failure) {
+                throw new UnresolvedExecutionRootException("flow", root.id,
+                        "A File Expression dependency of selected Flow '" + root.id + "' is unavailable", failure);
+            }
         }
         if ("tool".equals(root.type)) {
             // Tool roots do not author descriptor-relative &{...} plans of their own.

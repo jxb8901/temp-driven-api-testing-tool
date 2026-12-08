@@ -26,6 +26,124 @@ class JobSourceClosureStoreTest {
     private static final String CONFIG_SCOPE="central-runtime-config";
     @TempDir Path temp;
 
+    @Test void snapshotArchiveContainsOnlySelectedPathsAndSkipsUnrelatedInvalidNames() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("selected-snapshot-data"));
+        Path packageRoot=sourceTree("R20000000000000000000000000000001","Selected Package",true);
+        Path configRoot=sourceTree("R20000000000000000000000000000002","Selected Config",false);
+        write(configRoot,"templates/use.yaml","Selected Config collision");
+        write(configRoot,"testdata/cases.yaml","Unrelated Config collision");
+        if(!System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("win"))
+            Files.writeString(packageRoot.resolve("unrelated-report:baseline.txt"),"unrelated");
+        RevisionSet revisions=revisions(packageRoot,configRoot);
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
+                List.of("templates/use.yaml"),List.of("templates/use.yaml"),"job:J0000000000000007"),configRoot.resolve("config.yaml"),List.of(),
+                att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize());
+        JobSourceClosureStore.SourceSnapshot snapshot=store.snapshotForOwner("job:J0000000000000007");
+        try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+            assertNotNull(archive.getEntry("package/templates/use.yaml"));
+            assertNotNull(archive.getEntry("config/templates/use.yaml"),"A selected Config dependency can share a logical path with a Package file");
+            assertNull(archive.getEntry("config/testdata/cases.yaml"),"A Package-only selected path must not copy a same-named Config file");
+            assertNotNull(archive.getEntry("config/config.yaml"));
+            assertNull(archive.getEntry("package/testdata/cases.yaml"));
+            assertNull(archive.getEntry("package/files/query.sql"));
+            assertNull(archive.getEntry("package/unrelated-report:baseline.txt"));
+        }
+        assertFalse(Files.exists(snapshot.packageRoot.resolve("testdata/cases.yaml")));
+        assertEquals("Selected Package",new String(lease.read("templates/use.yaml").bytes(),StandardCharsets.UTF_8));
+        assertEquals("Selected Config collision",new String(Files.readAllBytes(snapshot.configRoot.resolve("templates/use.yaml")),StandardCharsets.UTF_8));
+    }
+
+    @Test void snapshotAndLeaseMetadataWritersEnforceTheSharedLimitBeforePublishing() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("metadata-limit-data"));
+        Path packageRoot=sourceTree("R21000000000000000000000000000001","Limited Package",true);
+        Path configRoot=sourceTree("R21000000000000000000000000000002","Limited Config",false);
+        RevisionSet revisions=revisions(packageRoot,configRoot);
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        var request=new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
+                List.of("templates/use.yaml"),"job:J0000000000000008");
+        byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize();
+        List<Map<String,Object>> oversized=List.of(Map.of("description","x".repeat(
+                att.server.api.source.SourceSnapshotLimits.MAX_METADATA_BYTES+1)));
+        assertThrows(JobSourceClosureStore.SnapshotSizeLimitException.class,
+                ()->store.acquire(request,configRoot.resolve("config.yaml"),oversized,plans));
+        try(var files=Files.list(data.resolve("job-source-closures/snapshots"))) {
+            assertTrue(files.findAny().isEmpty(),"An oversized manifest must not publish an archive or leave a partial file");
+        }
+
+        var lease=store.acquire(request,configRoot.resolve("config.yaml"),List.of(),plans);
+        Path leaseRecord=data.resolve("job-source-closures/leases").resolve(lease.leaseId()+".json");
+        byte[] before=Files.readAllBytes(leaseRecord);
+        String oversizedOwner="owner-"+"x".repeat(att.server.api.source.SourceSnapshotLimits.MAX_METADATA_BYTES);
+        assertThrows(JobSourceClosureStore.SnapshotSizeLimitException.class,()->lease.retain(oversizedOwner));
+        assertArrayEquals(before,Files.readAllBytes(leaseRecord),"An oversized owner must not replace durable lease metadata");
+        assertTrue(store.hasOwner("job:J0000000000000008"));
+    }
+
+    @Test void snapshotManifestWriterAndReaderAcceptTheExactSharedByteLimit() throws Exception {
+        int limit=att.server.api.source.SourceSnapshotLimits.MAX_METADATA_BYTES;
+        Map<String,Object> manifest=new java.util.LinkedHashMap<>();
+        manifest.put("schemaVersion","att-worker-source-snapshot/v2");
+        manifest.put("padding","");
+        int paddingBytes=limit-ServerRuntime.JSON.writeValueAsBytes(manifest).length;
+        manifest.put("padding","x".repeat(paddingBytes));
+        byte[] exact=JobSourceClosureStore.serializeSnapshotManifest(manifest);
+        assertEquals(limit,exact.length,"The writer measures serialized UTF-8 bytes at the supported boundary");
+
+        Path archivePath=temp.resolve("exact-manifest.zip");
+        try(ZipOutputStream archive=new ZipOutputStream(Files.newOutputStream(archivePath),StandardCharsets.UTF_8)) {
+            archive.putNextEntry(new ZipEntry("manifest.json"));archive.write(exact);archive.closeEntry();
+        }
+        JobSourceClosureStore store=new JobSourceClosureStore(Files.createDirectories(temp.resolve("manifest-reader-data")));
+        try(ZipFile archive=new ZipFile(archivePath.toFile())) {
+            assertEquals(paddingBytes,store.readSnapshotManifest(archive).path("padding").asText().length());
+        }
+
+        Map<String,Object> oversized=new java.util.LinkedHashMap<>(manifest);
+        oversized.put("padding","x".repeat(paddingBytes+1));
+        assertThrows(JobSourceClosureStore.SnapshotSizeLimitException.class,
+                ()->JobSourceClosureStore.serializeSnapshotManifest(oversized));
+        byte[] oversizedBytes=ServerRuntime.JSON.writeValueAsBytes(oversized);
+        Path oversizedArchive=temp.resolve("oversized-manifest.zip");
+        try(ZipOutputStream archive=new ZipOutputStream(Files.newOutputStream(oversizedArchive),StandardCharsets.UTF_8)) {
+            archive.putNextEntry(new ZipEntry("manifest.json"));archive.write(oversizedBytes);archive.closeEntry();
+        }
+        try(ZipFile archive=new ZipFile(oversizedArchive.toFile())) {
+            assertThrows(SourceManagementContracts.StaleSourceException.class,()->store.readSnapshotManifest(archive));
+        }
+    }
+
+    @Test void failedWorkerSnapshotBindingPreservesThePreviouslyPublishedArchiveAndLease() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("bind-rollback-data"));
+        Path packageRoot=sourceTree("R22000000000000000000000000000001","Rollback Package",true);
+        Path configRoot=sourceTree("R22000000000000000000000000000002","Rollback Config",false);
+        RevisionSet revisions=revisions(packageRoot,configRoot);
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
+                List.of("templates/use.yaml"),"job:J0000000000000009"));
+        Path archive=data.resolve("job-source-closures/snapshots").resolve(lease.leaseId()+".zip");
+        Path metadata=data.resolve("job-source-closures/leases").resolve(lease.leaseId()+".json");
+        byte[] oldArchive=Files.readAllBytes(archive),oldMetadata=Files.readAllBytes(metadata);
+        List<Map<String,Object>> oversized=List.of(Map.of("description","x".repeat(
+                att.server.api.source.SourceSnapshotLimits.MAX_METADATA_BYTES+1)));
+
+        assertThrows(JobSourceClosureStore.SnapshotSizeLimitException.class,
+                ()->store.bindWorkerConfiguration(lease.leaseId(),configRoot.resolve("config.yaml"),oversized,
+                        att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize()));
+
+        assertArrayEquals(oldArchive,Files.readAllBytes(archive),"A failed bind leaves the earlier archive intact");
+        assertArrayEquals(oldMetadata,Files.readAllBytes(metadata),"A failed bind leaves the earlier lease record intact");
+        try(var files=Files.list(archive.getParent())) {
+            assertEquals(1L,files.count(),"A failed bind removes its temporary and rollback files");
+        }
+    }
+
     @Test void retainedPackageAndConfigTreesFenceDispatchAndSurviveStoreRestart() throws Exception {
         Path data=Files.createDirectories(temp.resolve("data"));
         Path packageA=sourceTree("R00000000000000000000000000000001","Package A",true);

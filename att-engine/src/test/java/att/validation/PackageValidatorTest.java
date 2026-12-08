@@ -286,6 +286,66 @@ class PackageValidatorTest {
         assertTrue(historical.suggestion().contains("att-debug/v1.2"));
     }
 
+    @Test void packageWideValidationKeepsDebugActionDiagnosticAndWorkbookLocation() throws Exception {
+        Path root=Files.createDirectories(tempDir.resolve("debug-diagnostic-package"));
+        att.TestSchemas.install(root);
+        Path configPath=root.resolve("config/config.yaml");
+        Files.createDirectories(configPath.getParent());
+        Files.write(configPath,"schemaVersion: att-config/v2.13\noutputDirectory: output\ntemplates: {root: templates}\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.createDirectories(root.resolve("testcase"));
+        Files.createDirectories(root.resolve("templates/T"));
+        Files.write(root.resolve("templates/T/template.yaml"),
+                ("schemaVersion: att-template/v3.6\nname: T\ndescription: selected input diagnostic\nactions:\n"
+                 +"  show:\n    type: log\n    message: '${EXEC.INPUT.required}'\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path debugSidecar=root.resolve("templates/T/debug.yaml");
+        Files.write(debugSidecar,"schemaVersion: att-debug/v1.2\ninputs: {}\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path suite=root.resolve("testcase/sample.xlsx");
+        try(org.apache.poi.xssf.usermodel.XSSFWorkbook workbook=new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                java.io.OutputStream output=Files.newOutputStream(suite)) {
+            org.apache.poi.ss.usermodel.Sheet sheet=workbook.createSheet("Cases");
+            org.apache.poi.ss.usermodel.Row header=sheet.createRow(0);
+            String[] columns={"ID","Tags","Name","Template"};
+            for(int i=0;i<columns.length;i++)header.createCell(i).setCellValue(columns[i]);
+            org.apache.poi.ss.usermodel.Row row=sheet.createRow(1);
+            row.createCell(0).setCellValue("C1");row.createCell(1).setCellValue("smoke");
+            row.createCell(2).setCellValue("Missing selected input");row.createCell(3).setCellValue("T");
+            workbook.write(output);
+        }
+        Files.write(root.resolve("testcase/sample.yaml"),
+                ("schemaVersion: att-sidecar/v2.2\nid: sample\nexcel:\n  sheet: Cases\n  caseId: ID\n  tags: Tags\n"
+                 +"  dataColumns: caseName=Name\nstages:\n  - key: invoke\n    template: Template\n    required: true\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        FrameworkConfig loaded=new FrameworkConfigLoader().load(configPath,root,root,null);
+        PackageValidator.ValidationSummary summary=new PackageValidator(root,loaded)
+                .validate(att.core.ExecutionOptionsTestSupport.parse(new String[]{"validate","--package","--config",configPath.toString()}));
+
+        Diagnostic debug=summary.diagnostics.stream().filter(item->DiagnosticCodes.CONTEXT_INVALID.equals(item.code())
+                && item.context().casePath()!=null&&item.context().casePath().endsWith("templates/T/debug.yaml"))
+                .findFirst().orElse(null);
+        assertNotNull(debug,summary.diagnostics.toString());
+        assertEquals("debug",debug.context().caseSheet());
+        assertEquals(Integer.valueOf(1),debug.context().caseRow());
+        assertTrue(debug.message().contains("required"),debug.message());
+        assertFalse(summary.diagnostics.stream().anyMatch(item->"ATT-RUN-001".equals(item.code())),summary.diagnostics.toString());
+        String text=DiagnosticRenderer.validation(debug);
+        assertTrue(text.contains("casePath: templates/T/debug.yaml"),text);
+        assertTrue(text.contains("caseSheet: debug"),text);
+        assertTrue(debug.toJson().contains("\"casePath\""),debug.toJson());
+        assertTrue(debug.toJson().contains("\"caseSheet\":\"debug\""),debug.toJson());
+
+        Map<?,?> excel=debug.affectedCases().stream().filter(item->String.valueOf(item.get("casePath"))
+                .endsWith("testcase/sample.xlsx")).findFirst().orElse(null);
+        assertNotNull(excel,debug.toJson());
+        assertEquals("Cases",excel.get("caseSheet"));
+        assertEquals(2,((Number)excel.get("caseRow")).intValue());
+        assertTrue(debug.toJson().contains("\"caseSheet\":\"Cases\""),debug.toJson());
+        assertEquals("templates/T/debug.yaml", debug.context().physicalCaseFile().replace('\\','/'));
+    }
+
     @Test void packageValidationFindsHistoricalDebugSidecarsForFlowsAndBothToolKinds() throws Exception {
         for (String directory : Arrays.asList("config", "config/tools", "testcase", "templates/T", "templates/flows/g/e", "tools"))
             Files.createDirectories(tempDir.resolve(directory));

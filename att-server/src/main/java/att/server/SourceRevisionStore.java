@@ -1186,19 +1186,19 @@ final class SourceRevisionStore {
         return java.util.HexFormat.of().formatHex(digest.digest());
     }
 
-    private static Set<PosixFilePermission> exactPermissions(Path original) {
+    private static Set<PosixFilePermission> exactPermissions(Path original) throws IOException {
         try {
             return EnumSet.copyOf(Files.getPosixFilePermissions(original, LinkOption.NOFOLLOW_LINKS));
-        } catch (Exception unsupported) { return null; }
+        } catch (UnsupportedOperationException unsupported) { return null; }
     }
 
-    private static Set<PosixFilePermission> workingDirectoryPermissions(Path original) {
+    private static Set<PosixFilePermission> workingDirectoryPermissions(Path original) throws IOException {
         try {
             EnumSet<PosixFilePermission> permissions = EnumSet.copyOf(Files.getPosixFilePermissions(original, LinkOption.NOFOLLOW_LINKS));
             permissions.add(PosixFilePermission.OWNER_READ); permissions.add(PosixFilePermission.OWNER_WRITE);
             permissions.add(PosixFilePermission.OWNER_EXECUTE);
             return permissions;
-        } catch (Exception unsupported) { return null; }
+        } catch (UnsupportedOperationException unsupported) { return null; }
     }
 
     private static Set<PosixFilePermission> safeCreatePermissions() {
@@ -1236,14 +1236,29 @@ final class SourceRevisionStore {
         }
     }
 
-    private static void setSharedFilePermissions(Path path, Path sourceRoot, boolean writable) {
-        try { Files.setPosixFilePermissions(path, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)); }
-        catch (Exception ignored) { }
+    private static void setSharedFilePermissions(Path path, Path sourceRoot, boolean writable) throws IOException {
+        setStorePermissions(path, sourceRoot, false);
     }
 
-    private static void setPermissions(Path path, Set<PosixFilePermission> permissions) {
+    private static void setPermissions(Path path, Set<PosixFilePermission> permissions) throws IOException {
         if (permissions == null) return;
-        try { Files.setPosixFilePermissions(path, permissions); } catch (Exception ignored) { }
+        try { Files.setPosixFilePermissions(path, permissions); }
+        catch (UnsupportedOperationException unsupported) {
+            boolean ownerOnly = !permissions.contains(PosixFilePermission.GROUP_READ)
+                    && !permissions.contains(PosixFilePermission.GROUP_WRITE)
+                    && !permissions.contains(PosixFilePermission.GROUP_EXECUTE)
+                    && !permissions.contains(PosixFilePermission.OTHERS_READ)
+                    && !permissions.contains(PosixFilePermission.OTHERS_WRITE)
+                    && !permissions.contains(PosixFilePermission.OTHERS_EXECUTE);
+            if (!ownerOnly) throw new IOException("Source revision permissions are unsupported by this provider", unsupported);
+            boolean directory = Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS);
+            boolean safe = path.toFile().setReadable(false, false) && path.toFile().setWritable(false, false)
+                    && (!directory || path.toFile().setExecutable(false, false))
+                    && (!permissions.contains(PosixFilePermission.OWNER_READ) || path.toFile().setReadable(true, true))
+                    && (!permissions.contains(PosixFilePermission.OWNER_WRITE) || path.toFile().setWritable(true, true))
+                    && (!permissions.contains(PosixFilePermission.OWNER_EXECUTE) || path.toFile().setExecutable(true, true));
+            if (!safe) throw new IOException("Source revision permissions cannot be applied safely", unsupported);
+        }
     }
 
     private static String safeRelative(String value) throws IOException {
@@ -1288,10 +1303,12 @@ final class SourceRevisionStore {
     }
 
     private static void forceFile(Path path) {
-        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) { channel.force(true); } catch (Exception ignored) { }
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) { channel.force(true); }
+        catch (IOException | UnsupportedOperationException unsupported) { }
     }
     private static void forceDirectory(Path directory) {
-        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) { channel.force(true); } catch (Exception ignored) { }
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) { channel.force(true); }
+        catch (IOException | UnsupportedOperationException unsupported) { }
     }
     private static void deleteTree(Path root) throws IOException {
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return;

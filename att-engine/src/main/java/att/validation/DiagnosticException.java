@@ -118,8 +118,8 @@ public class DiagnosticException extends IllegalArgumentException {
                 source.endColumn(), att.core.PathPresentation.displayDiagnosticText(source.excerpt(), projectRoot),
                 source.excerptStartLine());
         DiagnosticContext safeContext = new DiagnosticContext(
-                displayPath(context.caseFile(), projectRoot), context.caseId(), context.stage(), context.flowId(),
-                context.callChain());
+                displayPath(context.physicalCaseFile(), projectRoot), context.caseId(), context.stage(), context.flowId(),
+                context.callChain(), context.caseSheet(), context.caseRow());
         DiagnosticException safe = new DiagnosticException(code, safeSummary, safeDetail, safeFile, field,
                 sheet, row, column, template, action, safeSuggestion, this, safeSource, safeContext, schemaViolations);
         return safe;

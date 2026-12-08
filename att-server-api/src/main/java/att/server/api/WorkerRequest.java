@@ -17,6 +17,8 @@ public class WorkerRequest {
     public Integer liveOutputMaxEntryLines;
     public String protocolVersion;
     public String jobId;
+    /** API request correlation for protected Worker diagnostics; never returned in public summaries. */
+    public String requestId;
     public String command;
     /** Optional RUN diagnostic detail; null preserves legacy event behavior. */
     public Boolean diagnosticMode;

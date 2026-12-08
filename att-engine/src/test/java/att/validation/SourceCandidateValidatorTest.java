@@ -9,6 +9,7 @@ import att.server.api.source.SourceManagementContracts.RevisionIdentity;
 import att.server.api.source.SourceManagementContracts.RevisionKind;
 import att.server.api.source.SourceManagementContracts.RevisionSet;
 import att.server.api.source.SourceManagementContracts.ValidationState;
+import att.server.api.WorkerRequest;
 import att.config.SuiteConfigResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -401,6 +402,71 @@ class SourceCandidateValidatorTest {
         CandidateValidation whole=validator.validatePackage(firstPackage,configFile,runtimeRoot,
                 "first",revisions("first"),FINGERPRINT);
         assertNotEquals(ValidationState.VALID,whole.state,describe(whole));
+    }
+
+    @Test void acceptedExecutionClosureContainsOnlySelectedReachableResourcesAndFiles() throws Exception {
+        write(firstPackage.resolve("files/selected.txt"),"selected source bytes\n");
+        write(firstPackage.resolve("unrelated-report:baseline.txt"),"unrelated source bytes\n");
+        Path selected=Files.createDirectories(firstPackage.resolve("templates/Selected"));
+        write(selected.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: Selected\n"
+                +"description: Selected execution\nactions:\n"
+                +"  read: {type: log, message: '&{../../files/selected.txt}'}\n"
+                +"  nested: {type: flow, use: selected.nested.v1}\n");
+        Path nested=Files.createDirectories(firstPackage.resolve("flows/nested"));
+        write(nested.resolve("payload.xml"),"<selected/>\n");
+        write(nested.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: selected.nested.v1\nname: Nested\n"
+                +"description: Reachable Flow\nactions:\n  body: {type: log, message: '&{./payload.xml}'}\n");
+        Path broken=Files.createDirectories(firstPackage.resolve("flows/broken"));
+        write(broken.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: unrelated.broken.v1\nname: Broken\n"
+                +"description: Unselected broken Flow\nactions:\n"
+                +"  missing: {type: log, message: '&{./does-not-exist.xml}'}\n");
+        write(firstPackage.resolve("tools/broken.yaml"),"schemaVersion: att-tool/v1\nid: unrelated\nname: Unrelated\n"
+                +"description: Unselected Tool with a missing local script\ncommand: [./tools/missing-unrelated.sh]\nstdoutFormat: text\n");
+
+        WorkerRequest selection=new WorkerRequest();
+        java.util.Map<String,Object> target=new java.util.LinkedHashMap<String,Object>();
+        target.put("type","template");target.put("id","Selected");selection.target=target;
+        ExecutionSourceClosureResolver.Result captured=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
+
+        assertTrue(captured.resolution.complete,captured.resolution.diagnostics.toString());
+        assertTrue(captured.sourcePaths.contains("templates/Selected/template.yaml"),
+                "paths="+captured.sourcePaths+" dependencies="+captured.resolution.dependencies
+                        +" bindings="+captured.resolution.bindings+" json="
+                        +att.validation.JsonSupport.write(captured.resolution.dependencies));
+        assertTrue(captured.sourcePaths.contains("flows/nested/flow.yaml"),captured.sourcePaths.toString());
+        assertTrue(captured.sourcePaths.contains("flows/nested/payload.xml"),captured.sourcePaths.toString());
+        assertTrue(captured.sourcePaths.contains("files/selected.txt"),captured.sourcePaths.toString());
+        assertFalse(captured.sourcePaths.stream().anyMatch(path->path.contains("flows/broken")
+                ||path.contains("does-not-exist")||path.contains("tools/broken")||path.contains("unrelated-report")),
+                captured.sourcePaths.toString());
+
+        WorkerRequest brokenSelection=new WorkerRequest();
+        java.util.Map<String,Object> brokenTarget=new java.util.LinkedHashMap<String,Object>();
+        brokenTarget.put("type","flow");brokenTarget.put("id","unrelated.broken.v1");brokenSelection.target=brokenTarget;
+        assertThrows(SourceCandidateValidator.UnresolvedExecutionRootException.class,
+                ()->new ExecutionSourceClosureResolver().resolve("first","SIT",firstPackage,configFile,runtimeRoot,
+                        revisions("first"),Collections.singletonList(brokenSelection),null,null));
+    }
+
+    @Test void acceptedToolClosureContainsItsScriptAndRejectsAMissingSelectedScript() throws Exception {
+        Path tools=Files.createDirectories(firstPackage.resolve("tools"));
+        Path script=firstPackage.resolve("tools/selected.sh");
+        write(script,"#!/bin/sh\necho selected\n");
+        write(tools.resolve("selected.yaml"),"schemaVersion: att-tool/v1\nid: selected\nname: Selected script\n"
+                +"description: Selected Tool fixture\ncommand: [bash, ./tools/selected.sh]\nstdoutFormat: text\n");
+        WorkerRequest selection=new WorkerRequest();
+        selection.target=java.util.Map.of("type","tool","id","selected");
+
+        ExecutionSourceClosureResolver.Result captured=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
+
+        assertTrue(captured.resolution.complete,captured.resolution.diagnostics.toString());
+        assertTrue(captured.sourcePaths.contains("tools/selected.sh"),captured.sourcePaths.toString());
+        Files.delete(script);
+        assertThrows(SourceCandidateValidator.UnresolvedExecutionRootException.class,
+                ()->new ExecutionSourceClosureResolver().resolve("first","SIT",firstPackage,configFile,runtimeRoot,
+                        revisions("first"),Collections.singletonList(selection),null,null));
     }
 
     @Test void effectiveResolutionCapturesSelectedLoadTestdataOverlayAndDescriptorIdentity() throws Exception {

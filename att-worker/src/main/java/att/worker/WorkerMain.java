@@ -149,6 +149,7 @@ public final class WorkerMain {
         try {
             request=mapper.treeToValue(input,WorkerRequest.class);
             request.normalizeExpectedExecutionRevisionDigest();
+            currentWorkerRequest=request;
             if(request.maxResponseBytes!=null)inspectionResponseLimit=request.maxResponseBytes;
         }
         catch(Exception error) { return fail("WORKER_REQUEST_INVALID","Unable to decode Worker request"); }
@@ -306,6 +307,13 @@ public final class WorkerMain {
             }
             if(request.registeredPackageId!=null&&request.registeredPackageId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"))
                 diagnostic.put("packageId",request.registeredPackageId);
+            if(inspectionDaemon&&"source-operation".equals(request.inspectionAction)) {
+                java.io.StringWriter trace=new java.io.StringWriter();
+                error.printStackTrace(new java.io.PrintWriter(trace));
+                String protectedTrace=att.security.SecretProtection.text(trace.toString());
+                if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
+                diagnostic.put("protectedCause",protectedTrace);
+            }
             boolean draftInspection="inspect".equals(request.command)&&(("package-configuration".equals(request.inspectionType)&&"validate".equals(request.inspectionAction))||"debug-input".equals(request.inspectionAction)||"debug-form".equals(request.inspectionAction)
                     ||"quick-load-input".equals(request.inspectionAction)||"quick-load-form".equals(request.inspectionAction)
                     ||"load-templates".equals(request.inspectionAction)||"load-template-compose".equals(request.inspectionAction)
@@ -368,7 +376,18 @@ public final class WorkerMain {
     }
     private void closeSourceSnapshot() {
         WorkerSourceSnapshot snapshot=sourceSnapshot;sourceSnapshot=null;
-        if(snapshot!=null)snapshot.close();
+        if(snapshot!=null)try{snapshot.close();}
+        catch(Exception cleanup) {
+            java.io.StringWriter trace=new java.io.StringWriter();
+            cleanup.printStackTrace(new java.io.PrintWriter(trace));
+            String protectedTrace=att.security.SecretProtection.text(trace.toString());
+            if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
+            String requestId=currentWorkerRequest==null?null:currentWorkerRequest.requestId;
+            if(requestId==null||!requestId.matches("[A-Za-z0-9._-]{1,100}"))requestId="unavailable";
+            System.err.println("ATT protected failure requestId="
+                    +requestId
+                    +" stage=source-snapshot.cleanup\nworkerStackTrace:\n"+protectedTrace);
+        }
     }
     private OperationResult dispatch(WorkerRequest r) throws Exception {
         if(r.packageRoot==null||r.packageRoot.trim().isEmpty()) throw new IllegalArgumentException("packageRoot is required");
@@ -804,9 +823,9 @@ public final class WorkerMain {
                         request.sourceOperationLoadScenarioPath,
                         request.sourceOperationInlineLoadScenario);
             } catch (att.validation.SourceCandidateValidator.UnresolvedExecutionRootException missing) {
-                throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-ROOT-MISSING",
-                        "A selected execution source is unavailable.", missing.getMessage(),
-                        "Restore the selected source or choose a valid execution target.");
+                throw new att.validation.DiagnosticException("ATT-SOURCE-EXECUTION-ROOT-MISSING",
+                        "A selected execution source is unavailable.", missing.getMessage(), null, null, null,
+                        null, null, null, null, "Restore the selected source or choose a valid execution target.", missing);
             }
             if (request.sourceOperationExpectedConfigurationIdentity == null
                     || !request.sourceOperationExpectedConfigurationIdentity.equals(closure.configurationIdentity))
@@ -821,7 +840,7 @@ public final class WorkerMain {
                         "The selected execution dependency closure could not be captured completely.", null,
                         "Resolve the reported source dependencies before accepting this execution.");
             verifySourceOperationRevision(inspector, beforeRevision);
-            resultBytes = mapper.writeValueAsBytes(resolution);
+            resultBytes = mapper.writeValueAsBytes(Map.of("resolution", resolution, "sourcePaths", closure.sourcePaths));
             payload = closure.compiledPlans();
         } else {
             throw new IllegalArgumentException("Unsupported internal source operation");
@@ -905,8 +924,8 @@ public final class WorkerMain {
         try {
             inspector.verifyRevision(expectedRevision);
         } catch (PackageResourceInspector.StaleResourceCursorException stale) {
-            throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
-                    "The approved Package source revision changed during dependency capture.", null,
+            throw att.validation.DiagnosticException.wrap("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The approved Package source revision changed during dependency capture.", stale, null, null,
                     "Refresh the accepted source and retry the execution.");
         }
     }

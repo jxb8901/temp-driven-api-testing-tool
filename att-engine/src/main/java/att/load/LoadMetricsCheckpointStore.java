@@ -104,6 +104,7 @@ final class LoadMetricsCheckpointStore {
         catch (RuntimeException failure) {
             writeFailures.incrementAndGet();
             lastFailureCode = "LOAD_CHECKPOINT_SNAPSHOT_FAILED";
+            logProtectedFailure("load.metrics-checkpoint.snapshot", failure);
             return;
         }
         checkpoint(snapshot, finalized);
@@ -113,6 +114,7 @@ final class LoadMetricsCheckpointStore {
         if (snapshot == null || finalCheckpointWritten) return;
         long next = sequence.incrementAndGet();
         Path temporary = null;
+        Exception primaryFailure = null;
         try {
             Path directory = ensurePrivateDirectory();
             Map<String, Object> payload = new LinkedHashMap<String, Object>();
@@ -145,9 +147,29 @@ final class LoadMetricsCheckpointStore {
         } catch (Exception failure) {
             writeFailures.incrementAndGet();
             lastFailureCode = "LOAD_CHECKPOINT_WRITE_FAILED";
+            primaryFailure = failure;
         } finally {
-            if (temporary != null) try { Files.deleteIfExists(temporary); } catch (IOException ignored) { }
+            if (temporary != null) try { Files.deleteIfExists(temporary); }
+            catch (IOException cleanupFailure) {
+                if (primaryFailure != null) primaryFailure.addSuppressed(cleanupFailure);
+                else primaryFailure = cleanupFailure;
+            }
         }
+        if (primaryFailure != null) logProtectedFailure("load.metrics-checkpoint.write", primaryFailure);
+    }
+
+    private void logProtectedFailure(String stage, Throwable failure) {
+        String correlation=runId!=null&&runId.matches("[A-Za-z0-9._:-]{1,100}")?runId:"unavailable";
+        String safeScope=scope!=null&&scope.matches("[A-Za-z0-9._:-]{1,100}")?scope:"unavailable";
+        java.io.StringWriter buffer=new java.io.StringWriter();
+        failure.printStackTrace(new java.io.PrintWriter(buffer));
+        String trace=att.security.SecretProtection.text(buffer.toString());
+        trace=att.core.PathPresentation.displayDiagnosticText(trace,outputRoot)
+                .replace("\r\n","\n").replace('\r','\n');
+        if(trace.length()>12000)trace=trace.substring(0,12000)+"\n... LOAD checkpoint trace truncated ...";
+        java.util.logging.Logger.getLogger(LoadMetricsCheckpointStore.class.getName()).warning(
+                "ATT protected failure runId="+correlation+" scope="+safeScope+" stage="+stage
+                        +"\nstackTrace:\n"+trace);
     }
 
     Map<String, Object> status() {

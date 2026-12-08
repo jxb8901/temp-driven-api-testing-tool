@@ -1062,6 +1062,9 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     Map<String,Object> rerunJob(String id,JsonNode body,String principal) throws Exception {
+        return rerunJob(id,body,principal,null);
+    }
+    Map<String,Object> rerunJob(String id,JsonNode body,String principal,String requestId) throws Exception {
         requireOnlyFields(body,"intentId","confirm","sourcePolicy");
         if(!body.path("confirm").isBoolean()||!body.path("confirm").booleanValue())throw new IllegalArgumentException("Positive replay confirmation is required");
         String requestedPolicy=body.has("sourcePolicy")?required(body,"sourcePolicy"):null;
@@ -1118,7 +1121,7 @@ final class ServerRuntime implements AutoCloseable {
             JobExecutionSpec retained=capturePrevalidatedExecutionSpec(review.executionType,input,null)
                     .withReplaySource(id,review.sourcePolicy,review.originalRevision,review.selectedRevision);
             Map<String,Object> result=submit(review.executionType,input,principal,true,null,"load".equals(review.executionType)&&review.definition.has("scenario")&&spec.value.has("sourcePath"),id,intent,retained,
-                    "load".equals(review.executionType)&&spec.value.has("sourcePath"));
+                    "load".equals(review.executionType)&&spec.value.has("sourcePath"),null,requestId);
             store.audit(principal,"JOB_RERUN_SOURCE",id,review.packageId,review.sourcePolicy);
             store.audit(principal,"JOB_RERUN",String.valueOf(result.get("jobId")),review.packageId,"ACCEPTED");
             runDrafts.remove(review.draftId);advancedLoadDrafts.remove(review.draftId);catalogLoadDrafts.remove(review.draftId);replayReviews.remove(intent);
@@ -1141,9 +1144,20 @@ final class ServerRuntime implements AutoCloseable {
         ReplayValidationException(List<Map<String,Object>> diagnostics){super(diagnostics.isEmpty()?"Replay validation failed against the current Package.":String.valueOf(diagnostics.get(0).getOrDefault("summary","Replay validation failed against the current Package.")));this.diagnostics=Collections.unmodifiableList(new ArrayList<>(diagnostics));}
     }
     static final class ReplayResourceMissingException extends RuntimeException {ReplayResourceMissingException(){super("A retained Scenario or Target no longer resolves in the current Package. Edit the affected field or choose an available resource, then validate again.");}}
+    static final class SubmissionFailureException extends Exception {
+        final int status;
+        final String code;
+        final String summary;
+        SubmissionFailureException(int status,String code,String summary,Throwable cause) {
+            super(summary,cause);this.status=status;this.code=code;this.summary=summary;
+        }
+    }
 
     Map<String,Object> submit(String command,JsonNode input,String principal) throws Exception {
-        return submit(command,input,principal,false);
+        return submit(command,input,principal,null);
+    }
+    Map<String,Object> submit(String command,JsonNode input,String principal,String requestId) throws Exception {
+        return submit(command,input,principal,false,null,false,null,null,null,false,null,requestId);
     }
     private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft) throws Exception {
         return submit(command,input,principal,serverIssuedDraft,null,false);
@@ -1164,6 +1178,13 @@ final class ServerRuntime implements AutoCloseable {
         return submit(command,input,principal,serverIssuedDraft,scheduleOccurrenceId,scheduleIssued,rerunOfJobId,replayIntent,prevalidatedSpec,fileBackedReplay,null);
     }
     private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft,String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,JobProvenance provenance) throws Exception {
+        return submit(command,input,principal,serverIssuedDraft,scheduleOccurrenceId,scheduleIssued,rerunOfJobId,
+                replayIntent,prevalidatedSpec,fileBackedReplay,provenance,null);
+    }
+    private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft,
+                                      String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,
+                                      String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
+                                      JobProvenance provenance,String requestId) throws Exception {
         admissionLifecycle.readLock().lock();
         sourcePublicationBarrier.readLock().lock();
         JobSourceClosureStore.SourceProvenance sourceProvenance=null;
@@ -1278,6 +1299,7 @@ final class ServerRuntime implements AutoCloseable {
         pinned.set("configurationProvenance",JSON.valueToTree(configuration));
         input=pinned;
         WorkerRequest request=applyWorkerPolicy(JSON.treeToValue(input,WorkerRequest.class));
+        request.requestId=requestId;
         request.normalizeExpectedExecutionRevisionDigest();
         request.configurationProvenance=configuration;request.registeredPackageId=packageId;
         request.protocolVersion="att-worker/v1";request.command=command;request.packageRoot=root.toString();
@@ -1351,7 +1373,10 @@ final class ServerRuntime implements AutoCloseable {
                 else replayUnavailable="Exact rerun is unavailable: sensitive execution inputs require secure re-entry.";
             } else {JobExecutionSpec captured=captureExecutionSpec(command,input,replayOwner,scheduleOccurrenceId);if(captured!=null)executionSpec=captured.json();}
         }
-        catch(Exception unavailable) {replayUnavailable="Exact rerun is unavailable: source validation or safe input retention failed. Configure a new run and supply missing inputs.";}
+        catch(Exception unavailable) {
+            logSubmissionFailure(requestId,"execution-spec.capture",unavailable);
+            replayUnavailable="Exact rerun is unavailable: source validation or safe input retention failed. Configure a new run and supply missing inputs.";
+        }
         if(rerunOfJobId!=null&&executionSpec==null)throw new IllegalArgumentException("Safe execution snapshot is no longer available");
         if(executionSpec!=null) {
             JobExecutionSpec captured=JobExecutionSpec.parse(executionSpec);request.setExpectedExecutionRevisionDigest(captured.revision());
@@ -1363,12 +1388,18 @@ final class ServerRuntime implements AutoCloseable {
         }
         configuration=configurationRevision(configuration,request.expectedExecutionRevisionDigest);request.configurationProvenance=configuration;
         if(List.of("run","debug","load").contains(command)) {
-            if(scheduledSnapshot!=null)sourceProvenance=jobSourceClosures.provenance(
-                    JobSourceClosureStore.revisionsFromProvenance(scheduledSource.sourceProvenance),
-                    JobSourceClosureStore.validationFingerprint(scheduledSource.sourceProvenance),
-                    scheduledSnapshot.dependencies,scheduledSnapshot.logicalPaths,null);
-            else sourceProvenance=jobSourceProvenance(packageId,registry,sourceClosurePackageRoot,selectedConfiguration,configuration,
-                    request.expectedExecutionRevisionDigest,scheduleOccurrenceId,request);
+            try {
+                if(scheduledSnapshot!=null)sourceProvenance=jobSourceClosures.provenance(
+                        JobSourceClosureStore.revisionsFromProvenance(scheduledSource.sourceProvenance),
+                        JobSourceClosureStore.validationFingerprint(scheduledSource.sourceProvenance),
+                        scheduledSnapshot.dependencies,scheduledSnapshot.packageLogicalPaths,
+                        scheduledSnapshot.configLogicalPaths,null,null);
+                else sourceProvenance=jobSourceProvenance(packageId,registry,sourceClosurePackageRoot,selectedConfiguration,configuration,
+                        request.expectedExecutionRevisionDigest,scheduleOccurrenceId,request);
+            } catch(Exception failure) {
+                logSubmissionFailure(requestId,"source-closure.capture",failure);
+                throw failure;
+            }
         }
         if(executionSpec==null&&replayUnavailable==null)replayUnavailable="This job type or Server capability does not support safe replay. Configure a new run.";
         if(rerunOfJobId!=null&&prevalidatedSpec!=null&&prevalidatedSpec.value.path("replay").isObject()) {
@@ -1425,7 +1456,8 @@ final class ServerRuntime implements AutoCloseable {
                     } else {
                         var leaseRequest=new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(packageId,
                                 configuration.get("environment") instanceof String?(String)configuration.get("environment"):null,
-                                sourceProvenance.revisions,sourceProvenance.logicalPaths(),JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                                sourceProvenance.revisions,sourceProvenance.packageLogicalPaths,
+                                sourceProvenance.configLogicalPaths,JobSourceClosureStore.JOB_OWNER_PREFIX+id);
                         sourceLease=jobSourceClosures.acquire(leaseRequest,selectedConfiguration.sourceWorkerConfigPath,
                                 sourceProvenance.dependencies,sourceProvenance.compiledFilePlans);
                     }
@@ -1435,13 +1467,16 @@ final class ServerRuntime implements AutoCloseable {
                     request.sourceSnapshotDirectory=workerSnapshot.directory.toString();
                     request.sourceSnapshotConfigPath=workerSnapshot.configRelativePath;
                     request.protocolVersion=WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL;
-                } catch(Exception staleSource) {
-                    throw new JobConflictException("ATT-SOURCE-REVISION-STALE","The approved Package or Config source revision is unavailable. Validate the execution again.");
+                } catch(JobConflictException conflict) {
+                    throw conflict;
+                } catch(Exception failure) {
+                    throw sourceSnapshotAdmissionFailure(requestId,failure);
                 }
                 try { verifySourceSnapshotIsolation(workerSnapshot); }
                 catch(java.io.IOException unavailable) {
+                    logSubmissionFailure(requestId,"source-snapshot.isolation",unavailable);
                     throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
-                            "The OS-enforced Worker source boundary is unavailable; no Job was accepted.");
+                            "The OS-enforced Worker source boundary is unavailable; no Job was accepted.",unavailable);
                 }
                 if(executionSpec!=null)executionSpec=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view()).json();
             }
@@ -1494,12 +1529,24 @@ final class ServerRuntime implements AutoCloseable {
             try { workers.execute(task); }
             catch(java.util.concurrent.RejectedExecutionException full){throw new QueueFullException("Worker capacity is full; retry after a job completes");}
             handedOff=true;
-            try{store.audit(principal,"SUBMIT",id,packageId,"ACCEPTED");}catch(Exception auditFailure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to persist accepted job audit record");}
+            try{store.audit(principal,"SUBMIT",id,packageId,"ACCEPTED");}
+            catch(Exception auditFailure){logSubmissionFailure(requestId,"job.acceptance.audit",auditFailure);}
             return acceptedView;
         } catch(Exception failure) {
-            if(!handedOff){if(id!=null){FutureTask<Void> task=tasks.remove(id);if(task!=null)task.cancel(false);jobs.remove(id);leases.remove(id);if(persisted)try{store.deleteJob(id);}catch(Exception ignored){}if(jobPath!=null)try{deleteTree(jobPath);}catch(Exception ignored){}}
+            if(!handedOff){
+                if(id!=null){
+                    FutureTask<Void> task=tasks.remove(id);
+                    if(task!=null)task.cancel(false);
+                    jobs.remove(id);leases.remove(id);
+                    if(persisted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                    if(jobPath!=null)try{deleteTree(jobPath);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                }
                 if(sourceLease!=null)sourceLease.close();
-                lease.release();if(failure instanceof QueueFullException)try{store.audit(principal,"SUBMIT",id,packageId,"REJECTED_QUEUE_FULL");}catch(Exception ignored){} }
+                lease.release();
+                if(failure instanceof QueueFullException)try{store.audit(principal,"SUBMIT",id,packageId,"REJECTED_QUEUE_FULL");}
+                catch(Exception auditFailure){failure.addSuppressed(auditFailure);}
+                if(failure.getSuppressed().length>0)logSubmissionFailure(requestId,"job.admission.cleanup",failure);
+            }
             throw failure;
         }
         } finally {
@@ -4145,6 +4192,9 @@ final class ServerRuntime implements AutoCloseable {
         return runDraftView(runDraft(id,principal,draft.packageId));
     }
     Map<String,Object> submitRunDraft(JsonNode body,String principal,String persistedPrincipal) throws Exception {
+        return submitRunDraft(body,principal,persistedPrincipal,null);
+    }
+    Map<String,Object> submitRunDraft(JsonNode body,String principal,String persistedPrincipal,String requestId) throws Exception {
         requireOnlyFields(body,"packageId","draftId","principal");
         String draftId=required(body,"draftId");requireReplayConfirmation(draftId,principal);
         RunDraft draft=runDraft(draftId,principal,required(body,"packageId"));
@@ -4155,7 +4205,8 @@ final class ServerRuntime implements AutoCloseable {
             ObjectNode internal=((ObjectNode)draft.workerInput).deepCopy();internal.put("expectedRevisionDigest",draft.revision);bindRegistryDraftForAdmission(internal,draft.id);
             try {
                 String retrySourceJobId=internal.path("nativeSuiteRetry").path("sourceJobId").asText(null);
-                Map<String,Object> accepted=submit("run",internal,persistedPrincipal,true,null,false,retrySourceJobId,null,retained);
+                Map<String,Object> accepted=submit("run",internal,persistedPrincipal,true,null,false,retrySourceJobId,
+                        null,retained,false,null,requestId);
                 runDrafts.remove(draft.id,draft);
                 registryBoundDrafts.remove(draft.id);
                 return accepted;
@@ -4173,9 +4224,12 @@ final class ServerRuntime implements AutoCloseable {
         throw new NotFoundException();
     }
     Map<String,Object> submitDebugDraft(JsonNode body,String principal) throws Exception {
-        return submitDebugDraft(body,principal,principal);
+        return submitDebugDraft(body,principal,principal,null);
     }
     Map<String,Object> submitDebugDraft(JsonNode body,String principal,String persistedPrincipal) throws Exception {
+        return submitDebugDraft(body,principal,persistedPrincipal,null);
+    }
+    Map<String,Object> submitDebugDraft(JsonNode body,String principal,String persistedPrincipal,String requestId) throws Exception {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         requireObject(body,"A JSON object is required");requireOnlyFields(body,"packageId","draftId","principal");
         String packageId=required(body,"packageId"),draftId=required(body,"draftId");
@@ -4198,7 +4252,8 @@ final class ServerRuntime implements AutoCloseable {
             requireLiveDraft(draft);
             bindRegistryDraftForAdmission(internal,draft.id);
             JobExecutionSpec retained=draft.containsSensitiveValues?null:capturePrevalidatedExecutionSpec("debug",internal,null);
-            Map<String,Object> accepted=submit("debug",internal,persistedPrincipal,true,null,false,null,null,retained);
+            Map<String,Object> accepted=submit("debug",internal,persistedPrincipal,true,null,false,null,null,
+                    retained,false,null,requestId);
             debugDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
         } catch(StaleDraftException stale) {
             debugDrafts.remove(draft.id,draft);throw stale;
@@ -4209,9 +4264,12 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     Map<String,Object> submitQuickLoadDraft(JsonNode body,String principal) throws Exception {
-        return submitQuickLoadDraft(body,principal,principal);
+        return submitQuickLoadDraft(body,principal,principal,null);
     }
     Map<String,Object> submitQuickLoadDraft(JsonNode body,String principal,String persistedPrincipal) throws Exception {
+        return submitQuickLoadDraft(body,principal,persistedPrincipal,null);
+    }
+    Map<String,Object> submitQuickLoadDraft(JsonNode body,String principal,String persistedPrincipal,String requestId) throws Exception {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         requireInlineLoadEnabled();
         requireObject(body,"A JSON object is required");requireOnlyFields(body,"packageId","draftId","principal");
@@ -4235,7 +4293,8 @@ final class ServerRuntime implements AutoCloseable {
             requireLiveDraft(draft.expiresAt);
             bindRegistryDraftForAdmission(internal,draft.id);
             JobExecutionSpec retained=draft.containsSensitiveValues?null:capturePrevalidatedExecutionSpec("load",internal,null);
-            Map<String,Object> accepted=submit("load",internal,persistedPrincipal,true,null,false,null,null,retained);
+            Map<String,Object> accepted=submit("load",internal,persistedPrincipal,true,null,false,null,null,
+                    retained,false,null,requestId);
             quickLoadDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
         } catch(StaleDraftException stale) {
             quickLoadDrafts.remove(draft.id,draft);throw stale;
@@ -4246,9 +4305,12 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     Map<String,Object> submitAdvancedLoadDraft(JsonNode body,String principal) throws Exception {
-        return submitAdvancedLoadDraft(body,principal,principal);
+        return submitAdvancedLoadDraft(body,principal,principal,null);
     }
     Map<String,Object> submitAdvancedLoadDraft(JsonNode body,String principal,String persistedPrincipal) throws Exception {
+        return submitAdvancedLoadDraft(body,principal,persistedPrincipal,null);
+    }
+    Map<String,Object> submitAdvancedLoadDraft(JsonNode body,String principal,String persistedPrincipal,String requestId) throws Exception {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         requireInlineLoadEnabled();
         requireObject(body,"A JSON object is required");requireOnlyFields(body,"packageId","draftId","principal");
@@ -4273,13 +4335,14 @@ final class ServerRuntime implements AutoCloseable {
             bindRegistryDraftForAdmission(internal,draft.id);
             JobExecutionSpec retained=draft.containsSensitiveValues?null:capturePrevalidatedExecutionSpec("load",internal,null);
             Map<String,Object> accepted;
-            if(draft.savedScenarioId==null)accepted=submit("load",internal,persistedPrincipal,true,null,false,null,null,retained);
+            if(draft.savedScenarioId==null)accepted=submit("load",internal,persistedPrincipal,true,null,false,null,null,
+                    retained,false,null,requestId);
             else {
                 requireLocalOperator(principal);
                 if(!draft.savedScenarioOwner.equals(savedScenarioOwner(principal)))throw new NotFoundException();
                 accepted=store.withSavedRevision(draft.savedScenarioId,draft.savedScenarioOwner,draft.savedScenarioRevision,draft.packageId,()->{
                     requireLiveDraft(draft.expiresAt);
-                    return submit("load",internal,persistedPrincipal,true,null,false,null,null,retained);
+                    return submit("load",internal,persistedPrincipal,true,null,false,null,null,retained,false,null,requestId);
                 });
             }
             advancedLoadDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
@@ -4292,14 +4355,17 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     Map<String,Object> submitLoadDraft(JsonNode body,String principal) throws Exception {
-        return submitLoadDraft(body,principal,principal);
+        return submitLoadDraft(body,principal,principal,null);
     }
     Map<String,Object> submitLoadDraft(JsonNode body,String principal,String persistedPrincipal) throws Exception {
+        return submitLoadDraft(body,principal,persistedPrincipal,null);
+    }
+    Map<String,Object> submitLoadDraft(JsonNode body,String principal,String persistedPrincipal,String requestId) throws Exception {
         requireObject(body,"A JSON object is required");
         String draftId=required(body,"draftId");
         requireReplayConfirmation(draftId,principal);
-        if(QUICK_LOAD_DRAFT_ID.matcher(draftId).matches())return submitQuickLoadDraft(body,principal,persistedPrincipal);
-        if(ADVANCED_LOAD_DRAFT_ID.matcher(draftId).matches())return submitAdvancedLoadDraft(body,principal,persistedPrincipal);
+        if(QUICK_LOAD_DRAFT_ID.matcher(draftId).matches())return submitQuickLoadDraft(body,principal,persistedPrincipal,requestId);
+        if(ADVANCED_LOAD_DRAFT_ID.matcher(draftId).matches())return submitAdvancedLoadDraft(body,principal,persistedPrincipal,requestId);
         throw new NotFoundException();
     }
     private void requireReplayConfirmation(String draftId,String principal) {
@@ -4739,6 +4805,7 @@ final class ServerRuntime implements AutoCloseable {
                 reportJson=JSON.writeValueAsString(report);
             }
             catch(Exception failure) {
+                logSubmissionFailure(execution.requestId,"validation.execution",failure);
                 if(failure instanceof InspectionTimeoutException) {state="TIMED_OUT";errorCode="ATT-SERVER-INSPECTION-TIMEOUT";errorMessage="Read-only validation exceeded the Server time limit";}
                 else if(failure instanceof InterruptedException||Thread.currentThread().isInterrupted()) {state="INTERRUPTED";errorCode="ATT-SERVER-VALIDATION-INTERRUPTED";errorMessage="Validation was interrupted before a complete report was available";}
                 else if(failure instanceof InspectionCapacityException) {state="FAILED";errorCode="ATT-SERVER-INSPECTION-CAPACITY";errorMessage="Validation Worker capacity became unavailable before execution";}
@@ -5496,6 +5563,7 @@ final class ServerRuntime implements AutoCloseable {
         WorkerRequest operation=inspectionRequest(packageId,packageSnapshot,environment,
                 configurationSnapshot.sourceWorkerConfigPath);
         operation.sourceOperation="execution-source-closure";
+        operation.requestId=request.requestId;
         operation.sourceOperationPackageId=packageId;
         operation.sourceOperationEnvironment=environment;
         operation.sourceOperationRevisions=revisions;
@@ -5511,9 +5579,14 @@ final class ServerRuntime implements AutoCloseable {
         att.server.api.source.SourceManagementContracts.EffectiveResolution closure;
         byte[] compiledPlans;
         att.server.api.internal.WorkerInspectionArtifact.Lease transferLease;
+        List<String> selectedSourcePaths;
         try(captured) {
             try {
-                closure=JSON.readValue(captured.takeResult(),att.server.api.source.SourceManagementContracts.EffectiveResolution.class);
+                JsonNode result=JSON.readTree(captured.takeResult());
+                JsonNode resolution=result!=null&&result.has("resolution")?result.get("resolution"):result;
+                closure=JSON.treeToValue(resolution,att.server.api.source.SourceManagementContracts.EffectiveResolution.class);
+                selectedSourcePaths=result!=null&&result.path("sourcePaths").isArray()
+                        ?JSON.convertValue(result.path("sourcePaths"),List.class):List.of();
                 captured.checkDeadline();
                 compiledPlans=captured.takePayload();
                 transferLease=captured.takeLease();
@@ -5521,7 +5594,7 @@ final class ServerRuntime implements AutoCloseable {
                 throw new InspectionTimeoutException();
             } catch(Exception malformed) {
                 throw new JobConflictException("ATT-SOURCE-CLOSURE-INCOMPLETE",
-                        "The Worker returned an invalid selected execution closure.");
+                        "The Worker returned an invalid selected execution closure.",malformed);
             }
         }
         boolean transferToProvenance=false;
@@ -5548,26 +5621,31 @@ final class ServerRuntime implements AutoCloseable {
         if(!closure.complete)throw new JobConflictException("ATT-SOURCE-CLOSURE-INCOMPLETE",
                 "The approved Package dependency closure could not be captured completely; validate the execution again.");
         List<Map<String,Object>> dependencies=JSON.convertValue(closure.dependencies,List.class);
-        LinkedHashSet<String> logicalPaths=new LinkedHashSet<>();
+        LinkedHashSet<String> packageLogicalPaths=new LinkedHashSet<>(),configLogicalPaths=new LinkedHashSet<>();
+        packageLogicalPaths.addAll(selectedSourcePaths);
         for(Map<String,Object> dependency:dependencies) {
             Object raw=dependency.get("canonicalPath");
-            if(raw instanceof String path&&!path.isBlank())logicalPaths.add(path);
+            Object kind=dependency.get("kind");
+            if(raw instanceof String path&&!path.isBlank()) {
+                if("HELPER".equals(kind)||"ENVIRONMENT_BINDING".equals(kind))configLogicalPaths.add(path);
+                else packageLogicalPaths.add(path);
+            }
         }
         try {
             Path configFile=configurationSnapshot.sourceWorkerConfigPath.toRealPath();
-            logicalPaths.add(configurationSnapshot.sourceRoot.toRealPath().relativize(configFile).toString().replace(java.io.File.separatorChar,'/'));
+            configLogicalPaths.add(configurationSnapshot.sourceRoot.toRealPath().relativize(configFile).toString().replace(java.io.File.separatorChar,'/'));
         } catch(Exception unavailable) { throw new JobConflictException("ATT-SOURCE-REVISION-STALE","The approved Config source is unavailable."); }
         if(schedule!=null) {
-            addSnapshotPath(logicalPaths,schedule.scenario);
-            if(schedule.runInput!=null) addRequestPaths(logicalPaths,JSON.convertValue(schedule.runInput,WorkerRequest.class));
+            addSnapshotPath(packageLogicalPaths,schedule.scenario);
+            if(schedule.runInput!=null) addRequestPaths(packageLogicalPaths,JSON.convertValue(schedule.runInput,WorkerRequest.class));
         }
-        addRequestPaths(logicalPaths,request);
+        addRequestPaths(packageLogicalPaths,request);
         RevisionSet acceptedRevisions=new RevisionSet(revisions.packageRegistration,revisions.businessSource,
                 revisions.changeSet,revisions.manifest,revisions.configSource,closure.revisions.effectiveConfig,
                 closure.revisions.environment,revisions.engineSchema,revisions.scheduleSnapshot,
                 revisions.packageSourceRevision,closure.revisions.executionRevisionDigest);
         JobSourceClosureStore.SourceProvenance result=jobSourceClosures.provenance(acceptedRevisions,validationFingerprint,
-                dependencies,List.copyOf(logicalPaths),compiledPlans,transferLease);
+                dependencies,List.copyOf(packageLogicalPaths),List.copyOf(configLogicalPaths),compiledPlans,transferLease);
         transferToProvenance=true;
         return result;
         } finally { if(!transferToProvenance&&transferLease!=null)transferLease.close(); }
@@ -5617,19 +5695,27 @@ final class ServerRuntime implements AutoCloseable {
 
     private static void addRequestPaths(Set<String> paths,WorkerRequest request) {
         if(request==null)return;
-        addSnapshotPath(paths,request.scenario);addSnapshotPath(paths,request.suiteDirectory);addSnapshotPath(paths,request.debugInput);
+        addSnapshotPath(paths,request.scenario);addSnapshotPath(paths,request.debugInput);
         addSnapshotPath(paths,request.nativeCaseSourcePath);
-        if(request.nativeSuiteSourcePaths!=null)for(String path:request.nativeSuiteSourcePaths.values())addSnapshotPath(paths,path);
+        if(request.nativeSuiteSourcePaths!=null) {
+            Set<String> selected=att.validation.ExecutionSourceClosureResolver.selectedNativeSuiteDefinitions(request);
+            for(Map.Entry<String,String> entry:request.nativeSuiteSourcePaths.entrySet())
+                if(selected.isEmpty()||selected.contains(entry.getKey()))addSnapshotPath(paths,entry.getValue());
+        }
         if(request.suites!=null)for(String path:request.suites)addSnapshotPath(paths,path);
     }
 
     private static void addSnapshotPath(Set<String> paths,String path) {
         if(path==null||path.isBlank()||path.startsWith("/"))return;
-        try { paths.add(path.replace('\\','/')); }
-        catch(RuntimeException ignored) { }
+        paths.add(path.replace('\\','/'));
     }
 
     private att.server.api.source.SourceManagementContracts.SourceLease captureScheduleSource(LoadSchedule schedule) throws Exception {
+        return captureScheduleSource(schedule,null);
+    }
+
+    private att.server.api.source.SourceManagementContracts.SourceLease captureScheduleSource(
+            LoadSchedule schedule,String requestId) throws Exception {
         if(schedule.id==null||schedule.expectedRevisionDigest==null||!schedule.expectedRevisionDigest.matches("[a-f0-9]{64}"))
             throw new JobConflictException("ATT-SOURCE-REVISION-STALE","A Schedule needs a validated immutable source revision.");
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
@@ -5640,13 +5726,15 @@ final class ServerRuntime implements AutoCloseable {
                 schedule.environment,schedule.configuration);
         verifyPackageRevision(schedule.packageId,schedule.environment,schedule.expectedRevisionDigest);
         Map<String,Object> configuration=configurationRevision(selected.evidence,schedule.expectedRevisionDigest);
+        WorkerRequest request=new WorkerRequest();request.requestId=requestId;
         JobSourceClosureStore.SourceProvenance provenance=buildSourceProvenance(schedule.packageId,registry,packageSnapshot,
-                selected,configuration,schedule.expectedRevisionDigest,schedule,null);
+                selected,configuration,schedule.expectedRevisionDigest,schedule,request);
         String owner=scheduleSourceOwner(schedule.id,schedule.snapshotVersion);
         att.server.api.source.SourceManagementContracts.SourceLease lease=null;
         try {
             lease=jobSourceClosures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
-                    schedule.packageId,schedule.environment,provenance.revisions,provenance.logicalPaths(),owner),
+                    schedule.packageId,schedule.environment,provenance.revisions,provenance.packageLogicalPaths,
+                    provenance.configLogicalPaths,owner),
                     selected.sourceWorkerConfigPath,
                     provenance.dependencies,provenance.compiledFilePlans);
             schedule.sourceLeaseId=lease.leaseId();schedule.sourceProvenance=provenance.view();
@@ -5664,7 +5752,8 @@ final class ServerRuntime implements AutoCloseable {
     private void releaseScheduleSource(LoadSchedule schedule) {
         if(schedule==null||schedule.id==null)return;
         try {jobSourceClosures.releaseOwner(scheduleSourceOwner(schedule.id,schedule.snapshotVersion));}
-        catch(Exception failure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to release retired Schedule source ownership");}
+        catch(Exception failure){jobSourceClosures.logOwnerFailure(scheduleSourceOwner(schedule.id,schedule.snapshotVersion),
+                "schedule.source-lease.release",failure);}
     }
     private static Map<String,Object> retainedConfiguration(Map<String,Object> preview) {
         return att.server.api.ConfigurationSnapshot.copy((Map<?,?>)preview.get("configuration"));
@@ -6090,6 +6179,9 @@ final class ServerRuntime implements AutoCloseable {
             throw new InspectionLimitException(safeResourceLimitDiagnostics(envelope.get("diagnostics")));
         if(workerError!=null) {
             if("source-operation".equals(request.inspectionAction)) {
+                Object protectedCause=envelope.get("protectedCause");
+                if(protectedCause instanceof String&&!((String)protectedCause).isBlank())
+                    logProtectedWorkerFailure(request.requestId,"source-closure.worker",(String)protectedCause);
                 Object raw=envelope.get("diagnostics");
                 List<Map<String,Object>> diagnostics=raw instanceof List
                         ?safeInspectionDiagnostics((List<?>)raw,root):List.of();
@@ -6675,6 +6767,9 @@ final class ServerRuntime implements AutoCloseable {
                 if(errorCode!=null) {
                     response.put("errorCode",errorCode);
                     if(workerDiagnostic!=null) {
+                        Object protectedCause=workerDiagnostic.get("protectedCause");
+                        if("source-operation".equals(request.inspectionAction)&&protectedCause instanceof String)
+                            response.put("protectedCause",protectedCause);
                         Map<String,Object> diagnostic=new LinkedHashMap<>();
                         for(String key:List.of("code","summary","detail","field","file","suggestion","resourceId","sourceFile","packageId",
                                 "limitName","scope","outcome","stage","remediationHint","artifactRef")) {
@@ -6938,6 +7033,10 @@ final class ServerRuntime implements AutoCloseable {
     }
     List<Map<String,Object>> loadScheduleExecutions(String id,int limit) throws Exception {requireSchedulingEnabled();if(store.schedule(id)==null&&store.scheduleExecutions(id,1).isEmpty())throw new NotFoundException();return store.scheduleExecutions(id,limit);}
     LoadSchedule createLoadSchedule(JsonNode input,String principal) throws Exception {
+        return createLoadSchedule(input,principal,null);
+    }
+
+    LoadSchedule createLoadSchedule(JsonNode input,String principal,String requestId) throws Exception {
         sourcePublicationBarrier.readLock().lock();
         att.server.api.source.SourceManagementContracts.SourceLease sourceLease=null;boolean persisted=false;
         try {
@@ -6959,7 +7058,8 @@ final class ServerRuntime implements AutoCloseable {
                 verifyPackageRevision(schedule.packageId,schedule.environment,spec.revision());
                 schedule.expectedRevisionDigest=spec.revision();
             }
-            sourceLease=captureScheduleSource(schedule);
+            try {sourceLease=captureScheduleSource(schedule,requestId);}
+            catch(Exception failure) {logSubmissionFailure(requestId,"schedule.source-capture",failure);throw failure;}
             admissionLifecycle.readLock().lock();
             try {
                 if(submittedDraftId!=null)requireCurrentRegistryBinding(submittedDraftId);
@@ -7357,7 +7457,8 @@ final class ServerRuntime implements AutoCloseable {
         att.server.api.source.SourceManagementContracts.SourceLease lease=null;
         try {
             lease=jobSourceClosures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
-                    execution.packageId,execution.environment,provenance.revisions,provenance.logicalPaths(),owner),
+                    execution.packageId,execution.environment,provenance.revisions,provenance.packageLogicalPaths,
+                    provenance.configLogicalPaths,owner),
                     acceptedWorkerConfig,
                     provenance.dependencies,provenance.compiledFilePlans);
             LoadSchedule source=execution.copy();
@@ -9706,7 +9807,58 @@ final class ServerRuntime implements AutoCloseable {
             return value;
         }
     }
-    static final class JobConflictException extends RuntimeException {final String code;JobConflictException(String code,String message){super(message);this.code=code;}}
+    static final class JobConflictException extends RuntimeException {
+        final String code;
+        JobConflictException(String code,String message){this(code,message,null);}
+        JobConflictException(String code,String message,Throwable cause){super(message,cause);this.code=code;}
+    }
+
+    private static void logSubmissionFailure(String requestId,String stage,Throwable failure) {
+        if(failure==null)return;
+        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                protectedSubmissionFailure(requestId,stage,failure));
+    }
+
+    static Exception sourceSnapshotAdmissionFailure(String requestId,Exception failure) {
+        if(failure instanceof att.server.api.source.SourceManagementContracts.StaleSourceException stale) {
+            logSubmissionFailure(requestId,"source-snapshot.admission",stale);
+            return new JobConflictException("ATT-SOURCE-REVISION-STALE",
+                    "The approved Package or Config source revision is unavailable. Validate the execution again.",stale);
+        }
+        if(failure instanceof JobSourceClosureStore.SnapshotSizeLimitException limited) {
+            logSubmissionFailure(requestId,"source-snapshot.admission",limited);
+            return new SubmissionFailureException(413,limited.code,
+                    "The approved source snapshot exceeds its metadata size limit.",limited);
+        }
+        logSubmissionFailure(requestId,"source-snapshot.admission",failure);
+        return new SubmissionFailureException(500,"ATT-SERVER-SOURCE-SNAPSHOT-FAILED",
+                "The approved source snapshot could not be captured or restored.",failure);
+    }
+
+    private static void logProtectedWorkerFailure(String requestId,String stage,String trace) {
+        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                protectedWorkerFailureText(requestId,stage,trace));
+    }
+
+    static String protectedWorkerFailureText(String requestId,String stage,String trace) {
+        String correlation=requestId!=null&&requestId.matches("[A-Za-z0-9._-]{1,100}")?requestId:"unavailable";
+        String phase=stage!=null&&stage.matches("[A-Za-z0-9_.-]{1,100}")?stage:"unknown";
+        String protectedTrace=att.security.SecretProtection.text(trace==null?"":trace);
+        protectedTrace=protectedTrace.replace("\r\n","\n").replace('\r','\n');
+        if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
+        return "ATT protected failure requestId="+correlation+" stage="+phase+"\nworkerStackTrace:\n"+protectedTrace;
+    }
+
+    static String protectedSubmissionFailure(String requestId,String stage,Throwable failure) {
+        if(failure==null)return "ATT protected failure requestId=unavailable stage=unknown";
+        String correlation=requestId!=null&&requestId.matches("[A-Za-z0-9._-]{1,100}")?requestId:"unavailable";
+        String phase=stage!=null&&stage.matches("[A-Za-z0-9_.-]{1,100}")?stage:"unknown";
+        java.io.StringWriter buffer=new java.io.StringWriter();
+        failure.printStackTrace(new java.io.PrintWriter(buffer));
+        String stack=att.security.SecretProtection.text(buffer.toString()).replace("\r\n","\n").replace('\r','\n');
+        if(stack.length()>16000)stack=stack.substring(0,16000)+"\n... stack trace truncated ...";
+        return "ATT protected failure requestId="+correlation+" stage="+phase+"\nstackTrace:\n"+stack;
+    }
     static final class NotFoundException extends RuntimeException {}
     static final class ReplayDraftExpiredException extends RuntimeException {}
     static final class ReplayInputMissingException extends IllegalArgumentException {ReplayInputMissingException(String message){super(message);}}

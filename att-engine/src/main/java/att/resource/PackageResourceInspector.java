@@ -49,6 +49,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
@@ -78,6 +79,33 @@ import att.server.api.LimitOutcome;
 public final class PackageResourceInspector implements AutoCloseable {
     public static final int MAX_PAGE_SIZE = 100;
     public static final int DEFAULT_PAGE_SIZE = 50;
+
+    /** A root in one accepted execution's package resource graph. */
+    public static final class ExecutionResourceRoot {
+        public final String type;
+        public final String logicalId;
+        public final String sourcePath;
+
+        public ExecutionResourceRoot(String type, String logicalId) { this(type, logicalId, null); }
+        public ExecutionResourceRoot(String type, String logicalId, String sourcePath) {
+            if (type == null || type.isBlank() || logicalId == null || logicalId.isBlank())
+                throw new IllegalArgumentException("Execution resource roots require a type and logical ID");
+            this.type = type.trim().toLowerCase(Locale.ROOT);
+            this.logicalId = logicalId.trim();
+            this.sourcePath = sourcePath == null || sourcePath.isBlank() ? null : sourcePath;
+        }
+    }
+
+    /** A selected resource or one of its transitive dependencies is invalid or unresolved. */
+    public static final class UnresolvedExecutionDependencyException extends IllegalArgumentException {
+        public final String type;
+        public final String logicalId;
+        public UnresolvedExecutionDependencyException(String type, String logicalId, String detail) {
+            super(detail);
+            this.type = type;
+            this.logicalId = logicalId;
+        }
+    }
     private static final int MAX_INLINE_BACK_REFERENCES = 100;
     private static final int MAX_SOURCE_REFERENCES = 100;
     private static final int MAX_PACKAGE_FILE_INDEX_ENTRIES = 20000;
@@ -507,6 +535,77 @@ public final class PackageResourceInspector implements AutoCloseable {
                     throw new IllegalArgumentException("Package dependency inventory exceeds its limit");
             }
         }
+    }
+
+    /**
+     * Returns only resources reachable from the selected execution roots. The index remains the
+     * same safe index used by the Studio inspector, while invalid unrelated resources are not
+     * promoted into this execution's dependency closure.
+     */
+    public List<Map<String, Object>> executionDependencyResources(Collection<ExecutionResourceRoot> roots) throws Exception {
+        if (roots == null) return Collections.emptyList();
+        Index snapshot = index();
+        ArrayDeque<Resource> pending = new ArrayDeque<Resource>();
+        for (ExecutionResourceRoot root : roots) {
+            if (root == null) continue;
+            Resource resource = null;
+            if ("case".equals(root.type)) {
+                Path workbook = root.sourcePath == null ? null
+                        : resources.resolvePackageRelative(root.sourcePath, PackageResourceResolver.Kind.FILE).canonicalPath();
+                for (Resource candidate : snapshot.ordered) {
+                    if ("case".equals(candidate.type) && root.logicalId.equals(candidate.logicalId)
+                            && workbook != null && workbook.equals(candidate.workbookSource)) {
+                        resource = candidate;
+                        break;
+                    }
+                }
+            } else resource = snapshot.resolve(root.type, root.logicalId);
+            if (resource == null)
+                throw new UnresolvedExecutionDependencyException(root.type, root.logicalId,
+                        "Selected " + root.type + " '" + root.logicalId + "' is unavailable");
+            pending.add(resource);
+        }
+
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        Set<String> visited = new LinkedHashSet<String>();
+        while (!pending.isEmpty()) {
+            Resource current = pending.removeFirst();
+            if (!visited.add(current.resourceId)) continue;
+            if (!"ready".equals(current.state))
+                throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                        "Selected " + current.type + " '" + current.logicalId + "' is invalid");
+            if (visited.size() > 1024)
+                throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                        "Selected execution dependency closure exceeds its resource limit");
+            for (Map<String, Object> file : current.fileDependencies) {
+                if (!Boolean.TRUE.equals(file.get("available")) || !"resolved".equals(file.get("resolution")))
+                    throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                            "A selected " + current.type + " file dependency is unavailable");
+            }
+            Map<String,Object> selectedSummary=summary(current,snapshot);
+            // Execution capture needs the exact descriptor bytes even when Studio source browsing
+            // policy hides the corresponding path from public inspection projections.
+            Path executionSource=current.yamlSource!=null?current.yamlSource:current.textSource;
+            if(executionSource!=null)
+                selectedSummary.put("sourcePath",resources.fromInternalPath(executionSource,
+                        PackageResourceResolver.Kind.FILE).logicalName());
+            result.add(selectedSummary);
+            for (Map<String, Object> reference : current.references) {
+                Object targetId = reference.get("resourceId");
+                if (targetId instanceof String) {
+                    Resource target = snapshot.byId.get(targetId);
+                    if (target == null)
+                        throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                                "A selected " + current.type + " dependency is unavailable");
+                    pending.addLast(target);
+                } else if (!"helper".equals(reference.get("targetKind"))
+                        && "unresolved".equals(reference.get("resolution"))) {
+                    throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                            "Selected " + current.type + " dependency '" + reference.get("logicalId") + "' is unresolved");
+                }
+            }
+        }
+        return Collections.unmodifiableList(result);
     }
 
     /** Builds a Package-wide, revision-fenced index from the same safe references used by source inspection. */

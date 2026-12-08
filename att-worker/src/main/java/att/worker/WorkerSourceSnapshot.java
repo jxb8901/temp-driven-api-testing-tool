@@ -1,6 +1,7 @@
 package att.worker;
 
 import att.server.api.WorkerRequest;
+import att.server.api.source.SourceSnapshotLimits;
 import att.exec.SourceSnapshotIsolation;
 import att.template.FileExpressionResolver;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -35,7 +36,7 @@ import java.util.zip.ZipFile;
 final class WorkerSourceSnapshot implements AutoCloseable {
     static final String VERSION = "att-worker-source-snapshot/v2";
     private static final long MAX_ARCHIVE_BYTES = 512L * 1024L * 1024L;
-    private static final long MAX_MANIFEST_BYTES = 1024L * 1024L;
+    private static final long MAX_MANIFEST_BYTES = SourceSnapshotLimits.MAX_METADATA_BYTES;
     private static final ObjectMapper JSON = new ObjectMapper();
 
     final Path directory;
@@ -121,7 +122,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
             return new WorkerSourceSnapshot(directory,packageRoot,configRoot,configPath,packageId,manifest,
                     executionTreeFingerprint,planRegistration);
         } catch(Exception failure) {
-            if(planRegistration!=null)try{planRegistration.close();}catch(Exception ignored){}
+            if(planRegistration!=null)try{planRegistration.close();}catch(Exception cleanup){failure.addSuppressed(cleanup);}
             if(failure instanceof IOException)throw (IOException)failure;
             throw new IOException("Unable to open the accepted source snapshot",failure);
         }
@@ -235,7 +236,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
             registerDirectories(packageRoot,watcher);
             registerDirectories(configRoot,watcher);
         } catch(IOException|RuntimeException failure) {
-            try { watcher.close(); } catch(IOException ignored) { }
+            try { watcher.close(); } catch(IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         }
         guardedExecutionThread=executionThread;
@@ -386,12 +387,17 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         byte[] result=new byte[value.length()/2];for(int i=0;i<result.length;i++)result[i]=(byte)Integer.parseInt(value.substring(i*2,i*2+2),16);return result;
     }
 
-    @Override public void close() {
+    @Override public void close() throws IOException {
         closed=true;
+        IOException failure=null;
         WatchService watcher=mutationWatcher;mutationWatcher=null;
-        if(watcher!=null)try{watcher.close();}catch(IOException ignored){}
+        if(watcher!=null)try{watcher.close();}catch(IOException cleanup){failure=cleanup;}
         Thread monitor=mutationMonitor;mutationMonitor=null;
         if(monitor!=null)monitor.interrupt();
-        if(planRegistration!=null)try{planRegistration.close();}catch(Exception ignored){}
+        if(planRegistration!=null)try{planRegistration.close();}catch(Exception cleanup) {
+            IOException wrapped=cleanup instanceof IOException?(IOException)cleanup:new IOException("Approved File-expression plans could not be released",cleanup);
+            if(failure==null)failure=wrapped;else failure.addSuppressed(wrapped);
+        }
+        if(failure!=null)throw failure;
     }
 }

@@ -11,6 +11,7 @@ import att.load.LoadScenario;
 import att.load.LoadScenarioLoader;
 import att.load.LoadWorkload;
 import att.resource.PackageResourceResolver;
+import att.resource.PackageResourceInspector;
 import att.server.api.WorkerRequest;
 import att.server.api.source.SourceManagementContracts.EffectiveResolution;
 import att.server.api.source.SourceManagementContracts.RevisionSet;
@@ -22,6 +23,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -43,51 +46,59 @@ public final class ExecutionSourceClosureResolver {
                           Map<String, Object> inlineLoadScenario) throws Exception {
         FrameworkConfigLoader loader = new FrameworkConfigLoader();
         FrameworkConfig execution = loader.loadDiscovery(configFile, runtimeRoot, packageRoot, environment);
+        List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots = new ArrayList<>();
+        LinkedHashSet<String> selectedPaths = new LinkedHashSet<>();
         Collection<SourceCandidateValidator.ExecutionFileRoot> roots = executionRoots(packageId, packageRoot,
-                execution, selections, loadScenarioPath, inlineLoadScenario);
+                execution, selections, loadScenarioPath, inlineLoadScenario, resourceRoots, selectedPaths);
         // Effective resolution treats the explicit default alias as an implicit selection.
         FrameworkConfig effective = !isBlank(environment) && "default".equalsIgnoreCase(environment.trim())
                 ? loader.loadDiscovery(configFile, runtimeRoot, packageRoot, null) : execution;
         return candidates.captureExecution(packageId, packageRoot, configFile, runtimeRoot, revisions,
-                loadScenarioPath, inlineLoadScenario, effective, roots, execution.effectiveConfiguration().identity());
+                loadScenarioPath, inlineLoadScenario, effective, roots, resourceRoots, selectedPaths,
+                execution.effectiveConfiguration().identity());
     }
 
     private static Collection<SourceCandidateValidator.ExecutionFileRoot> executionRoots(
             String packageId, Path packageRoot, FrameworkConfig framework, List<WorkerRequest> selections,
-            String loadScenarioPath, Map<String, Object> inlineLoadScenario) throws Exception {
+            String loadScenarioPath, Map<String, Object> inlineLoadScenario,
+            List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots,
+            Set<String> selectedPaths) throws Exception {
         LinkedHashSet<SourceCandidateValidator.ExecutionFileRoot> roots = new LinkedHashSet<>();
         if (selections != null) for (WorkerRequest selection : selections) {
             if (selection == null) continue;
-            addExecutionTarget(roots, selection.target);
-            addRunSelectionRoots(roots, packageId, packageRoot, framework, selection);
+            addExecutionTarget(roots, resourceRoots, selection.target);
+            addRunSelectionRoots(roots, resourceRoots, selectedPaths, packageId, packageRoot, framework, selection);
         }
         if (!isBlank(loadScenarioPath)) {
             PackageResourceResolver.PackageResource source = new PackageResourceResolver(packageRoot)
                     .resolvePackageRelative(loadScenarioPath, PackageResourceResolver.Kind.FILE);
-            addLoadScenarioRoots(roots, new LoadScenarioLoader(packageRoot).load(source.canonicalPath()));
+            selectedPaths.add(source.logicalName());
+            addLoadScenarioRoots(roots, resourceRoots, new LoadScenarioLoader(packageRoot).load(source.canonicalPath()));
         }
         if (inlineLoadScenario != null) {
             Map<String, Object> copy = att.load.LoadIsolation.deepCopyMap(inlineLoadScenario);
-            addLoadScenarioRoots(roots, new LoadScenarioLoader(packageRoot).loadInline(copy));
+            addLoadScenarioRoots(roots, resourceRoots, new LoadScenarioLoader(packageRoot).loadInline(copy));
         }
         return roots.isEmpty() ? null : roots;
     }
 
     private static void addRunSelectionRoots(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
-                                            String packageId, Path packageRoot, FrameworkConfig framework,
-                                            WorkerRequest request) throws Exception {
+            List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots, Set<String> selectedPaths,
+            String packageId, Path packageRoot, FrameworkConfig framework, WorkerRequest request) throws Exception {
         if (!isBlank(request.nativeCaseSourcePath))
-            addNativeDefinitionFlowRoot(roots, packageId, packageRoot, framework, request.nativeCaseSourcePath);
+            addNativeDefinitionFlowRoot(roots, resourceRoots, selectedPaths, packageId, packageRoot, framework,
+                    request.nativeCaseSourcePath);
         if (request.nativeSuiteSourcePaths != null && !request.nativeSuiteSourcePaths.isEmpty()) {
             LinkedHashSet<String> selectedDefinitions = selectedNativeSuiteDefinitions(request);
             for (Map.Entry<String, String> entry : request.nativeSuiteSourcePaths.entrySet()) {
                 if (entry.getKey() == null || isBlank(entry.getValue())) continue;
                 if (!selectedDefinitions.isEmpty() && !selectedDefinitions.contains(entry.getKey())) continue;
-                addNativeDefinitionFlowRoot(roots, packageId, packageRoot, framework, entry.getValue());
+                addNativeDefinitionFlowRoot(roots, resourceRoots, selectedPaths, packageId, packageRoot, framework,
+                        entry.getValue());
             }
         }
         if (request.caseIds != null && !request.caseIds.isEmpty())
-            addExcelCaseTemplateRoots(roots, packageRoot, framework, request);
+            addExcelCaseTemplateRoots(roots, resourceRoots, selectedPaths, packageRoot, framework, request);
     }
 
     public static LinkedHashSet<String> selectedNativeSuiteDefinitions(WorkerRequest request) {
@@ -103,14 +114,15 @@ public final class ExecutionSourceClosureResolver {
     public static SourceCandidateValidator.ExecutionFileRoot nativeDefinitionFlowRoot(
             String packageId, Path packageRoot, FrameworkConfig framework, String relativePath) throws Exception {
         LinkedHashSet<SourceCandidateValidator.ExecutionFileRoot> roots = new LinkedHashSet<>();
-        addNativeDefinitionFlowRoot(roots, packageId, packageRoot, framework, relativePath);
+        addNativeDefinitionFlowRoot(roots, new ArrayList<>(), new LinkedHashSet<>(), packageId, packageRoot,
+                framework, relativePath);
         if (roots.size() != 1) throw new IllegalStateException("Native Case must resolve exactly one Flow root");
         return roots.iterator().next();
     }
 
     private static void addNativeDefinitionFlowRoot(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
-                                                    String packageId, Path packageRoot, FrameworkConfig framework,
-                                                    String relativePath) throws Exception {
+            List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots, Set<String> selectedPaths,
+            String packageId, Path packageRoot, FrameworkConfig framework, String relativePath) throws Exception {
         try {
             PackageResourceResolver resources = new PackageResourceResolver(packageRoot);
             PackageResourceResolver.PackageResource source = resources.resolvePackageRelative(
@@ -124,17 +136,19 @@ public final class ExecutionSourceClosureResolver {
                 throw new SourceCandidateValidator.UnresolvedExecutionRootException("flow", relativePath,
                         "Native Case source '" + relativePath + "' does not declare a Flow");
             addExecutionRoot(roots, "flow", flowId);
+            resourceRoots.add(new PackageResourceInspector.ExecutionResourceRoot("flow", flowId));
+            selectedPaths.add(source.logicalName());
         } catch (SourceCandidateValidator.UnresolvedExecutionRootException unresolved) {
             throw unresolved;
         } catch (Exception failure) {
             throw new SourceCandidateValidator.UnresolvedExecutionRootException("flow", relativePath,
-                    "Native Case source '" + relativePath + "' is unavailable");
+                    "Native Case source '" + relativePath + "' is unavailable", failure);
         }
     }
 
     private static void addExcelCaseTemplateRoots(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
-                                                 Path packageRoot, FrameworkConfig framework,
-                                                 WorkerRequest request) throws Exception {
+            List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots, Set<String> selectedPaths,
+            Path packageRoot, FrameworkConfig framework, WorkerRequest request) throws Exception {
         LinkedHashSet<String> selected = new LinkedHashSet<>();
         for (String caseId : request.caseIds) if (!isBlank(caseId)) selected.add(caseId.trim());
         if (selected.isEmpty()) return;
@@ -146,10 +160,21 @@ public final class ExecutionSourceClosureResolver {
         LinkedHashSet<String> matched = new LinkedHashSet<>();
         for (Path workbook : workbooks) {
             FrameworkConfig suiteConfig = resolver.resolve(workbook);
+            PackageResourceResolver.PackageResource workbookSource = new PackageResourceResolver(packageRoot)
+                    .fromInternalPath(workbook, PackageResourceResolver.Kind.FILE);
             for (TestCase testCase : new ExcelTestSuiteLoader(suiteConfig).load(workbook)) {
                 if (!selected.contains(testCase.caseId())) continue;
                 matched.add(testCase.caseId());
-                for (StageCaseData stage : testCase.stages().values()) addExecutionRoot(roots, "template", stage.templateName());
+                selectedPaths.add(workbookSource.logicalName());
+                Path sidecar = workbook.resolveSibling(workbook.getFileName().toString().replaceFirst("(?i)\\.xlsx$", ".yaml"));
+                selectedPaths.add(new PackageResourceResolver(packageRoot)
+                        .fromInternalPath(sidecar, PackageResourceResolver.Kind.FILE).logicalName());
+                resourceRoots.add(new PackageResourceInspector.ExecutionResourceRoot("case", testCase.caseId(),
+                        workbookSource.logicalName()));
+                for (StageCaseData stage : testCase.stages().values()) {
+                    addExecutionRoot(roots, "template", stage.templateName());
+                    resourceRoots.add(new PackageResourceInspector.ExecutionResourceRoot("template", stage.templateName()));
+                }
             }
         }
         if (!matched.containsAll(selected)) {
@@ -187,7 +212,7 @@ public final class ExecutionSourceClosureResolver {
                     suites.add(resources.resolvePackageRelative(suite, PackageResourceResolver.Kind.FILE).canonicalPath());
                 } catch (Exception unavailable) {
                     throw new SourceCandidateValidator.UnresolvedExecutionRootException("template", suite,
-                            "Excel suite '" + suite + "' is unavailable");
+                            "Excel suite '" + suite + "' is unavailable", unavailable);
                 }
             }
         }
@@ -195,19 +220,30 @@ public final class ExecutionSourceClosureResolver {
     }
 
     private static void addLoadScenarioRoots(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
-                                             LoadScenario scenario) {
+            List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots, LoadScenario scenario) {
         if (scenario == null) return;
         for (LoadWorkload workload : scenario.workloads()) {
             if (workload.mixed()) for (LoadMixEntry entry : workload.mix())
-                addExecutionRoot(roots, entry.targetType(), entry.targetId());
-            else addExecutionRoot(roots, workload.targetType(), workload.targetId());
+                addExecutionTarget(roots, resourceRoots, executionTarget(entry.targetType(), entry.targetId()));
+            else addExecutionTarget(roots, resourceRoots, executionTarget(workload.targetType(), workload.targetId()));
         }
     }
 
+    private static Map<String, Object> executionTarget(String type, String id) {
+        Map<String, Object> target = new LinkedHashMap<>();
+        target.put("type", type);
+        target.put("id", id);
+        return target;
+    }
+
     private static void addExecutionTarget(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
-                                           Map<String, Object> target) {
+            List<PackageResourceInspector.ExecutionResourceRoot> resourceRoots, Map<String, Object> target) {
         if (target == null || !(target.get("type") instanceof String) || !(target.get("id") instanceof String)) return;
-        addExecutionRoot(roots, (String) target.get("type"), (String) target.get("id"));
+        String type = ((String) target.get("type")).trim().toLowerCase(Locale.ROOT);
+        String id = ((String) target.get("id")).trim();
+        addExecutionRoot(roots, type, id);
+        if ("template".equals(type) || "flow".equals(type) || "tool".equals(type))
+            resourceRoots.add(new PackageResourceInspector.ExecutionResourceRoot(type, id));
     }
 
     private static void addExecutionRoot(Set<SourceCandidateValidator.ExecutionFileRoot> roots,
@@ -226,10 +262,14 @@ public final class ExecutionSourceClosureResolver {
         public final EffectiveResolution resolution;
         private final byte[] compiledPlans;
         public final String configurationIdentity;
-        Result(EffectiveResolution resolution, byte[] compiledPlans, String configurationIdentity) {
+        public final List<String> sourcePaths;
+        Result(EffectiveResolution resolution, byte[] compiledPlans, String configurationIdentity,
+               Collection<String> sourcePaths) {
             this.resolution = java.util.Objects.requireNonNull(resolution);
             this.compiledPlans = compiledPlans == null ? null : compiledPlans.clone();
             this.configurationIdentity = java.util.Objects.requireNonNull(configurationIdentity);
+            this.sourcePaths = Collections.unmodifiableList(new ArrayList<String>(
+                    sourcePaths == null ? Collections.<String>emptyList() : sourcePaths));
         }
         public byte[] compiledPlans() { return compiledPlans == null ? null : compiledPlans.clone(); }
     }

@@ -113,31 +113,46 @@ public final class IterationResult {
                 linkOrCopy(retainedCase, outputDirectory.resolve("case.yaml"));
             }
             if (!Files.isRegularFile(evidenceDirectory.resolve("case.log"))) { evidenceFailureReason="NO_CASE_LOG";return this; }
-            deleteWorkspace(transientWorkspace);
+            IOException cleanupFailure=deleteWorkspace(transientWorkspace);
+            if(cleanupFailure!=null)logProtectedFailure("load.evidence.transient-cleanup",cleanupFailure);
             return new IterationResult(iterationId, executionId, status, duration, context, validations,
                     outputDirectory, evidenceDirectory, diagnostic, true, null, null);
         } catch (IOException | RuntimeException error) {
             evidenceFailureReason=error instanceof IOException?"EVIDENCE_IO_ERROR":"EVIDENCE_MATERIALIZATION_ERROR";
-            deletePartialWorkspace();
+            IOException cleanupFailure=deletePartialWorkspace();
+            if(cleanupFailure!=null)error.addSuppressed(cleanupFailure);
+            logProtectedFailure("load.evidence.materialize",error);
             return this;
         } finally {
             if (interrupted || Thread.interrupted()) Thread.currentThread().interrupt();
         }
     }
 
-    private void deletePartialWorkspace() {
-        if (evidenceDirectory == null || !Files.exists(evidenceDirectory)) return;
+    private IOException deletePartialWorkspace() {
+        if (evidenceDirectory == null || !Files.exists(evidenceDirectory)) return null;
+        final IOException[] failure={null};
         try (java.util.stream.Stream<Path> paths = Files.walk(evidenceDirectory)) {
             paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                try { Files.deleteIfExists(path); } catch (IOException ignored) { }
+                try { Files.deleteIfExists(path); }
+                catch (IOException cleanup) {
+                    if(failure[0]==null)failure[0]=cleanup;
+                    else failure[0].addSuppressed(cleanup);
+                }
             });
-        } catch (IOException ignored) { }
+        } catch (IOException cleanup) {
+            if(failure[0]==null)failure[0]=cleanup;
+            else failure[0].addSuppressed(cleanup);
+        }
+        return failure[0];
     }
 
     /** Drops command side effects when the bounded retention policy declines this iteration. */
     void discardTransientWorkspace() {
-        deleteWorkspace(transientWorkspace);
-        deleteWorkspace(outputDirectory);
+        IOException failure=deleteWorkspace(transientWorkspace);
+        IOException outputFailure=deleteWorkspace(outputDirectory);
+        if(failure==null)failure=outputFailure;
+        else if(outputFailure!=null)failure.addSuppressed(outputFailure);
+        if(failure!=null)logProtectedFailure("load.evidence.discard",failure);
     }
 
     private void linkOrCopy(Path source, Path destination) throws IOException {
@@ -170,13 +185,38 @@ public final class IterationResult {
         }
     }
 
-    private void deleteWorkspace(Path directory) {
-        if (directory == null || !Files.exists(directory)) return;
+    private IOException deleteWorkspace(Path directory) {
+        if (directory == null || !Files.exists(directory)) return null;
+        final IOException[] failure={null};
         try (java.util.stream.Stream<Path> paths = Files.walk(directory)) {
             paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                try { Files.deleteIfExists(path); } catch (IOException ignored) { }
+                try { Files.deleteIfExists(path); }
+                catch (IOException cleanup) {
+                    if(failure[0]==null)failure[0]=cleanup;
+                    else failure[0].addSuppressed(cleanup);
+                }
             });
-        } catch (IOException ignored) { }
+        } catch (IOException cleanup) {
+            if(failure[0]==null)failure[0]=cleanup;
+            else failure[0].addSuppressed(cleanup);
+        }
+        return failure[0];
+    }
+
+    private void logProtectedFailure(String stage,Throwable failure) {
+        String correlation=executionId!=null&&executionId.matches("[A-Za-z0-9._:-]{1,100}")?executionId:"unavailable";
+        String iteration=iterationId!=null&&iterationId.matches("[A-Za-z0-9._:-]{1,100}")?iterationId:"unavailable";
+        java.io.StringWriter buffer=new java.io.StringWriter();
+        failure.printStackTrace(new java.io.PrintWriter(buffer));
+        String trace=att.security.SecretProtection.text(buffer.toString());
+        Path root=context==null?null:context.projectRoot();
+        if(root!=null)trace=att.core.PathPresentation.displayDiagnosticText(trace,root);
+        trace=trace.replace("\r\n","\n").replace('\r','\n');
+        if(trace.length()>12000)trace=trace.substring(0,12000)+"\n... LOAD evidence trace truncated ...";
+        String phase=stage!=null&&stage.matches("[A-Za-z0-9_.-]{1,100}")?stage:"unknown";
+        java.util.logging.Logger.getLogger(IterationResult.class.getName()).warning(
+                "ATT protected failure runId="+correlation+" iterationId="+iteration+" stage="+phase
+                        +"\nstackTrace:\n"+trace);
     }
 
     public EvidenceRef evidenceRef() {

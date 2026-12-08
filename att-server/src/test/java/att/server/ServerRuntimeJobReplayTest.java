@@ -345,6 +345,39 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void multiTargetLoadSnapshotContainsOnlySelectedMixDependencies() throws Exception {
+        assumeSourceSnapshotIsolationAvailable();
+        Fixture fixture=fixture();
+        Path broken=Files.createDirectories(fixture.root.resolve("templates/flows/broken"));
+        Files.writeString(broken.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: unrelated.broken.v1\nname: Broken\n"
+                +"description: Unrelated missing File Expression\nactions:\n"
+                +"  missing: {type: log, message: '&{./does-not-exist.xml}'}\n");
+        Files.writeString(fixture.root.resolve("files/unused.sql"),"select unrelated");
+        Files.writeString(fixture.root.resolve("load/selected-mix.yaml"),"schemaVersion: att-load/v1.9\n"
+                +"load: {warmup: 0ms, rampUp: 0ms, duration: 1s, rampDown: 0ms}\n"
+                +"workloads:\n  - id: selected-mix\n    mix:\n"
+                +"      - {id: simple, weight: 50, target: {type: template, id: SIMPLE}}\n"
+                +"      - {id: flow, weight: 50, target: {type: flow, id: simple.flow.v1}}\n"
+                +"    load: {users: 1}\n");
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            String id=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","environment","SIT","scenario","load/selected-mix.yaml")),"alice").get("jobId"));
+            await(runtime,id);
+            assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/load/selected-mix.yaml"));
+                assertNotNull(archive.getEntry("package/templates/SIMPLE/template.yaml"));
+                assertNotNull(archive.getEntry("package/templates/flows/simple/flow.yaml"));
+                assertNotNull(archive.getEntry("package/files/value.txt"),"Selected nested Flow File input is part of the closure");
+                assertNull(archive.getEntry("package/templates/flows/broken/flow.yaml"));
+                assertNull(archive.getEntry("package/files/unused.sql"));
+            }
+        }
+    }
+
     @Test void excelSuiteDiscoveryMatchesFrameworkEngineContract() throws Exception {
         Fixture fixture=fixture();
         Path nested=Files.createDirectories(fixture.root.resolve("testcase/nested/deep"));
@@ -396,11 +429,16 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void nativeRunSelectionIgnoresUnrelatedMissingFileExpression() throws Exception {
+        assumeSourceSnapshotIsolationAvailable();
         Fixture fixture=fixture();
-        Path broken=Files.createDirectories(fixture.root.resolve("flows/broken"));
+        Path broken=Files.createDirectories(fixture.root.resolve("templates/flows/broken"));
         Files.writeString(broken.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: unrelated.broken.v1\nname: Broken\n"
                 +"description: Unrelated missing File Expression\nactions:\n"
                 +"  missing: {type: log, message: '&{./does-not-exist.xml}'}\n");
+        Files.writeString(fixture.root.resolve("tools/broken.yaml"),"schemaVersion: [invalid tool definition\n");
+        String unrelatedName=System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("win")
+                ?"unrelated-report-baseline.txt":"unrelated-report:baseline.txt";
+        Files.write(fixture.root.resolve(unrelatedName),new byte[2*1024*1024]);
         Path nativeCase=Files.createDirectories(fixture.root.resolve("testcase/native-simple"));
         Files.writeString(nativeCase.resolve("testcase.yaml"),
                 "schemaVersion: att-testcase/v1\nid: native.simple\nname: Native simple\n"
@@ -428,6 +466,15 @@ class ServerRuntimeJobReplayTest {
                     .map(value->(Map<?,?>)value)
                     .noneMatch(value->"FILE".equals(String.valueOf(value.get("kind")))
                             &&String.valueOf(value.get("canonicalPath")).contains("does-not-exist")));
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+            try(java.util.zip.ZipFile archive=new java.util.zip.ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/testcase/native-simple/testcase.yaml"));
+                assertNotNull(archive.getEntry("package/templates/flows/simple/flow.yaml"));
+                assertNull(archive.getEntry("package/templates/flows/broken/flow.yaml"));
+                assertNull(archive.getEntry("package/tools/broken.yaml"));
+                assertNull(archive.getEntry("package/"+unrelatedName));
+            }
         }
     }
 
@@ -1224,6 +1271,15 @@ class ServerRuntimeJobReplayTest {
     @Test void sourceClosureErrorsReturnTyped409ForSubmissionAndScheduleWithoutCreatingJobsOrLeases() throws Exception {
         Fixture fixture=fixture();
         Path errorFile=temp.resolve("source-operation-error.txt");
+        java.util.logging.Logger serverLog=java.util.logging.Logger.getLogger(ServerRuntime.class.getName());
+        java.util.logging.Level previousLevel=serverLog.getLevel();
+        List<String> protectedLogs=new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler capture=new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record){protectedLogs.add(record.getMessage());}
+            @Override public void flush(){}
+            @Override public void close(){}
+        };
+        serverLog.setLevel(java.util.logging.Level.ALL);serverLog.addHandler(capture);
         try(ServerRuntime runtime=fixture.openWithSourceOperationError(errorFile)) {
             users(runtime);
             ObjectNode definition=ServerRuntime.JSON.createObjectNode();
@@ -1239,7 +1295,17 @@ class ServerRuntimeJobReplayTest {
                 try { submissionDraft=runtime.createRunDraft(definition,"alice"); }
                 catch(Exception failure) { throw new AssertionError("RUN draft setup failed before source-closure submission",failure); }
                 String submissionDraftId=String.valueOf(submissionDraft.get("draftId"));
-                try { assertApiError(apiRequest(runtime,"POST","/jobs/run","alice",Map.of("packageId","p","draftId",submissionDraftId)),409,code); }
+                String requestId="source-capture-"+code.toLowerCase(java.util.Locale.ROOT);
+                Map<String,Object> response;
+                try {
+                    response=apiRequest(runtime,"POST","/jobs/run","alice",
+                            Map.of("packageId","p","draftId",submissionDraftId),requestId);
+                    assertApiError(response,409,code);
+                    JsonNode error=ServerRuntime.JSON.valueToTree(response.get("body")).path("error");
+                    assertEquals(requestId,error.path("requestId").asText());
+                    assertFalse(String.valueOf(response.get("body")).contains("SourceClosure.capture"));
+                    assertFalse(String.valueOf(response.get("body")).contains("visible-canary"));
+                }
                 catch(Exception failure) { throw new AssertionError("RUN submission did not preserve source conflict " + code,failure); }
                 assertEquals(jobsBefore,jobCount(runtime,"alice"));
 
@@ -1265,6 +1331,9 @@ class ServerRuntimeJobReplayTest {
             var leasesField=closures.getClass().getDeclaredField("leases");
             leasesField.setAccessible(true);
             assertTrue(((Map<?,?>)leasesField.get(closures)).isEmpty(),"A rejected source capture must not persist a Job or Schedule lease");
+            assertTrue(protectedLogs.stream().anyMatch(line->line.contains("requestId=source-capture-att-source-execution-revision-stale")
+                    &&line.contains("stage=source-closure.worker")&&line.contains("Caused by:")
+                    &&line.contains("Suppressed:")&&!line.contains("visible-canary")),protectedLogs.toString());
             var processesField=ServerRuntime.class.getDeclaredField("inspectionProcesses");
             processesField.setAccessible(true);
             for(Object process:((Map<?,?>)processesField.get(runtime)).keySet()) {
@@ -1273,6 +1342,8 @@ class ServerRuntimeJobReplayTest {
                 assertTrue(inspector.waitFor(5,java.util.concurrent.TimeUnit.SECONDS),
                         "The injected-error inspection fixture should stop before runtime shutdown");
             }
+        } finally {
+            serverLog.removeHandler(capture);serverLog.setLevel(previousLevel);
         }
     }
 
@@ -1959,6 +2030,11 @@ class ServerRuntimeJobReplayTest {
     }
 
     private static Map<String,Object> apiRequest(ServerRuntime runtime,String method,String path,String principal,Map<String,Object> body) throws Exception {
+        return apiRequest(runtime,method,path,principal,body,null);
+    }
+
+    private static Map<String,Object> apiRequest(ServerRuntime runtime,String method,String path,String principal,
+                                                  Map<String,Object> body,String requestId) throws Exception {
         ServletContext context=servletProxy(ServletContext.class,(self,called,args)->"getAttribute".equals(called.getName())&&ServerBootstrap.RUNTIME.equals(args[0])?runtime:null);
         ApiServlet servlet=new ApiServlet();
         servlet.init(servletProxy(ServletConfig.class,(self,called,args)->"getServletContext".equals(called.getName())?context:null));
@@ -1976,7 +2052,7 @@ class ServerRuntimeJobReplayTest {
                 case "getAttribute":return AuthService.IDENTITY.equals(args[0])?principal:null;
                 case "getContentType":return "application/json";
                 case "getInputStream":return requestStream;
-                case "getHeader":return null;
+                case "getHeader":return "X-Request-ID".equals(args[0])?requestId:null;
                 case "getContextPath":return "";
                 case "getRemoteAddr":return "127.0.0.1";
                 case "getMethod":return method;
