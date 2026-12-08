@@ -126,6 +126,7 @@ public final class PackageResourceInspector implements AutoCloseable {
     private static final int MAX_YAML_CANDIDATES = 20000;
     private static final int MAX_CONFIG_TREE_ENTRIES = 5000;
     private static final long MAX_CONFIG_TREE_BYTES = 256L * 1024L * 1024L;
+    private static final Set<String> BUILTIN_CALLS = new att.template.DefaultBuiltInProvider().names();
     private static final Set<String> AUTHORING_ACTION_REFERENCE_FIELDS = new HashSet<String>(Arrays.asList(
             "assert", "actual", "call", "expected", "expression", "message", "payload", "query", "sql", "update", "value"));
     private static final Pattern TOOL_CALL = Pattern.compile("#\\{\\s*([A-Za-z_][A-Za-z0-9_.-]*)\\s*\\(");
@@ -3840,7 +3841,10 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (call == null) return Collections.emptyList();
         Matcher matcher = TOOL_CALL.matcher(call);
         List<String> result = new ArrayList<String>();
-        while (matcher.find()) result.add(matcher.group(1));
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            if (!BUILTIN_CALLS.contains(name)) result.add(name);
+        }
         return result;
     }
 

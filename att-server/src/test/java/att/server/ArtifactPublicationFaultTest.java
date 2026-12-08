@@ -444,12 +444,12 @@ class ArtifactPublicationFaultTest {
 
     @Test void cancellationArchivesPartialOutputOnlyAfterTheSurvivingWriterIsStopped() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeFalse(isWindows(), "Uses a POSIX Worker and detached-writer fixture");
-        Files.createDirectories(temp.resolve("packages/p"));
-        Files.writeString(temp.resolve("packages/p/child-writer.sh"), "#!/bin/sh\ntrap '' TERM\n"
+        Path childWriterFixture = temp.resolve("child-writer.sh");
+        Files.writeString(childWriterFixture, "#!/bin/sh\ntrap '' TERM\n"
                 + "printf 'password=att-test-private-canary\\nbusiness=partial\\n' >> \"$1/case.log\"\n"
                 + "touch \"$1/child.ready\"\n"
                 + "while :; do printf 'business=partial\\n' >> \"$1/case.log\"; sleep 0.02; done\n");
-        String childWriterPath=temp.resolve("packages/p/child-writer.sh").toString();
+        String childWriterPath=childWriterFixture.toString();
         String childWriter=shellQuote(childWriterPath);
         String launcher = "#!/bin/sh\nfor argument do [ \"$argument\" = \"-version\" ] && exit 0; done\nIFS= read -r request\n"
                 + "output=$(printf '%s' \"$request\" | sed 's/.*\"outputDirectory\":\"\\([^\"]*\\)\".*/\\1/')\n"
