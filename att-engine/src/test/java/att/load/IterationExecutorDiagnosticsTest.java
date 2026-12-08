@@ -3,7 +3,7 @@ package att.load;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -16,7 +16,7 @@ class IterationExecutorDiagnosticsTest {
         att.validation.DiagnosticException diagnostic=IterationExecutor.failureDiagnostic(failure);
         String publicText=diagnostic.toDiagnostic().toMap().toString();
         String protectedTrace=IterationExecutor.protectedFailureTrace("load-run-7","iteration-9",failure,
-                Path.of("/tmp/private-package"));
+                Paths.get("/tmp/private-package"));
 
         assertSame(failure,diagnostic.getCause());
         assertEquals("ATT-RUN-001",diagnostic.code());

@@ -456,7 +456,8 @@ class SourceCandidateValidatorTest {
         write(tools.resolve("selected.yaml"),"schemaVersion: att-tool/v1\nid: selected\nname: Selected script\n"
                 +"description: Selected Tool fixture\ncommand: [bash, ./tools/selected.sh]\nstdoutFormat: text\n");
         WorkerRequest selection=new WorkerRequest();
-        selection.target=java.util.Map.of("type","tool","id","selected");
+        java.util.Map<String,Object> target=new java.util.LinkedHashMap<String,Object>();
+        target.put("type","tool");target.put("id","selected");selection.target=target;
 
         ExecutionSourceClosureResolver.Result captured=new ExecutionSourceClosureResolver().resolve("first","SIT",
                 firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
