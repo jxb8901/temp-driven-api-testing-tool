@@ -449,7 +449,7 @@ class SourceCandidateValidatorTest {
                 +"name: Unrelated\ndescription: Invalid unrelated Tool\ncall: \"#{upper('bad')}\"\ncommand: [echo, bad]\n");
 
         WorkerRequest selection=new WorkerRequest();
-        selection.target=java.util.Map.of("type","template","id","Selected");
+        selection.target=selectionTarget("template","Selected");
         EffectiveResolution selectedResolution=new ExecutionSourceClosureResolver().resolve("first","SIT",
                 firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null)
                 .resolution;
@@ -459,7 +459,8 @@ class SourceCandidateValidatorTest {
                 &&"orders".equals(binding.logicalId)),selectedResolution.bindings.toString());
         assertFalse(selectedResolution.bindings.stream().anyMatch(binding->binding.kind==DependencyKind.TOOL
                 &&"db.orders.scalar".equals(binding.logicalId)),selectedResolution.bindings.stream()
-                        .map(binding->binding.kind+":"+binding.logicalId+":"+binding.relationship).toList().toString());
+                        .map(binding->binding.kind+":"+binding.logicalId+":"+binding.relationship)
+                        .collect(java.util.stream.Collectors.toList()).toString());
         assertTrue(selectedResolution.bindings.stream().anyMatch(binding->binding.kind==DependencyKind.HELPER
                 &&"config/dbhelpers/orders.yaml".equals(binding.canonicalPath)),selectedResolution.bindings.toString());
         assertThrows(Exception.class,()->new att.config.FrameworkConfigLoader().load(
@@ -479,7 +480,8 @@ class SourceCandidateValidatorTest {
                 Collections.<String>emptyList(),65536,262144)) {
             List<java.util.Map<String,Object>> selectedResources=inspector.executionDependencyResources(Collections.singletonList(root));
             assertEquals(Collections.singletonList("Selected"),selectedResources.stream()
-                    .map(item->String.valueOf(item.get("logicalId"))).toList());
+                    .map(item->String.valueOf(item.get("logicalId")))
+                    .collect(java.util.stream.Collectors.toList()));
             PackageResourceInspector.ResourceLimitException fullInventory=assertThrows(
                     PackageResourceInspector.ResourceLimitException.class,
                     ()->inspector.visitDependencyResources(item->{}));
@@ -498,7 +500,7 @@ class SourceCandidateValidatorTest {
                 +"description: Unselected member\ncommand: [./tools/unrelated-member.sh]\nstdoutFormat: text\n");
         write(firstPackage.resolve("tools/unrelated-member.sh"),"#!/bin/sh\nexit 9\n");
         WorkerRequest selection=new WorkerRequest();
-        selection.target=java.util.Map.of("type","tool","id","sample.selected");
+        selection.target=selectionTarget("tool","sample.selected");
 
         ExecutionSourceClosureResolver.Result closure=new ExecutionSourceClosureResolver().resolve("first","SIT",
                 firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
@@ -518,7 +520,7 @@ class SourceCandidateValidatorTest {
         write(group.resolve("selected.yaml"),"schemaVersion: att-tool/v1\nid: selected\nname: Selected\n"
                 +"description: Selected member\ncall: \"#{upper('ok')}\"\narguments: {}\n");
         WorkerRequest selection=new WorkerRequest();
-        selection.target=java.util.Map.of("type","tool","id","sample.selected");
+        selection.target=selectionTarget("tool","sample.selected");
 
         ExecutionSourceClosureResolver.Result closure=new ExecutionSourceClosureResolver().resolve("first","SIT",
                 firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
@@ -550,7 +552,8 @@ class SourceCandidateValidatorTest {
                 Collections.<String>emptyList(),65536,262144)) {
             List<java.util.Map<String,Object>> selectedResources=inspector.executionDependencyResources(Collections.singletonList(root));
             assertEquals(Collections.singletonList("Selected"),selectedResources.stream()
-                    .map(item->String.valueOf(item.get("logicalId"))).toList());
+                    .map(item->String.valueOf(item.get("logicalId")))
+                    .collect(java.util.stream.Collectors.toList()));
             PackageResourceInspector.ResourceLimitException fullInventory=assertThrows(
                     PackageResourceInspector.ResourceLimitException.class,
                     ()->inspector.visitDependencyResources(item->{}));
@@ -787,6 +790,13 @@ class SourceCandidateValidatorTest {
             text.append("\n").append(diagnostic.code).append(" ").append(diagnostic.logicalPath)
                     .append(" ").append(diagnostic.field).append(" ").append(diagnostic.message);
         return text.toString();
+    }
+
+    private static java.util.Map<String, Object> selectionTarget(String type, String id) {
+        java.util.Map<String, Object> target = new java.util.LinkedHashMap<String, Object>();
+        target.put("type", type);
+        target.put("id", id);
+        return target;
     }
 
     private static String repeat(char value) {
