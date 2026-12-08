@@ -298,7 +298,7 @@ class ServerRuntimeJobReplayTest {
         Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: sample\n"
                 +"name: Sample\ndescription: Selected Tool group\ntools: [selected.yaml, broken.yaml]\n");
         Files.writeString(group.resolve("selected.yaml"),"schemaVersion: att-tool/v1\nid: selected\n"
-                +"name: Selected\ndescription: Selected member\ncall: \"#{upper('ok')}\"\narguments: {}\n");
+                +"name: Selected\ndescription: Selected member\ncall: \"#{upper(value='ok')}\"\narguments: {}\n");
         Files.writeString(group.resolve("broken.yaml"),"schemaVersion: att-tool/v1\nid: broken\n"
                 +"name: Broken\ndescription: Unselected failing member\ncommand: [./tools/unrelated-member.sh]\n"
                 +"stdoutFormat: text\n");
