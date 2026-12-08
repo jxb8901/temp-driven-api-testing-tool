@@ -292,12 +292,24 @@ class DiscoveryConfigurationTest {
         }
     }
 
-    @Test void discoveryStillRejectsStructurallyInvalidSshToolGroups() throws Exception {
+    @Test void discoveryIgnoresAnUnrelatedInvalidSshToolGroupButStrictLoadRejectsIt() throws Exception {
         Path config = config("toolGroups: [config/tools/remote.yaml]\n");
         write("config/tools/remote.yaml", "schemaVersion: att-tool-group/v2.9\nid: remote\nname: Remote\ndescription: Remote tools\n"
                 + "ssh: {helper: absent, selection: {strategy: invalid}}\ntools:\n  check:\n    name: Check\n"
                 + "    description: Check remote status\n    command: [echo, safe]\n    stdoutFormat: text\n");
-        assertThrows(IllegalArgumentException.class, () -> discovery(config, null));
+        write("templates/INDEPENDENT/template.yaml", "schemaVersion: att-template/v3.6\nname: INDEPENDENT\n"
+                + "description: Independent execution\nactions:\n  show: {type: log, message: safe}\n");
+
+        FrameworkConfig metadata = discovery(config, null);
+        assertTrue(metadata.tools().isEmpty(), "Unrelated invalid groups must not block discovery");
+        try (PackageResourceInspector inspector = inspector(config, null)) {
+            List<Map<String, Object>> resources = inspector.executionDependencyResources(Collections.singletonList(
+                    new PackageResourceInspector.ExecutionResourceRoot("template", "INDEPENDENT")));
+            assertEquals(Collections.singletonList("INDEPENDENT"), resources.stream()
+                    .map(item -> String.valueOf(item.get("logicalId"))).collect(Collectors.toList()));
+        }
+        assertThrows(Exception.class, () -> new FrameworkConfigLoader().load(config, root, root, null),
+                "Strict execution configuration still rejects structurally invalid Tool Groups");
     }
 
     private FrameworkConfig discovery(Path config, String environment) throws Exception {
