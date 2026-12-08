@@ -444,7 +444,9 @@ class ArtifactPublicationFaultTest {
 
     @Test void cancellationArchivesPartialOutputOnlyAfterTheSurvivingWriterIsStopped() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeFalse(isWindows(), "Uses a POSIX Worker and detached-writer fixture");
-        Path childWriterFixture = temp.resolve("child-writer.sh");
+        Path childWriterFixture = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+                .resolve("target/test-fixtures/child-writer-" + java.util.UUID.randomUUID() + ".sh");
+        Files.createDirectories(childWriterFixture.getParent());
         Files.writeString(childWriterFixture, "#!/bin/sh\ntrap '' TERM\n"
                 + "printf 'password=att-test-private-canary\\nbusiness=partial\\n' >> \"$1/case.log\"\n"
                 + "touch \"$1/child.ready\"\n"
@@ -491,7 +493,7 @@ class ArtifactPublicationFaultTest {
                 assertEquals(1, publications.get());
                 assertFalse(child.get().isAlive());
             } finally { if (child.get() != null && child.get().isAlive()) child.get().destroyForcibly(); }
-        }
+        } finally { Files.deleteIfExists(childWriterFixture); }
     }
 
     @Test void queuedCancellationPublishesItsEmptyArchiveWithoutAReconciliationRetry() throws Exception {
