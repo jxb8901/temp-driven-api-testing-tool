@@ -312,9 +312,8 @@ public final class ExecutionSourceClosureResolver {
                     .fromInternalPath(workbook, PackageResourceResolver.Kind.FILE);
             selectedPaths.add(workbookSource.logicalName());
             Path snapshot = new att.snapshot.TestcaseSnapshotService().snapshotPath(workbook);
-            if (Files.exists(snapshot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
-                selectedPaths.add(new PackageResourceResolver(packageRoot)
-                        .fromInternalPath(snapshot, PackageResourceResolver.Kind.FILE).logicalName());
+            selectedPaths.add(new PackageResourceResolver(packageRoot)
+                    .fromInternalPath(snapshot, PackageResourceResolver.Kind.FILE).logicalName());
             Path sidecar = workbook.resolveSibling(workbook.getFileName().toString().replaceFirst("(?i)\\.xlsx$", ".yaml"));
             selectedPaths.add(new PackageResourceResolver(packageRoot)
                     .fromInternalPath(sidecar, PackageResourceResolver.Kind.FILE).logicalName());
