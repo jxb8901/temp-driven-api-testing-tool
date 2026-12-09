@@ -656,7 +656,7 @@ class SourceCandidateValidatorTest {
                 ()->new ExecutionSourceClosureResolver().resolve("first","SIT",firstPackage,configFile,runtimeRoot,
                         revisions("first"),Collections.singletonList(brokenSelection),null,null));
 
-        WorkerRequest debugSelection=new WorkerRequest();debugSelection.target=target;
+        WorkerRequest debugSelection=new WorkerRequest();debugSelection.command="debug";debugSelection.target=target;
         debugSelection.inlineDebugInput=Collections.emptyMap();
         ExecutionSourceClosureResolver.Result debugCaptured=new ExecutionSourceClosureResolver().resolve("first","SIT",
                 firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(debugSelection),null,null);

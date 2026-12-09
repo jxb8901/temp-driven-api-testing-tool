@@ -112,7 +112,8 @@ public final class ExecutionSourceClosureResolver {
 
     private static void addInlineDebugSidecar(Path packageRoot, FrameworkConfig framework,
             WorkerRequest selection, Set<String> selectedPaths) throws Exception {
-        if (selection.target == null
+        if (!("debug".equals(selection.command) || "run".equals(selection.command)
+                || "load".equals(selection.command)) || selection.target == null
                 || !(selection.target.get("type") instanceof String)
                 || !(selection.target.get("id") instanceof String)) return;
         PackageResourceResolver resources = new PackageResourceResolver(packageRoot);
