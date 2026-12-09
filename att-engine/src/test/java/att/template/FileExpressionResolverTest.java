@@ -470,9 +470,49 @@ class FileExpressionResolverTest {
         byte[] legacy = accepted.serialize();
         byte[] refs = accepted.encodeApprovedReferences();
         assertFalse(FileExpressionResolver.FileExpressionSnapshot.looksLikeApprovedReferences(legacy));
+        assertTrue(FileExpressionResolver.FileExpressionSnapshot.looksLikeLegacyAst(legacy));
+        assertEquals(FileExpressionResolver.LEGACY_AST_FORMAT,
+                FileExpressionResolver.FileExpressionSnapshot.payloadFormat(legacy));
         assertTrue(FileExpressionResolver.FileExpressionSnapshot.looksLikeApprovedReferences(refs));
+        assertFalse(FileExpressionResolver.FileExpressionSnapshot.looksLikeLegacyAst(refs));
+        assertEquals(FileExpressionResolver.APPROVED_REFS_FORMAT,
+                FileExpressionResolver.FileExpressionSnapshot.payloadFormat(refs));
         assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, legacy).size());
         assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, refs).size());
+    }
+
+    @Test void openRejectsUnknownPayloadFormatAndTrailingTokens() throws Exception {
+        write("templates/T/request.txt", "contract");
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "log", "message", "&{./request.txt}"),
+                        Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        byte[] refs = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        byte[] garbage = "not-json-and-not-java-stream".getBytes(StandardCharsets.UTF_8);
+        assertEquals(FileExpressionResolver.UNKNOWN_PAYLOAD_FORMAT,
+                FileExpressionResolver.FileExpressionSnapshot.payloadFormat(garbage));
+        FileExpressionResolver.FileExpressionPlanException unknown = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project, garbage));
+        assertEquals("ATT-FILE-PLAN-METADATA-INVALID", unknown.code);
+        assertEquals("FILE_PLAN_OPEN", unknown.stage);
+
+        byte[] trailing = (new String(refs, StandardCharsets.UTF_8) + "\n{\"extra\":true}")
+                .getBytes(StandardCharsets.UTF_8);
+        FileExpressionResolver.FileExpressionPlanException trailingTokens = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project, trailing));
+        assertEquals("ATT-FILE-PLAN-METADATA-INVALID", trailingTokens.code);
+
+        String withExtraProperty = new String(refs, StandardCharsets.UTF_8)
+                .replaceFirst("\\{", "{\"unexpected\":true,");
+        FileExpressionResolver.FileExpressionPlanException extra = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project,
+                        withExtraProperty.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("ATT-FILE-PLAN-METADATA-INVALID", extra.code);
     }
 
     @Test void directFlowLoadSnapshotTraversesTheActualFlowBehindItsSyntheticWrapper() throws Exception {

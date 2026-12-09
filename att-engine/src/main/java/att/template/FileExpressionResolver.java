@@ -5,7 +5,10 @@ import att.core.CaseRuntimeContext;
 import att.flow.FlowDefinition;
 import att.flow.FlowRegistry;
 import att.resource.PackageResourceResolver;
+import att.validation.JsonSchemaVerifier;
+import att.validation.SchemaFiles;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -15,21 +18,30 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.CodeSource;
 import java.security.MessageDigest;
+import java.security.ProtectionDomain;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
+import java.net.URI;
+import java.net.URL;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -50,9 +62,11 @@ public final class FileExpressionResolver {
     public static final String APPROVED_REFS_SCHEMA = "att-approved-file-expression-refs/v1";
     public static final String APPROVED_REFS_FORMAT = "approved-refs/v1";
     public static final String LEGACY_AST_FORMAT = "legacy-java-ast/v1";
+    public static final String UNKNOWN_PAYLOAD_FORMAT = "unknown";
     private static final ObjectMapper APPROVED_REFS_JSON = new ObjectMapper()
             .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, false)
-            .configure(JsonParser.Feature.STRICT_DUPLICATE_DETECTION, true);
+            .configure(JsonParser.Feature.STRICT_DUPLICATE_DETECTION, true)
+            .configure(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, true);
     private static final ThreadLocal<String> APPROVED_REFS_ENGINE_PRODUCT = new ThreadLocal<String>();
     private static final ThreadLocal<String> APPROVED_REFS_ENGINE_GIT_COMMIT = new ThreadLocal<String>();
     private static final Map<Path, FileExpressionSnapshot> APPROVED_SNAPSHOTS = new ConcurrentHashMap<Path, FileExpressionSnapshot>();
@@ -572,6 +586,7 @@ public final class FileExpressionResolver {
                     referenceEntries.add(entry);
                 }
                 document.put("references", referenceEntries);
+                validateApprovedRefsDocument(root, APPROVED_REFS_JSON.valueToTree(document), "FILE_PLAN_ENCODE");
                 byte[] bytes = APPROVED_REFS_JSON.writeValueAsBytes(document);
                 if (bytes.length == 0 || bytes.length > MAX_PORTABLE_SNAPSHOT_BYTES)
                     throw FileExpressionPlanException.io("ATT-FILE-PLAN-RESOURCE-LIMIT", null, null, null,
@@ -593,21 +608,26 @@ public final class FileExpressionResolver {
             if (packageRoot == null || bytes == null || bytes.length == 0 || bytes.length > MAX_PORTABLE_SNAPSHOT_BYTES)
                 throw FileExpressionPlanException.io("ATT-FILE-PLAN-MISSING", null, null, null,
                         "FILE_PLAN_OPEN", "Compiled File-expression snapshot is unavailable or oversized");
-            if (looksLikeApprovedReferences(bytes))
+            String format = payloadFormat(bytes);
+            if (APPROVED_REFS_FORMAT.equals(format))
                 return rebuildFromApprovedReferences(packageRoot, bytes);
-            try {
-                return restoreLegacyAst(packageRoot, bytes);
-            } catch (InvalidClassException unsupported) {
-                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-LEGACY-UNSUPPORTED", null, null, null,
-                        "FILE_PLAN_LEGACY_RESTORE",
-                        "Legacy compiled File-expression plans could not be restored", unsupported);
-            } catch (FileExpressionPlanException failure) {
-                throw failure;
-            } catch (Exception failure) {
-                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-LEGACY-UNSUPPORTED", null, null, null,
-                        "FILE_PLAN_LEGACY_RESTORE",
-                        "Legacy compiled File-expression plans could not be restored", failure);
+            if (LEGACY_AST_FORMAT.equals(format)) {
+                try {
+                    return restoreLegacyAst(packageRoot, bytes);
+                } catch (InvalidClassException unsupported) {
+                    throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-LEGACY-UNSUPPORTED", null, null, null,
+                            "FILE_PLAN_LEGACY_RESTORE",
+                            "Legacy compiled File-expression plans could not be restored", unsupported);
+                } catch (FileExpressionPlanException failure) {
+                    throw failure;
+                } catch (Exception failure) {
+                    throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-LEGACY-UNSUPPORTED", null, null, null,
+                            "FILE_PLAN_LEGACY_RESTORE",
+                            "Legacy compiled File-expression plans could not be restored", failure);
+                }
             }
+            throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                    "FILE_PLAN_OPEN", "Unsupported compiled File-expression payload format");
         }
 
         /** True when {@code bytes} are versioned approved reference metadata rather than Java AST bytes. */
@@ -622,8 +642,19 @@ public final class FileExpressionResolver {
             return false;
         }
 
+        /** True when {@code bytes} begin with the Java serialization stream header {@code AC ED 00 05}. */
+        public static boolean looksLikeLegacyAst(byte[] bytes) {
+            return bytes != null && bytes.length >= 4
+                    && (bytes[0] & 0xff) == 0xac
+                    && (bytes[1] & 0xff) == 0xed
+                    && bytes[2] == 0x00
+                    && bytes[3] == 0x05;
+        }
+
         public static String payloadFormat(byte[] bytes) {
-            return looksLikeApprovedReferences(bytes) ? APPROVED_REFS_FORMAT : LEGACY_AST_FORMAT;
+            if (looksLikeApprovedReferences(bytes)) return APPROVED_REFS_FORMAT;
+            if (looksLikeLegacyAst(bytes)) return LEGACY_AST_FORMAT;
+            return UNKNOWN_PAYLOAD_FORMAT;
         }
 
         /**
@@ -646,12 +677,10 @@ public final class FileExpressionResolver {
                 throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
                         "FILE_PLAN_REBUILD", "Approved File-expression reference metadata is invalid", invalid);
             }
-            if (document == null || !document.isObject() || !APPROVED_REFS_SCHEMA.equals(requiredText(document, "schemaVersion")))
+            if (document == null || !document.isObject())
                 throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
-                        "FILE_PLAN_REBUILD", "Approved File-expression reference metadata has an unsupported schema");
-            if (!APPROVED_REFS_FORMAT.equals(requiredText(document, "format")))
-                throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
-                        "FILE_PLAN_REBUILD", "Approved File-expression reference metadata has an unsupported format");
+                        "FILE_PLAN_REBUILD", "Approved File-expression reference metadata is invalid");
+            validateApprovedRefsDocument(root, document, "FILE_PLAN_REBUILD");
             requireCompatibleEngineIdentity(requiredText(document, "engineProduct"),
                     requiredText(document, "engineGitCommit"));
 
@@ -684,7 +713,7 @@ public final class FileExpressionResolver {
                             "FILE_PLAN_REBUILD", "Approved File-expression plan entry is invalid");
                 String authored = requiredText(planNode, "authoredPath");
                 String sourceDirectoryRelative = requiredPathText(planNode, "sourceDirectory");
-                String logicalPath = requiredPathText(planNode, "logicalPath");
+                String logicalPath = requiredText(planNode, "logicalPath");
                 String fingerprint = requiredText(planNode, "sourceFingerprint");
                 String callSite = inboundCallSites.get(authored + "\0" + sourceDirectoryRelative);
                 if (!fingerprint.matches("[a-f0-9]{64}"))
@@ -734,7 +763,7 @@ public final class FileExpressionResolver {
             for (JsonNode referenceNode : referenceNodes) {
                 String authored = requiredText(referenceNode, "authoredPath");
                 String sourceDirectoryRelative = requiredPathText(referenceNode, "sourceDirectory");
-                String logicalPath = requiredPathText(referenceNode, "logicalPath");
+                String logicalPath = requiredText(referenceNode, "logicalPath");
                 String fingerprint = requiredText(referenceNode, "sourceFingerprint");
                 String callSite = requiredText(referenceNode, "callSite");
                 Path sourceDirectory = resolveApprovedCallerDirectory(root, sourceDirectoryRelative,
@@ -865,6 +894,22 @@ public final class FileExpressionResolver {
 
         private static String relative(Path root, Path path) {
             return root.relativize(path).toString().replace('\\', '/');
+        }
+
+        private static void validateApprovedRefsDocument(Path packageRoot, JsonNode document, String stage)
+                throws FileExpressionPlanException {
+            try {
+                Path schema = SchemaFiles.resolveVersion(packageRoot, APPROVED_REFS_SCHEMA);
+                JsonSchemaVerifier.verify(schema, document);
+            } catch (FileExpressionPlanException failure) {
+                throw failure;
+            } catch (JsonSchemaVerifier.SchemaValidationException invalid) {
+                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                        stage, "Approved File-expression reference metadata failed schema validation", invalid);
+            } catch (Exception failure) {
+                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                        stage, "Approved File-expression reference metadata schema is unavailable", failure);
+            }
         }
 
         private static String referenceEdgeKey(CompiledFileReference reference) {
@@ -1012,7 +1057,7 @@ public final class FileExpressionResolver {
 
     /**
      * Prefer a real {@code att.gitCommit} from packaged builds. When that value is a placeholder,
-     * bind approved-refs metadata to a deterministic compiler compatibility digest of this runtime
+     * bind approved-refs metadata to a deterministic digest of this Engine CodeSource artifact
      * instead of emitting or accepting {@code unknown}.
      */
     static String approvedRefsEngineGitCommit() {
@@ -1035,39 +1080,98 @@ public final class FileExpressionResolver {
         return trimmed.isEmpty() || "unknown".equalsIgnoreCase(trimmed) || trimmed.startsWith("${");
     }
 
+    /**
+     * Fingerprints the full Engine {@link CodeSource} (jar or exploded classes tree) plus the
+     * approved-refs schema/product so placeholder Git commits still pin rebuild to this artifact.
+     * Fails closed when the CodeSource location cannot be resolved or hashed.
+     */
     private static String compilerCompatibilityDigest() {
         String cached = cachedCompilerCompatibilityDigest;
         if (cached != null) return cached;
         synchronized (FileExpressionResolver.class) {
             if (cachedCompilerCompatibilityDigest != null) return cachedCompilerCompatibilityDigest;
             try {
+                Path artifact = engineCodeSourcePath();
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 digest.update(APPROVED_REFS_SCHEMA.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
                 digest.update(Version.PRODUCT.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
-                byte[] catalog = classpathBytes("/att-schemas/catalog.yaml");
-                if (catalog != null) digest.update(catalog);
+                digest.update(artifact.toString().getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
-                byte[] resolverClass = classpathBytes("/"
-                        + FileExpressionResolver.class.getName().replace('.', '/') + ".class");
-                if (resolverClass != null) digest.update(resolverClass);
+                if (Files.isRegularFile(artifact, LinkOption.NOFOLLOW_LINKS)) {
+                    digest.update((byte) 'J');
+                    updateDigestFromFile(digest, artifact);
+                } else if (Files.isDirectory(artifact, LinkOption.NOFOLLOW_LINKS)) {
+                    digest.update((byte) 'D');
+                    updateDigestFromClassTree(digest, artifact);
+                } else {
+                    throw new IllegalStateException("Engine CodeSource is neither a jar nor a classes directory: " + artifact);
+                }
                 cachedCompilerCompatibilityDigest = hex(digest.digest());
                 return cachedCompilerCompatibilityDigest;
+            } catch (RuntimeException failure) {
+                throw failure;
             } catch (Exception failure) {
                 throw new IllegalStateException("Unable to derive File Expression compiler compatibility digest", failure);
             }
         }
     }
 
-    private static byte[] classpathBytes(String resource) throws IOException {
-        try (java.io.InputStream input = FileExpressionResolver.class.getResourceAsStream(resource)) {
-            if (input == null) return null;
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
+    private static Path engineCodeSourcePath() throws Exception {
+        ProtectionDomain domain = FileExpressionResolver.class.getProtectionDomain();
+        if (domain == null)
+            throw new IllegalStateException("Engine ProtectionDomain is unavailable for approved-refs identity");
+        CodeSource codeSource = domain.getCodeSource();
+        if (codeSource == null)
+            throw new IllegalStateException("Engine CodeSource is unavailable for approved-refs identity");
+        URL location = codeSource.getLocation();
+        if (location == null)
+            throw new IllegalStateException("Engine CodeSource location is unavailable for approved-refs identity");
+        URI uri = location.toURI();
+        Path path = Paths.get(uri).toRealPath(LinkOption.NOFOLLOW_LINKS);
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalStateException("Engine CodeSource path does not exist: " + path);
+        return path;
+    }
+
+    private static void updateDigestFromFile(MessageDigest digest, Path file) throws IOException {
+        byte[] buffer = new byte[8192];
+        try (InputStream input = Files.newInputStream(file)) {
             int read;
-            while ((read = input.read(buffer)) >= 0) bytes.write(buffer, 0, read);
-            return bytes.toByteArray();
+            while ((read = input.read(buffer)) >= 0) digest.update(buffer, 0, read);
+        }
+    }
+
+    private static void updateDigestFromClassTree(MessageDigest digest, Path root) throws IOException {
+        final List<Path> entries = new ArrayList<Path>();
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                if (attributes.isSymbolicLink() || Files.isSymbolicLink(file))
+                    throw new IOException("Engine CodeSource tree contains a symbolic link: " + file);
+                if (!attributes.isRegularFile())
+                    throw new IOException("Engine CodeSource tree contains an unsupported entry: " + file);
+                String name = file.getFileName().toString();
+                if (name.endsWith(".class") || name.endsWith(".jar") || name.equals("catalog.yaml")
+                        || name.endsWith(".schema.json") || name.equals("att-build.properties"))
+                    entries.add(file);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        Collections.sort(entries, new Comparator<Path>() {
+            @Override public int compare(Path left, Path right) {
+                return root.relativize(left).toString().replace('\\', '/')
+                        .compareTo(root.relativize(right).toString().replace('\\', '/'));
+            }
+        });
+        if (entries.isEmpty())
+            throw new IllegalStateException("Engine CodeSource classes tree has no digestable artifacts: " + root);
+        for (Path entry : entries) {
+            String relative = root.relativize(entry).toString().replace('\\', '/');
+            digest.update(relative.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            updateDigestFromFile(digest, entry);
+            digest.update((byte) 0);
         }
     }
 

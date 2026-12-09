@@ -943,14 +943,15 @@ public final class PackageValidator {
 
             java.util.List<String> dispatcher = tool.groupScriptArgv();
             java.util.List<String> member = tool.commandArgv();
-            validateLocalToolExecutable(tool, dispatcher.isEmpty() ? member : dispatcher);
+            validateLocalToolExecutable(tool, dispatcher.isEmpty() ? member : dispatcher,
+                    dispatcher.isEmpty() ? "UNGROUPED_COMMAND" : "GROUP_DISPATCHER");
 
             // The Group dispatcher is not a substitute for the member command.
             // Check both when the member has an explicit Package-local executable.
             if (!dispatcher.isEmpty() && !member.isEmpty()) {
                 String first = member.get(0);
                 if (first.startsWith("./") || first.startsWith("../") || first.startsWith("tools/"))
-                    validateLocalToolExecutable(tool, member);
+                    validateLocalToolExecutable(tool, member, "MEMBER");
             }
             // Interpreted scripts can be in a later argument (bash tools/foo.sh).
             // Track all bounded statically referenced Package script sources.
@@ -965,28 +966,271 @@ public final class PackageValidator {
         }
     }
 
-    private void validateLocalToolExecutable(ToolConfig tool, java.util.List<String> command) throws java.io.IOException {
-        if (command.isEmpty()) throw new IllegalArgumentException("Tool command is blank: " + tool.key());
+    private void validateLocalToolExecutable(ToolConfig tool, java.util.List<String> command, String commandRole) throws java.io.IOException {
+        if (command.isEmpty()) throw executableFailure(tool, commandRole, "command-resolution", DiagnosticCodes.TOOL_EXECUTABLE_PATH,
+                "The Package Tool command is blank", null, null, null, null, "unavailable", "unavailable", "unavailable", null);
         String first = command.get(0);
         if (first.contains("${") || first.contains("#{") || first.contains("&{"))
             return; // Dynamic argv remains subject to runtime resolution.
         boolean skipShellExecutableCheck = windows && first.toLowerCase(java.util.Locale.ROOT).endsWith(".sh");
-        Path executable = java.nio.file.Paths.get(first);
+        Path executable;
+        try { executable = java.nio.file.Paths.get(first); }
+        catch (java.nio.file.InvalidPathException invalid) {
+            throw executableFailure(tool, commandRole, "path-resolution", DiagnosticCodes.TOOL_EXECUTABLE_PATH,
+                    "The executable token is not a valid Worker path", first, null, null, null,
+                    "unknown", "unknown", "unavailable", invalid);
+        }
         boolean packageRelative = first.startsWith("./") || first.startsWith("../") || first.startsWith("tools/");
         if (!executable.isAbsolute() && packageRelative) executable = projectRoot.resolve(executable).normalize();
-        else if (!executable.isAbsolute()) executable = findOnPath(first, !skipShellExecutableCheck);
-        Path canonicalProject = projectRoot.toRealPath();
-        Path canonicalExecutable = executable.toRealPath();
+        else if (!executable.isAbsolute()) {
+            try { executable = findOnPath(first, !skipShellExecutableCheck); }
+            catch (java.io.IOException missing) {
+                String code = missing instanceof java.nio.file.AccessDeniedException
+                        ? DiagnosticCodes.TOOL_EXECUTABLE_PERMISSION : DiagnosticCodes.TOOL_EXECUTABLE_MISSING;
+                String check = missing instanceof java.nio.file.AccessDeniedException ? "permission-denied" : "path-resolution";
+                throw executableFailure(tool, commandRole, check, code,
+                        missing instanceof java.nio.file.AccessDeniedException
+                                ? "The Worker could not access an executable on PATH"
+                                : "No matching executable was found on the Worker PATH",
+                        first, null, null, null, "unknown", "unknown", "unavailable", missing);
+            } catch (SecurityException denied) {
+                throw executableFailure(tool, commandRole, "permission-denied", DiagnosticCodes.TOOL_EXECUTABLE_PERMISSION,
+                        "The validation Worker cannot inspect executable candidates on PATH", first, null, null, null,
+                        "unknown", "unknown", "unavailable", denied);
+            }
+        }
+        Path canonicalProject;
+        try { canonicalProject = projectRoot.toRealPath(); }
+        catch (java.io.IOException unavailable) {
+            throw executableFailure(tool, commandRole, "package-root-resolution", DiagnosticCodes.TOOL_EXECUTABLE_PATH,
+                    "The Worker could not resolve the Package root", first, executable, null, null,
+                    "unknown", "unknown", "unavailable", unavailable);
+        } catch (SecurityException denied) {
+            throw executableFailure(tool, commandRole, "permission-denied", DiagnosticCodes.TOOL_EXECUTABLE_PERMISSION,
+                    "The validation Worker cannot access the Package root", first, executable, null, null,
+                    "unknown", "unknown", "unavailable", denied);
+        }
+        Path canonicalExecutable;
+        try { canonicalExecutable = executable.toRealPath(); }
+        catch (java.nio.file.NoSuchFileException missing) {
+            throw executableFailure(tool, commandRole, "exists", DiagnosticCodes.TOOL_EXECUTABLE_MISSING,
+                    "The configured executable does not exist in the validation Worker", first, executable, null, null,
+                    "false", "false", "unavailable", missing);
+        } catch (java.nio.file.AccessDeniedException denied) {
+            throw executableFailure(tool, commandRole, "permission-denied", DiagnosticCodes.TOOL_EXECUTABLE_PERMISSION,
+                    "The validation Worker cannot resolve the configured executable", first, executable, null, null,
+                    "unknown", "unknown", "unavailable", denied);
+        } catch (java.io.IOException resolutionFailure) {
+            throw executableFailure(tool, commandRole, "path-resolution", DiagnosticCodes.TOOL_EXECUTABLE_PATH,
+                    "The validation Worker could not resolve the configured executable", first, executable, null, null,
+                    "unknown", "unknown", "unavailable", resolutionFailure);
+        } catch (SecurityException denied) {
+            throw executableFailure(tool, commandRole, "permission-denied", DiagnosticCodes.TOOL_EXECUTABLE_PERMISSION,
+                    "The validation Worker cannot access the configured executable", first, executable, null, null,
+                    "unknown", "unknown", "unavailable", denied);
+        }
+        boolean exists;
+        boolean regular;
+        boolean symbolic;
+        try {
+            exists = Files.exists(canonicalExecutable, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            regular = Files.isRegularFile(canonicalExecutable, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            symbolic = Files.isSymbolicLink(executable);
+        } catch (SecurityException denied) {
+            throw executableFailure(tool, commandRole, "permission-denied", DiagnosticCodes.TOOL_EXECUTABLE_PERMISSION,
+                    "The validation Worker cannot inspect the configured executable", first, executable, canonicalExecutable,
+                    canonicalProject, "unknown", "unknown", executableMode(canonicalExecutable), denied);
+        }
         if (packageRelative && !canonicalExecutable.startsWith(canonicalProject))
-            throw new IllegalArgumentException("Package-local tool executable escapes package root: " + first);
-        if (Files.isSymbolicLink(executable) || !Files.isRegularFile(canonicalExecutable))
-            throw new IllegalArgumentException("Missing/unsafe tool executable: " + first);
+            throw executableFailure(tool, commandRole, "package-scope", DiagnosticCodes.TOOL_EXECUTABLE_UNSAFE,
+                    "The Package-local executable resolves outside its Package root", first, executable, canonicalExecutable,
+                    canonicalProject, Boolean.toString(exists), Boolean.toString(regular), executableMode(canonicalExecutable), null);
+        if (symbolic || !regular)
+            throw executableFailure(tool, commandRole, symbolic ? "unsafe-symlink" : "regular-file",
+                    DiagnosticCodes.TOOL_EXECUTABLE_UNSAFE,
+                    symbolic ? "The configured executable is a symbolic link" : "The configured executable is not a regular file",
+                    first, executable, canonicalExecutable, canonicalProject, Boolean.toString(exists),
+                    Boolean.toString(regular), executableMode(canonicalExecutable), null);
         if (skipShellExecutableCheck) {
             skippedWindowsShellExecutableChecks.add(tool.key());
             return;
         }
-        if (!Files.isExecutable(canonicalExecutable))
-            throw new IllegalArgumentException("Tool is not executable: " + first);
+        boolean effectiveExecutable;
+        try { effectiveExecutable = Files.isExecutable(canonicalExecutable); }
+        catch (SecurityException denied) {
+            throw executableFailure(tool, commandRole, "permission-denied", DiagnosticCodes.TOOL_EXECUTABLE_PERMISSION,
+                    "The validation Worker cannot check effective execute access", first, executable, canonicalExecutable,
+                    canonicalProject, Boolean.toString(exists), Boolean.toString(regular), executableMode(canonicalExecutable), denied);
+        }
+        if (!effectiveExecutable)
+            throw executableFailure(tool, commandRole, "effective-executable", DiagnosticCodes.TOOL_EXECUTABLE_NOT_EXECUTABLE,
+                    "The validation Worker reports that the resolved file is not executable",
+                    first, executable, canonicalExecutable, canonicalProject, Boolean.toString(exists),
+                    Boolean.toString(regular), executableMode(canonicalExecutable), null);
+    }
+
+    private DiagnosticException executableFailure(ToolConfig tool, String commandRole, String check, String code,
+                                                    String summary, String authoredToken, Path attempted,
+                                                    Path canonical, Path canonicalProject, String exists,
+                                                    String regularFile, String mode, Throwable cause) {
+        String safeToken = safeExecutableToken(authoredToken);
+        String resolved = packagePath(canonical == null ? attempted : canonical, canonicalProject);
+        String sourceRole = DiagnosticLogContext.sourceRole();
+        String revision = DiagnosticLogContext.sourceRevision();
+        String descriptor = tool.sourceFile() == null ? "unavailable" : packagePath(tool.sourceFile(), projectRoot);
+        String field = "GROUP_DISPATCHER".equals(commandRole) ? "script[0]" : "command[0]";
+        String detail = "check=" + check + "; package=" + safeText(DiagnosticLogContext.packageId(), "unknown")
+                + "; environment=" + safeText(global.environment(), "unknown")
+                + "; selectedTarget=tool:" + safeText(tool.key(), "unknown")
+                + "; toolId=" + safeText(tool.localKey(), tool.key())
+                + "; descriptor=" + descriptor + "; commandRole=" + commandRole
+                + "; executableToken=" + safeToken + "; resolvedPath=" + resolved
+                + "; sourceRole=" + sourceRole + "; revision=" + revision
+                + "; exists=" + exists + "; regularFile=" + regularFile
+                + "; posixMode=" + mode + "; effectiveExecutable="
+                + ("effective-executable".equals(check) ? "false" : "unavailable");
+        Path protectedPath = canonical == null ? attempted : canonical;
+        String protectedDetails = "toolId=" + safeText(tool.key(), "unknown")
+                + " commandRole=" + commandRole + " resolution=" + safeText(resolutionKind(authoredToken), "unknown")
+                + " packageRoot=" + projectRoot.toAbsolutePath().normalize()
+                + " configuredExecutablePath=" + (attempted == null ? "unavailable" : attempted.toAbsolutePath().normalize())
+                + " resolvedExecutable=" + (canonical == null ? "unavailable" : canonical.toAbsolutePath().normalize())
+                + " exists=" + exists + " regularFile=" + regularFile + " symbolicLink="
+                + symbolicLinkState(attempted) + " effectiveExecutable="
+                + ("effective-executable".equals(check) ? "false" : "unknown")
+                + " posixMode=" + mode + " ownerGroup=" + executableOwnerGroup(canonical)
+                + " workerIdentity=" + workerIdentity() + " acl=unknown mountNoExec=unknown fileStore=" + fileStore(protectedPath) + "\n"
+                + "directoryTraversal=" + directoryTraversal(protectedPath)
+                + "\noperatorCheck=" + operatorCheck(protectedPath)
+                + protectedCause(cause);
+        DiagnosticLogContext.protectedFailure("validation.executable." + check, protectedDetails);
+        String safeFile = tool.sourceFile() == null ? null : packagePath(tool.sourceFile(), canonicalProject);
+        return new DiagnosticException(code, summary, detail, safeFile, field, null, null, null,
+                null, commandRole, "Inspect the reported Package-relative path and Worker execution context, then rerun Validate.", cause);
+    }
+
+    private String packagePath(Path value, Path canonicalProject) {
+        if (value == null) return "unavailable";
+        try {
+            Path root = canonicalProject == null ? projectRoot.toAbsolutePath().normalize() : canonicalProject;
+            Path path = value.toAbsolutePath().normalize();
+            if (path.startsWith(root)) return root.relativize(path).toString().replace('\\', '/');
+        } catch (Exception ignored) { /* Fall through to a safe external-path label. */ }
+        return "[external path]";
+    }
+
+    private static String safeExecutableToken(String value) {
+        if (value == null || value.trim().isEmpty()) return "unavailable";
+        String safe = att.security.SecretProtection.text(value).replace('\\', '/');
+        if (safe.startsWith("/") || safe.matches("^[A-Za-z]:/.*")) return "[absolute executable]";
+        if (safe.length() > 160) safe = safe.substring(0, 160) + "...";
+        return safe.replaceAll("[\\r\\n\\t]", " ");
+    }
+
+    private static String safeText(String value, String fallback) {
+        if (value == null || value.trim().isEmpty()) return fallback;
+        String safe = att.security.SecretProtection.text(value).replaceAll("[\\r\\n\\t]", " ");
+        return safe.length() > 160 ? safe.substring(0, 160) + "..." : safe;
+    }
+
+    private static String resolutionKind(String token) {
+        if (token == null) return "unknown";
+        if (token.startsWith("./") || token.startsWith("../") || token.startsWith("tools/")) return "PACKAGE_RELATIVE";
+        try { return java.nio.file.Paths.get(token).isAbsolute() ? "ABSOLUTE" : "PATH"; }
+        catch (RuntimeException invalid) { return "unknown"; }
+    }
+
+    private static String executableMode(Path path) {
+        if (path == null) return "unavailable";
+        try { return java.nio.file.attribute.PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)); }
+        catch (UnsupportedOperationException | java.io.IOException | SecurityException unavailable) { return "unavailable"; }
+    }
+
+    private static String executableOwnerGroup(Path path) {
+        if (path == null) return "unavailable";
+        try {
+            java.util.Map<String, Object> unix = Files.readAttributes(path, "unix:uid,gid", java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            java.nio.file.attribute.PosixFileAttributes posix = Files.readAttributes(path,
+                    java.nio.file.attribute.PosixFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            return "uid=" + unix.get("uid") + ",gid=" + unix.get("gid")
+                    + ",owner=" + posix.owner().getName() + ",group=" + posix.group().getName();
+        }
+        catch (UnsupportedOperationException | java.io.IOException | SecurityException unavailable) { return "unavailable"; }
+    }
+
+    private static String symbolicLinkState(Path path) {
+        if (path == null) return "unknown";
+        try { return Boolean.toString(Files.isSymbolicLink(path)); }
+        catch (SecurityException unavailable) { return "unknown"; }
+    }
+
+    private static String workerIdentity() {
+        try {
+            Class<?> type = Class.forName("com.sun.security.auth.module.UnixSystem");
+            Object identity = type.getDeclaredConstructor().newInstance();
+            Object uid = type.getMethod("getUid").invoke(identity);
+            Object gid = type.getMethod("getGid").invoke(identity);
+            return "uid=" + uid + ",gid=" + gid;
+        } catch (Exception | LinkageError unavailable) {
+            return "user=" + safeText(System.getProperty("user.name"), "unknown") + ",uid=unknown,gid=unknown";
+        }
+    }
+
+    private static String fileStore(Path path) {
+        if (path == null) return "unknown";
+        try {
+            Path existing = Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) ? path : path.getParent();
+            if (existing == null) return "unknown";
+            java.nio.file.FileStore store = Files.getFileStore(existing);
+            return safeText(store.name(), "unknown") + "/" + safeText(store.type(), "unknown");
+        } catch (Exception | LinkageError unavailable) { return "unknown"; }
+    }
+
+    private static String directoryTraversal(Path path) {
+        if (path == null) return "unavailable";
+        StringBuilder result = new StringBuilder();
+        Path current = path.toAbsolutePath().normalize().getParent();
+        int checked = 0;
+        while (current != null && checked++ < 8) {
+            if (result.length() > 0) result.append(',');
+            String searchable;
+            try { searchable = Boolean.toString(Files.isExecutable(current)); }
+            catch (SecurityException unavailable) { searchable = "unknown"; }
+            result.append(current).append("[searchable=").append(searchable).append(']');
+            current = current.getParent();
+        }
+        return result.length() == 0 ? "unavailable" : result.toString();
+    }
+
+    private static String shellQuote(Path value) {
+        if (value == null) return "<unresolved>";
+        return "'" + value.toAbsolutePath().normalize().toString().replace("'", "'\\''") + "'";
+    }
+
+    private static String operatorCheck(Path value) {
+        if (value == null) return "inspect the unresolved executable in the Worker context";
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        String quoted = shellQuote(value);
+        if (os.contains("win")) {
+            String path = value.toAbsolutePath().normalize().toString().replace("\"", "\"\"");
+            return "whoami /all; icacls \"" + path + "\"";
+        }
+        if (os.contains("mac") || os.contains("darwin"))
+            return "id; stat -f '%Sp %Lp %Su:%Sg %N' " + quoted + "; ls -ldeO " + quoted
+                    + "; df -P " + quoted + "; mount | grep -F -- " + quoted;
+        return "id; stat -c '%A %a %U:%G %n' -- " + quoted + "; namei -l -- " + quoted
+                + "; getfacl -p " + quoted
+                + "; findmnt -T " + quoted + " -o TARGET,FSTYPE,OPTIONS";
+    }
+
+    private static String protectedCause(Throwable cause) {
+        if (cause == null) return "";
+        java.io.StringWriter trace = new java.io.StringWriter();
+        cause.printStackTrace(new java.io.PrintWriter(trace));
+        String safe = att.security.SecretProtection.text(trace.toString()).replace("\r\n", "\n").replace('\r', '\n');
+        if (safe.length() > 2500) safe = safe.substring(0, 2500) + "\n... original cause truncated ...";
+        return "\noriginalCauseAndStack:\n" + safe;
     }
 
     private void validateSshIdentity(ToolConfig tool, att.config.SshConfig target) throws java.io.IOException {
@@ -1005,12 +1249,16 @@ public final class PackageValidator {
     }
     private Path findOnPath(String executable, boolean requireExecutable) throws java.io.IOException {
         String path = att.security.ExecutionEnvironment.get("PATH");
+        Path firstNonExecutable = null;
         if (path != null) for (String directory : path.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
             for (String name : executableCandidates(executable, windows, att.security.ExecutionEnvironment.get("PATHEXT"))) {
                 Path candidate = java.nio.file.Paths.get(directory).resolve(name);
-                if (Files.isRegularFile(candidate) && (!requireExecutable || Files.isExecutable(candidate))) return candidate;
+                if (!Files.isRegularFile(candidate)) continue;
+                if (!requireExecutable || Files.isExecutable(candidate)) return candidate;
+                if (firstNonExecutable == null) firstNonExecutable = candidate;
             }
         }
+        if (firstNonExecutable != null) return firstNonExecutable;
         throw new java.io.IOException("Executable not found on PATH: " + executable);
     }
 
