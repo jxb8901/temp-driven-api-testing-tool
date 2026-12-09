@@ -40,7 +40,9 @@ jobs:
   java-8-compatibility:
     name: Java 8 / CLI, Engine, and Worker
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Allow Central 429 backoff during warm/verify without hitting the job ceiling
+    # (clean+verify under -U previously exhausted 15m while only resolving plugins).
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -63,11 +65,22 @@ jobs:
           java-version: '8'
           cache: maven
 
-      - name: Verify Java 8 modules
-        # Parallel CI jobs can trip Maven Central HTTP 429 before tests start.
+      # Parallel CI jobs can trip Maven Central HTTP 429 before tests start.
+      # Warm serially without clean/-U so plugins and att:* modules land locally first.
+      - name: Warm Java 8 Maven dependencies with Central retry
         run: |
           chmod +x scripts/ci-mvn-with-central-retry.sh
-          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -pl att-engine,att-cli,att-worker -am clean verify
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-engine,att-cli,att-worker -am \
+            package -DskipTests
+
+      - name: Verify Java 8 modules
+        env:
+          # Warm already jittered; keep the verify step responsive once deps are local.
+          ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
+          ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -pl att-engine,att-cli,att-worker -am verify
 
       - name: Upload test reports on failure
         if: failure()
@@ -376,14 +389,16 @@ jobs:
             if ATT_MAVEN_THREADS="${ATT_MAVEN_THREADS:-1C}" ./build.sh 2>&1 | tee "$log"; then
               exit 0
             fi
-            if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Connection reset|Remote host terminated the handshake|HTTP Status: 429' "$log"; then
+            if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Could not transfer|Plugin .+ could not be resolved|Connection reset|Remote host terminated the handshake|HTTP Status: 429|Transfer failed' "$log"; then
               echo "Release build failed without a Maven Central transfer error; not retrying"
               exit 1
             fi
-            backoff=$((attempt * 30))
-            if [ "$backoff" -gt 180 ]; then backoff=180; fi
-            echo "Maven Central release attempt ${attempt}/${attempts} failed; backing off ${backoff}s"
-            sleep "$backoff"
+            backoff=$((attempt * 20))
+            if [ "$backoff" -gt 120 ]; then backoff=120; fi
+            jitter=$(( (RANDOM % 15) + 1 ))
+            wait=$((backoff + jitter))
+            echo "Maven Central release attempt ${attempt}/${attempts} failed; backing off ${wait}s"
+            sleep "$wait"
           done
           exit 1
 
