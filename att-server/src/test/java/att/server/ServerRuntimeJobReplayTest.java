@@ -599,9 +599,15 @@ class ServerRuntimeJobReplayTest {
             var debugInput=ServerRuntime.JSON.createObjectNode();debugInput.put("packageId","p");debugInput.put("environment","SIT");
             debugInput.putObject("target").put("type","template").put("id","INLINE_ONLY");
             debugInput.putObject("input").putArray("testdata").add("testdata/inline-only.yaml");
+            long beforeCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> debugDraft=runtime.createDebugDraft(debugInput,"alice");
+            assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount());
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitDebugDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",debugDraft.get("draftId"))),"bob"));
             String debugId=String.valueOf(runtime.submitDebugDraft(ServerRuntime.JSON.valueToTree(Map.of(
                     "packageId","p","draftId",debugDraft.get("draftId"))),"alice").get("jobId"));
+            assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount(),
+                    "Admission must reuse the closure captured for the approved draft");
             await(runtime,debugId);
             assertEquals("PASS",runtime.jobRecord(debugId).get("status"),runtime.resultRecord(debugId).toString());
             assertInlineDebugTestdataSnapshot(fixture,debugId,"inline-only.yaml",null);
