@@ -80,7 +80,7 @@ class ServerRuntimeJobReplayTest {
         Path ownerRoot=temp.resolve("owner-package");
         Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  centralConfigurationEditingEnabled: true\n  packageConfiguration: {sourceEditingEnabled: true}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n"
                 +(maxConcurrentLoad==null?"":"  maxConcurrentLoad: "+maxConcurrentLoad+"\n")
-                +"  queuedLimit: 2\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(root)+", "+ServerRuntimeTestSupport.yaml(ownerRoot)+"]\n  entries:\n    p: {path: "+ServerRuntimeTestSupport.yaml(root)+", editors: [publisher]}\n    owner: "+ServerRuntimeTestSupport.yaml(ownerRoot)+"\n");
+                +"  queuedLimit: 2\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(root)+", "+ServerRuntimeTestSupport.yaml(ownerRoot)+"]\n  entries:\n    p: {path: "+ServerRuntimeTestSupport.yaml(root)+", editors: [alice]}\n    owner: {path: "+ServerRuntimeTestSupport.yaml(ownerRoot)+", editors: [alice, owner]}\n");
         Path libs=Files.createDirectory(temp.resolve("unified-libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
@@ -1029,6 +1029,7 @@ class ServerRuntimeJobReplayTest {
 
             Files.writeString(template,"schemaVersion: att-template/v3.6\nname: SNAPSHOT\ndescription: Package B assertion fixture\nactions:\n  show: {type: log, message: '&{../../files/value.txt}'}\n");
             Files.writeString(fixture.root.resolve("files/value.txt"),"new-B");
+            runtime.importConfiguredPackageSource("p","alice","test-import-package-b-assertion");
             activateCentralConfig(runtime,configSourceA+"\n# central Config B\n");
             Map<String,Object> newDraft=runtime.createRunDraft(runDefinition,"alice");
             newId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(newDraft.get("draftId"))),"alice","alice").get("jobId"));
@@ -1300,10 +1301,13 @@ class ServerRuntimeJobReplayTest {
         Path root="owner".equals(packageId)?fixture.ownerRoot:fixture.root;
         String configured=Files.readString(fixture.server);
         String pathLiteral=ServerRuntimeTestSupport.yaml(root);
-        String old="    "+packageId+": "+pathLiteral+"\n";
-        assertTrue(configured.contains(old),"Missing Package entry to rewrite as an editors object:\n"+configured);
-        String rewritten=configured.replace(old,"    "+packageId+":\n      path: "+pathLiteral+"\n      editors: ["
-                +String.join(", ",editors)+"]\n");
+        String flowPrefix="    "+packageId+": {path: "+pathLiteral+", editors: [";
+        int start=configured.indexOf(flowPrefix);
+        assertTrue(start>=0,"Missing Package editors entry to rewrite:\n"+configured);
+        int listStart=start+flowPrefix.length();
+        int listEnd=configured.indexOf(']',listStart);
+        assertTrue(listEnd>listStart,"Malformed Package editors list:\n"+configured);
+        String rewritten=configured.substring(0,listStart)+String.join(", ",editors)+configured.substring(listEnd);
         assertNotEquals(configured,rewritten);
         Files.writeString(fixture.server,rewritten);
     }
@@ -1555,6 +1559,7 @@ class ServerRuntimeJobReplayTest {
             assertEquals(true,runtime.loadScheduleView(strict,"alice").get("sourceSnapshotAvailable"));
             Path unrelated=fixture.root.resolve("templates/BAD/template.yaml");String originalUnrelated=Files.readString(unrelated);
             Files.writeString(unrelated,originalUnrelated+"# unrelated change\n");
+            runtime.importConfiguredPackageSource("p","alice","test-import-schedule-policy-unrelated");
             Map<String,Object> blocked=runtime.triggerLoadSchedule(strictId,"alice");
             assertEquals("package-revision-changed",blocked.get("reason"));assertNull(blocked.get("jobId"));
             assertTrue(runtime.loadSchedule(strictId).enabled);
@@ -1575,6 +1580,7 @@ class ServerRuntimeJobReplayTest {
             assertEquals(1,runtime.store.auditOutcomes("SCHEDULE_SOURCE_REVALIDATED").size());
             assertTrue(runtime.store.auditOutcomes("SCHEDULE_SOURCE_REVALIDATED").get(0).contains("stored="+stored));
             Files.writeString(unrelated,originalUnrelated);
+            runtime.importConfiguredPackageSource("p","alice","test-import-schedule-policy-restore");
             clock.advance(Duration.ofMinutes(16));
             Map<String,Object> restored=runtime.triggerLoadSchedule(strictId,"alice");
             LoadSchedule afterRestore=runtime.loadSchedule(strictId);
@@ -1592,6 +1598,7 @@ class ServerRuntimeJobReplayTest {
                     "Schedule source leases must survive Server restart");
             Path target=fixture.root.resolve("templates/SIMPLE/template.yaml");
             Files.writeString(target,Files.readString(target).replace("&{../../files/value.txt}","compatible latest target"));
+            runtime.importConfiguredPackageSource("p","alice","test-import-schedule-policy-compatible-ignore");
             clock.advance(Duration.ofMinutes(16));
             Map<String,Object> compatible=runtime.triggerLoadSchedule(ignoreId,"alice");assertEquals("submitted",compatible.get("status"),compatible.toString());
             await(runtime,String.valueOf(compatible.get("jobId")));
@@ -1599,6 +1606,7 @@ class ServerRuntimeJobReplayTest {
             assertEquals(stored,runtime.loadSchedule(ignoreId).expectedRevisionDigest);
             clock.advance(Duration.ofMinutes(16));
             Files.delete(target);
+            runtime.importConfiguredPackageSource("p","alice","test-import-schedule-policy-delete-target");
             Map<String,Object> invalid=runtime.triggerLoadSchedule(ignoreId,"alice");
             assertEquals("failed-to-submit",invalid.get("status"));assertNull(invalid.get("jobId"));
         }
@@ -1634,6 +1642,7 @@ class ServerRuntimeJobReplayTest {
             assertNotNull(pause.expectedRevisionDigest);
             Path scenario=fixture.root.resolve("load/smoke.yaml");
             Files.writeString(scenario,Files.readString(scenario).replace("duration: 1s","duration: 2s"));
+            runtime.importConfiguredPackageSource("p","alice","test-import-file-backed-smoke-duration");
             Map<String,Object> strictResult=runtime.triggerLoadSchedule(strictId,"alice");
             assertEquals("package-revision-changed",strictResult.get("reason"));assertNull(strictResult.get("jobId"));
             assertTrue(runtime.loadSchedule(strictId).enabled);
@@ -1855,8 +1864,7 @@ class ServerRuntimeJobReplayTest {
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.rerunJob(original,replayConfirmation(review,true,null),"alice"));
             runtime.store.setAuthActive("alice",true);
             Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),"# changed\n",java.nio.file.StandardOpenOption.APPEND);
-            runtime.store.createAuthUser("publisher","Publisher","unused","USER","csrf");
-            assertEquals(true,runtime.importConfiguredPackageSource("p","publisher","replay-stale-import").get("published"));
+            assertEquals(true,runtime.importConfiguredPackageSource("p","alice","test-import-replay-snapshot-stale").get("published"));
             ServerRuntime.JobConflictException mismatch=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.createJobReplayDraft(original,"alice"));
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",mismatch.code);
             ServerRuntime.JobConflictException stale=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.rerunJob(original,replayConfirmation(review,true,null),"alice"));
@@ -1877,6 +1885,7 @@ class ServerRuntimeJobReplayTest {
             original=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of("packageId","p","scenario","load/smoke.yaml","environment","SIT")),"alice").get("jobId"));await(runtime,original);
             originalResult=(String)runtime.store.get(original).get("resultJson");originalRevision=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec")).revision();
             Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),"# compatible current package change\n",java.nio.file.StandardOpenOption.APPEND);
+            runtime.importConfiguredPackageSource("p","alice","test-import-replay-current-compatible");
             ServerRuntime.JobConflictException strict=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.createJobReplayDraft(original,"alice",ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","strict"))));
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",strict.code);
             Map<String,Object> edits=Map.of("load",Map.of("duration","24h"),
@@ -1920,6 +1929,7 @@ class ServerRuntimeJobReplayTest {
             Map<String,Object> staleReview=runtime.createJobReplayDraft(original,"alice",ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","current")));
             long jobsBeforeStaleSubmit=jobCount(runtime,"alice");
             Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),"# changed after validation\n",java.nio.file.StandardOpenOption.APPEND);
+            runtime.importConfiguredPackageSource("p","alice","test-import-replay-draft-stale");
             assertNotNull(staleReview.get("intentId"),"Runnable replay reviews include a confirmation intent");
             ServerRuntime.JobConflictException stale=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.rerunJob(original,replayConfirmation(staleReview,true,"current"),"alice"));
             assertEquals("ATT-SERVER-REPLAY-DRAFT-STALE",stale.code);
@@ -1985,7 +1995,9 @@ class ServerRuntimeJobReplayTest {
             definition.putObject("target").put("type","template").put("id","SIMPLE");definition.putObject("input");definition.putObject("options").put("debug",false);
             Map<String,Object> validated=runtime.createRunDraft(definition,"alice");
             String original=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(validated.get("draftId"))),"alice","alice").get("jobId"));await(runtime,original);
-            Files.delete(fixture.root.resolve("templates/SIMPLE/template.yaml"));long count=jobCount(runtime,"alice");
+            Files.delete(fixture.root.resolve("templates/SIMPLE/template.yaml"));
+            runtime.importConfiguredPackageSource("p","alice","test-import-replay-removed-target");
+            long count=jobCount(runtime,"alice");
             Map<String,Object> invalid=runtime.createJobReplayDraft(original,"alice",ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","current")));
             assertEquals("invalid",invalid.get("validationState"));assertEquals("ATT-SERVER-REPLAY-RESOURCE-MISSING",invalid.get("errorCode"));
             assertNull(invalid.get("intentId"),"An unresolved target cannot receive a runnable confirmation intent");
@@ -2326,7 +2338,10 @@ class ServerRuntimeJobReplayTest {
                 awaitRunning(runtime,id);
                 if("runtime-config".equals(revisionChange)) {
                     activateCentralConfig(runtime,originalConfig+"# changed after LOAD admission\n");
-                } else Files.writeString(changedPackageFile,originalTemplate+"# changed after LOAD admission\n");
+                } else {
+                    Files.writeString(changedPackageFile,originalTemplate+"# changed after LOAD admission\n");
+                    runtime.importConfiguredPackageSource("owner","owner","test-import-business-metric-package");
+                }
                 await(runtime,id);
                 Map<String,Object> manifest=awaitSutMetrics(runtime,id);
                 String expectedCode="runtime-config".equals(revisionChange)?"BUSINESS_CALL_CONFIG_CHANGED":"BUSINESS_CALL_PACKAGE_CHANGED";
