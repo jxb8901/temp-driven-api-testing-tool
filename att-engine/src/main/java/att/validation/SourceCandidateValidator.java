@@ -260,7 +260,7 @@ public final class SourceCandidateValidator {
         for (FileExpressionResolver.CompiledFileDependency dependency : mergedPlans.dependencies())
             addSelectedPackagePath(pkg, selected.paths, dependency.logicalPath());
         return new ExecutionSourceClosureResolver.Result(resolution,
-                mergedPlans.serialize(),
+                mergedPlans.encodeApprovedReferences(),
                 configurationIdentity, selected.paths);
     }
 
@@ -585,7 +585,7 @@ public final class SourceCandidateValidator {
         FrameworkConfig effective = new FrameworkConfigLoader().loadDiscovery(config, runtime, pkg,
                 "default".equalsIgnoreCase(selected) ? null : selected);
         return FileExpressionResolver.FileExpressionSnapshot.merge(pkg,
-                fileExpressionSnapshots(pkg, effective, executionRoots)).serialize();
+                fileExpressionSnapshots(pkg, effective, executionRoots)).encodeApprovedReferences();
     }
 
     private static PackageValidator.ValidationSummary packageSummary(Path pkg, Path configFile,

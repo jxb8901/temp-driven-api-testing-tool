@@ -4,7 +4,7 @@ This note records the implementation boundaries for protected diagnostics (#443)
 
 ## Protected diagnostics
 
-Server admission failures carry the HTTP request ID and a bounded stage name into protected Server logs. Source snapshot admission maps stale approved revisions to a conflict, metadata size-limit failures to HTTP 413, and internal capture or restore failures to HTTP 500. The mapped public failure keeps a safe summary and the original cause for protected logging. Source capture and snapshot verification finish before the Job is handed to the worker queue.
+Server admission failures carry the HTTP request ID and a bounded stage name into protected Server logs. Source snapshot admission maps stale approved revisions to a conflict, metadata size-limit failures to HTTP 413, typed File Expression plan failures to stable `ATT-FILE-PLAN-*` codes (#454), and other internal capture or restore failures to HTTP 500. The mapped public failure keeps a safe summary and the original cause for protected logging. Source capture and snapshot verification finish before the Job is handed to the worker queue.
 
 Worker source-operation errors retain their bounded cause and suppressed cleanup trace for Server-side protected logging. Debug and LOAD runtime failures preserve their primary cause; cleanup or evidence failures are attached as suppressed exceptions and logged with run, iteration, request, or source-lease owner correlation where available. Log text passes through secret protection, and Engine paths are rendered relative to the Package root when that root is available.
 

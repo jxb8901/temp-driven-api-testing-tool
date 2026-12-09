@@ -1,9 +1,13 @@
 package att.template;
 
+import att.Version;
 import att.core.CaseRuntimeContext;
 import att.flow.FlowDefinition;
 import att.flow.FlowRegistry;
 import att.resource.PackageResourceResolver;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
@@ -41,6 +45,12 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class FileExpressionResolver {
     private static final int MAX_PORTABLE_SNAPSHOT_BYTES = 128 * 1024 * 1024;
+    /** Versioned approved File Expression reference metadata (no Java AST bytes). */
+    public static final String APPROVED_REFS_SCHEMA = "att-approved-file-expression-refs/v1";
+    public static final String APPROVED_REFS_FORMAT = "approved-refs/v1";
+    public static final String LEGACY_AST_FORMAT = "legacy-java-ast/v1";
+    private static final ObjectMapper APPROVED_REFS_JSON = new ObjectMapper()
+            .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, false);
     private static final Map<Path, FileExpressionSnapshot> APPROVED_SNAPSHOTS = new ConcurrentHashMap<Path, FileExpressionSnapshot>();
     private final Path projectRoot;
     private final PackageResourceResolver packageResources;
@@ -55,15 +65,25 @@ public final class FileExpressionResolver {
     private final AtomicLong renderedChars = new AtomicLong();
 
     public FileExpressionResolver(Path projectRoot) {
-        this(projectRoot, null);
+        this(projectRoot, null, false);
     }
 
     public FileExpressionResolver(Path projectRoot, FileExpressionSnapshot snapshot) {
+        this(projectRoot, snapshot, false);
+    }
+
+    /** Live compiler that never binds a registered approved snapshot (used for reconstruction). */
+    static FileExpressionResolver forReconstruction(Path projectRoot) {
+        return new FileExpressionResolver(projectRoot, null, true);
+    }
+
+    private FileExpressionResolver(Path projectRoot, FileExpressionSnapshot snapshot, boolean ignoreApprovedRegistration) {
         if (projectRoot == null) throw new IllegalArgumentException("ATT package root is required for &{...}");
         try { this.projectRoot = projectRoot.toRealPath(); }
         catch (Exception error) { throw new IllegalArgumentException("ATT package root is unavailable", error); }
         this.packageResources = new PackageResourceResolver(this.projectRoot);
-        this.snapshot = snapshot == null ? APPROVED_SNAPSHOTS.get(this.projectRoot) : snapshot;
+        if (ignoreApprovedRegistration) this.snapshot = null;
+        else this.snapshot = snapshot == null ? APPROVED_SNAPSHOTS.get(this.projectRoot) : snapshot;
     }
 
     /** Installs a Server-approved immutable plan snapshot for this private Worker Package root. */
@@ -503,7 +523,249 @@ public final class FileExpressionResolver {
             return new FileExpressionSnapshot(root, merged, mergedReferences);
         }
 
-        /** Encodes immutable plan nodes for a private, integrity-checked Worker snapshot archive. */
+        /**
+         * Encodes value-free approved File Expression reference metadata for cross-process transport.
+         * The payload contains no Java serialized ASTs and no duplicate source bodies.
+         */
+        public byte[] encodeApprovedReferences() throws Exception {
+            try {
+                Path root = projectRoot.toRealPath().normalize();
+                Map<String, Object> document = new LinkedHashMap<String, Object>();
+                document.put("schemaVersion", APPROVED_REFS_SCHEMA);
+                document.put("format", APPROVED_REFS_FORMAT);
+                document.put("engineProduct", Version.PRODUCT);
+                document.put("engineGitCommit", Version.GIT_COMMIT);
+                List<Map<String, Object>> planEntries = new ArrayList<Map<String, Object>>();
+                for (CompiledFileDependency dependency : dependencies()) {
+                    Map<String, Object> entry = new LinkedHashMap<String, Object>();
+                    entry.put("authoredPath", dependency.authoredPath());
+                    entry.put("sourceDirectory", dependency.sourceDirectory());
+                    entry.put("logicalPath", dependency.logicalPath());
+                    entry.put("sourceFingerprint", dependency.sourceFingerprint());
+                    planEntries.add(entry);
+                }
+                document.put("plans", planEntries);
+                List<Map<String, Object>> referenceEntries = new ArrayList<Map<String, Object>>();
+                for (CompiledFileReference reference : references) {
+                    Map<String, Object> entry = new LinkedHashMap<String, Object>();
+                    entry.put("authoredPath", reference.authoredPath());
+                    entry.put("sourceDirectory", reference.sourceDirectory());
+                    entry.put("logicalPath", reference.logicalPath());
+                    entry.put("sourceFingerprint", reference.sourceFingerprint());
+                    entry.put("callSite", reference.callSite());
+                    referenceEntries.add(entry);
+                }
+                document.put("references", referenceEntries);
+                byte[] bytes = APPROVED_REFS_JSON.writeValueAsBytes(document);
+                if (bytes.length == 0 || bytes.length > MAX_PORTABLE_SNAPSHOT_BYTES)
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-RESOURCE-LIMIT", null, null, null,
+                            "FILE_PLAN_ENCODE", "Approved File-expression reference metadata exceeds the source snapshot limit");
+                return bytes;
+            } catch (FileExpressionPlanException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-INTERNAL", null, null, null,
+                        "FILE_PLAN_ENCODE", "Unable to encode approved File-expression references", failure);
+            }
+        }
+
+        /**
+         * Opens an approved File Expression payload. New-format approved reference metadata is
+         * reconstructed from the verified Package tree; legacy Java AST payloads remain readable.
+         */
+        public static FileExpressionSnapshot open(Path packageRoot, byte[] bytes) throws Exception {
+            if (packageRoot == null || bytes == null || bytes.length == 0 || bytes.length > MAX_PORTABLE_SNAPSHOT_BYTES)
+                throw FileExpressionPlanException.io("ATT-FILE-PLAN-MISSING", null, null, null,
+                        "FILE_PLAN_OPEN", "Compiled File-expression snapshot is unavailable or oversized");
+            if (looksLikeApprovedReferences(bytes))
+                return rebuildFromApprovedReferences(packageRoot, bytes);
+            try {
+                return restoreLegacyAst(packageRoot, bytes);
+            } catch (InvalidClassException unsupported) {
+                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-LEGACY-UNSUPPORTED", null, null, null,
+                        "FILE_PLAN_LEGACY_RESTORE",
+                        "Legacy compiled File-expression plans could not be restored", unsupported);
+            } catch (FileExpressionPlanException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-LEGACY-UNSUPPORTED", null, null, null,
+                        "FILE_PLAN_LEGACY_RESTORE",
+                        "Legacy compiled File-expression plans could not be restored", failure);
+            }
+        }
+
+        /** True when {@code bytes} are versioned approved reference metadata rather than Java AST bytes. */
+        public static boolean looksLikeApprovedReferences(byte[] bytes) {
+            if (bytes == null || bytes.length == 0) return false;
+            int index = 0;
+            while (index < bytes.length) {
+                byte value = bytes[index];
+                if (value == ' ' || value == '\n' || value == '\r' || value == '\t') { index++; continue; }
+                return value == '{';
+            }
+            return false;
+        }
+
+        public static String payloadFormat(byte[] bytes) {
+            return looksLikeApprovedReferences(bytes) ? APPROVED_REFS_FORMAT : LEGACY_AST_FORMAT;
+        }
+
+        /**
+         * Reconstructs an immutable snapshot from approved reference metadata and the verified Package tree.
+         * Compiles each unique approved reference once; never falls back to mutable/latest source outside the tree.
+         */
+        public static FileExpressionSnapshot rebuildFromApprovedReferences(Path packageRoot, byte[] metadata) throws Exception {
+            if (packageRoot == null || metadata == null || metadata.length == 0 || metadata.length > MAX_PORTABLE_SNAPSHOT_BYTES)
+                throw FileExpressionPlanException.io("ATT-FILE-PLAN-MISSING", null, null, null,
+                        "FILE_PLAN_REBUILD", "Approved File-expression reference metadata is unavailable or oversized");
+            Path root;
+            try { root = packageRoot.toRealPath().normalize(); }
+            catch (Exception unavailable) {
+                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-IO", null, null, null,
+                        "FILE_PLAN_REBUILD", "Approved Package root is unavailable for File-expression rebuild", unavailable);
+            }
+            JsonNode document;
+            try { document = APPROVED_REFS_JSON.readTree(metadata); }
+            catch (Exception invalid) {
+                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                        "FILE_PLAN_REBUILD", "Approved File-expression reference metadata is invalid", invalid);
+            }
+            if (document == null || !document.isObject() || !APPROVED_REFS_SCHEMA.equals(text(document, "schemaVersion")))
+                throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                        "FILE_PLAN_REBUILD", "Approved File-expression reference metadata has an unsupported schema");
+            String engineProduct = text(document, "engineProduct");
+            String engineGitCommit = text(document, "engineGitCommit");
+            if (engineProduct == null || !engineProduct.equals(Version.PRODUCT))
+                throw FileExpressionPlanException.io("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", null, null, null,
+                        "FILE_PLAN_REBUILD",
+                        "Approved File-expression references require Engine " + engineProduct
+                                + " but this runtime is " + Version.PRODUCT);
+            if (engineGitCommit != null && !"unknown".equals(engineGitCommit)
+                    && !"unknown".equals(Version.GIT_COMMIT)
+                    && !engineGitCommit.equals(Version.GIT_COMMIT))
+                throw FileExpressionPlanException.io("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", null, null, null,
+                        "FILE_PLAN_REBUILD",
+                        "Approved File-expression references require Engine build " + engineGitCommit
+                                + " but this runtime is " + Version.GIT_COMMIT);
+
+            JsonNode planNodes = document.get("plans");
+            JsonNode referenceNodes = document.get("references");
+            if (planNodes == null || !planNodes.isArray() || referenceNodes == null || !referenceNodes.isArray())
+                throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                        "FILE_PLAN_REBUILD", "Approved File-expression reference metadata is incomplete");
+
+            FileExpressionResolver compiler = FileExpressionResolver.forReconstruction(root);
+            Map<ReferenceKey, CompiledFilePlan> rebuilt = new LinkedHashMap<ReferenceKey, CompiledFilePlan>();
+            for (JsonNode planNode : planNodes) {
+                if (planNode == null || !planNode.isObject())
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                            "FILE_PLAN_REBUILD", "Approved File-expression plan entry is invalid");
+                String authored = requiredText(planNode, "authoredPath");
+                String sourceDirectoryRelative = requiredText(planNode, "sourceDirectory");
+                String logicalPath = requiredText(planNode, "logicalPath");
+                String fingerprint = requiredText(planNode, "sourceFingerprint");
+                if (!fingerprint.matches("[a-f0-9]{64}"))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", logicalPath, authored, null,
+                            "FILE_PLAN_REBUILD", "Approved File-expression fingerprint is invalid");
+                Path sourceDirectory;
+                try {
+                    sourceDirectory = root.resolve(resolvePortablePath(sourceDirectoryRelative, true)).normalize();
+                    if (!sourceDirectory.startsWith(root) || !Files.isDirectory(sourceDirectory, LinkOption.NOFOLLOW_LINKS))
+                        throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, null,
+                                "FILE_PLAN_REBUILD", "Approved File-expression caller directory is unavailable");
+                    sourceDirectory = sourceDirectory.toRealPath().normalize();
+                } catch (FileExpressionPlanException failure) {
+                    throw failure;
+                } catch (Exception failure) {
+                    throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, null,
+                            "FILE_PLAN_REBUILD", "Approved File-expression caller directory is unavailable", failure);
+                }
+                if (!sourceDirectory.startsWith(root))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, null,
+                            "FILE_PLAN_REBUILD", "Approved File-expression caller directory escapes its Package");
+                CompiledFilePlan compiled;
+                try {
+                    compiled = compiler.compile(authored, sourceDirectory);
+                } catch (ExpressionSyntaxException invalid) {
+                    throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-INVALID-EXPRESSION", logicalPath, authored, null,
+                            "FILE_PLAN_REBUILD",
+                            "Unable to compile approved file reference " + logicalPath
+                                    + " (expression offset " + invalid.offset() + ")", invalid);
+                } catch (Exception failure) {
+                    throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-INVALID-EXPRESSION", logicalPath, authored, null,
+                            "FILE_PLAN_REBUILD", "Unable to compile approved file reference " + logicalPath, failure);
+                }
+                String actualLogical = relative(root, compiled.file().toRealPath().normalize());
+                if (!logicalPath.equals(actualLogical))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, null,
+                            "FILE_PLAN_REBUILD",
+                            "Approved File-expression resolved path does not match metadata for " + authored);
+                String actualFingerprint = hex(MessageDigest.getInstance("SHA-256")
+                        .digest(compiled.source().getBytes(StandardCharsets.UTF_8)));
+                if (!fingerprint.equals(actualFingerprint))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-SOURCE-INTEGRITY", logicalPath, authored, null,
+                            "FILE_PLAN_REBUILD",
+                            "Approved File-expression source fingerprint does not match for " + logicalPath);
+                ReferenceKey key = ReferenceKey.of(authored, sourceDirectory);
+                CompiledFilePlan previous = rebuilt.put(key, compiled);
+                if (previous != null && (!previous.source().equals(compiled.source()) || !previous.file().equals(compiled.file())))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-UNAPPROVED-REFERENCE", logicalPath, authored, null,
+                            "FILE_PLAN_REBUILD", "Approved File-expression plan identity is ambiguous for " + authored);
+            }
+
+            for (CompiledFilePlan plan : rebuilt.values()) {
+                for (String nested : plan.filePaths()) {
+                    Path nestedDirectory = plan.file().getParent();
+                    ReferenceKey nestedKey = ReferenceKey.of(nested, nestedDirectory);
+                    if (!rebuilt.containsKey(nestedKey))
+                        throw FileExpressionPlanException.io("ATT-FILE-PLAN-UNAPPROVED-REFERENCE",
+                                relative(root, plan.file()), plan.authoredPath(), null,
+                                "FILE_PLAN_REBUILD",
+                                "Nested File-expression reference was not included in approved metadata: " + nested);
+                }
+            }
+
+            List<CompiledFileReference> rebuiltReferences = new ArrayList<CompiledFileReference>();
+            Set<String> seenReferenceKeys = new LinkedHashSet<String>();
+            for (JsonNode referenceNode : referenceNodes) {
+                if (referenceNode == null || !referenceNode.isObject())
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                            "FILE_PLAN_REBUILD", "Approved File-expression reference entry is invalid");
+                String authored = requiredText(referenceNode, "authoredPath");
+                String sourceDirectoryRelative = requiredText(referenceNode, "sourceDirectory");
+                String logicalPath = requiredText(referenceNode, "logicalPath");
+                String fingerprint = requiredText(referenceNode, "sourceFingerprint");
+                String callSite = requiredText(referenceNode, "callSite");
+                Path sourceDirectory = root.resolve(resolvePortablePath(sourceDirectoryRelative, true)).normalize();
+                if (!sourceDirectory.startsWith(root) || !Files.isDirectory(sourceDirectory, LinkOption.NOFOLLOW_LINKS))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
+                            "FILE_PLAN_REBUILD", "Approved File-expression reference caller directory is unavailable");
+                sourceDirectory = sourceDirectory.toRealPath().normalize();
+                CompiledFilePlan plan = rebuilt.get(ReferenceKey.of(authored, sourceDirectory));
+                if (plan == null)
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-UNAPPROVED-REFERENCE", logicalPath, authored, callSite,
+                            "FILE_PLAN_REBUILD",
+                            "Approved File-expression call site references an unknown plan: " + authored);
+                String actualLogical = relative(root, plan.file());
+                String actualFingerprint = hex(MessageDigest.getInstance("SHA-256")
+                        .digest(plan.source().getBytes(StandardCharsets.UTF_8)));
+                if (!logicalPath.equals(actualLogical) || !fingerprint.equals(actualFingerprint))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-SOURCE-INTEGRITY", logicalPath, authored, callSite,
+                            "FILE_PLAN_REBUILD",
+                            "Approved File-expression reference identity does not match rebuilt plan for " + authored);
+                String identity = authored + "\0" + sourceDirectory + "\0" + callSite;
+                if (!seenReferenceKeys.add(identity))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", logicalPath, authored, callSite,
+                            "FILE_PLAN_REBUILD", "Approved File-expression metadata contains a duplicate call-site edge");
+                rebuiltReferences.add(new CompiledFileReference(root, plan, callSite));
+            }
+            if (rebuilt.isEmpty() && !referenceNodes.isEmpty())
+                throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                        "FILE_PLAN_REBUILD", "Approved File-expression references require matching plan entries");
+            return new FileExpressionSnapshot(root, rebuilt, rebuiltReferences);
+        }
+
+        /** Legacy Java AST encoding retained only for dual-read of historical archives. */
         public byte[] serialize() throws Exception {
             Path root = projectRoot.toRealPath().normalize();
             List<PortablePlan> portable = new ArrayList<PortablePlan>();
@@ -523,10 +785,12 @@ public final class FileExpressionResolver {
             return bytes.toByteArray();
         }
 
-        /** Restores compiled plan nodes against a separately verified, extracted Package tree. */
+        /** @deprecated Prefer {@link #open(Path, byte[])}; retained for legacy archive dual-read. */
         public static FileExpressionSnapshot restore(Path packageRoot, byte[] bytes) throws Exception {
-            if (packageRoot == null || bytes == null || bytes.length == 0 || bytes.length > MAX_PORTABLE_SNAPSHOT_BYTES)
-                throw new IOException("Compiled File-expression snapshot is unavailable or oversized");
+            return open(packageRoot, bytes);
+        }
+
+        private static FileExpressionSnapshot restoreLegacyAst(Path packageRoot, byte[] bytes) throws Exception {
             Path root = packageRoot.toRealPath().normalize();
             Object decoded;
             try (ObjectInputStream input = new ObjectInputStream(new ByteArrayInputStream(bytes)) {
@@ -562,6 +826,21 @@ public final class FileExpressionResolver {
                     throw new IOException("Compiled File-expression snapshot contains a duplicate plan");
             }
             return new FileExpressionSnapshot(root, restored, Collections.<CompiledFileReference>emptyList());
+        }
+
+        private static String text(JsonNode node, String field) {
+            JsonNode value = node.get(field);
+            if (value == null || value.isNull()) return null;
+            String text = value.asText(null);
+            return text == null || text.isEmpty() ? null : text;
+        }
+
+        private static String requiredText(JsonNode node, String field) throws FileExpressionPlanException {
+            String value = text(node, field);
+            if (value == null)
+                throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
+                        "FILE_PLAN_REBUILD", "Approved File-expression metadata field is missing: " + field);
+            return value;
         }
 
         private static String relative(Path root, Path path) {
@@ -610,6 +889,71 @@ public final class FileExpressionResolver {
                              List<Segment> segments, boolean staticConstant, List<String> filePaths) {
             this.authoredPath = authoredPath; this.sourceDirectory = sourceDirectory; this.file = file;
             this.source = source; this.segments = segments; this.staticConstant = staticConstant; this.filePaths = filePaths;
+        }
+    }
+
+    /**
+     * Typed File Expression plan failure for admission, archive verification, and Worker rebuild.
+     * Public summaries stay safe; the causal chain remains available for protected logs.
+     */
+    public static final class FileExpressionPlanException extends IOException {
+        public final String code;
+        public final String logicalPath;
+        public final String authoredPath;
+        public final String callSite;
+        public final String stage;
+
+        private FileExpressionPlanException(String code, String logicalPath, String authoredPath, String callSite,
+                                            String stage, String message, Throwable cause) {
+            super(safeMessage(message, logicalPath, authoredPath, callSite, stage), cause);
+            this.code = code == null ? "ATT-FILE-PLAN-INTERNAL" : code;
+            this.logicalPath = logicalPath;
+            this.authoredPath = authoredPath;
+            this.callSite = callSite;
+            this.stage = stage == null ? "FILE_PLAN" : stage;
+        }
+
+        public static FileExpressionPlanException io(String code, String logicalPath, String authoredPath,
+                                                     String callSite, String stage, String message) {
+            return new FileExpressionPlanException(code, logicalPath, authoredPath, callSite, stage, message, null);
+        }
+
+        public static FileExpressionPlanException wrap(String code, String logicalPath, String authoredPath,
+                                                       String callSite, String stage, String message, Throwable cause) {
+            return new FileExpressionPlanException(code, logicalPath, authoredPath, callSite, stage, message, cause);
+        }
+
+        public String publicSummary() {
+            StringBuilder summary = new StringBuilder(getMessage());
+            if (callSite != null && !callSite.isEmpty()) summary.append(" (call site ").append(bounded(callSite, 180)).append(')');
+            return summary.toString();
+        }
+
+        public static FileExpressionPlanException find(Throwable value) {
+            Set<Throwable> seen = Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+            for (Throwable current = value; current != null && seen.add(current); current = current.getCause()) {
+                if (current instanceof FileExpressionPlanException) return (FileExpressionPlanException) current;
+            }
+            return null;
+        }
+
+        private static String safeMessage(String message, String logicalPath, String authoredPath,
+                                          String callSite, String stage) {
+            StringBuilder text = new StringBuilder();
+            if (message != null && !message.isEmpty()) text.append(message);
+            else text.append("Approved File-expression plan handling failed");
+            if (logicalPath != null && !logicalPath.isEmpty())
+                text.append("; file=").append(bounded(logicalPath, 240));
+            else if (authoredPath != null && !authoredPath.isEmpty())
+                text.append("; authored=").append(bounded(authoredPath, 240));
+            if (stage != null && !stage.isEmpty()) text.append("; stage=").append(stage);
+            return text.toString();
+        }
+
+        private static String bounded(String value, int max) {
+            if (value == null) return "";
+            String sanitized = value.replace('\r', ' ').replace('\n', ' ');
+            return sanitized.length() <= max ? sanitized : sanitized.substring(0, max);
         }
     }
 

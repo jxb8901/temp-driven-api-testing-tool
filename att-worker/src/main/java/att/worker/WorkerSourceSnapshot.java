@@ -116,7 +116,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
             byte[] compiledPlans;
             try(ZipFile zip=new ZipFile(archive.toFile())) { compiledPlans=readCompiledFilePlans(zip,manifest); }
             FileExpressionResolver.FileExpressionSnapshot restoredPlans=
-                    FileExpressionResolver.FileExpressionSnapshot.restore(packageRoot,compiledPlans);
+                    FileExpressionResolver.FileExpressionSnapshot.open(packageRoot,compiledPlans);
             planRegistration=FileExpressionResolver.registerApprovedSnapshot(packageRoot,restoredPlans);
             String executionTreeFingerprint=executionTreeFingerprint(directory);
             return new WorkerSourceSnapshot(directory,packageRoot,configRoot,configPath,packageId,manifest,

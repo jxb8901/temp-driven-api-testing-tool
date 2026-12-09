@@ -537,7 +537,7 @@ class PrewarmedWorkerTest {
         manifest.put("executionRevisionDigest",executionRevisionDigest);
         manifest.put("logicalPaths",Arrays.asList("templates/ENV/template.yaml","templates/ENV/debug.yaml","config/config.yaml"));
         manifest.put("dependencies",Collections.emptyList());manifest.put("packageSymlinks",Collections.emptyMap());manifest.put("configSymlinks",Collections.emptyMap());
-        byte[] compiledPlans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize();
+        byte[] compiledPlans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences();
         manifest.put("compiledFilePlansSha256",digest(compiledPlans));
         Path archive=temp.resolve("accepted-"+UUID.randomUUID()+".zip");
         try(OutputStream file=Files.newOutputStream(archive);ZipOutputStream zip=new ZipOutputStream(file,StandardCharsets.UTF_8)) {

@@ -9926,6 +9926,14 @@ final class ServerRuntime implements AutoCloseable {
             return new SubmissionFailureException(413,limited.code,
                     "The approved source snapshot exceeds its metadata size limit.",limited);
         }
+        att.template.FileExpressionResolver.FileExpressionPlanException filePlan=
+                att.template.FileExpressionResolver.FileExpressionPlanException.find(failure);
+        if(filePlan!=null) {
+            logSubmissionFailure(requestId,"source-snapshot.admission",filePlan);
+            if("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE".equals(filePlan.code))
+                return new JobConflictException(filePlan.code,filePlan.publicSummary(),filePlan);
+            return new SubmissionFailureException(500,filePlan.code,filePlan.publicSummary(),filePlan);
+        }
         logSubmissionFailure(requestId,"source-snapshot.admission",failure);
         return new SubmissionFailureException(500,"ATT-SERVER-SOURCE-SNAPSHOT-FAILED",
                 "The approved source snapshot could not be captured or restored during admission. Revalidate the selected Package sources and retry.",failure);
