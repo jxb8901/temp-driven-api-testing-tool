@@ -355,14 +355,53 @@ jobs:
             --baseline tools/fixtures/issue-437/baseline.synthetic.json \
             --candidate tools/fixtures/issue-437/candidate.synthetic.json > /dev/null
 
+      # Parallel CI jobs can trip Maven Central HTTP 429 before ./build.sh starts.
+      # Warm via reactor package (not dependency:resolve) so unpublished att:*
+      # sibling modules are built locally instead of fetched from Central.
+      - name: Warm full-distribution Maven dependencies with Central retry
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            log="$(mktemp)"
+            if mvn -B -ntp -T 1C -pl att-dist -am \
+                -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
+                -Datt.skipServerUnitTests=true \
+                -Daether.connector.http.retryHandler.count=8 \
+                package -DskipTests 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Connection reset|Remote host terminated the handshake' "$log"; then
+              echo "Warm failed without a Maven Central transfer error; not retrying"
+              exit 1
+            fi
+            echo "Maven Central warm attempt ${attempt} failed; backing off before retry"
+            sleep $((attempt * 15))
+          done
+          exit 1
+
       - name: Verify assembled release
         # Java 8, frontend and Server unit tests have dedicated parallel jobs;
         # the packaged-WAR API smoke and release/launcher checks still run here.
+        # Retry ./build.sh on Maven Central transfer errors after the warm step above.
         env:
           ATT_CI_SKIP_COVERED_TESTS: "true"
           ATT_UI_SERVER_PLAYWRIGHT: "1"
           ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
-        run: ./build.sh
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            log="$(mktemp)"
+            if ATT_MAVEN_THREADS="${ATT_MAVEN_THREADS:-1C}" ./build.sh 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Connection reset|Remote host terminated the handshake|HTTP Status: 429' "$log"; then
+              echo "Release build failed without a Maven Central transfer error; not retrying"
+              exit 1
+            fi
+            echo "Maven Central release attempt ${attempt} failed; backing off before retry"
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Upload Local and Server release packages
         uses: actions/upload-artifact@v4
