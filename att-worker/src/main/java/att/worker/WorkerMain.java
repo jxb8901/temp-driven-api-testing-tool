@@ -236,7 +236,7 @@ public final class WorkerMain {
                 att.config.FrameworkConfigLoader configLoader=new att.config.FrameworkConfigLoader();
                 att.config.FrameworkConfig current=sourceSnapshot==null
                         ? configLoader.load(config,att.config.RuntimeConfigPath.root(config),root,request.environment)
-                        : configLoader.loadExecutionSnapshot(config,att.config.RuntimeConfigPath.root(config),root,request.environment);
+                        : configLoader.loadAcceptedExecutionSnapshot(config,att.config.RuntimeConfigPath.root(config),root,request.environment);
                 // The Server verified this identity against the full immutable source before it
                 // captured the selected execution closure. A retained closure intentionally omits
                 // unrelated descriptors, so recomputing the whole-config identity from that
@@ -322,6 +322,13 @@ public final class WorkerMain {
             }
             if(request.registeredPackageId!=null&&request.registeredPackageId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"))
                 diagnostic.put("packageId",request.registeredPackageId);
+            if(!inspectionDaemon) {
+                java.io.StringWriter trace=new java.io.StringWriter();
+                error.printStackTrace(new java.io.PrintWriter(trace));
+                String protectedTrace=att.security.SecretProtection.text(trace.toString());
+                if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
+                diagnostic.put("protectedCause",protectedTrace);
+            }
             if(inspectionDaemon&&"source-operation".equals(request.inspectionAction)) {
                 java.io.StringWriter trace=new java.io.StringWriter();
                 error.printStackTrace(new java.io.PrintWriter(trace));

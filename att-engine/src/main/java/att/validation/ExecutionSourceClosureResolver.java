@@ -112,9 +112,22 @@ public final class ExecutionSourceClosureResolver {
 
     private static void addInlineDebugSidecar(Path packageRoot, FrameworkConfig framework,
             WorkerRequest selection, Set<String> selectedPaths) throws Exception {
-        if (selection.inlineDebugInput == null || selection.target == null
+        if (selection.target == null
                 || !(selection.target.get("type") instanceof String)
                 || !(selection.target.get("id") instanceof String)) return;
+        PackageResourceResolver resources = new PackageResourceResolver(packageRoot);
+        if (!isBlank(selection.debugInput)) {
+            PackageResourceResolver.PackageResource explicit = resources.resolvePackageRelative(
+                    selection.debugInput, PackageResourceResolver.Kind.FILE);
+            selectedPaths.add(explicit.logicalName());
+            addDebugTestdataPaths(packageRoot, explicit.canonicalPath(), selectedPaths);
+        }
+        // Auto-discovered input is mandatory without inline input. Inline values also
+        // inherit redacted defaults from the target sidecar.
+        if (selection.debugInput != null && selection.inlineDebugInput == null) {
+            addDefaultLoadPolicy(packageRoot, selection, selectedPaths);
+            return;
+        }
         String type = ((String) selection.target.get("type")).trim().toLowerCase(Locale.ROOT);
         String id = ((String) selection.target.get("id")).trim();
         if (id.isEmpty() || !Arrays.asList("template", "flow", "tool").contains(type)) return;
@@ -144,7 +157,10 @@ public final class ExecutionSourceClosureResolver {
             throw new SourceCandidateValidator.UnresolvedExecutionRootException(type, id,
                     "Selected " + type + " Debug input could not be resolved", unavailable);
         }
-        if (!Files.exists(sidecar, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        if (!Files.exists(sidecar, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            addDefaultLoadPolicy(packageRoot, selection, selectedPaths);
+            return;
+        }
         try {
             Path boundary = packageRoot.toRealPath();
             if (Files.isSymbolicLink(sidecar)) throw new IllegalArgumentException("Debug input sidecar is a symbolic link");
@@ -152,12 +168,42 @@ public final class ExecutionSourceClosureResolver {
             if (!canonical.startsWith(boundary) || !Files.isRegularFile(canonical))
                 throw new IllegalArgumentException("Debug input sidecar is outside the Package or not a regular file");
             String relative = boundary.relativize(canonical).toString().replace('\\', '/');
-            PackageResourceResolver.PackageResource resource = new PackageResourceResolver(packageRoot)
+            PackageResourceResolver.PackageResource resource = resources
                     .resolvePackageRelative(relative, PackageResourceResolver.Kind.FILE);
             selectedPaths.add(resource.logicalName());
+            addDebugTestdataPaths(packageRoot, canonical, selectedPaths);
+            addDefaultLoadPolicy(packageRoot, selection, selectedPaths);
         } catch (Exception unavailable) {
             throw new SourceCandidateValidator.UnresolvedExecutionRootException(type, id,
                     "Selected " + type + " Debug input is unavailable", unavailable);
+        }
+    }
+
+    private static void addDefaultLoadPolicy(Path packageRoot, WorkerRequest selection,
+            Set<String> selectedPaths) throws Exception {
+        if (!"load".equals(selection.command) || !isBlank(selection.scenario)
+                || selection.inlineLoadScenario != null || selection.target == null) return;
+        PackageResourceResolver resources = new PackageResourceResolver(packageRoot);
+        Path policyPath = packageRoot.resolve("load/load.yaml");
+        if (!Files.exists(policyPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        PackageResourceResolver.PackageResource policy = resources.resolvePackageRelative(
+                "load/load.yaml", PackageResourceResolver.Kind.FILE);
+        selectedPaths.add(policy.logicalName());
+        addDebugTestdataPaths(packageRoot, policy.canonicalPath(), selectedPaths);
+    }
+
+    private static void addDebugTestdataPaths(Path packageRoot, Path inputFile,
+            Set<String> selectedPaths) throws Exception {
+        Object loaded = att.config.YamlSupport.load(inputFile);
+        if (!(loaded instanceof Map<?, ?>)) return;
+        Object raw = ((Map<?, ?>) loaded).get("testdata");
+        if (!(raw instanceof List<?>)) return;
+        PackageResourceResolver resources = new PackageResourceResolver(packageRoot);
+        for (Object value : (List<?>) raw) {
+            if (!(value instanceof String) || ((String) value).trim().isEmpty()) continue;
+            PackageResourceResolver.PackageResource descriptor = resources.resolvePackageRelative(
+                    (String) value, PackageResourceResolver.Kind.FILE);
+            selectedPaths.add(descriptor.logicalName());
         }
     }
 
@@ -168,10 +214,8 @@ public final class ExecutionSourceClosureResolver {
             addNativeDefinitionFlowRoot(roots, resourceRoots, selectedPaths, packageId, packageRoot, framework,
                     request.nativeCaseSourcePath);
         if (request.nativeSuiteSourcePaths != null && !request.nativeSuiteSourcePaths.isEmpty()) {
-            LinkedHashSet<String> selectedDefinitions = selectedNativeSuiteDefinitions(request);
             for (Map.Entry<String, String> entry : request.nativeSuiteSourcePaths.entrySet()) {
                 if (entry.getKey() == null || isBlank(entry.getValue())) continue;
-                if (!selectedDefinitions.isEmpty() && !selectedDefinitions.contains(entry.getKey())) continue;
                 addNativeDefinitionFlowRoot(roots, resourceRoots, selectedPaths, packageId, packageRoot, framework,
                         entry.getValue());
             }
@@ -186,16 +230,6 @@ public final class ExecutionSourceClosureResolver {
             addExcelCaseTemplateRoots(roots, resourceRoots, selectedPaths, packageRoot, framework, request, false);
         else if (defaultRun && defaultTestcaseRootExists(packageRoot, framework))
             addExcelCaseTemplateRoots(roots, resourceRoots, selectedPaths, packageRoot, framework, request, true);
-    }
-
-    public static LinkedHashSet<String> selectedNativeSuiteDefinitions(WorkerRequest request) {
-        LinkedHashSet<String> selected = new LinkedHashSet<>();
-        if (request.nativeSuiteQualifiedCaseIds != null) for (String qualified : request.nativeSuiteQualifiedCaseIds) {
-            if (isBlank(qualified)) continue;
-            int separator = qualified.lastIndexOf('.');
-            if (separator > 0 && separator < qualified.length() - 1) selected.add(qualified.substring(0, separator));
-        }
-        return selected;
     }
 
     public static SourceCandidateValidator.ExecutionFileRoot nativeDefinitionFlowRoot(

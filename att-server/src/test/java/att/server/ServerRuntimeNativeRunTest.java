@@ -489,6 +489,7 @@ class ServerRuntimeNativeRunTest {
     }
 
     @Test void implicitSuiteDraftFreezesSelectionForJobsAndSchedules() throws Exception {
+        assumeSourceSnapshotIsolationAvailable();
         Path allowed=Files.createDirectories(temp.resolve("suite-allowed"));
         Path packageRoot=Files.createDirectories(allowed.resolve("p"));
         Path transferFlow=Files.createDirectories(packageRoot.resolve("flows/payments/transfer/v1"))
@@ -529,15 +530,15 @@ class ServerRuntimeNativeRunTest {
             JsonNode body=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion",RunDefinition.NATIVE_CASE_VERSION,
                     "executionType","run","packageId","p","target",Map.of("type","nativeSuite",
                             "definitionIds",List.of("payments.transfer","payments.refund"),
-                            "selection",Map.of("qualifiedCaseIds",List.of("payments.transfer.first","payments.refund.refund1"))),
+                            "selection",Map.of("qualifiedCaseIds",List.of("payments.transfer.first"))),
                     "options",Map.of("debug",false,"failFast",true,"runId","native-suite-cross-flow")));
             assertThrows(IllegalArgumentException.class,()->runtime.submit("run",body,"alice"),
                     "Native Suite requests must pass through validated draft inspection");
             Map<String,Object> draft=runtime.createRunDraft(body,"alice");
-            assertEquals(List.of("payments.refund.refund1","payments.transfer.first"),draft.get("selectedCaseIds"),
-                    "Qualified identities are ordered by Definition ID, regardless of request order");
+            assertEquals(List.of("payments.transfer.first"),draft.get("selectedCaseIds"),
+                    "Subset selection may select one Case while retaining both requested Definitions");
             @SuppressWarnings("unchecked") List<Map<String,Object>> preview=(List<Map<String,Object>>)draft.get("cases");
-            assertEquals(List.of("payments.refund.v1","payments.transfer.v1"),preview.stream()
+            assertEquals(List.of("payments.transfer.v1"),preview.stream()
                     .map(row->String.valueOf(row.get("flowId"))).toList());
             Map<String,Object> accepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
                     Map.of("packageId","p","draftId",draft.get("draftId"))),"alice","alice");
@@ -549,17 +550,17 @@ class ServerRuntimeNativeRunTest {
             assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());
             @SuppressWarnings("unchecked") Map<String,Object> canonical=ServerRuntime.JSON.convertValue(result.get("result"),Map.class);
             @SuppressWarnings("unchecked") Map<String,Object> summary=(Map<String,Object>)canonical.get("summary");
-            assertEquals(2,summary.get("total"));assertEquals(2,summary.get("passed"));
+            assertEquals(1,summary.get("total"));assertEquals(1,summary.get("passed"));
             @SuppressWarnings("unchecked") List<Map<String,Object>> cases=(List<Map<String,Object>>)summary.get("cases");
-            assertEquals(List.of("payments.refund.refund1","payments.transfer.first"),cases.stream()
+            assertEquals(List.of("payments.transfer.first"),cases.stream()
                     .map(row->String.valueOf(row.get("qualifiedCaseId"))).toList());
-            assertEquals(List.of("payments.refund.v1","payments.transfer.v1"),cases.stream()
+            assertEquals(List.of("payments.transfer.v1"),cases.stream()
                     .map(row->String.valueOf(row.get("flowId"))).toList());
 
             JsonNode scheduledBody=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion",RunDefinition.NATIVE_CASE_VERSION,
                     "executionType","run","packageId","p","target",Map.of("type","nativeSuite",
                             "definitionIds",List.of("payments.transfer","payments.refund"),
-                            "selection",Map.of("qualifiedCaseIds",List.of("payments.transfer.first","payments.refund.refund1"))),
+                            "selection",Map.of("qualifiedCaseIds",List.of("payments.transfer.first"))),
                     "options",Map.of("debug",false,"failFast",true,"runId","native-suite-scheduled")));
             Map<String,Object> scheduledDraft=runtime.createRunDraft(scheduledBody,"alice");
             LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of("name","Native Suite schedule",
@@ -589,6 +590,7 @@ class ServerRuntimeNativeRunTest {
     }
 
     @Test void nativeSuiteRerunFailedFreezesOwnedSourceAndRetriesOnlyExecutedFailedCases() throws Exception {
+        assumeSourceSnapshotIsolationAvailable();
         Path allowed=Files.createDirectories(temp.resolve("retry-allowed"));
         Path packageRoot=Files.createDirectories(allowed.resolve("p"));
         Path flow=Files.createDirectories(packageRoot.resolve("flows/payments/transfer/v1"))
@@ -600,6 +602,16 @@ class ServerRuntimeNativeRunTest {
                 +"  log: {type: log, message: 'amount=${EXEC.INPUT.amount}'}\n");
         Path definition=packageRoot.resolve("testcase/payments/transfer/testcase.yaml");
         Files.writeString(definition,definitionYaml(7,13));
+        Path refundFlow=Files.createDirectories(packageRoot.resolve("flows/payments/refund/v1"))
+                .resolve("flow.yaml");
+        Files.writeString(refundFlow,"schemaVersion: att-flow/v3.6\nid: payments.refund.v1\nname: Refund\n"
+                +"description: Native Suite unselected retry Definition\nactions:\n"
+                +"  log: {type: log, message: 'refund'}\n");
+        Path refundDefinition=Files.createDirectories(packageRoot.resolve("testcase/payments/refund"))
+                .resolve("testcase.yaml");
+        Files.writeString(refundDefinition,"schemaVersion: att-testcase/v1\nid: payments.refund\nname: Refund\n"
+                +"flow: payments.refund.v1\ndataSource:\n  type: inline\n  records:\n"
+                +"    - recordId: refund1\n      data: {amount: 5}\ninputs:\n  amount:\n    from: DATA.amount\n");
 
         Path runtimeConfig=Files.createDirectories(temp.resolve("retry-runtime/config")).resolve("config.yaml");
         Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
@@ -622,24 +634,28 @@ class ServerRuntimeNativeRunTest {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
             JsonNode sourceBody=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion",RunDefinition.NATIVE_CASE_VERSION,
                     "executionType","run","packageId","p","target",Map.of("type","nativeSuite",
-                            "definitionIds",List.of("payments.transfer"),"selection",Map.of("all",true)),
+                            "definitionIds",List.of("payments.transfer","payments.refund"),"selection",Map.of("all",true)),
                     "options",Map.of("debug",false,"failFast",true,"runId","native-suite-retry-source")));
             Map<String,Object> sourceDraft=runtime.createRunDraft(sourceBody,"alice");
             Map<String,Object> sourceAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
                     Map.of("packageId","p","draftId",sourceDraft.get("draftId"))),"alice","alice");
             String sourceJobId=String.valueOf(sourceAccepted.get("jobId"));
+            assertEquals(Map.of("payments.transfer","testcase/payments/transfer/testcase.yaml",
+                    "payments.refund","testcase/payments/refund/testcase.yaml"),
+                    runtime.jobs.get(sourceJobId).request.nativeSuiteSourcePaths);
             Map<String,Object> sourceResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,sourceJobId);
             assertEquals("FAIL",((Map<?,?>)sourceResult.get("job")).get("status"),sourceResult.toString());
             @SuppressWarnings("unchecked") Map<String,Object> sourceCanonical=ServerRuntime.JSON.convertValue(sourceResult.get("result"),Map.class);
             @SuppressWarnings("unchecked") Map<String,Object> sourceSummary=(Map<String,Object>)sourceCanonical.get("summary");
-            assertEquals(2,sourceSummary.get("total"));
-            assertEquals(2,sourceSummary.get("executionCount"));
+            assertEquals(3,sourceSummary.get("total"));
+            assertEquals(3,sourceSummary.get("executionCount"));
+            assertEquals(2,sourceSummary.get("passed"));
             assertEquals(1,sourceSummary.get("failed"));
             assertEquals(0,sourceSummary.get("skipped"));
 
             JsonNode retryBody=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion",RunDefinition.NATIVE_CASE_VERSION,
                     "executionType","run","packageId","p","target",Map.of("type","nativeSuite",
-                            "definitionIds",List.of("payments.transfer"),"selection",Map.of("rerunFailed",true)),
+                            "definitionIds",List.of("payments.transfer","payments.refund"),"selection",Map.of("rerunFailed",true)),
                     "options",Map.of("debug",false,"runId","native-suite-retry-attempt-1")));
             Map<String,Object> staleRetryDraft=runtime.createRunDraft(retryBody,"alice");
             var newerSourceBody=(com.fasterxml.jackson.databind.node.ObjectNode)sourceBody.deepCopy();
@@ -648,6 +664,9 @@ class ServerRuntimeNativeRunTest {
             Map<String,Object> newerSourceAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
                     Map.of("packageId","p","draftId",newerSourceDraft.get("draftId"))),"alice","alice");
             String newerSourceJobId=String.valueOf(newerSourceAccepted.get("jobId"));
+            assertEquals(Map.of("payments.transfer","testcase/payments/transfer/testcase.yaml",
+                    "payments.refund","testcase/payments/refund/testcase.yaml"),
+                    runtime.jobs.get(newerSourceJobId).request.nativeSuiteSourcePaths);
             Map<String,Object> newerSourceResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,newerSourceJobId);
             assertEquals("FAIL",((Map<?,?>)newerSourceResult.get("job")).get("status"),newerSourceResult.toString());
             int jobsBeforeStaleRetrySubmit=runtime.jobs.size();
@@ -661,7 +680,7 @@ class ServerRuntimeNativeRunTest {
             @SuppressWarnings("unchecked") Map<String,Object> frozenLineage=(Map<String,Object>)retryDraft.get("retryLineage");
             assertEquals(newerSourceJobId,frozenLineage.get("sourceJobId"));
             assertEquals("native-suite-retry-newer-source",frozenLineage.get("sourceRunId"));
-            assertEquals(2,frozenLineage.get("sourceSelectedCaseCount"));
+            assertEquals(3,frozenLineage.get("sourceSelectedCaseCount"));
             assertEquals(1,frozenLineage.get("retryAttemptNumber"));
             assertEquals(1,frozenLineage.get("retryCaseCount"));
             assertEquals(List.of("payments.transfer.second"),frozenLineage.get("failedQualifiedCaseIds"));
@@ -669,6 +688,9 @@ class ServerRuntimeNativeRunTest {
             Map<String,Object> retryAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
                     Map.of("packageId","p","draftId",retryDraft.get("draftId"))),"alice","alice");
             String retryJobId=String.valueOf(retryAccepted.get("jobId"));
+            assertEquals(Map.of("payments.transfer","testcase/payments/transfer/testcase.yaml",
+                    "payments.refund","testcase/payments/refund/testcase.yaml"),
+                    runtime.jobs.get(retryJobId).request.nativeSuiteSourcePaths);
             assertEquals(newerSourceJobId,runtime.jobs.get(retryJobId).rerunOfJobId);
             assertEquals(newerSourceJobId,runtime.jobs.get(retryJobId).request.nativeSuiteRetry.get("sourceJobId"));
             Map<String,Object> retryResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,retryJobId);
@@ -976,6 +998,21 @@ class ServerRuntimeNativeRunTest {
                 +"    - recordId: first\n      data: {amount: "+firstAmount+"}\n"
                 +"    - recordId: second\n      data: {amount: "+secondAmount+"}\n"
                 +"inputs:\n  amount:\n    from: DATA.amount\n";
+    }
+
+    private void assumeSourceSnapshotIsolationAvailable() throws Exception {
+        Path probe=Files.createDirectories(temp.resolve("source-isolation-probe"));
+        Path snapshot=Files.createDirectories(probe.resolve("snapshot/package"));
+        Path archive=Files.write(probe.resolve("snapshot.zip"),new byte[0]);
+        Path output=Files.createDirectories(probe.resolve("output"));
+        Path javaExecutable=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        try {
+            att.exec.SourceSnapshotIsolation.verifyAvailable(javaExecutable,snapshot.getParent(),archive,output);
+        } catch(java.io.IOException unavailable) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false,
+                    "The host cannot launch a Worker through the OS source sandbox: "+unavailable.getMessage());
+        }
     }
 
     private static String definitionYamlWithoutFirst(int secondAmount) {

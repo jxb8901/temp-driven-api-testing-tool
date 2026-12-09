@@ -121,6 +121,13 @@ public final class FrameworkConfigLoader {
                 EnvironmentReferences.executionSnapshot());
     }
 
+    /** Loads an accepted Worker snapshot and preserves failures from included helper descriptors. */
+    public FrameworkConfig loadAcceptedExecutionSnapshot(Path path, Path runtimeConfigRoot, Path packageRoot,
+                                                         String selectedEnvironment) throws IOException {
+        return loadInternal(path, runtimeConfigRoot, packageRoot, selectedEnvironment, null, false,
+                EnvironmentReferences.acceptedExecutionSnapshot());
+    }
+
     /** Trusted parsed root for inspection snapshots; all schema and profile validation is unchanged. */
     public FrameworkConfig loadParsed(Path path, Path projectRoot, String selectedEnvironment, Object loaded) throws IOException {
         return loadInternal(path,projectRoot,projectRoot,selectedEnvironment,loaded,true,EnvironmentReferences.execution());

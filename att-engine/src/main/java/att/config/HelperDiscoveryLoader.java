@@ -68,6 +68,7 @@ final class HelperDiscoveryLoader {
                 throw interrupted;
             } catch (Exception invalid) {
                 references.discardRequirementsAfter(checkpoint);
+                if (references.failOnInvalidPresentDescriptors()) throw invalid;
                 references.helperFailure(type, path.getKey(), "invalid");
                 continue;
             }

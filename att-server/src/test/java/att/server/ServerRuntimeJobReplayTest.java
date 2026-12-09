@@ -456,6 +456,124 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void targetExecutionSnapshotsCaptureAutoAndExplicitDebugInputsAndLoadPolicy() throws Exception {
+        Fixture fixture=fixture();
+        assumeSourceSnapshotIsolationAvailable();
+        Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Auto Debug sidecar fixture\nactions:\n"
+                        +"  check: {type: assert, assert: '#{${EXEC.INPUT.value} == \"auto\"}'}\n");
+        Files.writeString(fixture.root.resolve("templates/SIMPLE/debug.yaml"),
+                "schemaVersion: att-debug/v1.2\ninputs: {value: auto}\ntestdata: [testdata/debug-local.yaml]\n");
+        Files.writeString(fixture.root.resolve("testdata/debug-local.yaml"),
+                "schemaVersion: att-testdata/v1.0\nid: debugLocal\nrecords: [{id: DEBUG}]\n");
+        Path loadTarget=Files.createDirectories(fixture.root.resolve("templates/LOAD_ONLY"));
+        Files.writeString(loadTarget.resolve("template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: LOAD_ONLY\ndescription: Target-only Load fixture\nactions:\n"
+                        +"  show: {type: log, message: load-only}\n");
+        Files.writeString(loadTarget.resolve("debug.yaml"),"schemaVersion: att-debug/v1.2\ninputs: {value: load}\n");
+        Files.writeString(fixture.root.resolve("load/load.yaml"),
+                "schemaVersion: att-load/v1.9\nload: {users: 1, duration: 1s}\n"
+                        +"testdata: [testdata/load-policy.yaml]\n");
+        Files.writeString(fixture.root.resolve("testdata/load-policy.yaml"),
+                "schemaVersion: att-testdata/v1.0\nid: loadPolicy\nrecords: [{id: POLICY}]\n");
+        Path explicit=fixture.root.resolve("debug/explicit.yaml");
+        Files.createDirectories(explicit.getParent());
+        Files.writeString(explicit,"schemaVersion: att-debug/v1.2\ninputs: {value: auto}\n");
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            Map<String,Object> target=Map.of("type","template","id","SIMPLE");
+            for(String command:List.of("debug","run")) {
+                Map<String,Object> accepted=runtime.submit(command,ServerRuntime.JSON.valueToTree(Map.of(
+                        "packageId","p","environment","SIT","target",target)),"alice");
+                String id=String.valueOf(accepted.get("jobId"));
+                Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,id);
+                assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());
+                JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                        ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                    assertNotNull(archive.getEntry("package/templates/SIMPLE/debug.yaml"),"Auto-discovered Debug sidecar is required by Worker");
+                    assertNotNull(archive.getEntry("package/testdata/debug-local.yaml"),"Debug sidecar Testdata must travel with the snapshot");
+                }
+            }
+
+            Map<String,Object> explicitAccepted=runtime.submit("debug",ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","environment","SIT","target",target,"debugInput","debug/explicit.yaml")),"alice");
+            String explicitId=String.valueOf(explicitAccepted.get("jobId"));
+            Map<String,Object> explicitResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,explicitId);
+            assertEquals("PASS",((Map<?,?>)explicitResult.get("job")).get("status"),explicitResult.toString());
+            JobSourceClosureStore.SourceSnapshot explicitSnapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+explicitId);
+            try(ZipFile archive=new ZipFile(explicitSnapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/debug/explicit.yaml"),"Explicit Debug input path must be retained");
+                assertNull(archive.getEntry("package/templates/SIMPLE/debug.yaml"),
+                        "Without inline values, an explicit Debug input replaces auto-discovery");
+            }
+
+            Map<String,Object> loadAccepted=runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","environment","SIT","target",Map.of("type","template","id","LOAD_ONLY"))),"alice");
+            String loadId=String.valueOf(loadAccepted.get("jobId"));
+            Map<String,Object> loadResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,loadId);
+            assertEquals("PASS",((Map<?,?>)loadResult.get("job")).get("status"),loadResult.toString());
+            JobSourceClosureStore.SourceSnapshot loadSnapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+loadId);
+            try(ZipFile archive=new ZipFile(loadSnapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/templates/LOAD_ONLY/debug.yaml"));
+                assertNotNull(archive.getEntry("package/load/load.yaml"),"Target-only Load inherits this optional policy");
+                assertNotNull(archive.getEntry("package/testdata/load-policy.yaml"),"Load policy Testdata must travel with the snapshot");
+            }
+        }
+    }
+
+    @Test void acceptedWorkerSnapshotPreservesSelectedHelperEnvironmentFailureCause() throws Exception {
+        Fixture fixture=fixture();
+        assumeSourceSnapshotIsolationAvailable();
+        String variable="ATT_PR446_MISSING_"+UUID.randomUUID().toString().replace("-","").toUpperCase();
+        assertNull(System.getenv(variable),"The test environment variable must be absent");
+        Path config=fixture.root.getParent().resolve("unified-runtime/config/config.yaml");
+        Files.writeString(config,"schemaVersion: att-config/v2.15\nenvironment: SIT\n"
+                +"environments:\n  SIT:\n    dbhelpers: [config/dbhelpers/orders.yaml]\n  UAT: {}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Path helper=Files.createDirectories(config.getParent().resolve("dbhelpers")).resolve("orders.yaml");
+        Files.writeString(helper,"schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\ndescription: Selected helper\n"
+                +"connection:\n  url: '${ENV:"+variable+"}'\n");
+        Files.writeString(fixture.root.resolve("templates/flows/simple/flow.yaml"),
+                "schemaVersion: att-flow/v3.6\nid: simple.flow.v1\nname: Selected helper flow\ndescription: Uses selected helper\nactions:\n"
+                        +"  query: {type: tool, call: \"#{db.orders.scalar(sql='select 1')}\"}\n");
+        java.util.logging.Logger serverLog=java.util.logging.Logger.getLogger(ServerRuntime.class.getName());
+        java.util.logging.Level previousLevel=serverLog.getLevel();
+        List<String> protectedLogs=new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler capture=new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record){protectedLogs.add(record.getMessage());}
+            @Override public void flush(){}
+            @Override public void close(){}
+        };
+        serverLog.setLevel(java.util.logging.Level.ALL);serverLog.addHandler(capture);
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            String requestId="pr446-helper-env-"+UUID.randomUUID().toString().replace("-","");
+            Map<String,Object> accepted=runtime.submit("run",ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","environment","SIT","target",Map.of("type","flow","id","simple.flow.v1"))),
+                    "alice",requestId);
+            String id=String.valueOf(accepted.get("jobId"));
+            Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,id);
+            assertEquals("ERROR",((Map<?,?>)result.get("job")).get("status"),result.toString());
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("config/config/dbhelpers/orders.yaml"),
+                        "The selected Helper that fails on environment resolution must be in the accepted snapshot");
+            }
+            String publicDiagnostic=String.valueOf(result.get("diagnostic"));
+            assertFalse(publicDiagnostic.contains(variable),"Public diagnostics do not expose helper environment details");
+            assertFalse(publicDiagnostic.contains("protectedCause"),"Protected traces stay out of public job records");
+            assertTrue(protectedLogs.stream().anyMatch(line->line.contains("requestId="+requestId)
+                    &&line.contains("stage=worker.execution")&&line.contains("Caused by:")
+                    &&line.contains(variable)),protectedLogs.toString());
+        } finally {
+            serverLog.removeHandler(capture);serverLog.setLevel(previousLevel);
+        }
+    }
+
     @Test void excelRunSelectionIgnoresUnrelatedMissingFileExpression() throws Exception {
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("flows/broken"));
@@ -549,16 +667,6 @@ class ServerRuntimeJobReplayTest {
         unsafe.suites=List.of("../outside.xlsx");
         assertThrows(att.validation.SourceCandidateValidator.UnresolvedExecutionRootException.class,
                 ()->att.validation.ExecutionSourceClosureResolver.excelSuiteWorkbooks(fixture.root,framework,unsafe));
-    }
-
-    @Test void nativeSuiteSourcePathsExcludeUnselectedDefinitions() {
-        WorkerRequest request=new WorkerRequest();
-        request.nativeSuiteQualifiedCaseIds=List.of("payments.C1","orders.group.C2");
-        request.nativeSuiteSourcePaths=Map.of(
-                "payments","testcase/payments/testcase.yaml",
-                "orders.group","testcase/orders/testcase.yaml",
-                "unused","testcase/unused/testcase.yaml");
-        assertEquals(Set.of("payments","orders.group"),att.validation.ExecutionSourceClosureResolver.selectedNativeSuiteDefinitions(request));
     }
 
     @Test void nativeRunSelectionIgnoresUnrelatedMissingFileExpression() throws Exception {

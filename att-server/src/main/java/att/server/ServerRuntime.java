@@ -1886,6 +1886,10 @@ final class ServerRuntime implements AutoCloseable {
                     if(recorded==null)safe.remove("loadProgress");else safe.put("loadProgress",recorded);
                 } else safe.remove("loadProgress");append(job,"progress",safe);}
             case "LOG"->append(job,"log",safe);case "DIAGNOSTIC"->{
+                Object protectedCause=data.get("protectedCause");
+                if(protectedCause instanceof String&&!((String)protectedCause).isBlank())
+                    logProtectedWorkerFailure(job.request.requestId,"worker.execution",(String)protectedCause);
+                safe.remove("protectedCause");
                 String eventDiagnostic=JSON.writeValueAsString(safe);
                 if(hasClassifiedCause(eventDiagnostic)) {
                     if(job.primaryDiagnosticJson==null)job.primaryDiagnosticJson=eventDiagnostic;
@@ -5712,6 +5716,7 @@ final class ServerRuntime implements AutoCloseable {
         selection.suites=source.suites==null?null:List.copyOf(source.suites);
         selection.suiteDirectory=source.suiteDirectory;
         selection.nativeCaseSourcePath=source.nativeCaseSourcePath;
+        selection.debugInput=source.debugInput;
         if(source.inlineDebugInput!=null)selection.inlineDebugInput=Collections.emptyMap();
         selection.nativeSuiteQualifiedCaseIds=source.nativeSuiteQualifiedCaseIds==null?null:List.copyOf(source.nativeSuiteQualifiedCaseIds);
         if(source.nativeSuiteSourcePaths!=null)selection.nativeSuiteSourcePaths=Map.copyOf(source.nativeSuiteSourcePaths);
@@ -5734,11 +5739,8 @@ final class ServerRuntime implements AutoCloseable {
         if(request==null)return;
         addSnapshotPath(paths,request.scenario);addSnapshotPath(paths,request.debugInput);
         addSnapshotPath(paths,request.nativeCaseSourcePath);
-        if(request.nativeSuiteSourcePaths!=null) {
-            Set<String> selected=att.validation.ExecutionSourceClosureResolver.selectedNativeSuiteDefinitions(request);
-            for(Map.Entry<String,String> entry:request.nativeSuiteSourcePaths.entrySet())
-                if(selected.isEmpty()||selected.contains(entry.getKey()))addSnapshotPath(paths,entry.getValue());
-        }
+        if(request.nativeSuiteSourcePaths!=null)
+            for(Map.Entry<String,String> entry:request.nativeSuiteSourcePaths.entrySet())addSnapshotPath(paths,entry.getValue());
         if(request.suites!=null)for(String path:request.suites)addSnapshotPath(paths,path);
     }
 
