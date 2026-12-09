@@ -185,6 +185,9 @@ final class WorkerSourceSnapshot implements AutoCloseable {
                 throw FileExpressionResolver.FileExpressionPlanException.io("ATT-FILE-PLAN-SOURCE-INTEGRITY",null,null,null,
                         "FILE_PLAN_OPEN","The accepted compiled File-expression plans failed their integrity check");
             String actualFormat=FileExpressionResolver.FileExpressionSnapshot.payloadFormat(bytes);
+            if(FileExpressionResolver.UNKNOWN_PAYLOAD_FORMAT.equals(actualFormat))
+                throw FileExpressionResolver.FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID",null,null,null,
+                        "FILE_PLAN_OPEN","Unsupported compiled File-expression payload format");
             if(declaredFormat!=null&&!declaredFormat.equals(actualFormat))
                 throw FileExpressionResolver.FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID",null,null,null,
                         "FILE_PLAN_OPEN","compiledFilePlansFormat does not match file-plans.bin payload");

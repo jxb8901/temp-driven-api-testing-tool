@@ -75,7 +75,10 @@
           "$ref": "#/definitions/packageRelativePath"
         },
         "logicalPath": {
-          "$ref": "#/definitions/packageRelativePath"
+          "allOf": [
+            { "$ref": "#/definitions/packageRelativePath" },
+            { "minLength": 1 }
+          ]
         },
         "sourceFingerprint": {
           "$ref": "#/definitions/fingerprint"
@@ -102,7 +105,10 @@
           "$ref": "#/definitions/packageRelativePath"
         },
         "logicalPath": {
-          "$ref": "#/definitions/packageRelativePath"
+          "allOf": [
+            { "$ref": "#/definitions/packageRelativePath" },
+            { "minLength": 1 }
+          ]
         },
         "sourceFingerprint": {
           "$ref": "#/definitions/fingerprint"
