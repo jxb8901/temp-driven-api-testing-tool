@@ -341,15 +341,20 @@ class ServerRuntimeJobReplayTest {
 
         Path config=fixture.root.getParent().resolve("unified-runtime/config/config.yaml");
         Files.writeString(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\n"
-                +"environments:\n  SIT:\n    dbhelpers: [config/dbhelpers/orders.yaml, config/dbhelpers/audit.yaml, config/dbhelpers/missing.yaml]\n"
+                +"environments:\n  SIT:\n    dbhelpers: [config/dbhelpers/orders.yaml, config/dbhelpers/audit.yaml, config/dbhelpers/broken.yaml, config/dbhelpers/missing.yaml]\n"
                 +"  UAT: {}\ntemplates: {root: templates}\ntestcase: {root: testcase}\n");
         Path helper=Files.createDirectories(config.getParent().resolve("dbhelpers")).resolve("orders.yaml");
         Files.writeString(helper,"schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\ndescription: H2 execution fixture\n"
-                +"connection:\n  url: 'jdbc:h2:mem:att_snapshot_orders;DB_CLOSE_DELAY=-1'\n  username: sa\n  password: ''\n"
+                +"connection:\n  url: 'jdbc:h2:mem:att_snapshot_orders;DB_CLOSE_DELAY=-1'\n  username: sa\n"
                 +"  driverClass: org.h2.Driver\n  readOnly: false\n  isolation: readCommitted\n  properties: {}\n"
                 +"statement: {timeoutSeconds: 10}\ntransaction: {scope: case, onEnd: rollback}\n"
                 +"evidence: {sql: hash, parameters: masked}\n");
-        Files.writeString(config.getParent().resolve("dbhelpers/audit.yaml"),"[invalid: helper descriptor\n");
+        Files.writeString(config.getParent().resolve("dbhelpers/audit.yaml"),"schemaVersion: att-dbhelper/v2.6\nid: audit\nname: Audit\ndescription: Unselected valid Helper\n"
+                +"connection:\n  url: 'jdbc:h2:mem:att_snapshot_audit;DB_CLOSE_DELAY=-1'\n  username: sa\n"
+                +"  driverClass: org.h2.Driver\n  readOnly: false\n  isolation: readCommitted\n  properties: {}\n"
+                +"statement: {timeoutSeconds: 10}\ntransaction: {scope: case, onEnd: rollback}\n"
+                +"evidence: {sql: hash, parameters: masked}\n");
+        Files.writeString(config.getParent().resolve("dbhelpers/broken.yaml"),"[invalid: helper descriptor\n");
 
         Path toolGroup=Files.createDirectories(fixture.root.resolve("tools/orders"));
         Files.writeString(toolGroup.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: orders\n"
@@ -411,6 +416,8 @@ class ServerRuntimeJobReplayTest {
                 assertNotNull(archive.getEntry("config/config/dbhelpers/orders.yaml"),
                         "The selected Helper descriptor must be captured");
                 assertNull(archive.getEntry("config/config/dbhelpers/audit.yaml"),
+                        "The valid but unused Helper is not captured");
+                assertNull(archive.getEntry("config/config/dbhelpers/broken.yaml"),
                         "The malformed unrelated Helper is not captured");
                 assertNull(archive.getEntry("config/config/dbhelpers/missing.yaml"),
                         "The missing unrelated Helper is not captured");
