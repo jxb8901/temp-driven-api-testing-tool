@@ -19,6 +19,10 @@ public class WorkerRequest {
     public String jobId;
     /** API request correlation for protected Worker diagnostics; never returned in public summaries. */
     public String requestId;
+    /** Read-only source provenance for correlated Worker validation diagnostics. */
+    public String inspectionSourceRole;
+    /** Source revision identity/digest when the Server already has it. */
+    public String inspectionSourceRevision;
     public String command;
     /** Optional RUN diagnostic detail; null preserves legacy event behavior. */
     public Boolean diagnosticMode;

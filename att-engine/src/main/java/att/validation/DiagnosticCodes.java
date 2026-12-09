@@ -18,6 +18,11 @@ public final class DiagnosticCodes {
     public static final String ASSERTION_FAILED = "ATT-ASSERT-001";
     public static final String TOOL_INVALID = "ATT-TOOL-001";
     public static final String TOOL_EXECUTION = "ATT-TOOL-002";
+    public static final String TOOL_EXECUTABLE_MISSING = "ATT-TOOL-EXEC-001";
+    public static final String TOOL_EXECUTABLE_PATH = "ATT-TOOL-EXEC-002";
+    public static final String TOOL_EXECUTABLE_UNSAFE = "ATT-TOOL-EXEC-003";
+    public static final String TOOL_EXECUTABLE_PERMISSION = "ATT-TOOL-EXEC-004";
+    public static final String TOOL_EXECUTABLE_NOT_EXECUTABLE = "ATT-TOOL-EXEC-005";
     public static final String PATH_INVALID = "ATT-PATH-001";
     public static final String RUN_FAILED = "ATT-RUN-001";
     public static final String PACKAGE_INVALID = "ATT-PKG-001";

@@ -1875,7 +1875,14 @@ final class ServerRuntime implements AutoCloseable {
     }
     void handleWorkerEvent(Job job,String line) throws Exception {
         JsonNode event=JSON.readTree(line);if(event==null||!event.isObject())return;
-        String type=event.path("type").asText("").toUpperCase();Map<String,Object> data=JSON.convertValue(event,Map.class);data.remove("type");data.remove("jobId");Map<String,Object> safe=att.server.api.internal.DiagnosticSanitizer.sanitize(data);
+        String type=event.path("type").asText("").toUpperCase();
+        if("PROTECTED_DIAGNOSTIC".equals(type)) {
+            String stage=event.path("stage").asText("validation.unknown");
+            String details=event.path("details").asText("");
+            if(!details.isBlank())logProtectedWorkerFailure(job.request==null?null:job.request.requestId,stage,details);
+            return;
+        }
+        Map<String,Object> data=JSON.convertValue(event,Map.class);data.remove("type");data.remove("jobId");Map<String,Object> safe=att.server.api.internal.DiagnosticSanitizer.sanitize(data);
         long eventNanos=System.nanoTime();
         if("STATUS".equals(type)&&job.workerReadyNanos==0)job.workerReadyNanos=eventNanos;
         if(("PROGRESS".equals(type)||"LOG".equals(type))&&job.executionReadyNanos==0)job.executionReadyNanos=eventNanos;
@@ -4651,7 +4658,9 @@ final class ServerRuntime implements AutoCloseable {
     }
     private WorkerRequest inspectionRequest(String packageId,Path root,String environment,Path pinnedWorkerConfig) throws Exception {
         WorkerRequest request=new WorkerRequest();request.protocolVersion="att-worker/v1";request.jobId="I"+UUID.randomUUID().toString().replace("-","");request.command="inspect";
+        request.requestId=request.jobId;
         request.packageRoot=root.toString();request.config=pinnedWorkerConfig.toString();request.environment=environment;request.registeredPackageId=packageId;
+        request.inspectionSourceRole=inspectionSourceRole(packageId,root);
         if(packageId!=null&&!packageId.isBlank())request.packageRegistryRevision=packageRegistry.snapshot().revision;
         request.maxResponseBytes=config.inspection.maxResponseBytes;request.maxSourceBytes=config.inspection.maxSourceBytes;
         request.safeTextSources=config.inspection.safeTextSources(packageId);
@@ -4661,6 +4670,23 @@ final class ServerRuntime implements AutoCloseable {
         request.sourceDenyGlobs=config.inspection.sourceDenyGlobs;request.redactionEnabled=config.inspection.redactionEnabled;
         request.sensitivePaths=config.inspection.sensitivePaths;request.sensitiveFieldPatterns=config.inspection.sensitiveFieldPatterns;
         return applyWorkerPolicy(request);
+    }
+
+    private String inspectionSourceRole(String packageId,Path root) {
+        if(packageId==null||packageId.isBlank()||root==null)return "unknown";
+        Path normalized=root.toAbsolutePath().normalize();
+        try {
+            PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+            Path configured=registry.packages.get(packageId);
+            if(configured!=null&&normalized.equals(configured.toAbsolutePath().normalize()))return "LIVE";
+            if(configured!=null&&sourceFileTransaction.ownsExecutionRevision(
+                    ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured,root))return "EXECUTION_COPY";
+            if(configured!=null&&sourceFileTransaction.ownsRevision(
+                    ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured,root))return "REVISION";
+        } catch(Exception unavailable) {
+            return "unknown";
+        }
+        return "unknown";
     }
 
     Map<String,Object> validateVNext(JsonNode input,String principal) throws Exception {
@@ -6825,6 +6851,12 @@ final class ServerRuntime implements AutoCloseable {
                     if(eventJob!=null&&!eventJob.equals(request.jobId))
                         throw new IllegalStateException("Package inspection Worker returned an event for another request");
                     String kind=event.path("type").asText("");
+                    if("PROTECTED_DIAGNOSTIC".equalsIgnoreCase(kind)) {
+                        String details=event.path("details").asText("");
+                        String stage=event.path("stage").asText("validation.unknown");
+                        if(!details.isBlank())logProtectedWorkerFailure(request.requestId,stage,details);
+                        continue;
+                    }
                     if("DIAGNOSTIC".equalsIgnoreCase(kind)) {
                         errorCode=event.path("code").asText(null);
                         workerDiagnostic=JSON.convertValue(event,Map.class);
@@ -9856,8 +9888,16 @@ final class ServerRuntime implements AutoCloseable {
         } finally {if(interrupted)Thread.currentThread().interrupt();}
     }
 
-    private static void terminateTree(Process process){process.toHandle().descendants().forEach(ProcessHandle::destroy);process.destroy();}
-    private static void forceTree(Process process){process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);process.destroyForcibly();}
+    private static void terminateTree(Process process){
+        try {process.toHandle().descendants().forEach(ProcessHandle::destroy);}
+        catch(RuntimeException unavailable){/* The direct Worker process still needs termination. */}
+        process.destroy();
+    }
+    private static void forceTree(Process process){
+        try {process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);}
+        catch(RuntimeException unavailable){/* The direct Worker process still needs termination. */}
+        process.destroyForcibly();
+    }
     @FunctionalInterface interface WorkerProcessLauncher { Process start(ProcessBuilder builder) throws java.io.IOException; }
     private static ArtifactPublisher defaultArtifactPublisher(ServerConfig.ArchiveCompression compression) {
         return new ArtifactPublisher() {
