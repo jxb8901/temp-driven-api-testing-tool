@@ -106,6 +106,21 @@ class ServerRuntimeQuickLoadTest {
             String approvedPackageRevision=runtime.executionPackageRoot("p").getFileName().toString();
             String approvedConfigRevision=runtime.executionCentralSourceRoot().getFileName().toString();
             Map<String,Object> draft=runtime.createQuickLoadDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
+            Path dataDir=temp.resolve("quick-load-data").toRealPath();
+            JobSourceClosureStore recoveredReferences=new JobSourceClosureStore(dataDir);
+            assertTrue(recoveredReferences.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,"p").contains(approvedPackageRevision));
+            assertTrue(recoveredReferences.retainedSourceRevisionIds(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                    ChangeSetPublisher.CENTRAL_SCOPE_ID).contains(approvedConfigRevision));
+            var cleanup=ServerRuntime.class.getDeclaredMethod("cleanupSourceHistoryScope",String.class,String.class,Path.class);
+            cleanup.setAccessible(true);
+            cleanup.invoke(runtime,ChangeSetPublisher.PACKAGE_SOURCE,"p",packageRoot.toRealPath());
+            cleanup.invoke(runtime,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                    runtimeConfig.getParent().getParent().toRealPath());
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(
+                    ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"bob"));
+            assertTrue(new JobSourceClosureStore(dataDir).retainedSourceRevisionIds(
+                    ChangeSetPublisher.PACKAGE_SOURCE,"p").contains(approvedPackageRevision),
+                    "a rejected admission must preserve the owner's live draft");
             assertEquals(1,inspectorStarts.get(),"Quick Load inspection and draft validation should reuse one bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Draft validation must not invoke package Tools");
             assertFalse(draft.toString().contains("debugAccounts"));assertFalse(draft.toString().contains("testdata/load.yaml"));
@@ -113,6 +128,7 @@ class ServerRuntimeQuickLoadTest {
             assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar),"Draft validation must leave Debug sidecars unchanged");
             Map<String,Object> accepted=runtime.submitQuickLoadDraft(ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"alice");
             String jobId=String.valueOf(accepted.get("jobId"));long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);Map<String,Object> record=runtime.jobRecord(jobId);
+            assertTrue(new JobSourceClosureStore(dataDir).hasOwner("job:"+jobId),"accepted Job ownership is durable");
             while(!List.of("PASS","FAIL","ERROR","INVALID","CANCELLED").contains(record.get("status"))&&System.nanoTime()<deadline){Thread.sleep(20);record=runtime.jobRecord(jobId);}
             assertEquals("PASS",record.get("status"),String.valueOf(runtime.resultRecord(jobId)));
             JobExecutionSpec spec=JobExecutionSpec.parse(runtime.store.executionSpec(jobId).get("spec"));
@@ -209,6 +225,13 @@ class ServerRuntimeQuickLoadTest {
             Map<String,Object> expired=runtime.createQuickLoadDraft(body,"alice");
             clock.advance(Duration.ofMinutes(11));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getQuickLoadDraft(String.valueOf(expired.get("draftId")),"alice"));
+            try(var files=Files.list(temp.resolve("quick-load-data/job-source-closures/leases"))) {
+                for(Path file:files.toList()) {
+                    JsonNode owners=ServerRuntime.JSON.readTree(file.toFile()).path("owners");
+                    for(JsonNode owner:owners) assertFalse(owner.asText().startsWith("draft:"),"expired drafts release their references");
+                }
+            }
+            assertTrue(new JobSourceClosureStore(dataDir).hasOwner("job:"+jobId),"draft expiry must not release the retained Job");
         } finally {runtime.close();}
     }
 

@@ -220,6 +220,37 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         registrations.put(key, new Registration(identity, domain, canonical));
     }
 
+    /** Caller holds both source writer locks until this record is durable. */
+    synchronized SourceLease acquireRevisionPair(RevisionIdentity business, Path packageRoot,
+                                                  RevisionIdentity config, Path configRoot,
+                                                  String owner) throws IOException {
+        if (business == null || business.kind != RevisionKind.PACKAGE_SOURCE || config == null
+                || config.kind != RevisionKind.CONFIG_SOURCE || !"central-runtime-config".equals(config.scopeId)
+                || owner == null || owner.isBlank()) throw new IOException("Invalid source reference");
+        if (retired.contains(revisionKey(business)) || retired.contains(revisionKey(config))) throw new StaleSourceException();
+        for (Path root : List.of(packageRoot, configRoot))
+            if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS))
+                throw new StaleSourceException();
+        if (!packageRoot.getFileName().toString().equals(business.revision)
+                || !configRoot.getFileName().toString().equals(config.revision)) throw new StaleSourceException();
+        RevisionSet revisions = new RevisionSet(null, null, null, null, config, null, null, null, null, business, null);
+        LeaseRecord record = new LeaseRecord();
+        record.id = "L" + UUID.randomUUID().toString().replace("-", "").toUpperCase(java.util.Locale.ROOT);
+        record.packageId = business.scopeId;
+        record.packageRevisionKey = revisionKey(business);
+        record.configRevisionKey = revisionKey(config);
+        record.packageRoot = packageRoot.toRealPath().toString();
+        record.configRoot = configRoot.toRealPath().toString();
+        record.revisions = ServerRuntime.JSON.convertValue(revisions, Map.class);
+        record.logicalPaths = List.of();
+        record.packageLogicalPaths = List.of();
+        record.configLogicalPaths = List.of();
+        record.owners = new LinkedHashSet<>(Set.of(owner));
+        persist(record);
+        leases.put(record.id, record);
+        return new LeaseHandle(record.id, owner);
+    }
+
     SourceProvenance provenance(RevisionSet revisions, String validationFingerprint,
                                 List<Map<String,Object>> dependencies, List<String> logicalPaths) {
         return provenance(revisions,validationFingerprint,dependencies,logicalPaths,null);

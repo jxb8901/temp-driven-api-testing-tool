@@ -174,7 +174,14 @@ final class SourceRevisionStore {
      */
     Path executionPin(String domain, String scopeId, Path root) throws Exception {
         Registration registration = lookup(domain, scopeId, root);
+        if (localWriterLock(registration).isHeldByCurrentThread()) return executionPin(registration);
         try (WriterLock ignored = acquire(registration)) {
+            return executionPin(registration);
+        }
+    }
+
+    private Path executionPin(Registration registration) throws Exception {
+            String domain = registration.domain;
             Revision active = readActive(registration);
             Path target = registration.executions.resolve(active.id);
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
@@ -198,7 +205,6 @@ final class SourceRevisionStore {
                     try { deleteTree(target); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
                 throw failure;
             }
-        }
     }
 
     boolean ownsExecutionRevision(String domain, String scopeId, Path configuredRoot, Path candidate) {

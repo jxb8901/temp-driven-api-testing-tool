@@ -1120,8 +1120,14 @@ class AuthenticationIntegrationTest {
             String quickDraftId=quickDraft.path("draftId").asText();
             assertTrue(quickDraftId.startsWith("L"));
             assertEquals(200,get(port,"/att/api/v1/drafts/"+quickDraftId,null));
+            JsonNode draftSources=sourceLeaseRevisions(temp.resolve("open-data"),"draft:");
+            assertTrue(draftSources.path("packageSourceRevision").path("revision").asText().matches("R[A-F0-9]{32}"));
+            assertTrue(draftSources.path("configSource").path("revision").asText().matches("R[A-F0-9]{32}"));
             JsonNode quickAccepted=postJsonViaTrustedProxy(port,"/att/api/v1/jobs/load",null,
                     ServerRuntime.JSON.valueToTree(Map.of("packageId","debug","draftId",quickDraftId,"principal","Quick User")),202);
+            JsonNode acceptedSources=sourceLeaseRevisions(temp.resolve("open-data"),"job:"+quickAccepted.path("jobId").asText());
+            assertEquals(draftSources.path("packageSourceRevision"),acceptedSources.path("packageSourceRevision"));
+            assertEquals(draftSources.path("configSource"),acceptedSources.path("configSource"));
             JsonNode quickJob=waitForTerminalJob(port,quickAccepted.path("jobId").asText());
             assertEquals("Quick User(anonym)",quickJob.path("principal").asText());
             assertEquals("PASS",quickJob.path("status").asText());
@@ -1201,6 +1207,17 @@ class AuthenticationIntegrationTest {
             assertEquals(401,get(port,path,null),"Enabling authentication on restart must protect the former anonymous draft");
             assertEquals(404,get(port,path,basic),"Anonymous drafts are discarded on restart and never transferred to authenticated users");
         } finally {restarted.stop();restarted.destroy();restore(old);}
+    }
+
+    private static JsonNode sourceLeaseRevisions(Path data,String ownerPrefix) throws Exception {
+        try(var files=Files.list(data.resolve("job-source-closures/leases"))) {
+            for(Path file:files.toList()) {
+                JsonNode lease=ServerRuntime.JSON.readTree(file.toFile());
+                for(JsonNode owner:lease.path("owners"))
+                    if(owner.asText().startsWith(ownerPrefix))return lease.path("revisions");
+            }
+        }
+        throw new AssertionError("No durable source lease for "+ownerPrefix);
     }
 
     @Test void inspectorDisclosureAndAnonymousSchedulePoliciesWorkThroughTomcat() throws Exception {

@@ -465,6 +465,14 @@ class SourceFileTransactionTest {
     }
 
     @Test void durableAdmissionHoldsBothScopeLocksUntilCollectorCanSeeLeaseAcrossProcesses() throws Exception {
+        pairReferenceBlocksCollector(false);
+    }
+
+    @Test void directDraftReferenceBlocksCollectorAcrossProcesses() throws Exception {
+        pairReferenceBlocksCollector(true);
+    }
+
+    private void pairReferenceBlocksCollector(boolean direct) throws Exception {
         Path root=initialTree(), data=Files.createDirectories(temp.resolve("pair-lock-data"));
         Path central=Files.createDirectories(temp.resolve("central")).toRealPath();
         Files.createDirectories(central.resolve("config"));
@@ -494,7 +502,8 @@ class SourceFileTransactionTest {
                 Files.writeString(go,"go");
                 Thread.sleep(300);
                 assertFalse(Files.exists(result),"collector must wait until ownership is durable");
-                closures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
+                if(direct) closures.acquireRevisionPair(revisions.packageSourceRevision,old,revisions.configSource,config,"draft:test");
+                else closures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
                         SCOPE,"SIT",revisions,List.of("templates/a.yaml","config/config.yaml"),"job:J0000000000000001"));
                 return null;
             });

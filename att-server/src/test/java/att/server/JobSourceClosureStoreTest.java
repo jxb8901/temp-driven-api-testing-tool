@@ -277,6 +277,26 @@ class JobSourceClosureStoreTest {
         assertEquals(Set.of(),restarted.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID));
     }
 
+    @Test void failedReferenceReleaseKeepsRevisionOwnershipForRecovery() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("failed-reference-release"));
+        Path packageRoot=sourceTree("R12000000000000000000000000000001","Package",true);
+        Path configRoot=sourceTree("R12000000000000000000000000000002","Config",false);
+        RevisionSet revisions=revisions(packageRoot,configRoot);
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        var lease=store.acquireRevisionPair(revisions.packageSourceRevision,packageRoot,revisions.configSource,configRoot,"draft:test");
+        Path metadata=data.resolve("job-source-closures/leases").resolve(lease.leaseId()+".json");
+        Path backup=metadata.resolveSibling("backup");
+        Files.move(metadata,backup);
+        Files.createDirectory(metadata);
+        Files.writeString(metadata.resolve("block"),"x");
+        assertThrows(java.io.IOException.class,()->store.release(lease.leaseId(),"draft:test"));
+        Files.delete(metadata.resolve("block"));Files.delete(metadata);Files.move(backup,metadata);
+        assertTrue(store.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID)
+                .contains(packageRoot.getFileName().toString()));
+        store.releaseOwner("draft:test");
+        assertTrue(store.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID).isEmpty());
+    }
+
     @Test void leaseReadsStayInsideTheApprovedLogicalPathClosure() throws Exception {
         Path data=Files.createDirectories(temp.resolve("data"));
         Path packageRoot=sourceTree("R20000000000000000000000000000001","Pinned Package",true);
