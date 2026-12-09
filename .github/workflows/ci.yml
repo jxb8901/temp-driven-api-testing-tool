@@ -64,7 +64,10 @@ jobs:
           cache: maven
 
       - name: Verify Java 8 modules
-        run: mvn -B -ntp -U -pl att-engine,att-cli,att-worker -am clean verify
+        # Parallel CI jobs can trip Maven Central HTTP 429 before tests start.
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -pl att-engine,att-cli,att-worker -am clean verify
 
       - name: Upload test reports on failure
         if: failure()
@@ -472,7 +475,11 @@ jobs:
         # so include Worker explicitly even though it is not a Server dependency.
         env:
           ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
-        run: mvn -B -ntp -Ptomcat-11 -pl att-worker,att-server -am -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -Datt.skipServerUnitTests=true '-Dit.test=ServerWarUiIT#repeatedRedeployReleasesCompactorsAndJdbcWhilePreservingSchedulesAndJournals' verify
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -Ptomcat-11 -pl att-worker,att-server -am \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -Datt.skipServerUnitTests=true \
+            '-Dit.test=ServerWarUiIT#repeatedRedeployReleasesCompactorsAndJdbcWhilePreservingSchedulesAndJournals' verify
 
       - name: Upload Tomcat 11 test reports on failure
         if: failure()
@@ -609,4 +616,10 @@ jobs:
           cache: maven
 
       - name: Verify Java 8 Windows Tool cancellation and source-tree launcher
-        run: mvn -B -ntp -U -pl att-cli,att-worker -am "-Dtest=ProcessTreeTerminatorWindowsTest,WorkerMainTest#terminatingWorkerStopsAnActiveCommandBackedTool,WindowsLauncherTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+        # Parallel CI jobs can trip Maven Central HTTP 429 before tests start.
+        shell: bash
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -pl att-cli,att-worker -am \
+            "-Dtest=ProcessTreeTerminatorWindowsTest,WorkerMainTest#terminatingWorkerStopsAnActiveCommandBackedTool,WindowsLauncherTest" \
+            "-Dsurefire.failIfNoSpecifiedTests=false" test
