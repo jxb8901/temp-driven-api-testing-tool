@@ -709,8 +709,7 @@ class ServerJobStorageTest {
             }
 
             aged.finishedAt=Instant.now().minus(Duration.ofDays(40));runtime.store.update(aged);
-            runtime.cleanupExpiredJobs();
-            assertFalse(runtime.store.jobRowExists(aged.id),"Age retention deletes a report whose optional publisher keeps failing.");
+            awaitAgeRetentionDeletion(runtime,aged.id);
 
             assertTrue(runtime.store.markManualDeleting(manual.id,"operator"),"Manual deletion remains available during report retry backoff.");
             assertTrue(runtime.reconcileDeletingJobs());
@@ -779,6 +778,18 @@ class ServerJobStorageTest {
             Thread.sleep(10);
         } while(System.nanoTime()<deadline);
         fail("Optional report retry did not defer its retention fence for "+id);
+    }
+
+    private void awaitAgeRetentionDeletion(ServerRuntime runtime,String id) throws Exception {
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        do {
+            runtime.cleanupExpiredJobs();
+            if(!runtime.store.jobRowExists(id))return;
+            // Native archive publication may still be releasing its retention fence after
+            // the optional report has entered retry backoff. Age retention is periodic.
+            Thread.sleep(10);
+        } while(System.nanoTime()<deadline);
+        fail("Age retention did not delete a report whose optional publisher keeps failing: "+id);
     }
 
     private Path seed(ServerRuntime runtime, String id, String status, Instant finished, boolean recovery, long bytes) throws Exception {
