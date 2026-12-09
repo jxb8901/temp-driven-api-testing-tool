@@ -576,6 +576,7 @@ class ServerRuntimeJobReplayTest {
 
     @Test void inlineDebugTestdataSnapshotIncludesEffectiveImportsForDebugRunNowAndScheduledReplay() throws Exception {
         Fixture fixture=fixture();
+        String[] retainedDebugJob=new String[1];
         assumeSourceSnapshotIsolationAvailable();
         Files.createDirectories(fixture.root.resolve("templates/INLINE_ONLY"));
         Files.createDirectories(fixture.root.resolve("templates/OVERRIDE"));
@@ -599,9 +600,33 @@ class ServerRuntimeJobReplayTest {
             var debugInput=ServerRuntime.JSON.createObjectNode();debugInput.put("packageId","p");debugInput.put("environment","SIT");
             debugInput.putObject("target").put("type","template").put("id","INLINE_ONLY");
             debugInput.putObject("input").putArray("testdata").add("testdata/inline-only.yaml");
+            String packageRevision=runtime.executionPackageRoot("p").getFileName().toString();
+            String configRevision=runtime.executionCentralSourceRoot().getFileName().toString();
+            long beforeCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> debugDraft=runtime.createDebugDraft(debugInput,"alice");
+            assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount());
+            Path data=ServerConfig.load(fixture.server).dataDir.toRealPath();
+            JobSourceClosureStore recovered=new JobSourceClosureStore(data);
+            assertTrue(recovered.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,"p").contains(packageRevision));
+            assertTrue(recovered.retainedSourceRevisionIds(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                    ChangeSetPublisher.CENTRAL_SCOPE_ID).contains(configRevision));
+            var cleanup=ServerRuntime.class.getDeclaredMethod("cleanupSourceHistoryScope",String.class,String.class,Path.class);
+            cleanup.setAccessible(true);
+            cleanup.invoke(runtime,ChangeSetPublisher.PACKAGE_SOURCE,"p",fixture.root);
+            cleanup.invoke(runtime,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                    fixture.root.getParent().resolve("unified-runtime").toRealPath());
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitDebugDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",debugDraft.get("draftId"))),"bob"));
             String debugId=String.valueOf(runtime.submitDebugDraft(ServerRuntime.JSON.valueToTree(Map.of(
                     "packageId","p","draftId",debugDraft.get("draftId"))),"alice").get("jobId"));
+            retainedDebugJob[0]=debugId;
+            assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount(),
+                    "Admission must reuse the closure captured for the approved draft");
+            JsonNode retainedRevisions=JobExecutionSpec.parse(runtime.store.executionSpec(debugId).get("spec"))
+                    .path("sourceProvenance").path("revisions");
+            assertEquals(packageRevision,retainedRevisions.path("packageSourceRevision").path("revision").asText());
+            assertEquals(configRevision,retainedRevisions.path("configSource").path("revision").asText());
+            assertTrue(new JobSourceClosureStore(data).hasOwner("job:"+debugId),"Job ownership survives reopening the store");
             await(runtime,debugId);
             assertEquals("PASS",runtime.jobRecord(debugId).get("status"),runtime.resultRecord(debugId).toString());
             assertInlineDebugTestdataSnapshot(fixture,debugId,"inline-only.yaml",null);
@@ -622,6 +647,11 @@ class ServerRuntimeJobReplayTest {
             await(runtime,scheduledId);
             assertEquals("PASS",runtime.jobRecord(scheduledId).get("status"),runtime.resultRecord(scheduledId).toString());
             assertInlineDebugTestdataSnapshot(fixture,scheduledId,"inline-override.yaml","sidecar-old.yaml");
+        }
+        try(ServerRuntime restarted=fixture.open()) {
+            assertEquals("PASS",restarted.jobRecord(retainedDebugJob[0]).get("status"));
+            assertTrue(new JobSourceClosureStore(ServerConfig.load(fixture.server).dataDir.toRealPath())
+                    .hasOwner("job:"+retainedDebugJob[0]),"restart must retain the accepted DEBUG source");
         }
     }
 
@@ -1718,12 +1748,13 @@ class ServerRuntimeJobReplayTest {
             var budget=(att.server.api.internal.WorkerInspectionArtifact.TransferBudget)budgetField.get(runtime);
             assertEquals(0,budget.activeOperations());
             assertEquals(0,budget.inFlightBytes());
-            var closuresField=ServerRuntime.class.getDeclaredField("jobSourceClosures");
-            closuresField.setAccessible(true);
-            Object closures=closuresField.get(runtime);
-            var leasesField=closures.getClass().getDeclaredField("leases");
-            leasesField.setAccessible(true);
-            assertTrue(((Map<?,?>)leasesField.get(closures)).isEmpty(),"A rejected source capture must not persist a Job or Schedule lease");
+            Path leaseDirectory=ServerConfig.load(fixture.server).dataDir.resolve("job-source-closures/leases");
+            try(var leaseFiles=Files.list(leaseDirectory)) {
+                for(Path leaseFile:leaseFiles.toList())
+                    for(JsonNode owner:ServerRuntime.JSON.readTree(leaseFile.toFile()).path("owners"))
+                        assertTrue(owner.asText().startsWith("draft:"),
+                                "Rejected capture may retain live drafts, but must not persist Job or Schedule ownership");
+            }
             assertTrue(protectedLogs.stream().anyMatch(line->line.contains("requestId=source-capture-att-source-execution-revision-stale")
                     &&line.contains("stage=source-closure.worker")&&line.contains("Caused by:")
                     &&line.contains("Suppressed:")&&!line.contains("visible-canary")),protectedLogs.toString());

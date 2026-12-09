@@ -807,7 +807,7 @@ final class ServerRuntime implements AutoCloseable {
         return retained;
     }
 
-    private record ApprovedExecution(ObjectNode input,JobExecutionSpec retainedSpec,SourceContext sourceContext) {
+    private record ApprovedExecution(ObjectNode input,JobExecutionSpec retainedSpec,SourceContext sourceContext,ApprovedClosure closure) {
         ApprovedExecution {
             input=input.deepCopy();
         }
@@ -817,7 +817,53 @@ final class ServerRuntime implements AutoCloseable {
     private ApprovedExecution approveExecution(String command,ObjectNode input,boolean sensitive,SourceContext sourceContext)
             throws Exception {
         JobExecutionSpec spec=sensitive?null:capturePrevalidatedExecutionSpec(command,input,null);
-        return new ApprovedExecution(input,spec,sourceContext);
+        return new ApprovedExecution(input,spec,sourceContext,null);
+    }
+
+    private record ApprovedClosure(RevisionSet revisions,String fingerprint,List<Map<String,Object>> dependencies,
+                                   List<String> packagePaths,List<String> configPaths,byte[] plans,
+                                   String packageDigest,String configDigest,String packageModes,String configModes) { }
+
+    private ApprovedExecution captureDebugClosure(ApprovedExecution approved,DraftSources sources,
+                                                   Map<String,Object> configuration) throws Exception {
+        if(approved.retainedSpec()==null)return approved;
+        Path configured=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
+        Path central=sourceFileTransaction.revisionRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                ChangeSetPublisher.CENTRAL_SCOPE_ID,configured,approved.sourceContext().configRevision());
+        PinnedExecutionConfiguration pinned=new PinnedExecutionConfiguration(configuration,workerConfigPath(central),central);
+        WorkerRequest request=applyWorkerPolicy(JSON.treeToValue(approved.input(),WorkerRequest.class));
+        request.command="debug";
+        request.setExpectedExecutionRevisionDigest(approved.retainedSpec().revision());
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        if(!registry.revision.equals(approved.sourceContext().registryRevision()))throw new StaleDraftException();
+        String packageDigest=SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,sources.packageRoot());
+        String configDigest=SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,central);
+        String packageModes=SourceRevisionStore.executableDigest(ChangeSetPublisher.PACKAGE_SOURCE,sources.packageRoot());
+        String configModes=SourceRevisionStore.executableDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,central);
+        try(var provenance=buildSourceProvenance(sources.packageId(),registry,sources.packageRoot(),pinned,
+                configuration,request.expectedExecutionRevisionDigest,null,request)) {
+            if(!sameRevisionIdentity(approved.sourceContext().packageSource(),provenance.revisions.packageSourceRevision)
+                    ||!sameRevisionIdentity(approved.sourceContext().configSource(),provenance.revisions.configSource))
+                throw new StaleDraftException();
+            if(!packageDigest.equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,sources.packageRoot()))
+                    ||!configDigest.equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,central))
+                    ||!packageModes.equals(SourceRevisionStore.executableDigest(ChangeSetPublisher.PACKAGE_SOURCE,sources.packageRoot()))
+                    ||!configModes.equals(SourceRevisionStore.executableDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,central)))
+                throw new StaleDraftException();
+            // Bound retained memory across the existing 128-draft limit. Large or legacy
+            // payloads keep the established admission capture path.
+            byte[] plans=provenance.compiledFilePlans;
+            if(plans==null||plans.length>262144
+                    ||!att.template.FileExpressionResolver.APPROVED_REFS_FORMAT.equals(
+                            att.template.FileExpressionResolver.FileExpressionSnapshot.payloadFormat(plans))
+                    ||JSON.writeValueAsBytes(List.of(provenance.dependencies,provenance.packageLogicalPaths,
+                            provenance.configLogicalPaths)).length>262144)
+                return approved;
+            ApprovedClosure closure=new ApprovedClosure(provenance.revisions,provenance.validationFingerprint,
+                    provenance.dependencies,provenance.packageLogicalPaths,provenance.configLogicalPaths,
+                    plans.clone(),packageDigest,configDigest,packageModes,configModes);
+            return new ApprovedExecution(approved.input(),approved.retainedSpec(),approved.sourceContext(),closure);
+        }
     }
 
     private ObjectNode approvedDraftInput(String packageId,String environment,String revision,Map<String,Object> configuration) {
@@ -1263,7 +1309,8 @@ final class ServerRuntime implements AutoCloseable {
     private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft,
                                       String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,
                                       String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
-                                      JobProvenance provenance,String requestId,SourceContext approvedSources) throws Exception {
+                                      JobProvenance provenance,String requestId,ApprovedExecution approvedExecution) throws Exception {
+        SourceContext approvedSources=approvedExecution==null?null:approvedExecution.sourceContext();
         admissionLifecycle.readLock().lock();
         sourcePublicationBarrier.readLock().lock();
         JobSourceClosureStore.SourceProvenance sourceProvenance=null;
@@ -1484,7 +1531,20 @@ final class ServerRuntime implements AutoCloseable {
                         JobSourceClosureStore.validationFingerprint(scheduledSource.sourceProvenance),
                         scheduledSnapshot.dependencies,scheduledSnapshot.packageLogicalPaths,
                         scheduledSnapshot.configLogicalPaths,null,null);
-                else sourceProvenance=jobSourceProvenance(packageId,registry,sourceClosurePackageRoot,selectedConfiguration,configuration,
+                else if(approvedExecution!=null&&approvedExecution.closure()!=null
+                        &&approvedExecution.closure().packageDigest().equals(acceptedPackageTreeDigest)
+                        &&approvedExecution.closure().configDigest().equals(
+                                SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,selectedConfiguration.sourceRoot))
+                        &&approvedExecution.closure().packageModes().equals(
+                                SourceRevisionStore.executableDigest(ChangeSetPublisher.PACKAGE_SOURCE,sourceClosurePackageRoot))
+                        &&approvedExecution.closure().configModes().equals(
+                                SourceRevisionStore.executableDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,selectedConfiguration.sourceRoot))) {
+                    ApprovedClosure cached=approvedExecution.closure();
+                    jobSourceClosures.registerSnapshot(cached.revisions().businessSource,ChangeSetPublisher.PACKAGE_SOURCE,sourceClosurePackageRoot);
+                    jobSourceClosures.registerSnapshot(cached.revisions().configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,selectedConfiguration.sourceRoot);
+                    sourceProvenance=jobSourceClosures.provenance(cached.revisions(),cached.fingerprint(),cached.dependencies(),
+                            cached.packagePaths(),cached.configPaths(),cached.plans().clone(),null);
+                } else sourceProvenance=jobSourceProvenance(packageId,registry,sourceClosurePackageRoot,selectedConfiguration,configuration,
                         request.expectedExecutionRevisionDigest,scheduleOccurrenceId,request);
             } catch(Exception failure) {
                 logSubmissionFailure(requestId,"source-closure.capture",failure);
@@ -3619,6 +3679,7 @@ final class ServerRuntime implements AutoCloseable {
             this.packageId=packageId;this.registryRevision=registryRevision;this.packageRoot=packageRoot;
             this.centralRoot=centralRoot;this.workerConfig=workerConfig;this.reference=reference;
         }
+        String packageId(){return packageId;}
         String registryRevision(){return registryRevision;}
         Path packageRoot(){return packageRoot;}
         Path centralRoot(){return centralRoot;}
@@ -3700,6 +3761,7 @@ final class ServerRuntime implements AutoCloseable {
         approvedInput.set("inlineDebugInput",JSON.valueToTree(normalized));
         approvedInput.put("draftResourceId",resourceId);
         ApprovedExecution approved=approveExecution("debug",approvedInput,(Boolean)rawSensitive,sources.context(environment,configuration));
+        approved=captureDebugClosure(approved,sources,configurationRevision(configuration,(String)rawDigest));
         DebugDraft draft=new DebugDraft("D"+UUID.randomUUID().toString().replace("-","").toUpperCase(),principal,packageId,
                 environment,resolvedType,resolvedId,resourceId,(String)rawDigest,normalized,submitted,((Boolean)rawSensitive).booleanValue(),inspected,
                 clock.instant().plusMillis(DRAFT_TTL_MILLIS),approved);
@@ -4475,7 +4537,7 @@ final class ServerRuntime implements AutoCloseable {
             try {
                 String retrySourceJobId=internal.path("nativeSuiteRetry").path("sourceJobId").asText(null);
                 Map<String,Object> accepted=submit("run",internal,persistedPrincipal,true,null,false,retrySourceJobId,
-                        null,approved.retainedSpec(),false,null,requestId,approved.sourceContext());
+                        null,approved.retainedSpec(),false,null,requestId,approved);
                 runDrafts.remove(draft.id,draft);
                 registryBoundDrafts.remove(draft.id);
                 return accepted;
@@ -4517,7 +4579,7 @@ final class ServerRuntime implements AutoCloseable {
             ObjectNode internal=approved.input();
             bindRegistryDraftForAdmission(internal,draft.id);
             Map<String,Object> accepted=submit("debug",internal,persistedPrincipal,true,null,false,null,null,
-                    approved.retainedSpec(),false,null,requestId,approved.sourceContext());
+                    approved.retainedSpec(),false,null,requestId,approved);
             debugDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
         } catch(StaleDraftException stale) {
             debugDrafts.remove(draft.id,draft);throw stale;
@@ -4553,7 +4615,7 @@ final class ServerRuntime implements AutoCloseable {
             ObjectNode internal=approved.input();
             bindRegistryDraftForAdmission(internal,draft.id);
             Map<String,Object> accepted=submit("load",internal,persistedPrincipal,true,null,false,null,null,
-                    approved.retainedSpec(),false,null,requestId,approved.sourceContext());
+                    approved.retainedSpec(),false,null,requestId,approved);
             quickLoadDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
         } catch(StaleDraftException stale) {
             quickLoadDrafts.remove(draft.id,draft);throw stale;
@@ -4590,13 +4652,13 @@ final class ServerRuntime implements AutoCloseable {
             bindRegistryDraftForAdmission(internal,draft.id);
             Map<String,Object> accepted;
             if(draft.savedScenarioId==null)accepted=submit("load",internal,persistedPrincipal,true,null,false,null,null,
-                    approved.retainedSpec(),false,null,requestId,approved.sourceContext());
+                    approved.retainedSpec(),false,null,requestId,approved);
             else {
                 requireLocalOperator(principal);
                 if(!draft.savedScenarioOwner.equals(savedScenarioOwner(principal)))throw new NotFoundException();
                 accepted=store.withSavedRevision(draft.savedScenarioId,draft.savedScenarioOwner,draft.savedScenarioRevision,draft.packageId,()->{
                     requireLiveDraft(draft.expiresAt);
-                    return submit("load",internal,persistedPrincipal,true,null,false,null,null,approved.retainedSpec(),false,null,requestId,approved.sourceContext());
+                    return submit("load",internal,persistedPrincipal,true,null,false,null,null,approved.retainedSpec(),false,null,requestId,approved);
                 });
             }
             advancedLoadDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
@@ -5828,6 +5890,9 @@ final class ServerRuntime implements AutoCloseable {
         return att.server.api.ConfigurationSnapshot.copy(result);
     }
 
+    private final java.util.concurrent.atomic.AtomicLong sourceClosureCaptures=new java.util.concurrent.atomic.AtomicLong();
+    long sourceClosureCaptureCount() { return sourceClosureCaptures.get(); }
+
     private JobSourceClosureStore.SourceProvenance buildSourceProvenance(String packageId,PackageRegistry.Snapshot registry,
             Path packageSnapshot,PinnedExecutionConfiguration configurationSnapshot,Map<String,Object> configuration,
             String validationFingerprint,LoadSchedule schedule,WorkerRequest request) throws Exception {
@@ -5878,6 +5943,7 @@ final class ServerRuntime implements AutoCloseable {
         operation.sourceOperationLoadScenarioPath=selectedLoadPath;
         operation.sourceOperationInlineLoadScenario=selectedLoadScenario;
         operation.sourceExecutionSelections=sourceExecutionSelections(request,schedule);
+        sourceClosureCaptures.incrementAndGet();
         att.server.api.internal.WorkerInspectionArtifact.Contents captured=executeSourceOperation(packageSnapshot,operation);
         att.server.api.source.SourceManagementContracts.EffectiveResolution closure;
         byte[] compiledPlans;

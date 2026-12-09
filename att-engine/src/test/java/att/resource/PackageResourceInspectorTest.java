@@ -47,6 +47,33 @@ class PackageResourceInspectorTest {
         return new PackageResourceInspector(root,config,"SIT",Collections.<String>emptyList(),65536,262144);
     }
 
+    @Test void executionRevisionIsStableWhenEquivalentPackageAndConfigAreRelocated() throws Exception {
+        Path original=packageWithTemplate("relocation-original","PURE","description: relocation fixture");
+        Files.createDirectories(original.resolve("tools"));
+        writeUtf8(original.resolve("tools/echo.yaml"),
+                "schemaVersion: att-tool/v1\nid: echo\nname: Echo\ndescription: Relocated tool\n"
+                + "command: [bash, ./tools/echo.sh]\nstdoutFormat: text\n");
+        writeUtf8(original.resolve("tools/echo.sh"),"#!/bin/sh\necho original\n");
+        Path relocated=temp.resolve("relocation-copy");
+        try (java.util.stream.Stream<Path> paths=Files.walk(original)) {
+            for (Path source:paths.collect(Collectors.toList())) {
+                Path target=relocated.resolve(original.relativize(source).toString());
+                if(Files.isDirectory(source)) Files.createDirectories(target);
+                else Files.copy(source,target);
+            }
+        }
+        String originalRevision;
+        try(PackageResourceInspector first=new PackageResourceInspector(original,original.resolve("config/config.yaml"),
+                "SIT",Collections.<String>emptyList(),65536,262144,true);
+            PackageResourceInspector second=new PackageResourceInspector(relocated,relocated.resolve("config/config.yaml"),
+                "SIT",Collections.<String>emptyList(),65536,262144,true)) {
+            originalRevision=first.executionRevisionDigest();
+            assertEquals(originalRevision,second.executionRevisionDigest());
+            writeUtf8(relocated.resolve("tools/echo.sh"),"#!/bin/sh\necho changed\n");
+            assertNotEquals(originalRevision,second.executionRevisionDigest());
+        }
+    }
+
     @Test void dependencyInventoryBuildsOneFreshIndexPerVisit() throws Exception {
         Path root = packageWithTemplate("dependency-inventory", "PURE", "description: Source inventory fixture");
         try (PackageResourceInspector inspector = new PackageResourceInspector(root, root.resolve("config/config.yaml"),
