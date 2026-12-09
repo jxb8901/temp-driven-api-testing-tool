@@ -1519,7 +1519,8 @@ class PackageResourceInspectorTest {
         PackageResourceInspector inspector=new PackageResourceInspector(root,Paths.get("config/config.yaml"),"SIT",Collections.<String>emptyList(),65536,262144);
         att.config.FrameworkConfig config=new att.config.FrameworkConfigLoader().load(root.resolve("config/config.yaml"),root,"SIT");
         assertTrue(PackageResourceInspector.configuredHelperCall("mq.fromeaimqhk.request",config));
-        assertTrue(PackageResourceInspector.configuredHelperCall("fppdb.findCtTxnBySrcRefNo",config));
+        assertFalse(PackageResourceInspector.configuredHelperCall("fppdb.findCtTxnBySrcRefNo",config));
+        assertTrue(PackageResourceInspector.configuredPackageToolAlias("fppdb.findCtTxnBySrcRefNo",config));
         assertFalse(PackageResourceInspector.configuredHelperCall("fppdb.findCtTxnBySrcRefNoExtra",config));
         assertFalse(PackageResourceInspector.configuredHelperCall("mq.fromeaimqhk.destroy",config));
         @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)inspector.inspect("list","template",null,null,0,10).get("items");
