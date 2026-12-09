@@ -109,7 +109,32 @@ final class SourceFileTransaction {
     static final class CommitResult {
         final String revision;
         final boolean auditConfirmed;
-        CommitResult(String revision, boolean auditConfirmed) { this.revision = revision; this.auditConfirmed = auditConfirmed; }
+        final boolean published;
+        final boolean noop;
+        CommitResult(String revision, boolean auditConfirmed) {
+            this(revision, auditConfirmed, true);
+        }
+        CommitResult(String revision, boolean auditConfirmed, boolean published) {
+            this.revision = revision;
+            this.auditConfirmed = auditConfirmed;
+            this.published = published;
+            this.noop = !published;
+        }
+    }
+
+    static final class ImportResult {
+        final String revisionId;
+        final String treeDigest;
+        final Path root;
+        final boolean published;
+        final boolean noop;
+        ImportResult(SourceRevisionStore.ImportResult result) {
+            this.revisionId = result.revision.id;
+            this.treeDigest = result.revision.treeDigest;
+            this.root = result.revision.root;
+            this.published = result.published;
+            this.noop = result.noop;
+        }
     }
 
     static final class Write {
@@ -199,10 +224,23 @@ final class SourceFileTransaction {
     Path activeRevisionRoot(String domain, String scopeId, Path root) throws Exception {
         return revisions.readActive(domain, scopeId, root).root;
     }
+    /** Cheap pointer identity; does not rehash the full revision tree. */
+    String activeRevisionId(String domain, String scopeId, Path root) throws Exception {
+        return revisions.readActivePointer(domain, scopeId, root).id;
+    }
     boolean configuredSourceMatchesActive(String domain, String scopeId, Path root) throws Exception {
         return revisions.configuredSourceMatchesActive(domain, scopeId, root);
     }
     Path executionPin(String domain, String scopeId, Path root) throws Exception { return revisions.executionPin(domain, scopeId, root); }
+
+    /**
+     * Explicit Package configured-mirror import/publish. Identical content is a no-op.
+     * Central Config always returns the active revision without importing.
+     */
+    ImportResult importConfiguredSource(String domain, String scopeId, Path root) throws Exception {
+        if (revisions.registeredRoot(domain, scopeId) == null) registerRoot(domain, scopeId, root);
+        return new ImportResult(revisions.importConfiguredSource(domain, scopeId, root));
+    }
 
     Path revisionRoot(String domain,String scopeId,Path root,String revisionId) throws Exception {
         return revisions.revisionRoot(domain,scopeId,root,revisionId);
@@ -360,7 +398,8 @@ final class SourceFileTransaction {
         String beforeId = null;
         String afterId = null;
         try (SourceRevisionStore.WriterLock ignored = revisions.lock(domain, scopeId, sourceRoot)) {
-            revisions.refreshConfiguredSource(domain, scopeId, sourceRoot, true);
+            // Publication never auto-imports configured-mirror drift. Readers observe only the
+            // published pointer; operators use importConfiguredSource for deployment sync.
             SourceRevisionStore.Revision active = revisions.readActive(domain, scopeId, sourceRoot);
             ensurePriorSwitchRecoverable(active);
             if (active.transactionId != null)
@@ -383,6 +422,14 @@ final class SourceFileTransaction {
             if (!afterId.equals(actualId)) throw new IOException("Prepared source revision identity changed");
             revisions.freezeCandidate(candidate, candidate);
             String afterTreeDigest = SourceRevisionStore.treeDigest(domain, candidate);
+            if (afterTreeDigest.equals(active.treeDigest)) {
+                // Semantic no-op: discard the candidate and leave the last-known-good pointer.
+                try { revisions.deleteRevision(domain, scopeId, sourceRoot, afterId); }
+                catch (Exception cleanupFailure) { /* best-effort */ }
+                try { deleteTree(transaction); } catch (Exception cleanupFailure) { /* best-effort */ }
+                journalReady = false;
+                return new CommitResult(beforeRevision == null ? afterRevision : beforeRevision, true, false);
+            }
             writeRevisionJournal(transaction, sourceRoot, beforeId, afterId, afterTreeDigest, record);
             if (revisionCheck != null) revisionCheck.verify(); // Last source, authorization, and gate freshness fence before the pointer swap.
             revisions.switchTo(domain, scopeId, sourceRoot, afterId, afterRevision, transactionId);
@@ -404,7 +451,7 @@ final class SourceFileTransaction {
                 revisions.clearTransactionId(domain, scopeId, sourceRoot, afterId, transactionId);
                 cleanupRevisionTransaction(transaction);
             }
-            return new CommitResult(afterRevision, auditConfirmed);
+            return new CommitResult(afterRevision, auditConfirmed, true);
         } catch (SimulatedCrash interrupted) {
             throw interrupted;
         } catch (Exception failure) {
@@ -426,7 +473,7 @@ final class SourceFileTransaction {
                     throw failure;
                 }
                 // The complete revision is already active. Keep the journal for startup audit replay.
-                return new CommitResult(afterRevision, false);
+                return new CommitResult(afterRevision, false, true);
             }
             if (transaction != null && journalReady) {
                 try { if (afterId != null) revisions.deleteRevision(domain, scopeId, sourceRoot, afterId); }
@@ -475,13 +522,8 @@ final class SourceFileTransaction {
                 }
                 recovered++;
             }
-            for (Map.Entry<String, Path> trusted : trustedRoots.entrySet()) {
-                int separator = trusted.getKey().indexOf(':');
-                if (separator <= 0 || separator == trusted.getKey().length() - 1)
-                    throw new IOException("Source recovery root registration is invalid");
-                revisions.refreshConfiguredSource(trusted.getKey().substring(0, separator),
-                        trusted.getKey().substring(separator + 1), trusted.getValue(), true);
-            }
+            // Recovery never imports configured-mirror drift. Startup/opt-in publishers
+            // call importConfiguredSource explicitly after recovery completes.
             return recovered;
         } catch(Exception|Error failure) {
             primaryFailure=failure;

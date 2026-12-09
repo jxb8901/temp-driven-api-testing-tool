@@ -444,6 +444,9 @@ public final class ApiServlet extends HttpServlet {
         if(packageSourceHistoryRestorePath(path)) {
             sourceHistoryPost(req,res,path,requestId,principalExact(req),false);return;
         }
+        if(packageConfiguredSourceImportPath(path)) {
+            configuredPackageSourceImportPost(req,res,path,requestId,principalExact(req));return;
+        }
         if(savedLoadScenarioPath(path)){savedLoadScenarioAction(req,res,path,requestId,authorizationPrincipal);return;}
         if(packageChangeSetPath(path)) {changeSetPost(req,res,path,requestId,principalExact(req),false);return;}
         if(path.matches("/packages/[^/]+/package-configuration/(?:drafts(?:/[^/]+/(?:validate|review|publish|discard))?|rollback)")) {
@@ -1521,6 +1524,32 @@ public final class ApiServlet extends HttpServlet {
         publication.put("activationFailureCode",status==null?"ATT-CONFIG-ACTIVATION-STATUS-UNAVAILABLE":status.failureCode);
     }
 
+    private void configuredPackageSourceImportPost(HttpServletRequest req,HttpServletResponse res,String path,
+                                                   String requestId,String actor) throws IOException {
+        if(!checkOrigin(req,res,requestId,false))return;
+        try {
+            runtime.withPackageSourceAuthority(actor,
+                    login->login!=null&&login.equals(actor)&&operatorCapability(req,login),()->{
+                        Map<String,Object> result=runtime.importConfiguredPackageSource(segment(path,2),actor,requestId);
+                        res.setHeader("Cache-Control","private, no-store");
+                        json(res,result.get("published")==Boolean.TRUE?201:200,result);
+                        return null;
+                    });
+        } catch(ChangeSetPublisher.Denied denied) {
+            error(res,403,"ATT-PACKAGE-SOURCE-DENIED","Package source editing is not authorized",requestId);
+        } catch(ServerRuntime.NotFoundException missing) {
+            error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);
+        } catch(IllegalArgumentException invalid) {
+            error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);
+        } catch(IllegalStateException unavailable) {
+            error(res,409,"ATT-PACKAGE-SOURCE-UNAVAILABLE",
+                    safeDetail(new IllegalArgumentException(unavailable.getMessage())),requestId);
+        } catch(Exception failure) {
+            error(res,500,"ATT-PACKAGE-SOURCE-IMPORT-FAILED","Configured Package source could not be imported",requestId);
+            getServletContext().log("ATT configured Package source import failed id="+requestId,failure);
+        }
+    }
+
     private void packageSourceImportAuthorized(HttpServletRequest req,HttpServletResponse res,String path,
                                                String requestId,String actor) throws IOException {
         if(!isPackageZip(req.getContentType())) {
@@ -1774,6 +1803,7 @@ public final class ApiServlet extends HttpServlet {
     private static boolean packageSourceImportPath(String path){return path.matches("/packages/[^/]+/change-sets/import");}
     private static boolean packageSourceHistoryPath(String path){return path.matches("/packages/[^/]+/source-history(?:/diff)?");}
     private static boolean packageSourceHistoryRestorePath(String path){return path.matches("/packages/[^/]+/source-history/restore");}
+    private static boolean packageConfiguredSourceImportPath(String path){return path.matches("/packages/[^/]+/configured-source/import");}
     private static boolean centralSourceHistoryPath(String path){return path.matches("/configuration/source-history(?:/diff)?");}
     private static boolean centralSourceHistoryRestorePath(String path){return path.matches("/configuration/source-history/restore");}
     private static boolean centralChangeSetPath(String path){return path.matches("/configuration/change-sets(?:/[^/]+/(?:validate|review|publish|discard))?");}

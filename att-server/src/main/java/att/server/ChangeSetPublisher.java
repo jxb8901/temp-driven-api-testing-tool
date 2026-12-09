@@ -977,22 +977,25 @@ final class ChangeSetPublisher implements AutoCloseable {
                         draft.restoreSnapshotId,audit::recordCommitted);
                 committed = true;
                 auditConfirmed=commitResult.auditConfirmed;
+                synchronized (this) { removeDraft(draft); }
+                Map<String, Object> result = new LinkedHashMap<String, Object>();
+                result.put("schemaVersion", "att-source-change-set-publication/v1");
+                result.put("published", Boolean.valueOf(commitResult.published));
+                result.put("noop", Boolean.valueOf(commitResult.noop));
+                result.put("domain", domain); result.put("scopeId", scopeId);
+                result.put("changeSetId", id); result.put("beforeRevision", draft.base.sourceRevision);
+                result.put("revision", commitResult.published ? afterRevision : draft.base.sourceRevision);
+                result.put("validationRevision", draft.validationRevision);
+                if(draft.restoreSnapshotId!=null)result.put("restoredFromSnapshotId",draft.restoreSnapshotId);
+                result.put("auditConfirmed", Boolean.valueOf(auditConfirmed)); result.put("noStore", Boolean.TRUE);
+                if (approvalRevision != null) result.put("configGateRevision", approvalRevision);
+                result.put("changedFiles", draftDiffView(draft));
+                return result;
             } catch (SourceFileTransaction.RevisionConflict changed) {
                 throw new Conflict();
             } catch (SourceFileTransaction.Busy busy) {
                 throw new Busy();
             }
-            synchronized (this) { removeDraft(draft); }
-            Map<String, Object> result = new LinkedHashMap<String, Object>();
-            result.put("schemaVersion", "att-source-change-set-publication/v1");
-            result.put("published", Boolean.TRUE); result.put("domain", domain); result.put("scopeId", scopeId);
-            result.put("changeSetId", id); result.put("beforeRevision", draft.base.sourceRevision);
-            result.put("revision", afterRevision); result.put("validationRevision", draft.validationRevision);
-            if(draft.restoreSnapshotId!=null)result.put("restoredFromSnapshotId",draft.restoreSnapshotId);
-            result.put("auditConfirmed", Boolean.valueOf(auditConfirmed)); result.put("noStore", Boolean.TRUE);
-            if (approvalRevision != null) result.put("configGateRevision", approvalRevision);
-            result.put("changedFiles", draftDiffView(draft));
-            return result;
         } catch (Exception failure) {
             String outcome = failure instanceof Conflict ? "CONFLICT"
                     : failure instanceof ValidationRejected ? "REJECTED" : "FAILED";

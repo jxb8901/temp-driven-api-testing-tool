@@ -145,6 +145,19 @@ Omit `registryRevision` for Central Runtime Config. A successful request returns
 
 History and diff ignore query parameters that have no documented meaning. Restore accepts only `snapshotId`, `expectedSourceRevision`, and `registryRevision` for Package sources; Central Runtime Config restore accepts the first two fields. The API does not expose physical revision-store paths or provide unrestricted Central Config export.
 
+## Configured Package source import
+
+Package owners and assigned editors can publish the configured Package directory (deployment mirror) as an immutable revision without staging a Change Set. Ordinary readers never perform this import.
+
+```http
+POST /api/v1/packages/{packageId}/configured-source/import
+X-ATT-CSRF: {token}
+```
+
+The Server compares the configured tree to the active published revision. When semantic content (including relevant executable metadata) matches, the response is `200` with `published: false` and `noop: true`, and no source revision is created. When content differs, the Server stages a candidate, switches the active pointer atomically, and returns `201` with `published: true`, `revisionId`, and `treeDigest`. Failed or interrupted imports leave the previous last-known-good revision coherent. Authorization matches Package source editing. Registry removal or repoint continues to prevent unauthorized new use without invalidating already accepted protected Jobs.
+
+Optional `server.packageConfiguration.autoImportConfiguredSource: true` runs the same publisher once per Package at Server startup. It is never attached to view, Validate, RUN, DEBUG, LOAD, or Job/Schedule preparation.
+
 ## Package ZIP import
 
 Package owners and assigned editors can import a ZIP as a private Change Set. The import does not write published Package files or Runtime Config. It uses the existing Change Set validation, review, and publication gates, which recheck current Package source permission and registry revision.

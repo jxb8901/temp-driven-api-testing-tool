@@ -24,7 +24,9 @@ Source authoring has separate USER and ADMIN gates. `server.packageConfiguration
 
 An account may receive USER or ADMIN access through the configured authentication mode; Package grants do not change those roles. Revoking a trusted editor assignment or disabling the account takes effect on subsequent privileged requests, and outstanding drafts are fenced by the Package registry revision. Before closing the shared-editors acceptance gate, run the deployed multi-role matrix in the [Package-scoped shared editors acceptance](shared-editors-acceptance.md) guide.
 
-Configured Package roots and `ATT_HOME` are import/export mirrors for source revisions. On startup and before returning a source pin, the Server checks for configured-tree changes and imports a stable copy as a new immutable revision. The Server switches readers to that revision with an atomic pointer update. Change Set and Manifest publications switch to a complete immutable revision, then export it to the configured tree. Workers keep the revision they pinned if a later import or publication occurs. Server processes that share `dataDir` and source roots must run under the same OS account so they can use the private revision store and writer locks.
+Configured Package roots and `ATT_HOME` are authoring/deployment mirrors for source revisions. Ordinary readers (view, discovery, Validate, RUN, DEBUG, LOAD, Job/Schedule preparation) observe only the published immutable active revision; they never import mirror drift or advance the active pointer. The first registration of a configured Package root creates the initial immutable revision when none exists (last-known-good bootstrap). Later external edits remain invisible until an authorized publication: Studio Change Set / Manifest publish, ZIP import followed by Validate → Review → Publish, restore publish, or the explicit configured-source import API. Successful publication validates the candidate, switches the active pointer atomically, then exports the reviewed revision back to the configured mirror. Identical semantic content is a no-op and does not create a source revision. Failed or interrupted publication leaves the previous last-known-good revision coherent. Workers keep the revision they pinned if a later import or publication occurs. Server processes that share `dataDir` and source roots must run under the same OS account so they can use the private revision store and writer locks.
+
+`server.packageConfiguration.autoImportConfiguredSource` defaults to `false`. When `true`, Server startup runs an explicit Package publisher that imports each configured mirror if its content differs from the active revision. That opt-in path is a publisher only; it is never attached to ordinary read or execution preparation. Prefer `POST /api/v1/packages/{packageId}/configured-source/import` for controlled deployment sync (Git checkout or directory replace of the configured root, then import). Central Runtime Config never auto-imports mirror drift.
 
 ```yaml
 server:
@@ -34,6 +36,7 @@ server:
     allowAnonymousOperations: false
   packageConfiguration:
     sourceEditingEnabled: false
+    autoImportConfiguredSource: false
   centralConfigurationEditingEnabled: false
   runtimeConfigPath: /opt/att/config/config.yaml
 packages:

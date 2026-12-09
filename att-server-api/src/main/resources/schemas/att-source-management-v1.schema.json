@@ -131,17 +131,20 @@
     },
     "ChangeSetPublication": {
       "type": "object",
-      "required": ["schemaVersion", "published", "domain", "scopeId", "changeSetId", "beforeRevision", "revision", "validationRevision", "auditConfirmed", "noStore", "changedFiles", "requestId"],
+      "required": ["schemaVersion", "published", "noop", "domain", "scopeId", "changeSetId", "beforeRevision", "revision", "validationRevision", "auditConfirmed", "noStore", "changedFiles", "requestId"],
       "properties": {
         "schemaVersion": {"const": "att-source-change-set-publication/v1"},
-        "published": {"const": true}, "domain": {"enum": ["PACKAGE_SOURCE", "CENTRAL_RUNTIME_CONFIG"]},
+        "published": {"type": "boolean"},
+        "noop": {"type": "boolean", "description": "True when semantic content matched the active revision and no new source revision was created."},
+        "domain": {"enum": ["PACKAGE_SOURCE", "CENTRAL_RUNTIME_CONFIG"]},
         "scopeId": {"type": "string", "minLength": 1, "maxLength": 160},
         "changeSetId": {"type": "string", "minLength": 1, "maxLength": 160},
         "beforeRevision": {"type": "string", "maxLength": 160}, "revision": {"type": "string", "maxLength": 160},
         "validationRevision": {"type": "string", "maxLength": 160}, "auditConfirmed": {"type": "boolean"},
         "noStore": {"const": true},
         "configGateRevision": {"type": "string", "maxLength": 160}, "changedFiles": {"type": "array", "items": {"$ref": "#/$defs/ChangedFile"}},
-        "requestId": {"type": "string", "maxLength": 160}
+        "requestId": {"type": "string", "maxLength": 160},
+        "restoredFromSnapshotId": {"type": "string", "pattern": "^R[A-F0-9]{32}$"}
       },
       "additionalProperties": false
     },

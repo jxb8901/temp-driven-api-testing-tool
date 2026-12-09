@@ -260,8 +260,12 @@ class PackageManifestPublisherTest {
             Path outside=Files.createDirectories(temporary.resolve("outside"));
             Path metrics=Files.createDirectories(root.resolve("load/sut-metrics"));
             Files.createSymbolicLink(metrics.resolve("sources"),outside);
-            assertThrows(java.io.IOException.class,()->publisher.stageResource("owner","owner",
-                    "load/sut-metrics/sources/prom.yaml",RESOURCE,sha("")));
+            // Mirror symlink drift is invisible to readers; explicit import rejects unsafe trees.
+            assertThrows(java.io.IOException.class,()->transaction.importConfiguredSource(
+                    ChangeSetPublisher.PACKAGE_SOURCE,"owner",root));
+            assertDoesNotThrow(()->publisher.stageResource("owner","owner",
+                    "load/sut-metrics/sources/prom.yaml",RESOURCE,sha("")),
+                    "Unpublished mirror symlink drift must not poison staging against the published revision");
             assertFalse(Files.exists(outside.resolve("prom.yaml")));
         }
     }
@@ -333,9 +337,17 @@ class PackageManifestPublisherTest {
 
             String candidate=manifest+"observability:\n  groups: ["+path+"]\n";
             String id=(String)publisher.stageResource("owner","owner",path,"UAT",RESOURCE,sha(""),candidate,sha(manifest)).get("draftId");
+            // Concurrent configured-mirror edits are not imported by publish. Conflict requires a
+            // competing publication against the immutable active revision.
             Files.writeString(root.resolve("package.yaml"),manifest+"metadata: {name: Concurrent edit}\n");
+            Path active=transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,"owner",root);
+            Map<String,SourceFileTransaction.Write> competing=new java.util.LinkedHashMap<>();
+            competing.put("package.yaml",new SourceFileTransaction.Write("package.yaml",
+                    (manifest+"metadata: {name: Published race}\n").getBytes(StandardCharsets.UTF_8),sha(manifest)));
+            transaction.commit(ChangeSetPublisher.PACKAGE_SOURCE,"owner",active,"racer",
+                    sha("before-race"),sha("after-race"),competing,()->{});
             assertThrows(PackageManifestPublisher.Conflict.class,()->publisher.publishResource("owner","owner",id));
-            assertFalse(Files.exists(root.resolve(path)));
+            assertFalse(Files.exists(transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,"owner",root).resolve(path)));
             assertFalse(inertSeen.get());
         }
     }
@@ -415,12 +427,21 @@ class PackageManifestPublisherTest {
             assertFalse(Files.exists(root.resolve(path)));
 
             resourceValid.set(true);
-            Path live=root.resolve(path);Files.createDirectories(live.getParent());Files.writeString(live,OLD);
+            Path active=transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,"owner",root);
+            Map<String,SourceFileTransaction.Write> seed=new java.util.LinkedHashMap<>();
+            seed.put(path,new SourceFileTransaction.Write(path,OLD.getBytes(StandardCharsets.UTF_8),null));
+            transaction.commit(ChangeSetPublisher.PACKAGE_SOURCE,"owner",active,"seed",
+                    sha("seed-before"),sha("seed-after"),seed,()->{});
             String id=(String)publisher.stageResource("owner","owner",path,RESOURCE,sha(OLD)).get("draftId");
             publisher.validateResource("owner","owner",id);publisher.reviewResource("owner","owner",id);
-            Files.writeString(live,"concurrent edit\n");
+            Path published=transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,"owner",root);
+            Map<String,SourceFileTransaction.Write> race=new java.util.LinkedHashMap<>();
+            race.put(path,new SourceFileTransaction.Write(path,"concurrent edit\n".getBytes(StandardCharsets.UTF_8),sha(OLD)));
+            transaction.commit(ChangeSetPublisher.PACKAGE_SOURCE,"owner",published,"racer",
+                    sha("race-before"),sha("race-after"),race,()->{});
             assertThrows(PackageManifestPublisher.Conflict.class,()->publisher.publishResource("owner","owner",id));
-            assertEquals("concurrent edit\n",Files.readString(live));
+            assertEquals("concurrent edit\n",Files.readString(
+                    transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,"owner",root).resolve(path)));
         }
     }
     @Test void resourcePublishRejectsChangedPackageDefinitionRevisionWhenTargetIsUnchanged() throws Exception {

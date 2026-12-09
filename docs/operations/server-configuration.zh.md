@@ -17,7 +17,9 @@ Server 會驗證 `min(workers.maxConcurrent, workers.maxConcurrentLoad) <= 4`。
 
 Package assignment 不會變更 authentication mode 授予的 USER 或 ADMIN 權限。撤銷 trusted editor assignment 或停用帳戶後，後續 privileged request 會立即重新驗證；既有 draft 會受 Package registry revision fence 保護。關閉 shared-editors 驗收 gate 前，請依 [Package-scoped shared editors 驗收](shared-editors-acceptance.zh.md) 執行已部署的多角色矩陣。
 
-已登錄的 Package root 與 `ATT_HOME` 是 source revision 的匯入／匯出鏡像。Server 啟動時及回傳 source pin 前會檢查設定目錄是否有變更，並將穩定副本匯入為新的 immutable revision。Server 會以 atomic pointer 更新切換讀者使用的 revision。Change Set 與 Manifest 發布會切換至完整 immutable revision，之後再匯出至設定目錄。後續有匯入或發布時，Worker 仍使用自己已 pin 的 revision。共用 `dataDir` 與 source root 的 Server process 必須使用相同 OS account，才能使用 private revision store 與 writer lock。
+已登錄的 Package root 與 `ATT_HOME` 是 source revision 的 authoring／deployment mirror。一般讀取路徑（view、discovery、Validate、RUN、DEBUG、LOAD、Job／Schedule 準備）只觀察已發布的 immutable active revision，不會匯入 mirror drift，也不會推進 active pointer。Package root 首次登錄且尚無 active revision 時，會建立初始 immutable revision（last-known-good bootstrap）。之後的外部修改在授權發布前對讀者不可見：Studio Change Set／Manifest 發布、ZIP import 後 Validate → Review → Publish、restore 發布，或明確的 configured-source import API。成功發布會驗證候選、以 atomic pointer 切換，再將已檢閱 revision export 回設定目錄。語意內容相同時為 no-op，不會建立新 source revision。發布失敗或中斷會保留先前 last-known-good revision。後續有匯入或發布時，Worker 仍使用自己已 pin 的 revision。共用 `dataDir` 與 source root 的 Server process 必須使用相同 OS account，才能使用 private revision store 與 writer lock。
+
+`server.packageConfiguration.autoImportConfiguredSource` 預設為 `false`。設為 `true` 時，Server 啟動會以明確 Package publisher 匯入與 active revision 不同的設定 mirror。該 opt-in 路徑只做發布，不會掛在一般讀取或執行準備上。受控部署同步請優先使用 `POST /api/v1/packages/{packageId}/configured-source/import`（例如先以 Git checkout 或目錄替換更新設定 root，再 import）。Central Runtime Config 永不自動匯入 mirror drift。
 
 舊版的 `server.inspection.safeTextSources` 若包含 YAML entry，可能令 Tomcat 因 `Inspection source allowlist accepts text script files only` 而無法啟動。如需先恢復舊版服務，請在重啟前移除該 entry。本版本已接受 YAML entry；預設 `safe-package-files` policy 會提供合資格的 Package-local YAML（例如 `tools/fpp/tool-group.yaml`），無須逐檔設定。只有使用 `allowlist-only` 時才需保留精確路徑。
 

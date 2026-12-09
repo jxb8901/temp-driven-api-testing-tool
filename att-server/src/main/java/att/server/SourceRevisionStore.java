@@ -65,6 +65,18 @@ final class SourceRevisionStore {
         }
     }
 
+    /** Result of an explicit configured-mirror import/publish attempt. */
+    static final class ImportResult {
+        final Revision revision;
+        final boolean published;
+        final boolean noop;
+        ImportResult(Revision revision, boolean published) {
+            this.revision = revision;
+            this.published = published;
+            this.noop = !published;
+        }
+    }
+
     static final class WriterLock implements AutoCloseable {
         private final FileChannel channel;
         private final FileLock lock;
@@ -136,12 +148,16 @@ final class SourceRevisionStore {
         if (configPath != null) configuredConfigPaths.put(scopeKey, configPath);
     }
 
+    /**
+     * Returns the verified active revision without importing the configured mirror.
+     * Ordinary view, Validate, RUN/DEBUG/LOAD preparation and discovery use this path.
+     */
     Revision pin(String domain, String scopeId, Path root) throws Exception {
         Registration registration = lookup(domain, scopeId, root);
         ReentrantLock local = localWriterLock(registration);
         if (local.isHeldByCurrentThread()) return readActive(registration);
         try (WriterLock ignored = acquire(registration)) {
-            return refreshConfiguredSource(registration, false);
+            return readActive(registration);
         }
     }
 
@@ -153,12 +169,12 @@ final class SourceRevisionStore {
      * Returns a verified execution-only copy of the active revision. Publishers switch
      * revision pointers and never write this tree, so a delayed Worker cannot observe a
      * later publication or a same-owner edit to the retained publication tree.
+     * Package and Central both read the published pointer without importing mirror drift.
      */
     Path executionPin(String domain, String scopeId, Path root) throws Exception {
         Registration registration = lookup(domain, scopeId, root);
         try (WriterLock ignored = acquire(registration)) {
-            Revision active = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)
-                    ? readActive(registration) : refreshConfiguredSource(registration, false);
+            Revision active = readActive(registration);
             Path target = registration.executions.resolve(active.id);
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                 if (Files.isSymbolicLink(target) || !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)
@@ -203,8 +219,24 @@ final class SourceRevisionStore {
         return localWriterLock(lookup(domain, scopeId, root)).isHeldByCurrentThread();
     }
 
+    /**
+     * Explicit publisher: import the configured Package mirror as a new immutable revision when
+     * its semantic content differs from the active pointer. Central Config never imports mirrors.
+     * Callers must not invoke this from ordinary read/Validate/RUN paths.
+     */
+    ImportResult importConfiguredSource(String domain, String scopeId, Path root) throws Exception {
+        Registration registration = lookup(domain, scopeId, root);
+        ReentrantLock local = localWriterLock(registration);
+        if (local.isHeldByCurrentThread()) return importConfiguredSource(registration);
+        try (WriterLock ignored = acquire(registration)) {
+            return importConfiguredSource(registration);
+        }
+    }
+
+    /** @deprecated retained for tests that still call the old name; prefer {@link #importConfiguredSource}. */
+    @Deprecated
     Revision refreshConfiguredSource(String domain, String scopeId, Path root, boolean verifyContent) throws Exception {
-        return refreshConfiguredSource(lookup(domain, scopeId, root), verifyContent);
+        return importConfiguredSource(domain, scopeId, root).revision;
     }
 
     void exportActiveToConfiguredRoot(String domain, String scopeId, Path root, String id) throws Exception {
@@ -219,6 +251,20 @@ final class SourceRevisionStore {
     }
 
     Revision readActive(String domain, String scopeId, Path root) throws Exception {
+        return readActive(lookup(domain, scopeId, root));
+    }
+
+    /**
+     * Reads the active pointer identity without hashing the full revision tree.
+     * Integrity still relies on sealed digest metadata; callers that need verified
+     * content must use {@link #readActive} or {@link #verifyActiveTree}.
+     */
+    Revision readActivePointer(String domain, String scopeId, Path root) throws Exception {
+        return readActivePointer(lookup(domain, scopeId, root));
+    }
+
+    /** Rehashes the active revision tree and rejects digest mismatches. */
+    Revision verifyActiveTree(String domain, String scopeId, Path root) throws Exception {
         return readActive(lookup(domain, scopeId, root));
     }
 
@@ -444,7 +490,7 @@ final class SourceRevisionStore {
         return JVM_WRITER_LOCKS.computeIfAbsent(key,ignored->new ReentrantLock(true));
     }
 
-    private Revision readActive(Registration registration) throws Exception {
+    private Revision readActivePointer(Registration registration) throws Exception {
         verifyNoLink(registration.active);
         if (!Files.isRegularFile(registration.active, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Active source revision is unavailable");
@@ -461,40 +507,45 @@ final class SourceRevisionStore {
         Path root = checkedRevision(registration, fields[1]);
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root))
             throw new IOException("Active source revision tree is unavailable");
-        String actualDigest = treeDigest(registration.domain, root);
-        if (sealed && (!fields[4].matches("[a-f0-9]{64}") || !actualDigest.equals(fields[4])))
+        String recordedDigest = sealed ? fields[4] : null;
+        if (sealed && (recordedDigest == null || !recordedDigest.matches("[a-f0-9]{64}")))
+            throw new IOException("Active source revision pointer is invalid");
+        return new Revision(fields[1], revision, transactionId, recordedDigest, sealed, root);
+    }
+
+    private Revision readActive(Registration registration) throws Exception {
+        Revision pointer = readActivePointer(registration);
+        String actualDigest = treeDigest(registration.domain, pointer.root);
+        if (pointer.sealed && !actualDigest.equals(pointer.treeDigest))
             throw new IOException("Active source revision failed its integrity check");
-        return new Revision(fields[1], revision, transactionId, actualDigest, sealed, root);
+        return new Revision(pointer.id, pointer.sourceRevision, pointer.transactionId, actualDigest, pointer.sealed, pointer.root);
     }
 
     /**
-     * The configured source tree is a deployment mirror. Package source retains its import
-     * behavior. Central Config drift is never imported: it remains unreviewed until an approved
-     * Studio publication exports a reviewed revision over the mirror.
+     * The configured source tree is an authoring/deployment mirror. Only this explicit
+     * publisher imports Package mirror drift. Central Config drift is never imported:
+     * it remains unreviewed until an approved Studio publication exports a reviewed
+     * revision over the mirror. Identical content is a no-op and does not advance history.
      */
-    private Revision refreshConfiguredSource(Registration registration, boolean verifyContent) throws Exception {
+    private ImportResult importConfiguredSource(Registration registration) throws Exception {
         Revision active = readActive(registration);
-        if (active.transactionId != null) return active;
-        String sourceDigest = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
-                ? treeDigestConfigured(registration.domain, registration.sourceRoot, registration.configuredConfigPath)
-                : treeDigest(registration.domain, registration.sourceRoot);
-        if (sourceDigest.equals(active.treeDigest)) return active;
-
-        if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)) return active;
+        if (active.transactionId != null) return new ImportResult(active, false);
+        if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain))
+            return new ImportResult(active, false);
+        String sourceDigest = treeDigest(registration.domain, registration.sourceRoot);
+        if (sourceDigest.equals(active.treeDigest)) return new ImportResult(active, false);
 
         String id = nextId();
         Path imported = checkedRevision(registration, id);
         try {
             copyTree(registration.domain, registration.sourceRoot, imported, registration.configuredConfigPath, true);
             String copiedDigest = treeDigest(registration.domain, imported);
-            String sourceDigestAfterCopy = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
-                    ? treeDigestConfigured(registration.domain, registration.sourceRoot, registration.configuredConfigPath)
-                    : treeDigest(registration.domain, registration.sourceRoot);
+            String sourceDigestAfterCopy = treeDigest(registration.domain, registration.sourceRoot);
             if (!sourceDigest.equals(copiedDigest) || !sourceDigest.equals(sourceDigestAfterCopy))
                 throw new IOException("Configured source changed while its revision was being imported");
             restoreTreePermissions(imported, registration.sourceRoot);
             writeSharedAtomic(registration.active, pointer(id, null, null, copiedDigest), registration.sourceRoot);
-            return new Revision(id, null, null, copiedDigest, true, imported);
+            return new ImportResult(new Revision(id, null, null, copiedDigest, true, imported), true);
         } catch (Exception failure) {
             try { deleteTree(imported); } catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
             throw failure;

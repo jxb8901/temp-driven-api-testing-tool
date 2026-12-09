@@ -31,6 +31,8 @@ The #335 report provider may be `UNAVAILABLE` or `STALE`. Clients must show that
 
 Published source and active runtime state are separate. A publication event identifies one coherent before/after revision set and its changed logical paths. Invalidation scopes name the affected Package and optional Environment. Activation status reports the published revision, active revision, and failure state independently.
 
+Phase 1 of [#447](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/447) ([#448](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/448)) keeps a single publication pipeline (`SourceFileTransaction` / `ChangeSetPublisher` / configured-source import) and makes active/exact lookups side-effect-free with respect to source publication. Configured Package and Central roots remain authoring/deployment mirrors; readers observe only the published immutable tree. Pointer access (`readActivePointer`) is separable from full-tree verification (`readActive` / `verifyActiveTree`); Phase 1 keeps existing verification for ordinary pins until the protected-storage gate in direct execution is satisfied. Do not add a competing revision store.
+
 ## Contract tests
 
 `SourceManagementContractsTest` is an independent consumer contract suite. Its fake runtime retains exact old bytes across publication and rejects stale reads. Its client checks owner versus central capabilities, privileged no-store, safe inspection, and typed failures. Its impact fake reports unavailability and refuses approval. Extend these fakes when a downstream branch changes a contract; keep production adapters in their owning modules.

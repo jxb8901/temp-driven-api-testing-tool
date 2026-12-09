@@ -270,7 +270,11 @@ final class ServerRuntime implements AutoCloseable {
         sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit);
         for(Map.Entry<String,Path> entry:config.packages.entrySet()) {
             sourceFileTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
-            Path snapshot=sourceFileTransaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+            // Initial migration: register creates the first immutable revision when none exists.
+            // Ordinary startup never imports later mirror drift unless the opt-in publisher is enabled.
+            if(config.packageConfiguration.autoImportConfiguredSource)
+                sourceFileTransaction.importConfiguredSource(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+            Path snapshot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
             observedSourceRevisionIds.put(sourceRevisionKey(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey()),
                     immutableSourceRevisionId(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),snapshot));
         }
@@ -2914,11 +2918,47 @@ final class ServerRuntime implements AutoCloseable {
             throw new IllegalArgumentException("Configured Package root is no longer available under the original allowed root, canonical, and accessible",unavailable);
         }
         try {
-            Path snapshot=sourceFileTransaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,id,configured);
+            // Side-effect-free published-root lookup; mirror drift is never imported here.
+            Path snapshot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,id,configured);
             observeSourceRevision(ChangeSetPublisher.PACKAGE_SOURCE,id,configured,snapshot);
             return snapshot;
         }
         catch(Exception unavailable) { throw new IllegalStateException("Package source revision is unavailable",unavailable); }
+    }
+
+    /**
+     * Explicit operator publisher: import the configured Package directory as a candidate and
+     * switch the active pointer only when semantic content differs. Identical content is a no-op.
+     */
+    Map<String,Object> importConfiguredPackageSource(String packageId,String actor,String requestId) throws Exception {
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        Path configured=registry.packages.get(packageId);
+        if(configured==null)throw new NotFoundException();
+        try {
+            if(Files.isSymbolicLink(configured)||!Files.isDirectory(configured,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    ||!configured.equals(configured.toRealPath()))
+                throw new IllegalArgumentException("Configured Package root is no longer available under the original allowed root, canonical, and accessible");
+        } catch(java.io.IOException unavailable) {
+            throw new IllegalArgumentException("Configured Package root is no longer available under the original allowed root, canonical, and accessible",unavailable);
+        }
+        changeSetPublisher.requirePackageSourceEditor(packageId,actor);
+        SourceFileTransaction.ImportResult imported=sourceFileTransaction.importConfiguredSource(
+                ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured);
+        observeSourceRevision(ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured,imported.root);
+        Map<String,Object> result=new LinkedHashMap<>();
+        result.put("schemaVersion","att-package-configured-source-import/v1");
+        result.put("domain",ChangeSetPublisher.PACKAGE_SOURCE);
+        result.put("scopeId",packageId);
+        result.put("published",Boolean.valueOf(imported.published));
+        result.put("noop",Boolean.valueOf(imported.noop));
+        result.put("revisionId",imported.revisionId);
+        result.put("treeDigest",imported.treeDigest);
+        result.put("configuredSourceMatchesActive",Boolean.valueOf(
+                sourceFileTransaction.configuredSourceMatchesActive(ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured)));
+        result.put("requestId",requestId);
+        result.put("noStore",Boolean.TRUE);
+        if(imported.published)notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,packageId,result,requestId);
+        return result;
     }
     private Path pinExecutionPackageRoot(PackageRegistry.Snapshot registry,String id) {
         Path configured=registry.packages.get(id);
@@ -3045,7 +3085,8 @@ final class ServerRuntime implements AutoCloseable {
             if(ChangeSetPublisher.PACKAGE_SOURCE.equals(domain)) {
                 PackageRegistry.Snapshot registry=packageRegistry.snapshot();configured=registry.packages.get(scopeId);
                 if(configured==null)return;
-                root=sourceFileTransaction.pin(domain,scopeId,configured);
+                // Publication already switched the approved pointer; do not import mirror drift.
+                root=sourceFileTransaction.activeRevisionRoot(domain,scopeId,configured);
             } else {
                 configured=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize().toRealPath();
                 // A Central Config publication has already switched the approved pointer.

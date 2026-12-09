@@ -83,7 +83,7 @@ class SourceFileTransactionTest {
         }
     }
 
-    @Test void configuredSourceImportsExternalEditsAfterRestartAndExportsPublishedRevisions() throws Exception {
+    @Test void configuredSourceExternalEditsAreInvisibleToReadersUntilExplicitImport() throws Exception {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
@@ -95,9 +95,22 @@ class SourceFileTransactionTest {
         Files.writeString(root.resolve("templates/a.yaml"), "deployment-a", StandardCharsets.UTF_8);
         Files.writeString(root.resolve("templates/b.yaml"), "deployment-b", StandardCharsets.UTF_8);
         SourceFileTransaction restarted = new SourceFileTransaction(data, new SourcePublicationBarrier());
-        Path imported = restarted.pin(PACKAGE, SCOPE, root);
-        assertPair(imported, "deployment-a", "deployment-b");
+        Path observed = restarted.pin(PACKAGE, SCOPE, root);
+        assertPair(observed, "published-a", "published-b");
+        assertFalse(restarted.configuredSourceMatchesActive(PACKAGE, SCOPE, root));
         assertPair(root, "deployment-a", "deployment-b");
+
+        SourceFileTransaction.ImportResult imported = restarted.importConfiguredSource(PACKAGE, SCOPE, root);
+        assertTrue(imported.published);
+        assertFalse(imported.noop);
+        assertPair(imported.root, "deployment-a", "deployment-b");
+        assertPair(restarted.pin(PACKAGE, SCOPE, root), "deployment-a", "deployment-b");
+        assertTrue(restarted.configuredSourceMatchesActive(PACKAGE, SCOPE, root));
+
+        SourceFileTransaction.ImportResult noop = restarted.importConfiguredSource(PACKAGE, SCOPE, root);
+        assertTrue(noop.noop);
+        assertFalse(noop.published);
+        assertEquals(imported.revisionId, noop.revisionId);
     }
 
     @Test void centralRevisionCapturesOnlyApprovedConfigSourcesAndPreservesUnrelatedInstallationFiles() throws Exception {
@@ -619,7 +632,7 @@ class SourceFileTransactionTest {
         assertTrue(rejected.getMessage().contains("integrity check"), rejected.getMessage());
     }
 
-    @Test void sameSizeConfiguredReplacementWithRestoredMtimeCreatesANewRevision() throws Exception {
+    @Test void sameSizeConfiguredReplacementRequiresExplicitImportToCreateANewRevision() throws Exception {
         Path root = initialTree();
         SourceFileTransaction transaction = new SourceFileTransaction(Files.createDirectories(temp.resolve("data")),
                 new SourcePublicationBarrier());
@@ -629,9 +642,49 @@ class SourceFileTransactionTest {
         Files.writeString(configuredFile, "new-a", StandardCharsets.UTF_8);
         Files.setLastModifiedTime(configuredFile, originalTime);
 
-        Path pinnedAfter = transaction.pin(PACKAGE, SCOPE, root);
-        assertNotEquals(pinnedBefore, pinnedAfter);
-        assertEquals("new-a", Files.readString(pinnedAfter.resolve("templates/a.yaml"), StandardCharsets.UTF_8));
+        Path pinnedAfterRead = transaction.pin(PACKAGE, SCOPE, root);
+        assertEquals(pinnedBefore, pinnedAfterRead);
+        assertEquals("old-a", Files.readString(pinnedAfterRead.resolve("templates/a.yaml"), StandardCharsets.UTF_8));
+
+        SourceFileTransaction.ImportResult imported = transaction.importConfiguredSource(PACKAGE, SCOPE, root);
+        assertTrue(imported.published);
+        assertNotEquals(pinnedBefore, imported.root);
+        assertEquals("new-a", Files.readString(imported.root.resolve("templates/a.yaml"), StandardCharsets.UTF_8));
+    }
+
+    @Test void identicalPublishCandidateIsANoOpAndLeavesTheActiveRevision() throws Exception {
+        Path root = initialTree();
+        SourceFileTransaction transaction = new SourceFileTransaction(Files.createDirectories(temp.resolve("data")),
+                new SourcePublicationBarrier());
+        Path active = transaction.pin(PACKAGE, SCOPE, root);
+        String beforeId = active.getFileName().toString();
+        Map<String, SourceFileTransaction.Write> identical = writes("old-a", "old-b", "old-a", "old-b");
+        SourceFileTransaction.CommitResult result = transaction.commitWithAudit(PACKAGE, SCOPE, active, "alice",
+                BEFORE_REVISION, AFTER_REVISION, identical, () -> { },
+                "request-noop", List.of("templates/a.yaml", "templates/b.yaml"), "SOURCE_CHANGE_SET_PUBLISH",
+                "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "NOT_APPLICABLE", null,
+                record -> { });
+        assertTrue(result.noop);
+        assertFalse(result.published);
+        assertEquals(beforeId, transaction.pin(PACKAGE, SCOPE, root).getFileName().toString());
+        assertPair(transaction.pin(PACKAGE, SCOPE, root), "old-a", "old-b");
+    }
+
+    @Test void packageExecutionPinDoesNotPromoteExternalMirrorEditsIntoTheActiveRevision() throws Exception {
+        Path root = initialTree();
+        Path data = Files.createDirectories(temp.resolve("package-external-edit-data"));
+        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        Path published = transaction.pin(PACKAGE, SCOPE, root);
+        Files.writeString(root.resolve("templates/a.yaml"), "deployment-a", StandardCharsets.UTF_8);
+
+        Path active = transaction.activeRevisionRoot(PACKAGE, SCOPE, root);
+        assertFalse(transaction.configuredSourceMatchesActive(PACKAGE, SCOPE, root));
+        assertEquals(published, transaction.pin(PACKAGE, SCOPE, root));
+        Path execution = transaction.executionPin(PACKAGE, SCOPE, root);
+
+        assertEquals(published, active);
+        assertEquals("old-a", Files.readString(execution.resolve("templates/a.yaml"), StandardCharsets.UTF_8));
+        assertEquals("deployment-a", Files.readString(root.resolve("templates/a.yaml"), StandardCharsets.UTF_8));
     }
 
     @Test void auditFailureKeepsCommittedJournalForIdempotentRecoveryReplay() throws Exception {

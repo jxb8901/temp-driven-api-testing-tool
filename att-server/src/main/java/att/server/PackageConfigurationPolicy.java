@@ -10,23 +10,33 @@ import java.util.Set;
 /** Trusted deployment policy; never read from a Package Manifest. */
 final class PackageConfigurationPolicy {
     final boolean sourceEditingEnabled;
+    /**
+     * When true, Server startup (and only that explicit publisher path) imports the configured
+     * Package mirror if it differs from the published active revision. Readers never import.
+     * Defaults to false; teams that deploy by writing the configured directory and restarting
+     * may opt in. Prefer the operator import API for controlled publication.
+     */
+    final boolean autoImportConfiguredSource;
     final int maxDrafts, maxDraftsPerUser, draftTtlSeconds, maxHistory;
     final Set<String> allowedEnvironments, requireExplicitEnvironments;
 
-    private PackageConfigurationPolicy(boolean enabled, int drafts, int perUser, int ttl, int history,
+    private PackageConfigurationPolicy(boolean enabled, boolean autoImport, int drafts, int perUser, int ttl, int history,
                                        Set<String> allowed, Set<String> explicit) {
-        sourceEditingEnabled=enabled;maxDrafts=drafts;maxDraftsPerUser=perUser;draftTtlSeconds=ttl;maxHistory=history;
+        sourceEditingEnabled=enabled;autoImportConfiguredSource=autoImport;
+        maxDrafts=drafts;maxDraftsPerUser=perUser;draftTtlSeconds=ttl;maxHistory=history;
         allowedEnvironments=allowed;requireExplicitEnvironments=explicit;
     }
     static PackageConfigurationPolicy load(Object raw) {
         if(raw!=null&&!(raw instanceof Map))throw new IllegalArgumentException("server.packageConfiguration must be a mapping");
         Map<?,?> values=raw==null?Map.of():(Map<?,?>)raw;
-        for(Object key:values.keySet())if(!Set.of("sourceEditingEnabled","maxDrafts","maxDraftsPerUser","draftTtlSeconds","maxHistory","allowedEnvironments","requireExplicitEnvironments").contains(key))
+        for(Object key:values.keySet())if(!Set.of("sourceEditingEnabled","autoImportConfiguredSource","maxDrafts","maxDraftsPerUser","draftTtlSeconds","maxHistory","allowedEnvironments","requireExplicitEnvironments").contains(key))
             throw new IllegalArgumentException("Unknown server.packageConfiguration field");
         Object enabled=values.get("sourceEditingEnabled");
         if(enabled!=null&&!(enabled instanceof Boolean))throw new IllegalArgumentException("sourceEditingEnabled must be boolean");
+        Object autoImport=values.get("autoImportConfiguredSource");
+        if(autoImport!=null&&!(autoImport instanceof Boolean))throw new IllegalArgumentException("autoImportConfiguredSource must be boolean");
         int drafts=number(values,"maxDrafts",128,1,1000), perUser=number(values,"maxDraftsPerUser",Math.min(8,drafts),1,drafts);
-        return new PackageConfigurationPolicy(Boolean.TRUE.equals(enabled),drafts,perUser,
+        return new PackageConfigurationPolicy(Boolean.TRUE.equals(enabled),Boolean.TRUE.equals(autoImport),drafts,perUser,
                 number(values,"draftTtlSeconds",900,60,3600),number(values,"maxHistory",50,2,1000),
                 names(values.get("allowedEnvironments")),names(values.get("requireExplicitEnvironments")));
     }
