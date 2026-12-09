@@ -1088,11 +1088,12 @@ public final class FileExpressionResolver {
     }
 
     /**
-     * Fingerprints the Engine {@link CodeSource} by sorted entry name + bytes so a packed Engine
-     * jar and an exploded classes directory with the same contents share one digest. Absolute
-     * paths are excluded so Server admission (often exploded) and Worker inspection (often jar)
-     * stay compatible when {@code att.gitCommit} is a placeholder. Nested Tomcat {@code war:}
-     * / {@code jar:} CodeSource URLs are opened without requiring a {@code war} FileSystem
+     * Fingerprints Engine compiler-relevant bytes by sorted entry name so a packed Engine jar,
+     * an exploded Engine classes tree, a multi-module fat/local jar, and Tomcat {@code war:}
+     * nested Engine libraries share one digest when {@code att.gitCommit} is a placeholder.
+     * Absolute paths are excluded. Only Engine-owned packages/resources are hashed so Worker
+     * fat jars and Server WEB-INF class trees do not pull in sibling ATT modules. Nested Tomcat
+     * {@code war:}/{@code jar:} CodeSource URLs are opened without a {@code war} FileSystem
      * provider. Fails closed when unavailable.
      */
     private static String compilerCompatibilityDigest() {
@@ -1258,10 +1259,43 @@ public final class FileExpressionResolver {
     }
 
     private static boolean digestableArtifactName(String name) {
+        return digestableEngineArtifactName(name);
+    }
+
+    /**
+     * Engine-owned compiler inputs only. Sibling ATT modules that share a fat jar or
+     * {@code WEB-INF/classes} tree ({@code att.worker}, {@code att.server}, CLI, …) are excluded
+     * so Worker encode and Server/Tomcat rebuild agree. {@code att-build.properties} is omitted
+     * because module resource filtering can stamp different buildTimes into the same logical
+     * fat jar; product identity is already mixed into the digest prefix via {@link Version#PRODUCT}.
+     */
+    private static boolean digestableEngineArtifactName(String name) {
         if (name == null || name.isEmpty() || name.endsWith("/")) return false;
-        String fileName = name.substring(name.lastIndexOf('/') + 1);
-        return fileName.endsWith(".class") || fileName.endsWith(".jar") || fileName.equals("catalog.yaml")
-                || fileName.endsWith(".schema.json") || fileName.equals("att-build.properties");
+        String normalized = name.replace('\\', '/');
+        while (normalized.startsWith("./")) normalized = normalized.substring(2);
+        String fileName = normalized.substring(normalized.lastIndexOf('/') + 1);
+        if (normalized.equals("att-schemas/catalog.yaml") || normalized.endsWith("/att-schemas/catalog.yaml")
+                || (normalized.startsWith("att-schemas/") && fileName.endsWith(".schema.json"))
+                || (normalized.contains("/att-schemas/") && fileName.endsWith(".schema.json")))
+            return true;
+        if (!fileName.endsWith(".class")) return false;
+        if (normalized.equals("att/Version.class")) return true;
+        return normalized.startsWith("att/api/")
+                || normalized.startsWith("att/config/")
+                || normalized.startsWith("att/core/")
+                || normalized.startsWith("att/debug/")
+                || normalized.startsWith("att/excel/")
+                || normalized.startsWith("att/exec/")
+                || normalized.startsWith("att/flow/")
+                || normalized.startsWith("att/load/")
+                || normalized.startsWith("att/logging/")
+                || normalized.startsWith("att/report/")
+                || normalized.startsWith("att/resource/")
+                || normalized.startsWith("att/snapshot/")
+                || normalized.startsWith("att/template/")
+                || normalized.startsWith("att/testcase/")
+                || normalized.startsWith("att/testdata/")
+                || normalized.startsWith("att/validation/");
     }
 
     private static void updateDigestFromStream(MessageDigest digest, InputStream input) throws IOException {

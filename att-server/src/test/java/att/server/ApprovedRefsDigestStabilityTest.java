@@ -74,19 +74,7 @@ public class ApprovedRefsDigestStabilityTest {
     @Test void packedEngineJarAndExplodedClassesShareCompatibilityDigest() throws Exception {
         Path classes = Path.of("att-engine/target/classes").toRealPath();
         Path jar = temp.resolve("att-engine-probe.jar");
-        try (OutputStream file = Files.newOutputStream(jar);
-             JarOutputStream archive = new JarOutputStream(file);
-             var paths = Files.walk(classes)) {
-            paths.filter(Files::isRegularFile).forEach(path -> {
-                try {
-                    archive.putNextEntry(new JarEntry(classes.relativize(path).toString().replace('\\', '/')));
-                    Files.copy(path, archive);
-                    archive.closeEntry();
-                } catch (Exception failure) {
-                    throw new IllegalStateException(failure);
-                }
-            });
-        }
+        packClasses(jar, classes);
 
         Method jarMethod = FileExpressionResolver.class.getDeclaredMethod("updateDigestFromJarEntries",
                 java.security.MessageDigest.class, Path.class);
@@ -102,22 +90,43 @@ public class ApprovedRefsDigestStabilityTest {
         assertEquals(hex(jarDigest.digest()), hex(treeDigest.digest()));
     }
 
+    @Test void multiModuleFatJarMatchesEngineOnlyJarDigest() throws Exception {
+        Path classes = Path.of("att-engine/target/classes").toRealPath();
+        Path engineJar = temp.resolve("att-engine-only.jar");
+        Path fatJar = temp.resolve("att-local-fat.jar");
+        packClasses(engineJar, classes);
+        try (OutputStream file = Files.newOutputStream(fatJar);
+             JarOutputStream archive = new JarOutputStream(file)) {
+            copyTreeIntoJar(archive, classes);
+            // Sibling ATT modules that share Worker fat jars / WEB-INF/classes must not affect the digest.
+            archive.putNextEntry(new JarEntry("att/worker/WorkerMain.class"));
+            archive.write(new byte[] {(byte) 0xca, (byte) 0xfe, (byte) 0xba, (byte) 0xbe});
+            archive.closeEntry();
+            archive.putNextEntry(new JarEntry("att/server/ServerRuntime.class"));
+            archive.write(new byte[] {(byte) 0xca, (byte) 0xfe, (byte) 0xba, (byte) 0xbe});
+            archive.closeEntry();
+            archive.putNextEntry(new JarEntry("att/CliOptions.class"));
+            archive.write(new byte[] {(byte) 0xca, (byte) 0xfe, (byte) 0xba, (byte) 0xbe});
+            archive.closeEntry();
+            archive.putNextEntry(new JarEntry("att/security/SecretProtection.class"));
+            archive.write(new byte[] {(byte) 0xca, (byte) 0xfe, (byte) 0xba, (byte) 0xbe});
+            archive.closeEntry();
+        }
+
+        Method jarMethod = FileExpressionResolver.class.getDeclaredMethod("updateDigestFromJarEntries",
+                java.security.MessageDigest.class, Path.class);
+        jarMethod.setAccessible(true);
+        java.security.MessageDigest engineDigest = java.security.MessageDigest.getInstance("SHA-256");
+        java.security.MessageDigest fatDigest = java.security.MessageDigest.getInstance("SHA-256");
+        jarMethod.invoke(null, engineDigest, engineJar);
+        jarMethod.invoke(null, fatDigest, fatJar);
+        assertEquals(hex(engineDigest.digest()), hex(fatDigest.digest()));
+    }
+
     @Test void nestedWarCodeSourceMatchesPackedJarDigest() throws Exception {
         Path classes = Path.of("att-engine/target/classes").toRealPath();
         Path jar = temp.resolve("att-engine-nested.jar");
-        try (OutputStream file = Files.newOutputStream(jar);
-             JarOutputStream archive = new JarOutputStream(file);
-             var paths = Files.walk(classes)) {
-            paths.filter(Files::isRegularFile).forEach(path -> {
-                try {
-                    archive.putNextEntry(new JarEntry(classes.relativize(path).toString().replace('\\', '/')));
-                    Files.copy(path, archive);
-                    archive.closeEntry();
-                } catch (Exception failure) {
-                    throw new IllegalStateException(failure);
-                }
-            });
-        }
+        packClasses(jar, classes);
 
         Path war = temp.resolve("att-server-probe.war");
         try (OutputStream file = Files.newOutputStream(war);
@@ -159,6 +168,27 @@ public class ApprovedRefsDigestStabilityTest {
         if (value == null) return true;
         String trimmed = value.trim();
         return trimmed.isEmpty() || "unknown".equalsIgnoreCase(trimmed) || trimmed.startsWith("${");
+    }
+
+    private static void packClasses(Path jar, Path classes) throws Exception {
+        try (OutputStream file = Files.newOutputStream(jar);
+             JarOutputStream archive = new JarOutputStream(file)) {
+            copyTreeIntoJar(archive, classes);
+        }
+    }
+
+    private static void copyTreeIntoJar(JarOutputStream archive, Path classes) throws Exception {
+        try (var paths = Files.walk(classes)) {
+            paths.filter(Files::isRegularFile).forEach(path -> {
+                try {
+                    archive.putNextEntry(new JarEntry(classes.relativize(path).toString().replace('\\', '/')));
+                    Files.copy(path, archive);
+                    archive.closeEntry();
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            });
+        }
     }
 
     private static String hex(byte[] bytes) {
