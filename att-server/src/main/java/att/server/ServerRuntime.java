@@ -271,9 +271,8 @@ final class ServerRuntime implements AutoCloseable {
         for(Map.Entry<String,Path> entry:config.packages.entrySet()) {
             sourceFileTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
             // Initial migration: register creates the first immutable revision when none exists.
-            // Ordinary startup never imports later mirror drift unless the opt-in publisher is enabled.
-            if(config.packageConfiguration.autoImportConfiguredSource)
-                sourceFileTransaction.importConfiguredSource(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+            // Opt-in auto-import runs after ChangeSetPublisher is constructed so it uses the full
+            // journaled publication pipeline (auth/audit/validation), not a bare store write.
             Path snapshot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
             observedSourceRevisionIds.put(sourceRevisionKey(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey()),
                     immutableSourceRevisionId(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),snapshot));
@@ -294,7 +293,12 @@ final class ServerRuntime implements AutoCloseable {
                 java.time.Duration.ofMillis(PackageRegistry.DEBOUNCE_MILLIS),
                 java.time.Duration.ofMillis(PackageRegistry.MAX_OBSERVATION_MILLIS),
                 mutation->{admissionLifecycle.writeLock().lock();try{mutation.run();}finally{admissionLifecycle.writeLock().unlock();}},
-                (previous,next)->invalidateRegistryBoundState());
+                (previous,next)->{
+                    invalidateRegistryBoundState();
+                    // Trusted registry publication: register newly added/repointed Package roots so
+                    // ordinary readers never create the first immutable revision (#448).
+                    registerTrustedPackageRoots(previous,next);
+                });
         manifestPublisher=new PackageManifestPublisher(config.dataDir,config.packageConfiguration,clock,
                 this::manifestEditableRoot,this::validateManifestCandidate,
                 new PackageManifestPublisher.ResourceValidator() {
@@ -595,6 +599,44 @@ final class ServerRuntime implements AutoCloseable {
                 sourceFileTransaction,
                 sourceCandidateValidator,
                 configImpactAnalyzer);
+        changeSetPublisher.setConfiguredImportValidator((packageId,configuredRoot,candidateRoot)->{
+            Path manifest=candidateRoot.resolve("package.yaml");
+            if(!Files.exists(manifest,java.nio.file.LinkOption.NOFOLLOW_LINKS))return;
+            if(Files.isSymbolicLink(manifest)||!Files.isRegularFile(manifest,java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIGURED-IMPORT-INVALID-MANIFEST");
+            try {
+                Object parsed=att.config.YamlSupport.load(manifest);
+                if(!(parsed instanceof Map<?,?> values))
+                    throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIGURED-IMPORT-INVALID-MANIFEST");
+                Object schema=values.get("schemaVersion");
+                if(schema!=null&&(!(schema instanceof String text)||!text.startsWith("att-package/")))
+                    throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIGURED-IMPORT-INVALID-MANIFEST");
+            } catch(ChangeSetPublisher.ValidationRejected rejected) { throw rejected; }
+            catch(Exception invalid) {
+                ChangeSetPublisher.ValidationRejected rejected=
+                        new ChangeSetPublisher.ValidationRejected("ATT-CONFIGURED-IMPORT-INVALID-MANIFEST");
+                rejected.addSuppressed(invalid);
+                throw rejected;
+            }
+        });
+        if(config.packageConfiguration.autoImportConfiguredSource) {
+            for(Map.Entry<String,Path> entry:config.packages.entrySet()) {
+                try {
+                    Map<String,Object> imported=changeSetPublisher.publishConfiguredPackageSource(
+                            entry.getKey(),"system:auto-import","startup-auto-import",entry.getValue());
+                    if(Boolean.TRUE.equals(imported.get("published"))) {
+                        Path snapshot=sourceFileTransaction.activeRevisionRoot(
+                                ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+                        observeSourceRevision(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),snapshot);
+                        notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),imported,"startup-auto-import");
+                    }
+                } catch(Exception failed) {
+                    java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(
+                            java.util.logging.Level.WARNING,
+                            "Startup configured-source auto-import failed for packageId="+entry.getKey(),failed);
+                }
+            }
+        }
         try {
             Path activeConfigRoot=centralSourceRoot();
             String initialRevision=changeSetPublisher.centralSourceRevision(activeConfigRoot,workerSchemaRegistryDigest);
@@ -2879,6 +2921,27 @@ final class ServerRuntime implements AutoCloseable {
         changeSetPublisher.invalidateDrafts();
     }
 
+    private void registerTrustedPackageRoots(PackageRegistry.Snapshot previous,PackageRegistry.Snapshot next) {
+        if(next==null||next.packages==null)return;
+        Map<String,Path> prior=previous==null||previous.packages==null?Map.of():previous.packages;
+        for(Map.Entry<String,Path> entry:next.packages.entrySet()) {
+            Path configured=entry.getValue();
+            Path earlier=prior.get(entry.getKey());
+            if(configured==null)continue;
+            if(earlier!=null&&earlier.equals(configured))continue;
+            try {
+                sourceFileTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),configured);
+                Path snapshot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),configured);
+                observedSourceRevisionIds.put(sourceRevisionKey(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey()),
+                        immutableSourceRevisionId(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),configured,snapshot));
+            } catch(Exception failed) {
+                java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(
+                        java.util.logging.Level.WARNING,
+                        "Trusted Package registration failed for packageId="+entry.getKey(),failed);
+            }
+        }
+    }
+
     private void publishRegistryBoundDraft(String draftId,String registryRevision,Runnable publish) {
         admissionLifecycle.readLock().lock();
         try {
@@ -2936,6 +2999,8 @@ final class ServerRuntime implements AutoCloseable {
     /**
      * Explicit operator publisher: import the configured Package directory as a candidate and
      * switch the active pointer only when semantic content differs. Identical content is a no-op.
+     * Routes through {@link ChangeSetPublisher#publishConfiguredPackageSource} for validation,
+     * reauthorization, journaled atomic commit, and audit — not a bare store write.
      */
     Map<String,Object> importConfiguredPackageSource(String packageId,String actor,String requestId) throws Exception {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
@@ -2948,23 +3013,12 @@ final class ServerRuntime implements AutoCloseable {
         } catch(java.io.IOException unavailable) {
             throw new IllegalArgumentException("Configured Package root is no longer available under the original allowed root, canonical, and accessible",unavailable);
         }
-        changeSetPublisher.requirePackageSourceEditor(packageId,actor);
-        SourceFileTransaction.ImportResult imported=sourceFileTransaction.importConfiguredSource(
-                ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured);
-        observeSourceRevision(ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured,imported.root);
-        Map<String,Object> result=new LinkedHashMap<>();
-        result.put("schemaVersion","att-package-configured-source-import/v1");
-        result.put("domain",ChangeSetPublisher.PACKAGE_SOURCE);
-        result.put("scopeId",packageId);
-        result.put("published",Boolean.valueOf(imported.published));
-        result.put("noop",Boolean.valueOf(imported.noop));
-        result.put("revisionId",imported.revisionId);
-        result.put("treeDigest",imported.treeDigest);
-        result.put("configuredSourceMatchesActive",Boolean.valueOf(
-                sourceFileTransaction.configuredSourceMatchesActive(ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured)));
-        result.put("requestId",requestId);
-        result.put("noStore",Boolean.TRUE);
-        if(imported.published)notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,packageId,result,requestId);
+        Map<String,Object> result=changeSetPublisher.publishConfiguredPackageSource(
+                packageId,actor,requestId,configured);
+        Path active=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured);
+        observeSourceRevision(ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured,active);
+        if(Boolean.TRUE.equals(result.get("published")))
+            notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,packageId,result,requestId);
         return result;
     }
     private Path pinExecutionPackageRoot(PackageRegistry.Snapshot registry,String id) {
@@ -3197,13 +3251,17 @@ final class ServerRuntime implements AutoCloseable {
                     ()->packageRegistry.snapshot().packages,sourceFileTransaction,store,()->
                     withImpactScheduleSnapshot(()->changeSetPublisher.publish(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                             ChangeSetPublisher.CENTRAL_SCOPE_ID,actor,true,changeSetId,requestId,acknowledgement)));
-            Object revision=publication.get("revision");
-            if(revision instanceof String text) {
-                boolean activationCompleted=configActivationCoordinator.afterPublication(text);
-                SourceFileTransaction.AuditRecord record=pendingConfigActivationAudits.remove(text);
-                if(record!=null&&!activationCompleted)
-                    rollbackPostPublicationConfigActivation(record,
-                            configActivationCoordinator.recordedStatus(ChangeSetPublisher.CENTRAL_SCOPE_ID));
+            // Identical central publishes are no-ops: keep the current activation status and
+            // do not run afterPublication retirement/invalidation (#448).
+            if(Boolean.TRUE.equals(publication.get("published"))) {
+                Object revision=publication.get("revision");
+                if(revision instanceof String text) {
+                    boolean activationCompleted=configActivationCoordinator.afterPublication(text);
+                    SourceFileTransaction.AuditRecord record=pendingConfigActivationAudits.remove(text);
+                    if(record!=null&&!activationCompleted)
+                        rollbackPostPublicationConfigActivation(record,
+                                configActivationCoordinator.recordedStatus(ChangeSetPublisher.CENTRAL_SCOPE_ID));
+                }
             }
             return publication;
         } finally { admissionLifecycle.writeLock().unlock(); }

@@ -72,6 +72,10 @@ final class ChangeSetPublisher implements AutoCloseable {
         Scope resolve(String domain, String scopeId, String actor, boolean systemSettingsWrite) throws Exception;
     }
     interface CandidateValidator { ValidationResult validate(Candidate candidate) throws Exception; }
+    /** Optional Worker/package validation for configured Package mirror imports. */
+    interface ConfiguredImportValidator {
+        void validate(String packageId, Path configuredRoot, Path candidateRoot) throws Exception;
+    }
     interface SnapshotGenerator {
         byte[] generate(Candidate candidate, String workbookPath) throws Exception;
         default void release(byte[] snapshot) { }
@@ -380,6 +384,7 @@ final class ChangeSetPublisher implements AutoCloseable {
     private final Lock sourceReadLock;
     private final Map<String, Draft> drafts = new LinkedHashMap<String, Draft>();
     private long stagedBytes;
+    private volatile ConfiguredImportValidator configuredImportValidator;
 
     ChangeSetPublisher(Clock clock, int maxDrafts, int maxDraftsPerActor, int ttlSeconds, Access access,
                        CandidateValidator validator, ConfigPublishGate configGate, Audit audit,
@@ -412,6 +417,10 @@ final class ChangeSetPublisher implements AutoCloseable {
 
     static ConfigPublishGate unavailableConfigGate() {
         return (candidate, review) -> GateDecision.block("ATT-CONFIG-PRECOMMIT-UNAVAILABLE");
+    }
+
+    void setConfiguredImportValidator(ConfiguredImportValidator validator) {
+        this.configuredImportValidator = validator;
     }
 
     synchronized Map<String, Object> stage(String domain, String scopeId, String actor, boolean systemSettingsWrite,
@@ -729,6 +738,100 @@ final class ChangeSetPublisher implements AutoCloseable {
         sourceReadLock.lock();
         try { authorizedScope(PACKAGE_SOURCE,packageId,actor,false); }
         finally { sourceReadLock.unlock(); }
+    }
+
+    /**
+     * Explicit Package configured-mirror import through the shared publication pipeline:
+     * authorize, re-check, journaled atomic commit with optional candidate validation and audit.
+     * {@code configuredRoot} is the registry Package path (not the pinned revision root).
+     */
+    Map<String, Object> publishConfiguredPackageSource(String packageId, String actor, String requestId,
+                                                       Path configuredRoot) throws Exception {
+        if (packageId == null || packageId.isBlank()) throw new Missing();
+        if (configuredRoot == null) throw new Conflict();
+        Path canonicalConfigured;
+        try { canonicalConfigured = canonicalRoot(configuredRoot); }
+        catch (Exception invalid) { throw new Conflict(); }
+        boolean systemPublisher = actor != null && actor.startsWith("system:");
+        if (!systemPublisher) requirePackageSourceEditor(packageId, actor);
+        else if (actor == null || actor.trim().isEmpty()) throw new Denied();
+
+        sourceReadLock.lock();
+        try {
+            if (!systemPublisher) authorizedScope(PACKAGE_SOURCE, packageId, actor, false);
+            Path registered = transaction.registeredRoot(PACKAGE_SOURCE, packageId);
+            if (registered == null || !registered.equals(canonicalConfigured)) throw new Conflict();
+            if (transaction.configuredSourceMatchesActive(PACKAGE_SOURCE, packageId, canonicalConfigured)) {
+                String revisionId = transaction.activeRevisionId(PACKAGE_SOURCE, packageId, canonicalConfigured);
+                Path active = transaction.activeRevisionRoot(PACKAGE_SOURCE, packageId, canonicalConfigured);
+                String treeDigest = SourceRevisionStore.treeDigest(PACKAGE_SOURCE, active);
+                audit.record(actor, "SOURCE_CONFIGURED_IMPORT", PACKAGE_SOURCE, packageId,
+                        auditDetail(requestId, "outcome=NOOP revisionId=" + revisionId
+                                + " treeDigest=" + treeDigest));
+                Map<String, Object> noop = new LinkedHashMap<>();
+                noop.put("schemaVersion", "att-package-configured-source-import/v1");
+                noop.put("domain", PACKAGE_SOURCE);
+                noop.put("scopeId", packageId);
+                noop.put("published", Boolean.FALSE);
+                noop.put("noop", Boolean.TRUE);
+                noop.put("revisionId", revisionId);
+                noop.put("treeDigest", treeDigest);
+                noop.put("configuredSourceMatchesActive", Boolean.TRUE);
+                noop.put("requestId", requestId);
+                noop.put("noStore", Boolean.TRUE);
+                return noop;
+            }
+            audit.record(actor, "SOURCE_CONFIGURED_IMPORT_INTENT", PACKAGE_SOURCE, packageId,
+                    auditDetail(requestId, "outcome=INTENT configuredRoot=" + canonicalConfigured));
+        } finally { sourceReadLock.unlock(); }
+
+        final Path importRoot = canonicalConfigured;
+        final ConfiguredImportValidator importValidator = configuredImportValidator;
+        try {
+            SourceFileTransaction.CommitResult commitResult = transaction.commitConfiguredImport(
+                    PACKAGE_SOURCE, packageId, importRoot, actor, requestId,
+                    () -> {
+                        if (!systemPublisher) authorizedScope(PACKAGE_SOURCE, packageId, actor, false);
+                        Path current = transaction.registeredRoot(PACKAGE_SOURCE, packageId);
+                        if (current == null || !current.equals(importRoot)) throw new Conflict();
+                        Path fresh = canonicalRoot(importRoot);
+                        if (!fresh.equals(importRoot)) throw new Conflict();
+                    },
+                    (candidateRoot, configured) -> {
+                        if (importValidator != null) importValidator.validate(packageId, configured, candidateRoot);
+                    },
+                    audit::recordCommitted);
+            Path active = transaction.activeRevisionRoot(PACKAGE_SOURCE, packageId, importRoot);
+            String revisionId = transaction.activeRevisionId(PACKAGE_SOURCE, packageId, importRoot);
+            String treeDigest = commitResult.published
+                    ? commitResult.revision
+                    : SourceRevisionStore.treeDigest(PACKAGE_SOURCE, active);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("schemaVersion", "att-package-configured-source-import/v1");
+            result.put("domain", PACKAGE_SOURCE);
+            result.put("scopeId", packageId);
+            result.put("published", Boolean.valueOf(commitResult.published));
+            result.put("noop", Boolean.valueOf(commitResult.noop));
+            result.put("revisionId", revisionId);
+            result.put("treeDigest", treeDigest);
+            result.put("configuredSourceMatchesActive", Boolean.valueOf(
+                    transaction.configuredSourceMatchesActive(PACKAGE_SOURCE, packageId, importRoot)));
+            result.put("auditConfirmed", Boolean.valueOf(commitResult.auditConfirmed));
+            result.put("requestId", requestId);
+            result.put("noStore", Boolean.TRUE);
+            return result;
+        } catch (SourceFileTransaction.RevisionConflict changed) {
+            throw new Conflict();
+        } catch (SourceFileTransaction.Busy busy) {
+            throw new Busy();
+        } catch (Exception failure) {
+            String outcome = failure instanceof Conflict ? "CONFLICT"
+                    : failure instanceof ValidationRejected ? "REJECTED" : "FAILED";
+            String code = failure instanceof ValidationRejected ? ((ValidationRejected) failure).code : outcome;
+            safeAudit(actor, "SOURCE_CONFIGURED_IMPORT", PACKAGE_SOURCE, packageId,
+                    auditDetail(requestId, "outcome=" + outcome + " code=" + code));
+            throw failure;
+        }
     }
 
     synchronized Map<String, Object> validate(String domain, String scopeId, String actor, boolean systemSettingsWrite,

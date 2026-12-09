@@ -172,8 +172,12 @@ final class PackageManifestPublisher implements AutoCloseable {
         }
         drafts.remove(id);
         boolean auditConfirmed=commitResult.auditConfirmed;
-        Map<String,Object> result=new LinkedHashMap<>();result.put("auditConfirmed",auditConfirmed);result.put("published",true);result.put("packageId",packageId);
-        result.put("beforeDigest",draft.beforeDigest);result.put("manifestDigest",afterDigest);result.put("refreshRequired",true);
+        Map<String,Object> result=new LinkedHashMap<>();result.put("auditConfirmed",auditConfirmed);
+        result.put("published",Boolean.valueOf(commitResult.published));
+        result.put("noop",Boolean.valueOf(commitResult.noop));
+        result.put("packageId",packageId);
+        result.put("beforeDigest",draft.beforeDigest);result.put("manifestDigest",afterDigest);
+        result.put("refreshRequired",Boolean.valueOf(commitResult.published));
         result.put("environment",fresh.get("environment"));result.put("configurationIdentity",fresh.get("configurationIdentity"));
         return result;
     }

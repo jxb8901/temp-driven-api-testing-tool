@@ -1485,7 +1485,9 @@ public final class ApiServlet extends HttpServlet {
                     result=central
                             ?runtime.publishConfigurationChangeSet(actor,id,requestId,impactAcknowledgement)
                             :runtime.changeSetPublisher.publish(domain,scopeId,actor,systemSettingsWrite,id,requestId,impactAcknowledgement);
-                    runtime.notifySourcePublished(domain,scopeId,result,requestId);
+                    // No-op publications must not invalidate drafts or rewrite Config activation (#448).
+                    if(Boolean.TRUE.equals(result.get("published")))
+                        runtime.notifySourcePublished(domain,scopeId,result,requestId);
                     if(central&&Boolean.TRUE.equals(result.get("published")))
                         addActivationResultFields(result,runtime.configurationActivationStatus());
                 }
@@ -1778,7 +1780,8 @@ public final class ApiServlet extends HttpServlet {
                     case "review" -> runtime.manifestPublisher.review(packageId,actor,id);
                     case "publish" -> {
                         Map<String,Object> published=runtime.manifestPublisher.publish(packageId,actor,id,requestId);
-                        runtime.notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,packageId,published,requestId);
+                        if(Boolean.TRUE.equals(published.get("published")))
+                            runtime.notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,packageId,published,requestId);
                         yield published;
                     }
                     case "discard" -> {runtime.manifestPublisher.discard(packageId,actor,id);yield new java.util.LinkedHashMap<>(Map.of("discarded",true));}

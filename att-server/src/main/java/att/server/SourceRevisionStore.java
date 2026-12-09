@@ -20,6 +20,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.EnumSet;
@@ -279,10 +280,35 @@ final class SourceRevisionStore {
 
     private boolean configuredSourceMatchesActive(Registration registration) throws Exception {
         Revision active = readActive(registration);
-        String configuredDigest = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
-                ? treeDigestConfigured(registration.domain, registration.sourceRoot, registration.configuredConfigPath)
-                : treeDigest(registration.domain, registration.sourceRoot);
-        return configuredDigest.equals(active.treeDigest);
+        return semanticContentMatches(registration.domain, registration.sourceRoot,
+                registration.configuredConfigPath, active.root, active.treeDigest);
+    }
+
+    /**
+     * Content-tree digest plus canonical executable-path digest. Sealed pointer integrity still
+     * uses {@link #treeDigest} alone; callers use this for import/publish semantic equality so
+     * chmod-only deployment changes are not treated as no-ops (#448).
+     */
+    static boolean semanticContentEquals(String domain, Path left, Path right) throws Exception {
+        if (left == null || right == null) return false;
+        String leftDigest = treeDigest(domain, left);
+        return leftDigest.equals(treeDigest(domain, right))
+                && executableDigest(domain, left).equals(executableDigest(domain, right));
+    }
+
+    private static boolean semanticContentMatches(String domain, Path configuredRoot, String configuredConfigPath,
+                                                  Path activeRoot, String activeTreeDigest) throws Exception {
+        String configuredDigest = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)
+                ? treeDigestConfigured(domain, configuredRoot, configuredConfigPath)
+                : treeDigest(domain, configuredRoot);
+        if (!configuredDigest.equals(activeTreeDigest)) return false;
+        if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)) {
+            // Central capture already maps to logical files; compare executable digests on the
+            // active revision against the configured physical tree after the same mapping.
+            return executableDigest(domain, activeRoot).equals(
+                    executableDigestConfigured(domain, configuredRoot, configuredConfigPath));
+        }
+        return executableDigest(domain, configuredRoot).equals(executableDigest(domain, activeRoot));
     }
 
     void switchTo(String domain, String scopeId, Path root, String id, String sourceRevision, String transactionId) throws Exception {
@@ -319,6 +345,33 @@ final class SourceRevisionStore {
         if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)) pruneCentralSnapshot(candidate);
         return candidate;
     }
+
+    /**
+     * Builds an immutable candidate by copying the configured Package mirror. Central Config
+     * never imports mirrors. Caller must hold the writer lock and freeze afterwards.
+     */
+    Path createConfiguredImportCandidate(String domain, String scopeId, Path root, String id) throws Exception {
+        Registration registration = lookup(domain, scopeId, root);
+        if (id == null || !id.matches("R[A-F0-9]{32}")) throw new IOException("Prepared source revision identity is invalid");
+        if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain))
+            throw new IOException("Central Config does not support configured-source import");
+        Path candidate = registration.revisions.resolve(id);
+        String sourceDigest = treeDigest(domain, registration.sourceRoot);
+        String sourceExecutable = executableDigest(domain, registration.sourceRoot);
+        copyTree(domain, registration.sourceRoot, candidate, registration.configuredConfigPath, true);
+        String copiedDigest = treeDigest(domain, candidate);
+        String sourceDigestAfterCopy = treeDigest(domain, registration.sourceRoot);
+        String copiedExecutable = executableDigest(domain, candidate);
+        String sourceExecutableAfterCopy = executableDigest(domain, registration.sourceRoot);
+        if (!sourceDigest.equals(copiedDigest) || !sourceDigest.equals(sourceDigestAfterCopy)
+                || !sourceExecutable.equals(copiedExecutable)
+                || !sourceExecutable.equals(sourceExecutableAfterCopy))
+            throw new IOException("Configured source changed while its revision was being imported");
+        return candidate;
+    }
+
+    /** Configured Package root registered for this scope, or null when unregistered. */
+    Path configuredRoot(String domain, String scopeId) { return registeredRoot(domain, scopeId); }
 
     void freezeCandidate(Path candidate, Path originalRoot) throws IOException { restoreTreePermissions(candidate, originalRoot); }
 
@@ -392,14 +445,18 @@ final class SourceRevisionStore {
         return lookup(domain, scopeId, root).store;
     }
 
+    /**
+     * Fail-closed registration lookup for readers. Does not create stores or first revisions;
+     * trusted startup/registry/publication paths must call {@link #register} first (#448).
+     */
     private synchronized Registration lookup(String domain, String scopeId, Path root) throws Exception {
         String scopeKey = scopeKey(domain, scopeId);
         Path requestedRoot = canonicalRoot(root);
         Path sourceRoot = rootsByScope.get(scopeKey);
-        if (sourceRoot == null || !sourceRoot.equals(requestedRoot)) {
-            register(domain, scopeId, requestedRoot);
-            return registrations.get(scopeKey);
-        }
+        if (sourceRoot == null)
+            throw new IOException("Source revision store is not registered for " + domain + "/" + scopeId);
+        if (!sourceRoot.equals(requestedRoot))
+            throw new IOException("Source revision store root does not match the registered Package root");
         Registration registration = registrations.get(scopeKey);
         if (registration == null) {
             String configPath = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)
@@ -407,6 +464,8 @@ final class SourceRevisionStore {
             registration = registration(domain, scopeId, sourceRoot, configPath);
             createStoreDirectories(registration);
             verifyIdentity(registration);
+            if (!Files.exists(registration.active, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Source revision store has no active pointer for " + domain + "/" + scopeId);
             registrations.put(scopeKey, registration);
         }
         return registration;
@@ -533,7 +592,10 @@ final class SourceRevisionStore {
         if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain))
             return new ImportResult(active, false);
         String sourceDigest = treeDigest(registration.domain, registration.sourceRoot);
-        if (sourceDigest.equals(active.treeDigest)) return new ImportResult(active, false);
+        String sourceExecutable = executableDigest(registration.domain, registration.sourceRoot);
+        if (sourceDigest.equals(active.treeDigest)
+                && sourceExecutable.equals(executableDigest(registration.domain, active.root)))
+            return new ImportResult(active, false);
 
         String id = nextId();
         Path imported = checkedRevision(registration, id);
@@ -541,9 +603,16 @@ final class SourceRevisionStore {
             copyTree(registration.domain, registration.sourceRoot, imported, registration.configuredConfigPath, true);
             String copiedDigest = treeDigest(registration.domain, imported);
             String sourceDigestAfterCopy = treeDigest(registration.domain, registration.sourceRoot);
-            if (!sourceDigest.equals(copiedDigest) || !sourceDigest.equals(sourceDigestAfterCopy))
+            String copiedExecutable = executableDigest(registration.domain, imported);
+            String sourceExecutableAfterCopy = executableDigest(registration.domain, registration.sourceRoot);
+            if (!sourceDigest.equals(copiedDigest) || !sourceDigest.equals(sourceDigestAfterCopy)
+                    || !sourceExecutable.equals(copiedExecutable)
+                    || !sourceExecutable.equals(sourceExecutableAfterCopy))
                 throw new IOException("Configured source changed while its revision was being imported");
             restoreTreePermissions(imported, registration.sourceRoot);
+            // Re-check executable equality after write-bit stripping: modes must still match.
+            if (!sourceExecutable.equals(executableDigest(registration.domain, imported)))
+                throw new IOException("Configured source executable metadata changed while its revision was being imported");
             writeSharedAtomic(registration.active, pointer(id, null, null, copiedDigest), registration.sourceRoot);
             return new ImportResult(new Revision(id, null, null, copiedDigest, true, imported), true);
         } catch (Exception failure) {
@@ -1152,6 +1221,78 @@ final class SourceRevisionStore {
 
     static String treeDigest(Path root) throws Exception {
         return treeDigest(null, root);
+    }
+
+    /**
+     * Digests the sorted relative paths of regular files that remain executable after the same
+     * write-bit stripping used by revision freeze. Does not alter sealed {@link #treeDigest}.
+     */
+    static String executableDigest(Path root) throws Exception {
+        return executableDigest(null, root);
+    }
+
+    static String executableDigest(String domain, Path root) throws Exception {
+        if (root == null || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Executable digest root is unavailable");
+        List<String> paths = new ArrayList<>();
+        final boolean central = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain);
+        final Set<String> centralFiles = central ? centralSnapshotFiles(root) : Set.of();
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
+                if (central && !centralSnapshotDirectory(relativePath(root, directory),
+                        central ? centralSnapshotDirectories(centralFiles) : Set.of()))
+                    return FileVisitResult.SKIP_SUBTREE;
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                String relativeName = relativePath(root, file);
+                if (central && !centralFiles.contains(relativeName)) return FileVisitResult.CONTINUE;
+                if (attributes.isSymbolicLink() || Files.isSymbolicLink(file) || !attributes.isRegularFile())
+                    return FileVisitResult.CONTINUE;
+                if (isEffectivelyExecutable(file)) paths.add(relativeName.replace(java.io.File.separatorChar, '/'));
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        Collections.sort(paths);
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        for (String path : paths) {
+            digest.update(path.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+        }
+        return java.util.HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static String executableDigestConfigured(String domain, Path root, String configuredConfigPath)
+            throws Exception {
+        if (!ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)) return executableDigest(domain, root);
+        Set<String> physicalFiles = centralSnapshotFiles(root, configuredConfigPath, true);
+        List<String> logicalExecutable = new ArrayList<>();
+        for (String physical : physicalFiles) {
+            Path file = root.resolve(physical);
+            if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+            if (!isEffectivelyExecutable(file)) continue;
+            String logical = physical.equals(configuredConfigPath) ? "config/config.yaml" : physical;
+            logicalExecutable.add(logical);
+        }
+        Collections.sort(logicalExecutable);
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        for (String path : logicalExecutable) {
+            digest.update(path.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+        }
+        return java.util.HexFormat.of().formatHex(digest.digest());
+    }
+
+    /** True when the file would remain executable after revision freeze strips write bits. */
+    private static boolean isEffectivelyExecutable(Path file) throws IOException {
+        try {
+            Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS);
+            return permissions.contains(PosixFilePermission.OWNER_EXECUTE)
+                    || permissions.contains(PosixFilePermission.GROUP_EXECUTE)
+                    || permissions.contains(PosixFilePermission.OTHERS_EXECUTE);
+        } catch (UnsupportedOperationException unsupported) {
+            return Files.isExecutable(file);
+        }
     }
 
     static String treeDigest(String domain, Path root) throws Exception {

@@ -23,6 +23,7 @@ public final class SourceRevisionProbe {
         Path result = Path.of(args[3]);
         Files.writeString(result, "running", StandardCharsets.UTF_8);
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
         while (!Files.exists(done) && System.nanoTime() < deadline) {
             Path pinned = transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
@@ -77,6 +78,7 @@ public final class SourceRevisionProbe {
             }
         };
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), injector);
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
         Path active = transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
         Map<String, SourceFileTransaction.Write> writes = new LinkedHashMap<>();
         writes.put("templates/a.yaml", new SourceFileTransaction.Write("templates/a.yaml", bytes("new-a"), digest(bytes("old-a"))));
@@ -95,6 +97,7 @@ public final class SourceRevisionProbe {
         Path result = Path.of(args[5]);
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
         // Prime this process's registration to cover recovery after normal server initialization.
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
         transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
         Files.writeString(started, "started", StandardCharsets.UTF_8);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);

@@ -33,6 +33,7 @@ class SourceFileTransactionTest {
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), applied -> {
             if (applied == 1) throw new SourceFileTransaction.SimulatedCrash();
         });
+        registerPackage(transaction, root);
         Path oldPin = transaction.pin(PACKAGE, SCOPE, root);
         assertThrows(SourceFileTransaction.SimulatedCrash.class, () -> transaction.commit(
                 PACKAGE, SCOPE, oldPin, "owner", BEFORE_REVISION, AFTER_REVISION,
@@ -54,7 +55,9 @@ class SourceFileTransactionTest {
             Path scenario = Files.createDirectories(temp.resolve("recovery-race-" + pauseAt));
             Path root = initialTree(scenario.resolve("package"));
             Path data = Files.createDirectories(scenario.resolve("data"));
-            new SourceFileTransaction(data, new SourcePublicationBarrier()).pin(PACKAGE, SCOPE, root);
+            SourceFileTransaction primed = new SourceFileTransaction(data, new SourcePublicationBarrier());
+            registerPackage(primed, root);
+            primed.pin(PACKAGE, SCOPE, root);
 
             Path recoveryStarted = scenario.resolve("recovery.started");
             Path allowRecovery = scenario.resolve("recovery.go");
@@ -79,7 +82,9 @@ class SourceFileTransactionTest {
             assertProcessSuccess(recovery, "recovery failed at " + pauseAt);
             assertEquals("published", Files.readString(publisherResult, StandardCharsets.UTF_8));
             assertTrue(Files.readString(recoveryResult, StandardCharsets.UTF_8).startsWith("recovered:"));
-            assertPair(new SourceFileTransaction(data, new SourcePublicationBarrier()).pin(PACKAGE, SCOPE, root), "new-a", "new-b");
+            SourceFileTransaction verified = new SourceFileTransaction(data, new SourcePublicationBarrier());
+            registerPackage(verified, root);
+            assertPair(verified.pin(PACKAGE, SCOPE, root), "new-a", "new-b");
         }
     }
 
@@ -87,6 +92,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path active = transaction.pin(PACKAGE, SCOPE, root);
         transaction.commit(PACKAGE, SCOPE, active, "owner", BEFORE_REVISION, AFTER_REVISION,
                 writes("old-a", "old-b", "published-a", "published-b"), () -> { });
@@ -95,6 +101,7 @@ class SourceFileTransactionTest {
         Files.writeString(root.resolve("templates/a.yaml"), "deployment-a", StandardCharsets.UTF_8);
         Files.writeString(root.resolve("templates/b.yaml"), "deployment-b", StandardCharsets.UTF_8);
         SourceFileTransaction restarted = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(restarted, root);
         Path observed = restarted.pin(PACKAGE, SCOPE, root);
         assertPair(observed, "published-a", "published-b");
         assertFalse(restarted.configuredSourceMatchesActive(PACKAGE, SCOPE, root));
@@ -138,6 +145,7 @@ class SourceFileTransactionTest {
 
         Path data = Files.createDirectories(temp.resolve("central-revision-data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerCentral(transaction, "central", root);
         Path firstPin = transaction.pin(domain, "central", root);
         assertTrue(Files.exists(firstPin.resolve("config/config.yaml")));
         assertTrue(Files.exists(firstPin.resolve("config/source-references.yaml")),
@@ -403,6 +411,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("execution-snapshot-data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path revision = transaction.pin(PACKAGE, SCOPE, root);
         Path execution = transaction.executionPin(PACKAGE, SCOPE, root);
         assertNotEquals(revision, execution);
@@ -426,6 +435,7 @@ class SourceFileTransactionTest {
     @Test void historyRetentionKeepsCurrentAndReferencedRevisionsAndReclaimsOrphanCopies() throws Exception {
         Path root=initialTree(),data=Files.createDirectories(temp.resolve("history-retention-data"));
         SourceFileTransaction transaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path initial=transaction.pin(PACKAGE,SCOPE,root);String initialId=initial.getFileName().toString();
         transaction.executionPin(PACKAGE,SCOPE,root);
         transaction.commit(PACKAGE,SCOPE,initial,"owner",BEFORE_REVISION,AFTER_REVISION,
@@ -458,6 +468,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path delayedPin = transaction.pin(PACKAGE, SCOPE, root);
         Path pinnedFile = delayedPin.resolve("templates/a.yaml");
         if (Files.getFileStore(pinnedFile).supportsFileAttributeView("posix")) {
@@ -479,6 +490,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("same-owner-tamper-data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path revision = transaction.pin(PACKAGE, SCOPE, root);
         Path file = revision.resolve("templates/a.yaml");
         if (!Files.getFileStore(file).supportsFileAttributeView("posix")) return;
@@ -497,7 +509,9 @@ class SourceFileTransactionTest {
         Path config = Files.createDirectories(root.resolve("config"));
         Files.writeString(config.resolve("config.yaml"), "schemaVersion: att-config/v2.12\nenvironment: SIT\n");
         Path data = Files.createDirectories(temp.resolve("same-owner-central-tamper-data"));
-        Path revision = new SourceFileTransaction(data, new SourcePublicationBarrier()).pin(domain, "central", root);
+        SourceFileTransaction centralTx = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerCentral(centralTx, "central", root);
+        Path revision = centralTx.pin(domain, "central", root);
         String expectedDigest = SourceRevisionStore.treeDigest(domain, revision);
         Path pinnedConfig = revision.resolve("config/config.yaml");
         if (!Files.getFileStore(pinnedConfig).supportsFileAttributeView("posix")) return;
@@ -516,6 +530,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path delayedWorkerPin = transaction.pin(PACKAGE, SCOPE, root);
         CountDownLatch workerStarted = new CountDownLatch(1);
         CountDownLatch allowWorkerExit = new CountDownLatch(1);
@@ -587,6 +602,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path active = transaction.pin(PACKAGE, SCOPE, root);
         Map<String, SourceFileTransaction.Write> writes = writes("old-a", "old-b", "changed-a", "changed-b");
         writes.put("templates/b.yaml", new SourceFileTransaction.Write("templates/b.yaml", bytes("changed-b"), digest(bytes("stale"))));
@@ -603,6 +619,7 @@ class SourceFileTransactionTest {
                 PosixFilePermission.GROUP_READ);
         Files.setPosixFilePermissions(source,readable);
         SourceFileTransaction transaction=new SourceFileTransaction(Files.createDirectories(temp.resolve("data")),new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path active=transaction.pin(PACKAGE,SCOPE,root);
         Map<String,SourceFileTransaction.Write> writes=new LinkedHashMap<>();
         writes.put("templates/a.yaml",new SourceFileTransaction.Write("templates/a.yaml",bytes("replacement"),digest(bytes("old-a"))));
@@ -620,6 +637,7 @@ class SourceFileTransactionTest {
         if (!Files.getFileStore(root).supportsFileAttributeView("posix")) return;
         SourceFileTransaction transaction = new SourceFileTransaction(Files.createDirectories(temp.resolve("data")),
                 new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path pinned = transaction.pin(PACKAGE, SCOPE, root);
         Path file = pinned.resolve("templates/a.yaml");
         Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(file);
@@ -636,6 +654,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         SourceFileTransaction transaction = new SourceFileTransaction(Files.createDirectories(temp.resolve("data")),
                 new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path pinnedBefore = transaction.pin(PACKAGE, SCOPE, root);
         Path configuredFile = root.resolve("templates/a.yaml");
         java.nio.file.attribute.FileTime originalTime = Files.getLastModifiedTime(configuredFile);
@@ -656,6 +675,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         SourceFileTransaction transaction = new SourceFileTransaction(Files.createDirectories(temp.resolve("data")),
                 new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path active = transaction.pin(PACKAGE, SCOPE, root);
         String beforeId = active.getFileName().toString();
         Map<String, SourceFileTransaction.Write> identical = writes("old-a", "old-b", "old-a", "old-b");
@@ -674,6 +694,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("package-external-edit-data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path published = transaction.pin(PACKAGE, SCOPE, root);
         Files.writeString(root.resolve("templates/a.yaml"), "deployment-a", StandardCharsets.UTF_8);
 
@@ -691,6 +712,7 @@ class SourceFileTransactionTest {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
         Path active = transaction.pin(PACKAGE, SCOPE, root);
         String validationRevision = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
         SourceFileTransaction.CommitResult committed = transaction.commitWithAudit(PACKAGE, SCOPE, active, "alice",
@@ -733,6 +755,7 @@ class SourceFileTransactionTest {
             @Override public void afterPointerSwitch() throws java.io.IOException { throw new SourceFileTransaction.SimulatedCrash(); }
         };
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), afterSwitch);
+        registerPackage(transaction, root);
         Path active = transaction.pin(PACKAGE, SCOPE, root);
         assertThrows(SourceFileTransaction.SimulatedCrash.class, () -> transaction.commitWithAudit(PACKAGE, SCOPE,
                 active, "alice", BEFORE_REVISION, AFTER_REVISION, writes("old-a", "old-b", "new-a", "new-b"),
@@ -751,6 +774,65 @@ class SourceFileTransactionTest {
         assertPair(transaction.pin(PACKAGE, SCOPE, root), "new-a", "new-b");
     }
 
+    @Test void configuredImportPublishesExecutableBitOnlyChangesAndTreatsIdenticalContentAsNoOp() throws Exception {
+        Path root = initialTree();
+        if (!Files.getFileStore(root).supportsFileAttributeView("posix")) return;
+        Path script = Files.writeString(Files.createDirectories(root.resolve("tools")).resolve("run.sh"),
+                "#!/bin/sh\necho ok\n", StandardCharsets.UTF_8);
+        Path data = Files.createDirectories(temp.resolve("configured-import-exec-data"));
+        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
+        Path active = transaction.pin(PACKAGE, SCOPE, root);
+        String beforeId = active.getFileName().toString();
+
+        Files.setPosixFilePermissions(script, EnumSet.of(
+                PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE));
+        SourceFileTransaction.CommitResult published = transaction.commitConfiguredImport(
+                PACKAGE, SCOPE, root, "alice", "request-chmod-on", () -> { }, null, record -> { });
+        assertTrue(published.published);
+        assertFalse(published.noop);
+        String afterChmodId = transaction.activeRevisionId(PACKAGE, SCOPE, root);
+        assertNotEquals(beforeId, afterChmodId);
+        assertTrue(Files.isExecutable(transaction.pin(PACKAGE, SCOPE, root).resolve("tools/run.sh")));
+
+        Files.setPosixFilePermissions(script, EnumSet.of(
+                PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        SourceFileTransaction.CommitResult chmodOff = transaction.commitConfiguredImport(
+                PACKAGE, SCOPE, root, "alice", "request-chmod-off", () -> { }, null, record -> { });
+        assertTrue(chmodOff.published);
+        assertFalse(chmodOff.noop);
+        assertNotEquals(afterChmodId, transaction.activeRevisionId(PACKAGE, SCOPE, root));
+
+        String identicalBefore = transaction.activeRevisionId(PACKAGE, SCOPE, root);
+        SourceFileTransaction.CommitResult noop = transaction.commitConfiguredImport(
+                PACKAGE, SCOPE, root, "alice", "request-identical", () -> { }, null, record -> { });
+        assertTrue(noop.noop);
+        assertFalse(noop.published);
+        assertEquals(identicalBefore, transaction.activeRevisionId(PACKAGE, SCOPE, root));
+    }
+
+    @Test void configuredImportValidationFailureLeavesLastKnownGoodRevision() throws Exception {
+        Path root = initialTree();
+        Path data = Files.createDirectories(temp.resolve("configured-import-reject-data"));
+        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        registerPackage(transaction, root);
+        Path before = transaction.pin(PACKAGE, SCOPE, root);
+        String beforeId = before.getFileName().toString();
+        Files.writeString(root.resolve("templates/a.yaml"), "deployed-a", StandardCharsets.UTF_8);
+
+        ChangeSetPublisher.ValidationRejected rejected = assertThrows(ChangeSetPublisher.ValidationRejected.class,
+                () -> transaction.commitConfiguredImport(PACKAGE, SCOPE, root, "alice", "request-reject",
+                        () -> { },
+                        (candidate, configured) -> {
+                            throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIGURED-IMPORT-INVALID-MANIFEST");
+                        },
+                        record -> fail("audit must not record a rejected import")));
+        assertEquals("ATT-CONFIGURED-IMPORT-INVALID-MANIFEST", rejected.code);
+        assertEquals(beforeId, transaction.pin(PACKAGE, SCOPE, root).getFileName().toString());
+        assertPair(transaction.pin(PACKAGE, SCOPE, root), "old-a", "old-b");
+        assertEquals("deployed-a", Files.readString(root.resolve("templates/a.yaml"), StandardCharsets.UTF_8));
+    }
+
     @Test void recoversExistingRevisionJournalV2WithoutInventingMissingMetadata() throws Exception {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));
@@ -759,6 +841,7 @@ class SourceFileTransactionTest {
             @Override public void afterPointerSwitch() throws java.io.IOException { throw new SourceFileTransaction.SimulatedCrash(); }
         };
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), afterSwitch);
+        registerPackage(transaction, root);
         Path active = transaction.pin(PACKAGE, SCOPE, root);
         assertThrows(SourceFileTransaction.SimulatedCrash.class, () -> transaction.commitWithAudit(PACKAGE, SCOPE,
                 active, "alice", BEFORE_REVISION, AFTER_REVISION, writes("old-a", "old-b", "new-a", "new-b"),
@@ -784,6 +867,15 @@ class SourceFileTransactionTest {
         assertNull(recovered.get().validationRevision);
         assertEquals("NOT_APPLICABLE", recovered.get().activationStatus);
         assertEquals("UNKNOWN", recovered.get().createdAt);
+    }
+
+
+    private void registerPackage(SourceFileTransaction transaction, Path root) throws Exception {
+        transaction.registerRoot(PACKAGE, SCOPE, root);
+    }
+
+    private void registerCentral(SourceFileTransaction transaction, String scope, Path root) throws Exception {
+        transaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG, scope, root);
     }
 
     private Path initialTree() throws Exception {

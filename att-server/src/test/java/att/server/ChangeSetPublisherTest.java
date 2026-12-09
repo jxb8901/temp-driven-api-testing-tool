@@ -650,6 +650,32 @@ class ChangeSetPublisherTest {
         } finally { publisher.close(); }
     }
 
+    @Test void configuredPackageSourceImportNoOpAndRejectedMirrorLeaveLastKnownGood() throws Exception {
+        ChangeSetPublisher publisher = publisher(acceptingValidator(), allowingGate());
+        try {
+            Path activeBefore = activePackageRoot();
+            String beforeId = activeBefore.getFileName().toString();
+            Map<String, Object> noop = publisher.publishConfiguredPackageSource(
+                    "owner", "owner", "import-noop", packageRoot);
+            assertEquals(Boolean.FALSE, noop.get("published"));
+            assertEquals(Boolean.TRUE, noop.get("noop"));
+            assertEquals(beforeId, activePackageRoot().getFileName().toString());
+            assertTrue(audit.stream().anyMatch(row -> row.contains("SOURCE_CONFIGURED_IMPORT") && row.contains("outcome=NOOP")));
+
+            Files.writeString(Files.createDirectories(packageRoot.resolve("templates")).resolve("deployed.yaml"),
+                    "from-mirror\n", StandardCharsets.UTF_8);
+            Files.writeString(packageRoot.resolve("package.yaml"), "not: valid: yaml: [[[\n", StandardCharsets.UTF_8);
+            publisher.setConfiguredImportValidator((packageId, configured, candidate) -> {
+                throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIGURED-IMPORT-INVALID-MANIFEST");
+            });
+            ChangeSetPublisher.ValidationRejected rejected = assertThrows(ChangeSetPublisher.ValidationRejected.class,
+                    () -> publisher.publishConfiguredPackageSource("owner", "owner", "import-reject", packageRoot));
+            assertEquals("ATT-CONFIGURED-IMPORT-INVALID-MANIFEST", rejected.code);
+            assertEquals(beforeId, activePackageRoot().getFileName().toString());
+            assertFalse(Files.exists(activePackageRoot().resolve("templates/deployed.yaml")));
+        } finally { publisher.close(); }
+    }
+
     @Test void centralPublisherComparesDeploymentOutputDirectoryToItsPinnedBase() throws Exception {
         String base = "schemaVersion: att-config/v2.15\nenvironment: SIT\noutputDirectory: output\ntimeoutMs: 10000\n";
         Files.writeString(centralRoot.resolve("config/config.yaml"), base, StandardCharsets.UTF_8);
@@ -995,6 +1021,8 @@ class ChangeSetPublisherTest {
                 return new ChangeSetPublisher.HistoryBatch(matching.subList(start,end),matching.size());
             }
         };
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE, "owner", packageRoot);
+        transaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG, ChangeSetPublisher.CENTRAL_SCOPE_ID, centralRoot);
         return new ChangeSetPublisher(clock, maxDrafts, 8, ttlSeconds,
                 (domain, scope, actor, systemSettingsWrite) -> {
                     if (ChangeSetPublisher.PACKAGE_SOURCE.equals(domain)) {

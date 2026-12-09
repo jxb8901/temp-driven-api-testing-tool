@@ -39,6 +39,10 @@ final class SourceFileTransaction {
     interface RevisionCheck { void verify() throws Exception; }
     interface RecoveryAudit { void record(AuditRecord record) throws Exception; }
     interface CommitAudit { void record(AuditRecord record) throws Exception; }
+    /** Validates a frozen configured-import candidate before the active pointer switches. */
+    interface ConfiguredImportValidator {
+        void validate(Path candidateRoot, Path configuredRoot) throws Exception;
+    }
     interface FaultInjector {
         void afterApply(int appliedCount) throws IOException;
         default void beforeJournal() throws IOException { }
@@ -422,7 +426,10 @@ final class SourceFileTransaction {
             if (!afterId.equals(actualId)) throw new IOException("Prepared source revision identity changed");
             revisions.freezeCandidate(candidate, candidate);
             String afterTreeDigest = SourceRevisionStore.treeDigest(domain, candidate);
-            if (afterTreeDigest.equals(active.treeDigest)) {
+            // Include executable metadata so chmod-only candidates are real publications (#448).
+            if (afterTreeDigest.equals(active.treeDigest)
+                    && SourceRevisionStore.executableDigest(domain, candidate)
+                            .equals(SourceRevisionStore.executableDigest(domain, active.root))) {
                 // Semantic no-op: discard the candidate and leave the last-known-good pointer.
                 try { revisions.deleteRevision(domain, scopeId, sourceRoot, afterId); }
                 catch (Exception cleanupFailure) { /* best-effort */ }
@@ -474,6 +481,133 @@ final class SourceFileTransaction {
                 }
                 // The complete revision is already active. Keep the journal for startup audit replay.
                 return new CommitResult(afterRevision, false, true);
+            }
+            if (transaction != null && journalReady) {
+                try { if (afterId != null) revisions.deleteRevision(domain, scopeId, sourceRoot, afterId); }
+                catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+                try { deleteTree(transaction); } catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+            } else if (transaction != null) {
+                try { deleteTree(transaction); } catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Journaled Package configured-mirror import. Copies the configured root into a candidate,
+     * validates, then switches the active pointer. Semantic equality (tree + executable) is a no-op.
+     * Central Config is rejected. Failed validation leaves the last-known-good revision untouched.
+     */
+    CommitResult commitConfiguredImport(String domain, String scopeId, Path root, String actor,
+                                        String requestId, RevisionCheck revisionCheck,
+                                        ConfiguredImportValidator validator, CommitAudit audit) throws Exception {
+        if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain))
+            throw new IOException("Central Config does not support configured-source import");
+        if (revisions.registeredRoot(domain, scopeId) == null) registerRoot(domain, scopeId, root);
+        Path sourceRoot = revisions.registeredRoot(domain, scopeId);
+        if (sourceRoot == null) throw new IOException("Source revision root is unavailable");
+        String transactionId = "T" + UUID.randomUUID().toString().replace("-", "").toUpperCase(java.util.Locale.ROOT);
+        Path transaction = transactionRoot.resolve(transactionId);
+        Path candidate = null;
+        boolean journalReady = false;
+        boolean pointerSwitched = false;
+        String beforeId = null;
+        String afterId = null;
+        String beforeRevision = null;
+        String afterRevision = null;
+        try (SourceRevisionStore.WriterLock ignored = revisions.lock(domain, scopeId, sourceRoot)) {
+            SourceRevisionStore.Revision active = revisions.readActive(domain, scopeId, sourceRoot);
+            ensurePriorSwitchRecoverable(active);
+            if (active.transactionId != null)
+                revisions.exportActiveToConfiguredRoot(domain, scopeId, sourceRoot, active.id);
+            beforeId = active.id;
+            beforeRevision = active.treeDigest;
+            if (SourceRevisionStore.semanticContentEquals(domain, sourceRoot, active.root))
+                return new CommitResult(beforeRevision, true, false);
+
+            privateDirectory(transaction);
+            afterId = "R" + UUID.randomUUID().toString().replace("-", "").toUpperCase(java.util.Locale.ROOT);
+            AuditRecord record = new AuditRecord(transactionId, actor, domain, scopeId,
+                    "SOURCE_CONFIGURED_IMPORT_PUBLISH", "COMMITTED", beforeRevision, beforeRevision, requestId,
+                    List.of(), beforeId, afterId, null,
+                    AuditRecord.defaultActivationStatus(domain), Instant.now().toString(), null);
+            if (faultInjector != null) faultInjector.beforeJournal();
+            writeRevisionJournal(transaction, sourceRoot, beforeId, afterId, null, record);
+            journalReady = true;
+            if (revisionCheck != null) revisionCheck.verify();
+            candidate = revisions.createConfiguredImportCandidate(domain, scopeId, sourceRoot, afterId);
+            String actualId = candidate.getFileName().toString();
+            if (!afterId.equals(actualId)) throw new IOException("Prepared source revision identity changed");
+            revisions.freezeCandidate(candidate, sourceRoot);
+            String afterTreeDigest = SourceRevisionStore.treeDigest(domain, candidate);
+            String afterExecutable = SourceRevisionStore.executableDigest(domain, candidate);
+            String sourceDigestAfterFreeze = SourceRevisionStore.treeDigest(domain, sourceRoot);
+            String sourceExecutableAfterFreeze = SourceRevisionStore.executableDigest(domain, sourceRoot);
+            if (!afterTreeDigest.equals(sourceDigestAfterFreeze)
+                    || !afterExecutable.equals(sourceExecutableAfterFreeze))
+                throw new IOException("Configured source changed while its revision was being imported");
+            // Include executable metadata so chmod-only candidates are real publications (#448).
+            if (afterTreeDigest.equals(active.treeDigest)
+                    && afterExecutable.equals(SourceRevisionStore.executableDigest(domain, active.root))) {
+                try { revisions.deleteRevision(domain, scopeId, sourceRoot, afterId); }
+                catch (Exception cleanupFailure) { /* best-effort */ }
+                try { deleteTree(transaction); } catch (Exception cleanupFailure) { /* best-effort */ }
+                journalReady = false;
+                return new CommitResult(beforeRevision, true, false);
+            }
+            afterRevision = afterTreeDigest;
+            record = new AuditRecord(transactionId, actor, domain, scopeId,
+                    "SOURCE_CONFIGURED_IMPORT_PUBLISH", "COMMITTED", beforeRevision, afterRevision, requestId,
+                    List.of(), beforeId, afterId, null,
+                    AuditRecord.defaultActivationStatus(domain), record.createdAt, null);
+            writeRevisionJournal(transaction, sourceRoot, beforeId, afterId, afterTreeDigest, record);
+            if (validator != null) {
+                try { validator.validate(candidate, sourceRoot); }
+                catch (ChangeSetPublisher.ValidationRejected rejected) { throw rejected; }
+                catch (Exception validationFailure) {
+                    ChangeSetPublisher.ValidationRejected rejected =
+                            new ChangeSetPublisher.ValidationRejected("ATT-CONFIGURED-IMPORT-VALIDATION-FAILED");
+                    rejected.addSuppressed(validationFailure);
+                    throw rejected;
+                }
+            }
+            if (revisionCheck != null) revisionCheck.verify();
+            revisions.switchTo(domain, scopeId, sourceRoot, afterId, afterRevision, transactionId);
+            pointerSwitched = true;
+            if (faultInjector != null) faultInjector.afterPointerSwitch();
+            writeForcedAtomically(transaction.resolve("COMMITTED"),
+                    (transactionId + "\n" + afterRevision + "\n").getBytes(StandardCharsets.UTF_8));
+            revisions.exportActiveToConfiguredRoot(domain, scopeId, sourceRoot, afterId);
+            boolean auditConfirmed = true;
+            if (audit != null) {
+                try { audit.record(record); }
+                catch (Exception auditFailure) {
+                    if (auditFailure instanceof ChangeSetPublisher.ValidationRejected
+                            || auditFailure instanceof ActivationRollbackAuditPending) throw auditFailure;
+                    auditConfirmed = false;
+                }
+            }
+            if (auditConfirmed) {
+                writeForcedAtomically(transaction.resolve("AUDITED"), (transactionId + "\n").getBytes(StandardCharsets.UTF_8));
+                revisions.clearTransactionId(domain, scopeId, sourceRoot, afterId, transactionId);
+                cleanupRevisionTransaction(transaction);
+            }
+            return new CommitResult(afterRevision, auditConfirmed, true);
+        } catch (SimulatedCrash interrupted) {
+            throw interrupted;
+        } catch (Exception failure) {
+            if (pointerSwitched) {
+                if (failure instanceof ChangeSetPublisher.ValidationRejected) {
+                    try {
+                        SourceRevisionStore.Revision active = revisions.readActive(domain, scopeId, sourceRoot);
+                        if (beforeId != null && beforeId.equals(active.id) && active.transactionId == null) {
+                            if (afterId != null) revisions.deleteRevision(domain, scopeId, sourceRoot, afterId);
+                            cleanupRevisionTransaction(transaction);
+                        }
+                    } catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+                    throw failure;
+                }
+                return new CommitResult(afterRevision == null ? beforeRevision : afterRevision, false, true);
             }
             if (transaction != null && journalReady) {
                 try { if (afterId != null) revisions.deleteRevision(domain, scopeId, sourceRoot, afterId); }
