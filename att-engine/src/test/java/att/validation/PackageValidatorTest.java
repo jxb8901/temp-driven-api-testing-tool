@@ -14,6 +14,99 @@ import static org.junit.jupiter.api.Assertions.*;
 class PackageValidatorTest {
     @TempDir Path tempDir;
 
+    private static void executable(Path path, boolean enabled) throws Exception {
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> permissions = enabled
+                ? java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x")
+                : java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--");
+        Files.setPosixFilePermissions(path, permissions);
+    }
+
+    private FrameworkConfig toolConfig(Path root) throws Exception {
+        att.TestSchemas.install(root);
+        Path config = root.resolve("config/config.yaml");
+        Files.createDirectories(config.getParent());
+        Files.write(config, "schemaVersion: att-config/v2.13\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return new FrameworkConfigLoader().load(config, root, root, "SIT");
+    }
+
+    @Test void nonExecutableToolReportsSafePathRoleAndCorrelatedProtectedContext() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("package-with-script"));
+        Path tools = Files.createDirectories(root.resolve("tools"));
+        Path executable = tools.resolve("exehelper.sh");
+        Files.write(executable, "#!/bin/sh\nexit 0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path descriptor = tools.resolve("check.yaml");
+        Files.write(descriptor, ("schemaVersion: att-tool/v1\nid: check\nname: Check\n"
+                + "description: Check executable access\ncommand: [./tools/exehelper.sh]\nstdoutFormat: text\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path decoy = Files.createDirectories(tempDir.resolve("other-package/tools")).resolve("exehelper.sh");
+        Files.write(decoy, "#!/bin/sh\nexit 0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(executable).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        executable(executable, false);
+        executable(decoy, true);
+
+        List<String> protectedLog = new ArrayList<String>();
+        String revision = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        Diagnostic result;
+        try (DiagnosticLogContext.Scope ignored = DiagnosticLogContext.bind("Iexec-check-1", "pkg-diagnostic", "SIT",
+                "LIVE", revision, (requestId, stage, details) -> protectedLog.add(requestId + " " + stage + " " + details))) {
+            PackageValidator.ValidationSummary summary = new PackageValidator(root, toolConfig(root)).validateSelectedResource("tool", "check");
+            assertFalse(summary.valid());
+            result = summary.diagnostics.get(0);
+        }
+
+        assertEquals(DiagnosticCodes.TOOL_EXECUTABLE_NOT_EXECUTABLE, result.code());
+        assertEquals("command[0]", result.field());
+        assertEquals("UNGROUPED_COMMAND", result.action());
+        assertTrue(result.detail().contains("check=effective-executable"), result.detail());
+        assertTrue(result.detail().contains("toolId=check"), result.detail());
+        assertTrue(result.detail().contains("resolvedPath=tools/exehelper.sh"), result.detail());
+        assertTrue(result.detail().contains("sourceRole=LIVE"), result.detail());
+        assertTrue(result.detail().contains("posixMode=rw-r--r--"), result.detail());
+        assertTrue(result.detail().contains("effectiveExecutable=false"), result.detail());
+        assertFalse(result.detail().contains(root.toString()), result.detail());
+        assertFalse(result.detail().contains(decoy.toString()), result.detail());
+        assertEquals(1, protectedLog.size());
+        assertTrue(protectedLog.get(0).contains("Iexec-check-1 validation.executable.effective-executable"), protectedLog.toString());
+        assertTrue(protectedLog.get(0).contains(executable.toRealPath().toString()), protectedLog.toString());
+        assertFalse(protectedLog.get(0).contains(decoy.toRealPath().toString()), protectedLog.toString());
+        assertTrue(protectedLog.get(0).contains("sourceRevision=" + revision), protectedLog.toString());
+    }
+
+    @Test void groupedDispatcherAndMemberUseSeparateExecutableChecks() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("grouped-executable"));
+        Path tools = Files.createDirectories(root.resolve("tools"));
+        Path group = Files.createDirectories(tools.resolve("sample"));
+        Path dispatcher = tools.resolve("dispatcher.sh");
+        Path member = tools.resolve("member.sh");
+        Files.write(dispatcher, "#!/bin/sh\nexit 0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(member, "#!/bin/sh\nexit 0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(group.resolve("tool-group.yaml"), ("schemaVersion: att-tool-group/v3.0\nid: sample\nname: Sample\n"
+                + "description: Group\nscript: [./tools/dispatcher.sh]\ntools: [member.yaml]\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(group.resolve("member.yaml"), ("schemaVersion: att-tool/v1\nid: member\nname: Member\n"
+                + "description: Member command\ncommand: [./tools/member.sh]\nstdoutFormat: text\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(dispatcher).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        executable(dispatcher, true);
+        executable(member, true);
+        FrameworkConfig loaded = toolConfig(root);
+        PackageValidator validator = new PackageValidator(root, loaded);
+        assertTrue(validator.validateSelectedResource("tool", "sample.member").valid());
+
+        executable(member, false);
+        PackageValidator.ValidationSummary failed = validator.validateSelectedResource("tool", "sample.member");
+        Diagnostic diagnostic = failed.diagnostics.stream()
+                .filter(item -> DiagnosticCodes.TOOL_EXECUTABLE_NOT_EXECUTABLE.equals(item.code())
+                        && "MEMBER".equals(item.action()))
+                .findFirst().orElseThrow(() -> new AssertionError(failed.diagnostics.toString()));
+        assertTrue(diagnostic.detail().contains("resolvedPath=tools/member.sh"), diagnostic.detail());
+        assertTrue(diagnostic.detail().contains("effectiveExecutable=false"), diagnostic.detail());
+        executable(member, true);
+        assertTrue(validator.validateSelectedResource("tool", "sample.member").valid());
+    }
+
     @Test void malformedDiagnosticPathDoesNotThrowDuringFormatting() throws Exception {
         FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 1000, tempDir,
                 Collections.<String,ToolConfig>emptyMap(), null, null);

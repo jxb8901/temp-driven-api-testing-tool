@@ -223,6 +223,19 @@ public final class WorkerMain {
             control.setDaemon(true);
             control.start();
         }
+        final att.validation.DiagnosticLogContext.Scope diagnosticScope = att.validation.DiagnosticLogContext.bind(
+                request.requestId == null ? request.jobId : request.requestId,
+                request.registeredPackageId, request.environment,
+                request.inspectionSourceRole == null
+                        ? sourceSnapshot != null ? "MATERIALIZED" : request.expectedExecutionRevisionDigest != null ? "REVISION" : "unknown"
+                        : request.inspectionSourceRole,
+                request.inspectionSourceRevision == null ? request.expectedExecutionRevisionDigest : request.inspectionSourceRevision,
+                (correlation, stage, details) -> {
+                    try { emit(WorkerEvent.Type.PROTECTED_DIAGNOSTIC,
+                            fields("requestId", correlation == null ? "unavailable" : correlation,
+                                    "stage", stage, "details", details)); }
+                    catch (Exception ignored) { /* Best effort; never mask the validation failure. */ }
+                });
         long processingStarted=System.nanoTime();
         long buildsBefore=InspectionMetrics.JVM.count(INDEX_BUILD),loadsBefore=InspectionMetrics.JVM.count(CONFIG_LOAD),bytesBefore=InspectionMetrics.JVM.count(READ_BYTES);
         try {
@@ -380,6 +393,8 @@ public final class WorkerMain {
             }
             emitResult(fields("status",status,"exitCode",exit,"result",failedResult));
             return exit;
+        } finally {
+            diagnosticScope.close();
         }
     }
 
@@ -1210,6 +1225,7 @@ public final class WorkerMain {
     private OperationResult validateVNext(WorkerRequest request,Path packageRoot,Path configPath) throws Exception {
         String scope=request.validationScope==null?"config":request.validationScope;
         String sourceRevisionBefore=Boolean.TRUE.equals(request.all)?null:validationSourceRevision(request,packageRoot,configPath);
+        att.validation.DiagnosticLogContext.sourceRevision(sourceRevisionBefore);
         Path runtimeRoot=RuntimeConfigPath.root(configPath);
         boolean packageCheck=request.registeredPackageId!=null;
         att.validation.PackageValidationBudget.Result packageBudget=null;
@@ -1539,6 +1555,10 @@ public final class WorkerMain {
             // classification of every counter name adds work to every inspection read.
             // Authored results, diagnostics and Worker telemetry still pass the sanitizer.
             safe.put("inspectionMetrics",metrics);
+        } else if(type==WorkerEvent.Type.PROTECTED_DIAGNOSTIC) {
+            safe=new LinkedHashMap<String,Object>(sanitizeInput);
+            Object details=safe.get("details");
+            if(details instanceof String)safe.put("details",att.security.SecretProtection.text((String)details));
         } else safe=DiagnosticSanitizer.sanitize(sanitizeInput);
         if(preservedSource!=null)restoreValidatedNativeTestCaseMapping(safe,preservedSource.marker,preservedSource.mapping);
         if(!inspectionDaemon&&!inspectionRequest) {
