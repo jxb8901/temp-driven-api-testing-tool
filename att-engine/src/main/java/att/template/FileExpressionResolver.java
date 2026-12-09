@@ -1096,13 +1096,12 @@ public final class FileExpressionResolver {
         synchronized (FileExpressionResolver.class) {
             if (cachedCompilerCompatibilityDigest != null) return cachedCompilerCompatibilityDigest;
             try {
-                Path artifact = engineCodeSourcePath();
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 digest.update(APPROVED_REFS_SCHEMA.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
                 digest.update(Version.PRODUCT.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
-                updateDigestFromEngineArtifact(digest, artifact);
+                updateDigestFromEngineCodeSource(digest, engineCodeSourceLocation());
                 cachedCompilerCompatibilityDigest = hex(digest.digest());
                 return cachedCompilerCompatibilityDigest;
             } catch (RuntimeException failure) {
@@ -1113,7 +1112,7 @@ public final class FileExpressionResolver {
         }
     }
 
-    private static Path engineCodeSourcePath() throws Exception {
+    private static URL engineCodeSourceLocation() throws Exception {
         ProtectionDomain domain = FileExpressionResolver.class.getProtectionDomain();
         if (domain == null)
             throw new IllegalStateException("Engine ProtectionDomain is unavailable for approved-refs identity");
@@ -1123,11 +1122,101 @@ public final class FileExpressionResolver {
         URL location = codeSource.getLocation();
         if (location == null)
             throw new IllegalStateException("Engine CodeSource location is unavailable for approved-refs identity");
-        URI uri = location.toURI();
-        Path path = Paths.get(uri).toRealPath(LinkOption.NOFOLLOW_LINKS);
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS))
-            throw new IllegalStateException("Engine CodeSource path does not exist: " + path);
-        return path;
+        return location;
+    }
+
+    /**
+     * Digests Engine CodeSource bytes without requiring a {@code war} NIO provider. Tomcat
+     * nested-jar {@code war:} locations ({@code *} or {@code ^} separators) are opened via the
+     * outer WAR zip entry.
+     */
+    static void updateDigestFromEngineCodeSource(MessageDigest digest, URL location) throws Exception {
+        if (location == null)
+            throw new IllegalStateException("Engine CodeSource location is unavailable for approved-refs identity");
+        String protocol = location.getProtocol();
+        if ("file".equalsIgnoreCase(protocol)) {
+            Path path = Paths.get(location.toURI()).toRealPath(LinkOption.NOFOLLOW_LINKS);
+            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS))
+                throw new IllegalStateException("Engine CodeSource path does not exist: " + path);
+            updateDigestFromEngineArtifact(digest, path);
+            return;
+        }
+        NestedEngineArtifact nested = resolveNestedEngineArtifact(location);
+        if (nested.directoryPrefix != null) {
+            updateDigestFromNestedWarDirectory(digest, nested.container, nested.directoryPrefix);
+            return;
+        }
+        updateDigestFromJarBytes(digest, nested.jarBytes);
+    }
+
+    private static final class NestedEngineArtifact {
+        final Path container;
+        final byte[] jarBytes;
+        final String directoryPrefix;
+        NestedEngineArtifact(Path container, byte[] jarBytes, String directoryPrefix) {
+            this.container = container;
+            this.jarBytes = jarBytes;
+            this.directoryPrefix = directoryPrefix;
+        }
+    }
+
+    private static NestedEngineArtifact resolveNestedEngineArtifact(URL location) throws Exception {
+        String external = location.toExternalForm();
+        String remainder;
+        if (external.regionMatches(true, 0, "war:", 0, 4)) remainder = external.substring(4);
+        else if (external.regionMatches(true, 0, "jar:", 0, 4)) remainder = external.substring(4);
+        else
+            throw new IllegalStateException("Unsupported Engine CodeSource protocol: " + location.getProtocol());
+        int separator = indexOfNestedArchiveSeparator(remainder);
+        if (separator < 0)
+            throw new IllegalStateException("Engine CodeSource nested location is missing an archive separator: " + external);
+        String containerSpec = remainder.substring(0, separator);
+        String entry = remainder.substring(separator + 2);
+        while (entry.startsWith("/")) entry = entry.substring(1);
+        if (!containerSpec.regionMatches(true, 0, "file:", 0, 5))
+            throw new IllegalStateException("Engine CodeSource container must be a file URL: " + external);
+        Path container = Paths.get(URI.create(containerSpec)).toRealPath(LinkOption.NOFOLLOW_LINKS);
+        if (!Files.isRegularFile(container, LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalStateException("Engine CodeSource container is not a regular file: " + container);
+        if (entry.isEmpty() || entry.endsWith("/"))
+            return new NestedEngineArtifact(container, null, entry);
+        if (!entry.endsWith(".jar"))
+            throw new IllegalStateException("Engine CodeSource nested entry must be a jar or classes directory: " + entry);
+        java.util.zip.ZipFile zip = new java.util.zip.ZipFile(container.toFile());
+        try {
+            java.util.zip.ZipEntry zipEntry = zip.getEntry(entry);
+            if (zipEntry == null || zipEntry.isDirectory())
+                throw new IllegalStateException("Engine CodeSource nested jar is missing: " + entry);
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            InputStream input = zip.getInputStream(zipEntry);
+            try {
+                byte[] chunk = new byte[8192];
+                int read;
+                long total = 0;
+                while ((read = input.read(chunk)) >= 0) {
+                    total += read;
+                    if (total > 128L * 1024L * 1024L)
+                        throw new IOException("Engine CodeSource nested jar exceeds size limit");
+                    buffer.write(chunk, 0, read);
+                }
+            } finally {
+                input.close();
+            }
+            return new NestedEngineArtifact(container, buffer.toByteArray(), null);
+        } finally {
+            zip.close();
+        }
+    }
+
+    private static int indexOfNestedArchiveSeparator(String remainder) {
+        int star = remainder.indexOf("*/");
+        int caret = remainder.indexOf("^/");
+        int bang = remainder.indexOf("!/");
+        int chosen = -1;
+        if (star >= 0) chosen = star;
+        if (caret >= 0 && (chosen < 0 || caret < chosen)) chosen = caret;
+        if (bang >= 0 && (chosen < 0 || bang < chosen)) chosen = bang;
+        return chosen;
     }
 
     /** Package-private for tests that assert jar and exploded trees with identical entries match. */
@@ -1138,6 +1227,62 @@ public final class FileExpressionResolver {
             updateDigestFromClassTree(digest, artifact);
         } else {
             throw new IllegalStateException("Engine CodeSource is neither a jar nor a classes directory: " + artifact);
+        }
+    }
+
+    private static void updateDigestFromJarBytes(MessageDigest digest, byte[] jarBytes) throws IOException {
+        if (jarBytes == null || jarBytes.length == 0)
+            throw new IllegalStateException("Engine CodeSource nested jar bytes are unavailable");
+        Path temporary = Files.createTempFile("att-engine-codesource-", ".jar");
+        try {
+            Files.write(temporary, jarBytes);
+            updateDigestFromJarEntries(digest, temporary);
+        } finally {
+            try { Files.deleteIfExists(temporary); } catch (IOException ignored) { }
+        }
+    }
+
+    private static void updateDigestFromNestedWarDirectory(MessageDigest digest, Path war, String directoryPrefix)
+            throws IOException {
+        String prefix = directoryPrefix == null ? "" : directoryPrefix;
+        while (prefix.startsWith("/")) prefix = prefix.substring(1);
+        if (!prefix.isEmpty() && !prefix.endsWith("/")) prefix = prefix + "/";
+        final List<String> names = new ArrayList<String>();
+        final Map<String, byte[]> payloads = new LinkedHashMap<String, byte[]>();
+        java.util.zip.ZipFile zip = new java.util.zip.ZipFile(war.toFile());
+        try {
+            Enumeration<? extends java.util.zip.ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                java.util.zip.ZipEntry entry = entries.nextElement();
+                if (entry.isDirectory()) continue;
+                String name = entry.getName().replace('\\', '/');
+                if (name.startsWith("/")) name = name.substring(1);
+                if (!prefix.isEmpty() && !name.startsWith(prefix)) continue;
+                String relative = prefix.isEmpty() ? name : name.substring(prefix.length());
+                if (!digestableEngineEntry(relative)) continue;
+                names.add(relative);
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                InputStream input = zip.getInputStream(entry);
+                try {
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    while ((read = input.read(chunk)) >= 0) buffer.write(chunk, 0, read);
+                } finally {
+                    input.close();
+                }
+                payloads.put(relative, buffer.toByteArray());
+            }
+        } finally {
+            zip.close();
+        }
+        Collections.sort(names);
+        if (names.isEmpty())
+            throw new IllegalStateException("Engine CodeSource nested classes tree has no digestable artifacts: " + war);
+        for (String name : names) {
+            digest.update(name.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(payloads.get(name));
+            digest.update((byte) 0);
         }
     }
 

@@ -451,6 +451,45 @@ class FileExpressionResolverTest {
                 "Absolute jar install path must not change the Engine compatibility digest");
     }
 
+    @Test void compilerCompatibilityDigestResolvesNestedWarJarUrlsWithoutWarProvider() throws Exception {
+        Path engineJar = project.resolve("att-engine.jar");
+        try (OutputStream file = Files.newOutputStream(engineJar); JarOutputStream packed = new JarOutputStream(file)) {
+            packed.putNextEntry(new JarEntry("att/template/Sample.class"));
+            packed.write("class-bytes".getBytes(StandardCharsets.UTF_8));
+            packed.closeEntry();
+            packed.putNextEntry(new JarEntry("att-build.properties"));
+            packed.write("git.commit=unknown\n".getBytes(StandardCharsets.UTF_8));
+            packed.closeEntry();
+        }
+        Path war = project.resolve("att-server.war");
+        try (OutputStream file = Files.newOutputStream(war); JarOutputStream packed = new JarOutputStream(file)) {
+            packed.putNextEntry(new JarEntry("WEB-INF/lib/att-engine.jar"));
+            packed.write(Files.readAllBytes(engineJar));
+            packed.closeEntry();
+        }
+        MessageDigest fromFile = MessageDigest.getInstance("SHA-256");
+        MessageDigest fromWarStar = MessageDigest.getInstance("SHA-256");
+        MessageDigest fromWarCaret = MessageDigest.getInstance("SHA-256");
+        FileExpressionResolver.updateDigestFromEngineArtifact(fromFile, engineJar);
+        FileExpressionResolver.updateDigestFromEngineCodeSource(fromWarStar,
+                nestedWarUrl(war, "*/WEB-INF/lib/att-engine.jar"));
+        FileExpressionResolver.updateDigestFromEngineCodeSource(fromWarCaret,
+                nestedWarUrl(war, "^/WEB-INF/lib/att-engine.jar"));
+        String expected = hexDigest(fromFile.digest());
+        assertEquals(expected, hexDigest(fromWarStar.digest()),
+                "Tomcat war:*/ nested Engine jars must match the standalone jar digest");
+        assertEquals(expected, hexDigest(fromWarCaret.digest()),
+                "Tomcat war:^/ nested Engine jars must match the standalone jar digest");
+    }
+
+    private static java.net.URL nestedWarUrl(Path war, String separatorAndEntry) throws Exception {
+        return new java.net.URL("war", "", -1, war.toUri() + separatorAndEntry, new java.net.URLStreamHandler() {
+            @Override protected java.net.URLConnection openConnection(java.net.URL url) {
+                throw new UnsupportedOperationException("test war URL is parse-only");
+            }
+        });
+    }
+
     private static String hexDigest(byte[] value) {
         StringBuilder result = new StringBuilder(value.length * 2);
         for (byte item : value) result.append(String.format("%02x", item & 255));

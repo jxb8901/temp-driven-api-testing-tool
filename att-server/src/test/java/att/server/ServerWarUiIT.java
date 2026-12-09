@@ -242,8 +242,8 @@ class ServerWarUiIT {
         Path config=Files.writeString(temp.resolve("closure-server.yaml"),"server:\n  runtimeConfigPath: "+yaml(home.resolve("config/config.yaml"))
                 +"\n  dataDir: "+yaml(temp.resolve("closure-data"))+"\n  javaExecutable: "+yaml(Path.of(System.getProperty("java.home"),"bin",
                 System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java"))
-                +"\n  authenticationRequired: true\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 1\npackages:\n  allowedRoots: ["
-                +yaml(allowed)+"]\n  entries: {closure: "+yaml(pkg)+"}\n");
+                +"\n  authenticationRequired: true\n  packageConfiguration: {sourceEditingEnabled: true}\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 1\npackages:\n  allowedRoots: ["
+                +yaml(allowed)+"]\n  entries: {closure: {path: "+yaml(pkg)+", editors: [att]}}\n");
         String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
         System.setProperty("att.server.config",config.toString());System.setProperty("att.home",home.toString());
         Tomcat tomcat=new Tomcat();tomcat.setBaseDir(temp.resolve("closure-tomcat").toString());tomcat.setPort(0);tomcat.getConnector();
@@ -304,6 +304,7 @@ class ServerWarUiIT {
                     +"description: Locator B after publication\nactions:\n"
                     +"  nested: {type: flow, use: nested.closure.v1}\n"
                     +"  tool: {type: tool, call: \"#{echo(payload='&{./Pacs008-b.xml}')}\"}\n");
+            importConfiguredPackageSource(port,api,auth,origin,"closure");
             JsonNode revalidated=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,excelDefinition,201);
             JsonNode second=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
                     Map.of("packageId","closure","draftId",revalidated.path("draftId").asText()),202);
@@ -1080,9 +1081,9 @@ class ServerWarUiIT {
                 "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
         Path config = Files.writeString(temp.resolve("degraded-helper-server.yaml"),
                 "server:\n  runtimeConfigPath: " + yaml(localHome.resolve("config/config.yaml")) + "\n  dataDir: " + yaml(temp.resolve("degraded-helper-data"))
-                        + "\n  authenticationRequired: true\n  inspection:\n    enabled: true\n"
+                        + "\n  authenticationRequired: true\n  packageConfiguration: {sourceEditingEnabled: true}\n  inspection:\n    enabled: true\n"
                         + "workers:\n  maxConcurrent: 1\n  queuedLimit: 1\n"
-                        + "packages:\n  allowedRoots:\n    - " + yaml(packages) + "\n  entries:\n    payments: " + yaml(packageRoot) + "\n");
+                        + "packages:\n  allowedRoots:\n    - " + yaml(packages) + "\n  entries:\n    payments: {path: " + yaml(packageRoot) + ", editors: [att]}\n");
         String oldConfig = System.getProperty("att.server.config");
         String oldHome = System.getProperty("att.home");
         System.setProperty("att.server.config", config.toString());
@@ -1094,6 +1095,7 @@ class ServerWarUiIT {
         try {
             tomcat = startScheduledWar(war, users);
             int port = tomcat.getConnector().getLocalPort();
+            String origin = "http://127.0.0.1:" + port;
             String resourceRoute = api + "/packages/payments/resources?type=template&query=DEGRADED";
             // The first resource request can overlap lazy ServerRuntime startup and cold
             // inspection Worker startup in the packaged WAR. Keep its wait bounded while
@@ -1119,7 +1121,7 @@ class ServerWarUiIT {
                     api + "/packages/payments/configuration/effective?environment=SIT&section=dbhelpers&limit=50", auth);
 
             assertCentralConfigRemainsPinnedAcrossUnpublishedHelperMirrorEdits(
-                    port, api, auth, packageRoot, localHome, baselineRevision, approvedConfig, approvedEffective);
+                    port, api, auth, origin, packageRoot, localHome, baselineRevision, approvedConfig, approvedEffective);
         } finally {
             if (tomcat != null) {
                 try { tomcat.stop(); } finally { tomcat.destroy(); }
@@ -2042,7 +2044,7 @@ class ServerWarUiIT {
     }
 
     private static void assertCentralConfigRemainsPinnedAcrossUnpublishedHelperMirrorEdits(
-            int port, String api, String auth, Path packageRoot, Path localHome, String baselineRevision,
+            int port, String api, String auth, String origin, Path packageRoot, Path localHome, String baselineRevision,
             String approvedConfig, JsonNode approvedEffective) throws Exception {
         String variable = "ATT_244_WAR_ABSENT_71F29BE6";
         assertNull(System.getenv(variable), "The fixture Environment variable must be absent from the process.");
@@ -2057,6 +2059,9 @@ class ServerWarUiIT {
         Files.writeString(target.resolve("template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: DEGRADED\ndescription: Browse without credentials\nactions:\n"
                         + "  query:\n    type: tool\n    call: \"#{db.orders.query(sql='select 1')}\"\n");
+        // Package catalog readers observe the published revision only; publish the template without
+        // importing unpublished central helper mirror drift (#448).
+        importConfiguredPackageSource(port, api, auth, origin, "payments");
 
         String resourceRoute = api + "/packages/payments/resources?type=template&query=DEGRADED";
         JsonNode resources = null;
@@ -2084,7 +2089,7 @@ class ServerWarUiIT {
         assertFalse(resources.path("diagnostics").toString().contains("ATT-RESOURCE-HELPER-UNAVAILABLE"), resources.toString());
         assertFalse(resources.path("diagnostics").toString().contains("ATT-RESOURCE-HELPER-INVALID"), resources.toString());
         assertNotEquals(baselineRevision, refreshedRevision,
-                "The Package resource catalog must refresh after the Package template is created.");
+                "The Package resource catalog must refresh after the Package template is published.");
         assertFalse(resources.toString().contains("PRIVATE_HELPER_SOURCE_CANARY"));
         assertFalse(resources.toString().contains(variable));
         assertFalse(resources.toString().contains(localHome.toString()));
@@ -2114,6 +2119,34 @@ class ServerWarUiIT {
         assertFalse(effective.toString().contains(localHome.toString()));
         assertFalse(effective.toString().contains(packageRoot.toString()));
         assertEquals(401, get(port, effectiveRoute, null), "The effective Configuration API remains authenticated.");
+    }
+
+    private static JsonNode importConfiguredPackageSource(int port, String api, String auth, String origin,
+                                                          String packageId) throws Exception {
+        HttpURLConnection connection = open(port, api + "/packages/" + packageId + "/configured-source/import", auth);
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(120000);
+        connection.setRequestMethod("POST");
+        if (origin != null) connection.setRequestProperty("Origin", origin);
+        connection.setDoOutput(true);
+        connection.setRequestProperty("Content-Type", "application/json");
+        try (var output = connection.getOutputStream()) {
+            output.write("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        try {
+            int status = connection.getResponseCode();
+            JsonNode response;
+            try (var stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
+                assertNotNull(stream, "Expected a JSON response body");
+                response = ServerRuntime.JSON.readTree(stream);
+            }
+            assertTrue(status == 200 || status == 201,
+                    "POST configured-source/import expected 200/201 but was " + status
+                            + apiStatusDiagnostic(response, status));
+            return response;
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private static void assertSharedConfiguration(int port,String api,String ordinary) throws Exception {
