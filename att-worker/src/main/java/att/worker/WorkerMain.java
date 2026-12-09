@@ -169,14 +169,17 @@ public final class WorkerMain {
                 sourceSnapshot.guardExecution(Thread.currentThread());
             }
         } catch(Exception invalidSnapshot) {
-            String detail=invalidSnapshot.getMessage();
+            att.template.FileExpressionResolver.FileExpressionPlanException filePlan=
+                    att.template.FileExpressionResolver.FileExpressionPlanException.find(invalidSnapshot);
+            String code=filePlan!=null?filePlan.code:"WORKER_SOURCE_SNAPSHOT_INVALID";
+            String detail=filePlan!=null?filePlan.publicSummary():invalidSnapshot.getMessage();
             if(detail==null||detail.trim().isEmpty())detail=invalidSnapshot.getClass().getSimpleName();
             detail=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
                     att.server.api.internal.DiagnosticSanitizer.redactText(detail));
             detail=detail.replace('\r',' ').replace('\n',' ').replace('\t',' ');
             if(detail.length()>512)detail=detail.substring(0,512)+"...";
-            return fail("WORKER_SOURCE_SNAPSHOT_INVALID",
-                    "The accepted source snapshot is unavailable or failed integrity verification: "+detail);
+            if(filePlan!=null)return failFilePlan(filePlan,detail,invalidSnapshot);
+            return fail(code,"The accepted source snapshot is unavailable or failed integrity verification: "+detail,invalidSnapshot);
         }
         currentCommand=request.command;
         currentWorkerRequest=request;
@@ -1831,8 +1834,37 @@ public final class WorkerMain {
         }
         @Override public void close() { reader.shutdownNow(); }
     }
-    private int fail(String code,String message) throws Exception { emit(WorkerEvent.Type.DIAGNOSTIC,fields("code",code,"message",message,
-            "outcome",att.server.api.LimitOutcome.SUBMISSION_REJECTED.name(),"stage","submission")); emitResult(fields("status","INVALID","exitCode",2,"result",fields("executionId",null,"status","INVALID","exitCode",2))); return 2; }
+    private int fail(String code,String message) throws Exception { return fail(code,message,null); }
+    private int fail(String code,String message,Throwable error) throws Exception {
+        return failDiagnostic(fields("code",code,"message",message,
+                "outcome",att.server.api.LimitOutcome.SUBMISSION_REJECTED.name(),"stage","submission"),error);
+    }
+    private int failFilePlan(att.template.FileExpressionResolver.FileExpressionPlanException filePlan,
+                             String message,Throwable error) throws Exception {
+        Map<String,Object> diagnostic=fields("code",filePlan.code,"message",message,
+                "outcome",att.server.api.LimitOutcome.SUBMISSION_REJECTED.name(),
+                "stage",filePlan.stage==null||filePlan.stage.trim().isEmpty()?"submission":filePlan.stage);
+        if(filePlan.logicalPath!=null&&!filePlan.logicalPath.trim().isEmpty())
+            diagnostic.put("file",att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
+                    att.server.api.internal.DiagnosticSanitizer.redactText(filePlan.logicalPath)));
+        if(filePlan.authoredPath!=null&&!filePlan.authoredPath.trim().isEmpty())
+            diagnostic.put("authoredPath",att.server.api.internal.DiagnosticSanitizer.redactText(filePlan.authoredPath));
+        if(filePlan.callSite!=null&&!filePlan.callSite.trim().isEmpty())
+            diagnostic.put("callSite",att.server.api.internal.DiagnosticSanitizer.redactText(filePlan.callSite));
+        return failDiagnostic(diagnostic,error);
+    }
+    private int failDiagnostic(Map<String,Object> diagnostic,Throwable error) throws Exception {
+        if(error!=null) {
+            java.io.StringWriter trace=new java.io.StringWriter();
+            error.printStackTrace(new java.io.PrintWriter(trace));
+            String protectedTrace=att.security.SecretProtection.text(trace.toString());
+            if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
+            diagnostic.put("protectedCause",protectedTrace);
+        }
+        emit(WorkerEvent.Type.DIAGNOSTIC,diagnostic);
+        emitResult(fields("status","INVALID","exitCode",2,"result",fields("executionId",null,"status","INVALID","exitCode",2)));
+        return 2;
+    }
     private static Map<String,Object> fields(Object... values) { Map<String,Object> map=new LinkedHashMap<String,Object>(); for(int i=0;i+1<values.length;i+=2)map.put(String.valueOf(values[i]),values[i+1]); return map; }
     private static boolean bool(Boolean value) { return Boolean.TRUE.equals(value); }
     private static String text(Map<String,Object> value,String key) { String found=optionalText(value,key); if(found==null||found.trim().isEmpty())throw new IllegalArgumentException("target."+key+" is required"); return found; }

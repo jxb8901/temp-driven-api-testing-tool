@@ -40,7 +40,9 @@ jobs:
   java-8-compatibility:
     name: Java 8 / CLI, Engine, and Worker
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Allow Central 429 backoff during warm/verify without hitting the job ceiling
+    # (clean+verify under -U previously exhausted 15m while only resolving plugins).
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -63,8 +65,22 @@ jobs:
           java-version: '8'
           cache: maven
 
+      # Parallel CI jobs can trip Maven Central HTTP 429 before tests start.
+      # Warm serially without clean/-U so plugins and att:* modules land locally first.
+      - name: Warm Java 8 Maven dependencies with Central retry
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-engine,att-cli,att-worker -am \
+            package -DskipTests
+
       - name: Verify Java 8 modules
-        run: mvn -B -ntp -U -pl att-engine,att-cli,att-worker -am clean verify
+        env:
+          # Warm already jittered; keep the verify step responsive once deps are local.
+          ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
+          ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -pl att-engine,att-cli,att-worker -am verify
 
       - name: Upload test reports on failure
         if: failure()
@@ -121,7 +137,8 @@ jobs:
   java-17-server-unit:
     name: Java 17 / Server unit and authentication tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Allow Central 429 backoff during warm/test without timing out the suite.
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -158,28 +175,15 @@ jobs:
           echo "ATT_HOME=$RUNNER_TEMP/att-server-test-home" >> "$GITHUB_ENV"
 
       # Parallel CI jobs can trip Maven Central HTTP 429 before tests start.
-      # Warm via reactor package (not dependency:resolve) so unpublished att:*
-      # sibling modules are built locally instead of fetched from Central.
+      # Warm serially via reactor package so unpublished att:* modules are local
+      # and Central sees fewer concurrent requests than -T 1C.
       - name: Warm Server Maven dependencies with Central retry
         run: |
-          set -euo pipefail
-          for attempt in 1 2 3 4; do
-            log="$(mktemp)"
-            if mvn -B -ntp -T 1C -pl att-worker,att-server -am \
-                -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
-                -Datt.skipServerUnitTests=true \
-                -Daether.connector.http.retryHandler.count=8 \
-                package -DskipTests 2>&1 | tee "$log"; then
-              exit 0
-            fi
-            if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Connection reset|Remote host terminated the handshake' "$log"; then
-              echo "Warm failed without a Maven Central transfer error; not retrying"
-              exit 1
-            fi
-            echo "Maven Central warm attempt ${attempt} failed; backing off before retry"
-            sleep $((attempt * 15))
-          done
-          exit 1
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
+            -Datt.skipServerUnitTests=true \
+            package -DskipTests
 
       - name: Verify all Server unit tests with isolated parallel JVMs
         # Each test class gets a separate JVM, isolating Tomcat, global properties,
@@ -192,7 +196,16 @@ jobs:
         # in the runner without raising the job timeout.
         env:
           ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
-        run: mvn -B -ntp -U -T 1C -pl att-worker,att-server -am -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -DforkCount=4 -DreuseForks=false -DargLine=-Xmx2g '-Dtest=**/Test*.java,**/*Test.java,**/*Tests.java,**/*TestCase.java,!ServerRuntimeJobReplayTest,!ArtifactPublicationFaultTest,!AuthenticationIntegrationTest,!ExecutionWorkerSemanticParityTest' -Dsurefire.failIfNoSpecifiedTests=false test
+          # Warm already jittered; keep the test step responsive once deps are local.
+          ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
+          ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -T 1C -pl att-worker,att-server -am \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
+            -DforkCount=4 -DreuseForks=false -DargLine=-Xmx2g \
+            '-Dtest=**/Test*.java,**/*Test.java,**/*Tests.java,**/*TestCase.java,!ServerRuntimeJobReplayTest,!ArtifactPublicationFaultTest,!AuthenticationIntegrationTest,!ExecutionWorkerSemanticParityTest' \
+            -Dsurefire.failIfNoSpecifiedTests=false test
 
       - name: Upload Server unit reports on failure
         if: failure()
@@ -206,7 +219,7 @@ jobs:
   java-17-server-process-tests:
     name: Java 17 / Server process, replay, and fault tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -243,33 +256,27 @@ jobs:
           echo "ATT_HOME=$RUNNER_TEMP/att-server-test-home" >> "$GITHUB_ENV"
 
       # Parallel CI jobs can trip Maven Central HTTP 429 before tests start.
-      # Warm via reactor package (not dependency:resolve) so unpublished att:*
-      # sibling modules are built locally instead of fetched from Central.
+      # Warm serially via reactor package so unpublished att:* modules are local.
       - name: Warm Server Maven dependencies with Central retry
         run: |
-          set -euo pipefail
-          for attempt in 1 2 3 4; do
-            log="$(mktemp)"
-            if mvn -B -ntp -T 1C -pl att-worker,att-server -am \
-                -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
-                -Datt.skipServerUnitTests=true \
-                -Daether.connector.http.retryHandler.count=8 \
-                package -DskipTests 2>&1 | tee "$log"; then
-              exit 0
-            fi
-            if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Connection reset|Remote host terminated the handshake' "$log"; then
-              echo "Warm failed without a Maven Central transfer error; not retrying"
-              exit 1
-            fi
-            echo "Maven Central warm attempt ${attempt} failed; backing off before retry"
-            sleep $((attempt * 15))
-          done
-          exit 1
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
+            -Datt.skipServerUnitTests=true \
+            package -DskipTests
 
       - name: Verify long-running Server process and publication tests
         env:
           ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
-        run: mvn -B -ntp -U -T 1C -pl att-worker,att-server -am -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -DforkCount=4 -DreuseForks=false -DargLine=-Xmx2g '-Dtest=ServerRuntimeJobReplayTest,ArtifactPublicationFaultTest,AuthenticationIntegrationTest,ExecutionWorkerSemanticParityTest' -Dsurefire.failIfNoSpecifiedTests=false test
+          ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
+          ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -T 1C -pl att-worker,att-server -am \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
+            -DforkCount=4 -DreuseForks=false -DargLine=-Xmx2g \
+            '-Dtest=ServerRuntimeJobReplayTest,ArtifactPublicationFaultTest,AuthenticationIntegrationTest,ExecutionWorkerSemanticParityTest' \
+            -Dsurefire.failIfNoSpecifiedTests=false test
 
       - name: Upload Server process test reports on failure
         if: failure()
@@ -355,14 +362,45 @@ jobs:
             --baseline tools/fixtures/issue-437/baseline.synthetic.json \
             --candidate tools/fixtures/issue-437/candidate.synthetic.json > /dev/null
 
+      # Parallel CI jobs can trip Maven Central HTTP 429 before ./build.sh starts.
+      # Warm serially via reactor package so unpublished att:* modules are local.
+      - name: Warm full-distribution Maven dependencies with Central retry
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-dist -am \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
+            -Datt.skipServerUnitTests=true \
+            package -DskipTests
+
       - name: Verify assembled release
         # Java 8, frontend and Server unit tests have dedicated parallel jobs;
         # the packaged-WAR API smoke and release/launcher checks still run here.
+        # Retry ./build.sh on Maven Central transfer errors after the warm step above.
         env:
           ATT_CI_SKIP_COVERED_TESTS: "true"
           ATT_UI_SERVER_PLAYWRIGHT: "1"
           ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
-        run: ./build.sh
+          ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
+        run: |
+          set -euo pipefail
+          attempts="${ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS:-8}"
+          for attempt in $(seq 1 "$attempts"); do
+            log="$(mktemp)"
+            if ATT_MAVEN_THREADS="${ATT_MAVEN_THREADS:-1C}" ./build.sh 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Could not transfer|Plugin .+ could not be resolved|Connection reset|Remote host terminated the handshake|HTTP Status: 429|Transfer failed' "$log"; then
+              echo "Release build failed without a Maven Central transfer error; not retrying"
+              exit 1
+            fi
+            backoff=$((attempt * 20))
+            if [ "$backoff" -gt 120 ]; then backoff=120; fi
+            jitter=$(( (RANDOM % 15) + 1 ))
+            wait=$((backoff + jitter))
+            echo "Maven Central release attempt ${attempt}/${attempts} failed; backing off ${wait}s"
+            sleep "$wait"
+          done
+          exit 1
 
       - name: Upload Local and Server release packages
         uses: actions/upload-artifact@v4
@@ -433,7 +471,11 @@ jobs:
         # so include Worker explicitly even though it is not a Server dependency.
         env:
           ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
-        run: mvn -B -ntp -Ptomcat-11 -pl att-worker,att-server -am -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -Datt.skipServerUnitTests=true '-Dit.test=ServerWarUiIT#repeatedRedeployReleasesCompactorsAndJdbcWhilePreservingSchedulesAndJournals' verify
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -Ptomcat-11 -pl att-worker,att-server -am \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -Datt.skipServerUnitTests=true \
+            '-Dit.test=ServerWarUiIT#repeatedRedeployReleasesCompactorsAndJdbcWhilePreservingSchedulesAndJournals' verify
 
       - name: Upload Tomcat 11 test reports on failure
         if: failure()
@@ -570,4 +612,10 @@ jobs:
           cache: maven
 
       - name: Verify Java 8 Windows Tool cancellation and source-tree launcher
-        run: mvn -B -ntp -U -pl att-cli,att-worker -am "-Dtest=ProcessTreeTerminatorWindowsTest,WorkerMainTest#terminatingWorkerStopsAnActiveCommandBackedTool,WindowsLauncherTest" "-Dsurefire.failIfNoSpecifiedTests=false" test
+        # Parallel CI jobs can trip Maven Central HTTP 429 before tests start.
+        shell: bash
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -pl att-cli,att-worker -am \
+            "-Dtest=ProcessTreeTerminatorWindowsTest,WorkerMainTest#terminatingWorkerStopsAnActiveCommandBackedTool,WindowsLauncherTest" \
+            "-Dsurefire.failIfNoSpecifiedTests=false" test

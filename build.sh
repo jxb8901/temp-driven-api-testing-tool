@@ -88,7 +88,11 @@ if [ "${ATT_CI_SKIP_COVERED_TESTS:-false}" = true ]; then
   set -- "$@" -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -Datt.skipServerUnitTests=true
 fi
 build_timer_next "Maven clean verify"
-(cd "$ROOT_DIR" && mvn -B -ntp -U -T "$ATT_MAVEN_THREADS" "$@" clean verify)
+# Raise Central HTTP retries so parallel CI jobs that share Maven Central are less
+# likely to fail the whole release gate on a transient 429 during plugin/metadata fetch.
+(cd "$ROOT_DIR" && mvn -B -ntp -U -T "$ATT_MAVEN_THREADS" \
+  -Daether.connector.http.retryHandler.count="${ATT_MAVEN_HTTP_RETRY_COUNT:-8}" \
+  "$@" clean verify)
 build_timer_next "Source launcher checks"
 (cd "$ROOT_DIR" && ./scripts/verify-source-launcher.sh)
 build_timer_next "Source package validation"

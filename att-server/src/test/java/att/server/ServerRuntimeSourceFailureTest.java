@@ -31,6 +31,25 @@ class ServerRuntimeSourceFailureTest {
         assertEquals("ATT-SERVER-SOURCE-SNAPSHOT-FAILED",((ServerRuntime.SubmissionFailureException)internalMapped).code);
         assertSame(restore,internalMapped.getCause());
         assertFalse(((ServerRuntime.SubmissionFailureException)internalMapped).summary.contains("archive restore failed"));
+
+        att.template.FileExpressionResolver.FileExpressionPlanException filePlan=
+                att.template.FileExpressionResolver.FileExpressionPlanException.io(
+                        "ATT-FILE-PLAN-SOURCE-INTEGRITY","flows/CTI_HK/Pacs008.xml","./Pacs008.xml",
+                        "flows/CTI_HK/template.yaml#actions[call]","FILE_PLAN_REBUILD",
+                        "Unable to compile approved file reference flows/CTI_HK/Pacs008.xml");
+        Exception fileMapped=ServerRuntime.sourceSnapshotAdmissionFailure("req-file-plan",filePlan);
+        assertInstanceOf(ServerRuntime.SubmissionFailureException.class,fileMapped);
+        assertEquals("ATT-FILE-PLAN-SOURCE-INTEGRITY",((ServerRuntime.SubmissionFailureException)fileMapped).code);
+        assertTrue(((ServerRuntime.SubmissionFailureException)fileMapped).summary.contains("flows/CTI_HK/Pacs008.xml"));
+        assertSame(filePlan,fileMapped.getCause());
+
+        att.template.FileExpressionResolver.FileExpressionPlanException incompatible=
+                att.template.FileExpressionResolver.FileExpressionPlanException.io(
+                        "ATT-FILE-PLAN-ENGINE-INCOMPATIBLE",null,null,null,"FILE_PLAN_REBUILD",
+                        "Approved File-expression references require Engine 9.9.9");
+        Exception incompatibleMapped=ServerRuntime.sourceSnapshotAdmissionFailure("req-engine",incompatible);
+        assertInstanceOf(ServerRuntime.JobConflictException.class,incompatibleMapped);
+        assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE",((ServerRuntime.JobConflictException)incompatibleMapped).code);
     }
 
     @Test void protectedAdmissionLogKeepsRequestStageCauseAndSuppressedStackWithoutSecrets() {

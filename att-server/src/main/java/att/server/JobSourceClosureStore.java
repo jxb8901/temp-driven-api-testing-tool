@@ -400,7 +400,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         LeaseRecord record=leases.get(leaseId);
         if(record==null)throw new IOException("The immutable source lease is unavailable");
         try {
-            byte[] emptyPlans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(Path.of(record.packageRoot)).serialize();
+            byte[] emptyPlans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(Path.of(record.packageRoot)).encodeApprovedReferences();
             bindWorkerConfiguration(leaseId,workerConfigPath,dependencies,emptyPlans);
         } catch(IOException failure) { throw failure; }
         catch(Exception failure) { throw new IOException("Unable to encode the empty File-expression plan snapshot",failure); }
@@ -915,8 +915,13 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                     String packageDigest=treeDigest(packageEntries),configDigest=treeDigest(configEntries);
                     String packageModes=executableDigestEntries(packageEntries),configModes=executableDigestEntries(configEntries);
                     if(compiledFilePlans!=null)try {
-                        att.template.FileExpressionResolver.FileExpressionSnapshot.restore(packageRoot,compiledFilePlans);
-                    } catch(Exception stalePlans) { throw new IOException("The compiled File-expression snapshot could not be restored",stalePlans); }
+                        att.template.FileExpressionResolver.FileExpressionSnapshot.open(packageRoot,compiledFilePlans);
+                    } catch(Exception stalePlans) {
+                        att.template.FileExpressionResolver.FileExpressionPlanException typed=
+                                att.template.FileExpressionResolver.FileExpressionPlanException.find(stalePlans);
+                        if(typed!=null) throw typed;
+                        throw new IOException("The compiled File-expression snapshot could not be restored",stalePlans);
+                    }
                     if(compiledFilePlans!=null) {
                         if(compiledFilePlans.length==0||compiledFilePlans.length>128L*1024L*1024L)
                             throw new IOException("The compiled File-expression snapshot is oversized");
@@ -925,6 +930,9 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                     }
                     Map<String,Object> manifest=new LinkedHashMap<>();
                     manifest.put("schemaVersion",SNAPSHOT_VERSION);manifest.put("packageId",record.packageId);
+                    if(compiledFilePlans!=null)
+                        manifest.put("compiledFilePlansFormat",
+                                att.template.FileExpressionResolver.FileExpressionSnapshot.payloadFormat(compiledFilePlans));
                     RevisionSet revisions=revisionSet(record.revisions);
                     manifest.put("packageSourceRevision",revisions.packageSourceRevision.revision);
                     manifest.put("packageRevision",revisions.packageSourceRevision.revision);manifest.put("configRevision",revisions.configSource.revision);

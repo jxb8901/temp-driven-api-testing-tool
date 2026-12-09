@@ -1,0 +1,124 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:att:schema:approved-file-expression-refs:v1",
+  "title": "ATT approved File Expression reference metadata",
+  "description": "Value-free approved File Expression plan and call-site metadata used for cross-process transport and Worker reconstruction. Contains no Java-serialized ASTs and no duplicate source bodies.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "format",
+    "engineProduct",
+    "engineGitCommit",
+    "plans",
+    "references"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "att-approved-file-expression-refs/v1"
+    },
+    "format": {
+      "const": "approved-refs/v1"
+    },
+    "engineProduct": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "engineGitCommit": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "plans": {
+      "type": "array",
+      "maxItems": 65536,
+      "items": {
+        "$ref": "#/definitions/plan"
+      }
+    },
+    "references": {
+      "type": "array",
+      "maxItems": 262144,
+      "items": {
+        "$ref": "#/definitions/reference"
+      }
+    }
+  },
+  "definitions": {
+    "packageRelativePath": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024,
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*[:\\\\\\x00-\\x1f\\x7f]).*$"
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authoredPath",
+        "sourceDirectory",
+        "logicalPath",
+        "sourceFingerprint"
+      ],
+      "properties": {
+        "authoredPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "sourceDirectory": {
+          "$ref": "#/definitions/packageRelativePath"
+        },
+        "logicalPath": {
+          "allOf": [
+            { "$ref": "#/definitions/packageRelativePath" },
+            { "minLength": 1 }
+          ]
+        },
+        "sourceFingerprint": {
+          "$ref": "#/definitions/fingerprint"
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authoredPath",
+        "sourceDirectory",
+        "logicalPath",
+        "sourceFingerprint",
+        "callSite"
+      ],
+      "properties": {
+        "authoredPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "sourceDirectory": {
+          "$ref": "#/definitions/packageRelativePath"
+        },
+        "logicalPath": {
+          "allOf": [
+            { "$ref": "#/definitions/packageRelativePath" },
+            { "minLength": 1 }
+          ]
+        },
+        "sourceFingerprint": {
+          "$ref": "#/definitions/fingerprint"
+        },
+        "callSite": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      }
+    }
+  }
+}

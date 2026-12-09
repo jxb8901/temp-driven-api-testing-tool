@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -207,7 +208,6 @@ class FileExpressionResolverTest {
         }
     }
 
-
     @Test void portableSnapshotRestoresXmlFileCallsWithPositionalNumericLiterals() throws Exception {
         Path templateDirectory = Files.createDirectories(project.resolve("templates/T"));
         Path source = write("templates/T/request.xml", "<request integer=\"#{probe(6)}\" decimal=\"#{probe(1.25)}\""
@@ -252,16 +252,267 @@ class FileExpressionResolverTest {
         }
     }
 
+    @Test void approvedReferenceMetadataRebuildsNumericLiteralPlansWithoutJavaAstBytes() throws Exception {
+        Path templateDirectory = project.resolve("flows/CTI_HK");
+        Files.createDirectories(templateDirectory);
+        write("flows/CTI_HK/Pacs008.xml",
+                "ts=#{systimestamp('yyyyMMddHHmmss')}#{seq.next(6)}|n=#{str.concat(a=-12.5)}|big=#{str.concat(a=100000000000000000000)}");
+        StageTemplate template = new StageTemplate("sendPacs008", templateDirectory, Collections.singletonList(
+                new TemplateAction("call", values("type", "assign", "name", "payload",
+                        "expression", "&{./Pacs008.xml}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        FileExpressionResolver.FileExpressionSnapshot accepted = new FileExpressionResolver(project).snapshotFor(template, null);
+        byte[] metadata = accepted.encodeApprovedReferences();
+        assertTrue(FileExpressionResolver.FileExpressionSnapshot.looksLikeApprovedReferences(metadata));
+        assertEquals(FileExpressionResolver.APPROVED_REFS_FORMAT,
+                FileExpressionResolver.FileExpressionSnapshot.payloadFormat(metadata));
+        String json = new String(metadata, StandardCharsets.UTF_8);
+        assertTrue(json.contains(FileExpressionResolver.APPROVED_REFS_SCHEMA));
+        assertFalse(json.contains("java.math.BigDecimal"));
+        assertFalse(json.contains("PortablePlan"));
+
+        Path workerRoot = Files.createDirectories(project.resolveSibling("worker-refs-" + System.nanoTime()));
+        Path workerDirectory = Files.createDirectories(workerRoot.resolve("flows/CTI_HK"));
+        Files.copy(project.resolve("flows/CTI_HK/Pacs008.xml"), workerDirectory.resolve("Pacs008.xml"));
+        FileExpressionResolver.FileExpressionSnapshot rebuilt =
+                FileExpressionResolver.FileExpressionSnapshot.open(workerRoot, metadata);
+        assertEquals(accepted.size(), rebuilt.size());
+        assertEquals(accepted.dependencies().get(0).logicalPath(), rebuilt.dependencies().get(0).logicalPath());
+        assertEquals(accepted.dependencies().get(0).sourceFingerprint(),
+                rebuilt.dependencies().get(0).sourceFingerprint());
+        assertEquals(1, rebuilt.references().size());
+        assertTrue(rebuilt.references().get(0).callSite().contains("actions[call]"),
+                rebuilt.references().get(0).callSite());
+
+        SeqRuntime seq = new SeqRuntime();
+        try (AutoCloseable ignored = FileExpressionResolver.registerApprovedSnapshot(workerRoot, rebuilt)) {
+            FileExpressionResolver workerResolver = new FileExpressionResolver(workerRoot);
+            String rendered = workerResolver.evaluate("./Pacs008.xml", workerDirectory, seq);
+            assertTrue(rendered.startsWith("ts="), rendered);
+            assertTrue(rendered.contains("|n=-12.5|"), rendered);
+            assertTrue(rendered.contains("|big=100000000000000000000"), rendered);
+            assertEquals(0L, workerResolver.stats().compiled(), "Approved snapshot must not recompile during LOAD evaluation");
+            assertEquals(1L, workerResolver.stats().evaluations());
+        } finally {
+            try (java.util.stream.Stream<Path> paths = Files.walk(workerRoot)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
     @Test void portableSnapshotStillRejectsClassesOutsideItsNarrowAllowlist() throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ObjectOutputStream output = new ObjectOutputStream(bytes)) {
             output.writeObject(new ArrayList<Object>(Collections.<Object>singletonList(new java.io.File("outside.txt"))));
         }
 
-        InvalidClassException rejected = assertThrows(InvalidClassException.class,
-                () -> FileExpressionResolver.FileExpressionSnapshot.restore(project, bytes.toByteArray()));
+        FileExpressionResolver.FileExpressionPlanException rejected = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project, bytes.toByteArray()));
+        assertEquals("ATT-FILE-PLAN-LEGACY-UNSUPPORTED", rejected.code);
+        assertTrue(rejected.getCause() instanceof InvalidClassException, String.valueOf(rejected.getCause()));
+        assertTrue(rejected.getCause().getMessage().contains("java.io.File"), rejected.getCause().getMessage());
+    }
 
-        assertTrue(rejected.getMessage().contains("java.io.File"), rejected.getMessage());
+    @Test void approvedReferenceRebuildRejectsFingerprintMismatchWithTypedDiagnostic() throws Exception {
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        write("templates/T/request.txt", "before");
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "assign", "name", "request",
+                        "expression", "&{./request.txt}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        byte[] metadata = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        Path workerRoot = Files.createDirectories(project.resolveSibling("worker-mismatch-" + System.nanoTime()));
+        Path workerDirectory = Files.createDirectories(workerRoot.resolve("templates/T"));
+        Files.write(workerDirectory.resolve("request.txt"), "tampered".getBytes(StandardCharsets.UTF_8));
+        try {
+            FileExpressionResolver.FileExpressionPlanException failure = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> FileExpressionResolver.FileExpressionSnapshot.open(workerRoot, metadata));
+            assertEquals("ATT-FILE-PLAN-SOURCE-INTEGRITY", failure.code);
+            assertEquals("FILE_PLAN_REBUILD", failure.stage);
+            assertEquals("templates/T/request.txt", failure.logicalPath);
+            assertTrue(failure.callSite != null && failure.callSite.contains("actions[request]"),
+                    String.valueOf(failure.callSite));
+        } finally {
+            try (java.util.stream.Stream<Path> paths = Files.walk(workerRoot)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
+    @Test void approvedReferenceMetadataPreservesEmptyPackageRootSourceDirectory() throws Exception {
+        write("root-body.txt", "root-owned");
+        StageTemplate template = new StageTemplate("Root", project, Collections.singletonList(
+                new TemplateAction("body", values("type", "assign", "name", "body",
+                        "expression", "&{./root-body.txt}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                project.resolve("template.yaml"));
+        FileExpressionResolver.FileExpressionSnapshot accepted = new FileExpressionResolver(project).snapshotFor(template, null);
+        assertEquals("", accepted.dependencies().get(0).sourceDirectory());
+        byte[] metadata = accepted.encodeApprovedReferences();
+        String json = new String(metadata, StandardCharsets.UTF_8);
+        assertTrue(json.contains("\"sourceDirectory\":\"\""), json);
+        FileExpressionResolver.FileExpressionSnapshot rebuilt =
+                FileExpressionResolver.FileExpressionSnapshot.open(project, metadata);
+        assertEquals(1, rebuilt.size());
+        assertEquals("", rebuilt.dependencies().get(0).sourceDirectory());
+        assertEquals("root-body.txt", rebuilt.dependencies().get(0).logicalPath());
+    }
+
+    @Test void approvedReferenceRebuildRequiresTrustedExactEngineIdentityMatch() throws Exception {
+        write("templates/T/request.txt", "identity");
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "log", "message", "&{./request.txt}"),
+                        Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        byte[] metadata;
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "encode-build-commit")) {
+            metadata = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        }
+        FileExpressionResolver.FileExpressionPlanException mismatched = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project, metadata));
+        assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", mismatched.code);
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "other-build-commit")) {
+            FileExpressionResolver.FileExpressionPlanException other = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> FileExpressionResolver.FileExpressionSnapshot.open(project, metadata));
+            assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", other.code);
+        }
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "unknown")) {
+            FileExpressionResolver.FileExpressionPlanException bothUnknown = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> FileExpressionResolver.FileExpressionSnapshot.open(project, metadata));
+            assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", bothUnknown.code);
+            FileExpressionResolver.FileExpressionPlanException encodeUnknown = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences());
+            assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", encodeUnknown.code);
+        }
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "encode-build-commit")) {
+            assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, metadata).size());
+        }
+        byte[] digestMetadata = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        String digestJson = new String(digestMetadata, StandardCharsets.UTF_8);
+        assertTrue(digestJson.contains("\"engineGitCommit\":\"digest:")
+                || !digestJson.contains("\"engineGitCommit\":\"unknown\""), digestJson);
+        assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, digestMetadata).size());
+        String missingCommit = new String(metadata, StandardCharsets.UTF_8)
+                .replaceFirst("\"engineGitCommit\"\\s*:\\s*\"[^\"]*\"\\s*,", "");
+        FileExpressionResolver.FileExpressionPlanException missing = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project,
+                        missingCommit.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("ATT-FILE-PLAN-METADATA-INVALID", missing.code);
+    }
+
+    @Test void approvedReferenceMergeAndEncodeAreIdempotentForDuplicateCallSiteEdges() throws Exception {
+        write("templates/T/request.txt", "shared");
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "assign", "name", "request",
+                        "expression", "&{./request.txt}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        FileExpressionResolver.FileExpressionSnapshot snapshot =
+                new FileExpressionResolver(project).snapshotFor(template, null);
+        FileExpressionResolver.FileExpressionSnapshot merged =
+                FileExpressionResolver.FileExpressionSnapshot.merge(project, Arrays.asList(snapshot, snapshot));
+        assertEquals(1, merged.references().size());
+        byte[] metadata = merged.encodeApprovedReferences();
+        assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, metadata).size());
+        assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, metadata).references().size());
+    }
+
+    @Test void approvedReferenceRebuildClassifiesMissingSourceAsIoWithCallSite() throws Exception {
+        write("templates/T/request.txt", "present");
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "assign", "name", "request",
+                        "expression", "&{./request.txt}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        byte[] metadata = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        Path workerRoot = Files.createDirectories(project.resolveSibling("worker-missing-" + System.nanoTime()));
+        Files.createDirectories(workerRoot.resolve("templates/T"));
+        try {
+            FileExpressionResolver.FileExpressionPlanException failure = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> FileExpressionResolver.FileExpressionSnapshot.open(workerRoot, metadata));
+            assertEquals("ATT-FILE-PLAN-IO", failure.code);
+            assertTrue(failure.callSite != null && failure.callSite.contains("actions[request]"),
+                    String.valueOf(failure.callSite));
+        } finally {
+            try (java.util.stream.Stream<Path> paths = Files.walk(workerRoot)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
+    @Test void openDualReadsLegacyAstPayloadsAndApprovedReferenceMetadata() throws Exception {
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        write("templates/T/request.txt", "legacy-or-refs");
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "log", "message", "&{./request.txt}"),
+                        Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        FileExpressionResolver.FileExpressionSnapshot accepted = new FileExpressionResolver(project).snapshotFor(template, null);
+        byte[] legacy = accepted.serialize();
+        byte[] refs = accepted.encodeApprovedReferences();
+        assertFalse(FileExpressionResolver.FileExpressionSnapshot.looksLikeApprovedReferences(legacy));
+        assertTrue(FileExpressionResolver.FileExpressionSnapshot.looksLikeLegacyAst(legacy));
+        assertEquals(FileExpressionResolver.LEGACY_AST_FORMAT,
+                FileExpressionResolver.FileExpressionSnapshot.payloadFormat(legacy));
+        assertTrue(FileExpressionResolver.FileExpressionSnapshot.looksLikeApprovedReferences(refs));
+        assertFalse(FileExpressionResolver.FileExpressionSnapshot.looksLikeLegacyAst(refs));
+        assertEquals(FileExpressionResolver.APPROVED_REFS_FORMAT,
+                FileExpressionResolver.FileExpressionSnapshot.payloadFormat(refs));
+        assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, legacy).size());
+        assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, refs).size());
+    }
+
+    @Test void openRejectsUnknownPayloadFormatAndTrailingTokens() throws Exception {
+        write("templates/T/request.txt", "contract");
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "log", "message", "&{./request.txt}"),
+                        Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        byte[] refs = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        byte[] garbage = "not-json-and-not-java-stream".getBytes(StandardCharsets.UTF_8);
+        assertEquals(FileExpressionResolver.UNKNOWN_PAYLOAD_FORMAT,
+                FileExpressionResolver.FileExpressionSnapshot.payloadFormat(garbage));
+        FileExpressionResolver.FileExpressionPlanException unknown = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project, garbage));
+        assertEquals("ATT-FILE-PLAN-METADATA-INVALID", unknown.code);
+        assertEquals("FILE_PLAN_OPEN", unknown.stage);
+
+        byte[] trailing = (new String(refs, StandardCharsets.UTF_8) + "\n{\"extra\":true}")
+                .getBytes(StandardCharsets.UTF_8);
+        FileExpressionResolver.FileExpressionPlanException trailingTokens = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project, trailing));
+        assertEquals("ATT-FILE-PLAN-METADATA-INVALID", trailingTokens.code);
+
+        String withExtraProperty = new String(refs, StandardCharsets.UTF_8)
+                .replaceFirst("\\{", "{\"unexpected\":true,");
+        FileExpressionResolver.FileExpressionPlanException extra = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project,
+                        withExtraProperty.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("ATT-FILE-PLAN-METADATA-INVALID", extra.code);
     }
 
     @Test void directFlowLoadSnapshotTraversesTheActualFlowBehindItsSyntheticWrapper() throws Exception {
@@ -387,6 +638,23 @@ class FileExpressionResolverTest {
         }
         @Override public String interpolate(String value) { return value; }
         @Override public boolean hasContext(String path) { return values.containsKey(path); }
+        @Override public String file(String authoredPath) { throw new UnsupportedOperationException(authoredPath); }
+    }
+
+    private static final class SeqRuntime implements FileExpressionResolver.Runtime {
+        private long sequence;
+        @Override public Object context(String path, boolean optional) {
+            if (!optional) throw new IllegalArgumentException("missing " + path);
+            return null;
+        }
+        @Override public Object call(String name, Map<String, Object> arguments) {
+            if ("systimestamp".equals(name)) return "20261209120100";
+            if ("seq.next".equals(name)) return String.format(java.util.Locale.ROOT, "%06d", ++sequence);
+            if ("str.concat".equals(name)) return String.valueOf(arguments.get("a"));
+            throw new IllegalArgumentException("unexpected call " + name);
+        }
+        @Override public String interpolate(String value) { return value; }
+        @Override public boolean hasContext(String path) { return false; }
         @Override public String file(String authoredPath) { throw new UnsupportedOperationException(authoredPath); }
     }
 }

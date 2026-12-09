@@ -40,7 +40,7 @@ class JobSourceClosureStoreTest {
         store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml"),List.of("templates/use.yaml"),"job:J0000000000000007"),configRoot.resolve("config.yaml"),List.of(),
-                att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize());
+                att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences());
         JobSourceClosureStore.SourceSnapshot snapshot=store.snapshotForOwner("job:J0000000000000007");
         try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
             assertNotNull(archive.getEntry("package/templates/use.yaml"));
@@ -69,7 +69,7 @@ class JobSourceClosureStoreTest {
 
         java.io.IOException missing=assertThrows(java.io.IOException.class,()->store.acquire(request,
                 configRoot.resolve("config.yaml"),List.of(),
-                att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize()));
+                att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences()));
 
         assertFalse(missing instanceof SourceManagementContracts.StaleSourceException,missing.toString());
         Exception mapped=ServerRuntime.sourceSnapshotAdmissionFailure("req-missing",missing);
@@ -89,7 +89,7 @@ class JobSourceClosureStoreTest {
         store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
         var request=new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml"),"job:J0000000000000008");
-        byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize();
+        byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences();
         List<Map<String,Object>> oversized=List.of(Map.of("description","x".repeat(
                 att.server.api.source.SourceSnapshotLimits.MAX_METADATA_BYTES+1)));
         assertThrows(JobSourceClosureStore.SnapshotSizeLimitException.class,
@@ -158,7 +158,7 @@ class JobSourceClosureStoreTest {
 
         assertThrows(JobSourceClosureStore.SnapshotSizeLimitException.class,
                 ()->store.bindWorkerConfiguration(lease.leaseId(),configRoot.resolve("config.yaml"),oversized,
-                        att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).serialize()));
+                        att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences()));
 
         assertArrayEquals(oldArchive,Files.readAllBytes(archive),"A failed bind leaves the earlier archive intact");
         assertArrayEquals(oldMetadata,Files.readAllBytes(metadata),"A failed bind leaves the earlier lease record intact");
@@ -180,7 +180,7 @@ class JobSourceClosureStoreTest {
         var request = new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID, "SIT", revisions,
                 List.of("templates/use.yaml", "testdata/cases.yaml", "files/query.sql"), "job:J0000000000000001");
         Path approvedConfig = configA.resolve("config.yaml");
-        byte[] plans = att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageA).serialize();
+        byte[] plans = att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageA).encodeApprovedReferences();
         assertThrows(SourceManagementContracts.StaleSourceException.class,
                 () -> first.acquire(request, configB.resolve("config.yaml"), List.of(), plans));
         assertFalse(first.hasOwner("job:J0000000000000001"));

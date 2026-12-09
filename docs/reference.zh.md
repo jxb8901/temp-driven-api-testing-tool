@@ -2615,6 +2615,8 @@ Assertion 為 false 時，Case execution 狀態為 FAIL。Expression syntax、To
 
 Machine-readable validation 使用 `att-validation/v2.1`。Diagnostic 包含穩定 code、severity、file 和 field，有提供時亦包含 source location 和安全建議。Code 才是支援的 automation interface；message wording 可以調整。
 
+Server admission 失敗會在受保護日誌保留 request ID、stage 與因果鏈。過期的核准來源 revision 回報為 conflict；過大的 snapshot metadata 回報為 size-limit；File Expression plan／重建失敗使用穩定的 `ATT-FILE-PLAN-*` code，並在已知時附上 Package-relative path 與 call site。詳見 [issue-454-approved-file-expression-refs.md](maintenance/issue-454-approved-file-expression-refs.md)。
+
 ## CI、打包與運維
 
 ATT 支援 source-tree development 以及 offline release package。
@@ -2676,6 +2678,7 @@ Maintainer implementation sequencing、scheduler internals、resource-owner deta
 | Global configuration | `att-config/v2.15` |
 | Package Manifest | `att-package/v2` |
 | Testdata descriptor | `att-testdata/v1.0` |
+| Approved File Expression references | `att-approved-file-expression-refs/v1` |
 | DBHelper | `att-dbhelper/v2.6` |
 | MQHelper | `att-mqhelper/v1.3` |
 | HTTPHelper | `att-httphelper/v1.1` |
