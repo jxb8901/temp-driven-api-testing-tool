@@ -1,5 +1,6 @@
 package att.resource;
 
+import att.config.FrameworkConfigLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.apache.poi.ss.usermodel.Row;
@@ -1518,7 +1519,8 @@ class PackageResourceInspectorTest {
         PackageResourceInspector inspector=new PackageResourceInspector(root,Paths.get("config/config.yaml"),"SIT",Collections.<String>emptyList(),65536,262144);
         att.config.FrameworkConfig config=new att.config.FrameworkConfigLoader().load(root.resolve("config/config.yaml"),root,"SIT");
         assertTrue(PackageResourceInspector.configuredHelperCall("mq.fromeaimqhk.request",config));
-        assertTrue(PackageResourceInspector.configuredHelperCall("fppdb.findCtTxnBySrcRefNo",config));
+        assertFalse(PackageResourceInspector.configuredHelperCall("fppdb.findCtTxnBySrcRefNo",config));
+        assertTrue(PackageResourceInspector.configuredPackageToolAlias("fppdb.findCtTxnBySrcRefNo",config));
         assertFalse(PackageResourceInspector.configuredHelperCall("fppdb.findCtTxnBySrcRefNoExtra",config));
         assertFalse(PackageResourceInspector.configuredHelperCall("mq.fromeaimqhk.destroy",config));
         @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)inspector.inspect("list","template",null,null,0,10).get("items");
@@ -1805,6 +1807,56 @@ class PackageResourceInspectorTest {
             assertTrue(inspector.indexBuildCount()>=2,
                     "the cached package index must have been rebuilt before rejecting the stale cursor");
         } finally { inspector.close(); }
+    }
+
+    @Test void selectedDebugInputSkipsUnselectedMissingAndInvalidHelpersButStrictLoadRejectsThem() throws Exception {
+        Path root=packageWithTemplate("selected-debug-config", "DEPENDENT", "description: selected Helper target");
+        Path runtimeConfig=Files.createDirectories(temp.resolve("selected-debug-runtime/config"));
+        Path helpers=Files.createDirectories(runtimeConfig.resolve("dbhelpers"));
+        writeUtf8(helpers.resolve("orders.yaml"),"schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\ndescription: H2 execution fixture\n"
+                +"connection:\n  url: 'jdbc:h2:mem:att_snapshot_orders;DB_CLOSE_DELAY=-1'\n  username: sa\n"
+                +"  driverClass: org.h2.Driver\n  readOnly: false\n  isolation: readCommitted\n  properties: {}\n"
+                +"statement: {timeoutSeconds: 10}\ntransaction: {scope: case, onEnd: rollback}\n"
+                +"evidence: {sql: hash, parameters: masked}\n");
+        writeUtf8(helpers.resolve("audit.yaml"),"schemaVersion: att-dbhelper/v2.6\nid: audit\nname: Audit\ndescription: Unselected valid Helper\n"
+                +"connection:\n  url: 'jdbc:h2:mem:att_snapshot_audit;DB_CLOSE_DELAY=-1'\n  username: sa\n"
+                +"  driverClass: org.h2.Driver\n  readOnly: false\n  isolation: readCommitted\n  properties: {}\n"
+                +"statement: {timeoutSeconds: 10}\ntransaction: {scope: case, onEnd: rollback}\n"
+                +"evidence: {sql: hash, parameters: masked}\n");
+        writeUtf8(helpers.resolve("broken.yaml"),"[invalid: helper descriptor\n");
+        Path config=runtimeConfig.resolve("config.yaml");
+        writeUtf8(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\n"
+                +"environments:\n  SIT:\n    dbhelpers: [config/dbhelpers/orders.yaml, config/dbhelpers/audit.yaml, config/dbhelpers/broken.yaml, config/dbhelpers/missing.yaml]\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        writeUtf8(root.resolve("templates/DEPENDENT/template.yaml"),"schemaVersion: att-template/v3.6\nname: DEPENDENT\n"
+                +"description: Selected Helper target\nactions:\n"
+                +"  query: {type: tool, call: \"#{db.orders.scalar(sql='select 1')}\"}\n");
+        Path group=Files.createDirectories(root.resolve("tools/orders"));
+        writeUtf8(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: orders\n"
+                +"name: Orders\ndescription: Helper-backed aliases\ntools: [read.yaml]\n");
+        writeUtf8(group.resolve("read.yaml"),"schemaVersion: att-tool/v1\nid: read\nname: Read orders\n"
+                +"description: Helper-backed Package Tool alias\ncall: \"#{db.orders.scalar(sql='select 1')}\"\narguments: {}\n");
+        Path flow=Files.createDirectories(root.resolve("templates/flows/payments"));
+        writeUtf8(flow.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: payments.alias.v1\nname: Alias flow\n"
+                +"description: Selected Flow invoking a helper-backed alias\nactions:\n"
+                +"  query: {type: tool, call: \"#{orders.read()}\"}\n");
+        att.config.FrameworkConfig selectedConfig=new FrameworkConfigLoader().loadExecutionSnapshot(config,
+                att.config.RuntimeConfigPath.root(config),root,"SIT");
+        assertNotNull(selectedConfig.dbHelper("orders"));
+        assertNotNull(selectedConfig.dbHelper("audit"));
+        assertNotNull(selectedConfig.tool("orders.read"));
+
+        try(PackageResourceInspector inspector=new PackageResourceInspector(root,config,"SIT",Collections.<String>emptyList(),65536,262144)) {
+            Map<String,Object> validated=inspector.validateDebugInput("template","DEPENDENT",
+                    Collections.<String,Object>singletonMap("schemaVersion","att-debug/v1.2"));
+            assertEquals("DEPENDENT",((Map<?,?>)validated.get("target")).get("id"));
+            Map<String,Object> alias=inspector.validateDebugInput("flow","payments.alias.v1",
+                    Collections.<String,Object>singletonMap("schemaVersion","att-debug/v1.2"));
+            assertEquals("payments.alias.v1",((Map<?,?>)alias.get("target")).get("id"));
+        }
+        assertThrows(IllegalArgumentException.class,
+                ()->new FrameworkConfigLoader().load(config,att.config.RuntimeConfigPath.root(config),root,"SIT"),
+                "Full execution configuration loading must remain strict");
     }
 
     @Test void reusesOneIndexAcrossPagedAndSelectedLookupsForALargePackage() throws Exception {

@@ -591,6 +591,7 @@ public final class FileExpressionResolver {
                     || name.equals("java.lang.Number") || name.equals("java.util.ArrayList")
                     || name.equals("java.util.LinkedHashMap") || name.equals("java.util.HashMap")
                     || name.equals("java.math.BigDecimal") || name.equals("java.math.BigInteger")
+                    || name.equals(byte[].class.getName())
                     || name.startsWith("[Latt.template.ExpressionBlockEvaluator$")
                     || name.equals("[Ljava.lang.Object;");
         }

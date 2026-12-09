@@ -6,7 +6,7 @@ import { AppShellContext, type AppShellContextValue } from '../../AppShell';
 import type { AppRoute, ValidationRouteState } from '../../router';
 import type { AsyncState, PackageSummary, ServerVersion } from '../../types';
 import { ValidationWorkspacePage } from './ValidationWorkspacePage';
-import { safeValidationReportCopy } from './ValidationReport';
+import { ValidationReport, safeValidationReportCopy } from './ValidationReport';
 import type { ValidationReportData, ValidationRequest } from './types';
 
 const report: ValidationReportData = {
@@ -48,6 +48,22 @@ function renderWorkspace({ api, route = { kind: 'validation', scope: 'config' },
 }
 
 describe('ValidationWorkspacePage', () => {
+  it('shows actionable executable diagnostics with the Server request ID', async () => {
+    const executableReport: ValidationReportData = { ...report, scope: 'TOOL', diagnostics: [{
+      code: 'ATT-TOOL-EXEC-005', severity: 'ERROR', message: 'The validation Worker reports that the resolved file is not executable: '
+        +'commandRole=MEMBER; resolvedPath=tools/exehelper.sh; sourceRole=LIVE; posixMode=rw-r--r--; '
+        +'effectiveExecutable=false; inspected /private/tmp/private-package/tools/exehelper.sh',
+    }] };
+    await act(async () => root.render(<ValidationReport report={executableReport} scope="tool" packageId="p"
+      target="sample.member" onRevalidate={vi.fn()} locale="en" />));
+    expect(host.textContent).toContain('request-355');
+    expect(host.textContent).toContain('ATT-TOOL-EXEC-005');
+    expect(host.textContent).toContain('commandRole=MEMBER');
+    expect(host.textContent).toContain('resolvedPath=tools/exehelper.sh');
+    expect(host.textContent).toContain('effectiveExecutable=false');
+    expect(host.textContent).not.toContain('/private/tmp/private-package');
+  });
+
   it('does not validate on page load or scope changes and posts only after the explicit read-only action', async () => {
     const validateResource = vi.fn(async () => report);
     const onRouteChange = vi.fn();

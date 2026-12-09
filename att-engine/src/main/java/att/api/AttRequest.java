@@ -10,6 +10,7 @@ public abstract class AttRequest {
     private final String environment;
     private final Path outputDirectory;
     private final String runId;
+    private boolean acceptedExecutionSnapshot;
 
     protected AttRequest(Path packageRoot, Path configPath, String environment, Path outputDirectory, String runId) {
         if (packageRoot == null) throw new IllegalArgumentException("packageRoot is required");
@@ -24,4 +25,7 @@ public abstract class AttRequest {
     public String environment() { return environment; }
     public Path outputDirectory() { return outputDirectory; }
     public String runId() { return runId; }
+    /** Marks a request whose selected source closure was verified by the Worker snapshot boundary. */
+    public final void markAcceptedExecutionSnapshot() { acceptedExecutionSnapshot = true; }
+    public final boolean acceptedExecutionSnapshot() { return acceptedExecutionSnapshot; }
 }

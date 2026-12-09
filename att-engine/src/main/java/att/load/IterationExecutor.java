@@ -105,6 +105,7 @@ public final class IterationExecutor implements LoadIterationRunner {
         boolean finalized = false;
         ResultStatus status = ResultStatus.ERROR;
         att.validation.Diagnostic diagnostic = null;
+        Throwable primaryFailure = null;
         try {
             Path pending = outputRoot.resolve("load").resolve(safe(request.runId())).resolve("executions")
                     .resolve(".pending-" + LoadIsolation.shortHash(request.iterationId()));
@@ -158,7 +159,8 @@ public final class IterationExecutor implements LoadIterationRunner {
                 context.put("CASE.testdataSelectionDeferred", Boolean.TRUE);
                 context.put("CASE.status", status.name());
             }
-            if (!finalized) resources.db().abortCase();
+            if (!finalized) try { resources.db().abortCase(); }
+            catch (Exception cleanupFailure) { recordCleanupFailure(request, deferred, cleanupFailure, projectRoot); }
         } catch (att.testdata.TestdataStopException stop) {
             status = ResultStatus.SKIPPED;
             if (context != null) {
@@ -166,18 +168,25 @@ public final class IterationExecutor implements LoadIterationRunner {
                 context.put("CASE.testdataStopReason", message(stop));
                 context.put("CASE.status", status.name());
             }
-            if (!finalized) resources.db().abortCase();
+            if (!finalized) try { resources.db().abortCase(); }
+            catch (Exception cleanupFailure) { recordCleanupFailure(request, stop, cleanupFailure, projectRoot); }
         } catch (Exception error) {
             att.validation.DiagnosticException typed = att.validation.DiagnosticException.find(error);
-            diagnostic = typed == null ? null : typed.toDiagnostic();
+            boolean unexpected = typed == null || att.validation.DiagnosticCodes.RUN_FAILED.equals(typed.code());
+            if (typed == null) typed = failureDiagnostic(error);
+            diagnostic = typed.toDiagnostic();
+            primaryFailure = error;
             status = ResultStatus.ERROR;
             if (context != null) {
                 context.put("CASE.status", status.name());
-                context.put("CASE.error", typed == null ? message(error) : typed.format());
-                if (typed != null) context.put("CASE.errorDiagnostic", typed.toDiagnostic().toMap());
+                context.put("CASE.error", LoadFailureDiagnostic.safe(typed.format()));
+                context.put("CASE.errorDiagnostic", typed.toDiagnostic().toMap());
             }
-            if (log != null) try { log.append("LOAD ERROR", typed == null ? message(error) : typed.toDiagnostic().toMap()); } catch (Exception ignored) { }
-            if (!finalized) resources.db().abortCase();
+            if (log != null) try { log.append("LOAD ERROR", typed.toDiagnostic().toMap()); }
+            catch (Exception persistenceFailure) { error.addSuppressed(persistenceFailure); }
+            if (!finalized) try { resources.db().abortCase(); }
+            catch (Exception cleanupFailure) { error.addSuppressed(cleanupFailure); }
+            if (unexpected) logProtectedFailure(request, error, projectRoot);
             if (error instanceof InterruptedException) Thread.currentThread().interrupt();
         } finally {
             if (context != null) context.put("CASE.durationMs", Duration.between(started, Instant.now()).toMillis());
@@ -188,9 +197,11 @@ public final class IterationExecutor implements LoadIterationRunner {
                     if (diagnostic.code() != null) outcome.put("code", diagnostic.code());
                     if (diagnostic.summary() != null) outcome.put("summary", diagnostic.summary());
                 }
-                try { log.append("LOAD OUTCOME", outcome); } catch (Exception ignored) { }
+                try { log.append("LOAD OUTCOME", outcome); }
+                catch (Exception cleanupFailure) { recordCleanupFailure(request, primaryFailure, cleanupFailure, projectRoot); }
             }
-            if (log != null) try { log.close(); } catch (Exception ignored) { }
+            if (log != null) try { log.close(); }
+            catch (Exception cleanupFailure) { recordCleanupFailure(request, primaryFailure, cleanupFailure, projectRoot); }
         }
         Duration duration = Duration.between(started, Instant.now());
         boolean retainEvidence = status == ResultStatus.PASS
@@ -209,7 +220,7 @@ public final class IterationExecutor implements LoadIterationRunner {
                 log.materialize(evidenceLogPath);
                 linkOrCopy(evidenceLogPath, executionWorkspace.resolve("case.log"));
             }
-            catch (Exception ignored) { }
+            catch (Exception cleanupFailure) { recordCleanupFailure(request, primaryFailure, cleanupFailure, projectRoot); }
         }
         if (context != null && evidenceDirectory != null && retainEvidence) {
             try {
@@ -222,16 +233,18 @@ public final class IterationExecutor implements LoadIterationRunner {
                 Path evidenceCase = evidenceDirectory.resolve("case.yaml");
                 Files.write(evidenceCase, caseYaml);
                 linkOrCopy(evidenceCase, executionWorkspace.resolve("case.yaml"));
-            } catch (Exception ignored) { }
+            } catch (Exception cleanupFailure) { recordCleanupFailure(request, primaryFailure, cleanupFailure, projectRoot); }
         }
         boolean evidenceAvailable = retainEvidence && evidenceDirectory != null
                 && Files.isDirectory(evidenceDirectory)
                 && Files.isRegularFile(evidenceDirectory.resolve("case.log"));
         if (evidenceAvailable) {
-            deleteWorkspace(transientWorkspace);
+            IOException cleanupFailure=deleteWorkspace(transientWorkspace);
+            if(cleanupFailure!=null)recordCleanupFailure(request,primaryFailure,cleanupFailure,projectRoot);
             transientWorkspace = null;
         } else {
-            deleteEmptyWorkspace(executionWorkspace);
+            IOException cleanupFailure=deleteEmptyWorkspace(executionWorkspace);
+            if(cleanupFailure!=null)recordCleanupFailure(request,primaryFailure,cleanupFailure,projectRoot);
         }
         CaseExecutionLog deferredFailureLog = !evidenceAvailable && status != ResultStatus.PASS
                 && (request.captureFailureLog() || request.retainSuccessEvidence()) ? log : null;
@@ -249,26 +262,73 @@ public final class IterationExecutor implements LoadIterationRunner {
         return log;
     }
 
-    private void deleteEmptyWorkspace(Path directory) {
+    static att.validation.DiagnosticException failureDiagnostic(Exception failure) {
+        return new att.validation.DiagnosticException(att.validation.DiagnosticCodes.RUN_FAILED,
+                "LOAD iteration failed", LoadFailureDiagnostic.safe(failure.getMessage() == null
+                        ? failure.getClass().getSimpleName() : failure.getMessage()), null, null,
+                null, null, null, null, null,
+                "Review the protected LOAD diagnostic trace and correct the failing dependency.", failure);
+    }
+
+    static String protectedFailureTrace(String runId, String iterationId, Throwable failure, Path packageRoot) {
+        String correlation=safeCorrelation(runId),execution=safeCorrelation(iterationId);
+        java.io.StringWriter buffer=new java.io.StringWriter();
+        if(failure!=null)failure.printStackTrace(new java.io.PrintWriter(buffer));
+        String trace=att.security.SecretProtection.text(buffer.toString());
+        trace=att.core.PathPresentation.displayDiagnosticText(trace,packageRoot)
+                .replace("\r\n","\n").replace('\r','\n');
+        if(trace.length()>12000)trace=trace.substring(0,12000)+"\n... LOAD trace truncated ...";
+        return "ATT protected failure runId="+correlation+" iterationId="+execution
+                +" stage=load.iteration\nstackTrace:\n"+trace;
+    }
+
+    private static void logProtectedFailure(IterationRequest request, Throwable failure, Path packageRoot) {
+        java.util.logging.Logger.getLogger(IterationExecutor.class.getName()).warning(
+                protectedFailureTrace(request.runId(),request.iterationId(),failure,packageRoot));
+    }
+
+    private static void recordCleanupFailure(IterationRequest request, Throwable primaryFailure,
+                                             Exception cleanupFailure, Path packageRoot) {
+        if(primaryFailure!=null) {
+            primaryFailure.addSuppressed(cleanupFailure);
+            logProtectedFailure(request,primaryFailure,packageRoot);
+        } else logProtectedFailure(request,cleanupFailure,packageRoot);
+    }
+
+    private static String safeCorrelation(String value) {
+        return value!=null&&value.matches("[A-Za-z0-9._:-]{1,100}")?value:"unavailable";
+    }
+
+    private IOException deleteEmptyWorkspace(Path directory) {
         Path boundary = outputRoot.resolve("load").toAbsolutePath().normalize();
         Path current = directory == null ? null : directory.toAbsolutePath().normalize();
         while (current != null && current.startsWith(boundary) && !current.equals(boundary)) {
-            if (!Files.isDirectory(current)) return;
+            if (!Files.isDirectory(current)) return null;
             try (java.nio.file.DirectoryStream<Path> contents = Files.newDirectoryStream(current)) {
-                if (contents.iterator().hasNext()) return;
+                if (contents.iterator().hasNext()) return null;
                 Files.deleteIfExists(current);
-            } catch (IOException ignored) { return; }
+            } catch (IOException failure) { return failure; }
             current = current.getParent();
         }
+        return null;
     }
 
-    private void deleteWorkspace(Path directory) {
-        if (directory == null || !Files.exists(directory)) return;
+    private IOException deleteWorkspace(Path directory) {
+        if (directory == null || !Files.exists(directory)) return null;
+        final IOException[] failure={null};
         try (java.util.stream.Stream<Path> paths = Files.walk(directory)) {
             paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                try { Files.deleteIfExists(path); } catch (IOException ignored) { }
+                try { Files.deleteIfExists(path); }
+                catch (IOException cleanup) {
+                    if(failure[0]==null)failure[0]=cleanup;
+                    else failure[0].addSuppressed(cleanup);
+                }
             });
-        } catch (IOException ignored) { }
+        } catch (IOException cleanup) {
+            if(failure[0]==null)failure[0]=cleanup;
+            else failure[0].addSuppressed(cleanup);
+        }
+        return failure[0];
     }
 
     private Path executionWorkspace(IterationRequest request, String executionId) {

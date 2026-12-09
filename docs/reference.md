@@ -2726,6 +2726,12 @@ Do not place passwords, tokens, private keys, or sensitive customer data in Defi
 
 Machine-readable validation uses `att-validation/v2.1`. Diagnostics include stable codes, severity, file and field, source location when available, and a safe suggestion. Codes are the supported automation interface; message wording can change.
 
+Case locations keep the physical workbook path, sheet, and row as separate fields. The legacy `caseFile` display value may look like `path!sheet:row`; the `!` and following `:` are display separators, not filesystem syntax. Use the structured fields when resolving a file, especially for Windows drive paths.
+
+Server admission failures include the request ID and stage in protected logs. Those logs retain the cause and suppressed cleanup failures, and secret protection redacts credentials. Public responses keep a safe summary and stable code. A stale approved source revision is reported as a conflict; an internal capture or restore failure is reported as a server error; and an oversized snapshot is reported as a size-limit error. These checks happen before a Job is accepted.
+
+RUN, Debug, and LOAD source snapshots contain the selected target's reachable execution dependencies. A broken selected dependency fails validation or admission, while an unrelated broken resource does not block the selected execution. The retained source archive follows that same selected closure, including referenced descriptors, File Expression inputs, and selected Case or LOAD data.
+
 ## CI, packaging, and operations
 
 ATT supports source-tree development and offline release packages.

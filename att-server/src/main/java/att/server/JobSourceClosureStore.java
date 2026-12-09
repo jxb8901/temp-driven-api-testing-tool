@@ -9,6 +9,7 @@ import att.server.api.source.SourceManagementContracts.SourceLease;
 import att.server.api.source.SourceManagementContracts.SourceLeaseRequest;
 import att.server.api.source.SourceManagementContracts.StaleSourceException;
 import att.server.api.source.SourceManagementContracts.VersionedSourceBytes;
+import att.server.api.source.SourceSnapshotLimits;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -54,23 +55,43 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private static final String PACKAGE_DOMAIN = ChangeSetPublisher.PACKAGE_SOURCE;
     private static final String CONFIG_DOMAIN = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
 
+    static final class SnapshotSizeLimitException extends IOException {
+        final String code;
+        SnapshotSizeLimitException(String code, String message) { super(message); this.code = code; }
+    }
+
     static final class SourceProvenance implements AutoCloseable {
         final RevisionSet revisions;
         final String validationFingerprint;
         final List<Map<String,Object>> dependencies;
         final List<String> logicalPaths;
+        final List<String> packageLogicalPaths;
+        final List<String> configLogicalPaths;
         byte[] compiledFilePlans;
         att.server.api.internal.WorkerInspectionArtifact.Lease transferLease;
 
         SourceProvenance(RevisionSet revisions, String validationFingerprint,
                          List<Map<String,Object>> dependencies, List<String> logicalPaths, byte[] compiledFilePlans,
                          att.server.api.internal.WorkerInspectionArtifact.Lease transferLease) {
+            // Preserve the former untyped closure semantics for restored callers.
+            this(revisions, validationFingerprint, dependencies, logicalPaths, logicalPaths,
+                    compiledFilePlans, transferLease);
+        }
+
+        SourceProvenance(RevisionSet revisions, String validationFingerprint,
+                         List<Map<String,Object>> dependencies, List<String> packageLogicalPaths,
+                         List<String> configLogicalPaths, byte[] compiledFilePlans,
+                         att.server.api.internal.WorkerInspectionArtifact.Lease transferLease) {
             this.revisions = java.util.Objects.requireNonNull(revisions);
             if (validationFingerprint != null && !validationFingerprint.matches("[a-f0-9]{64}"))
                 throw new IllegalArgumentException("Execution validation fingerprint is invalid");
             this.validationFingerprint = validationFingerprint;
             this.dependencies = List.copyOf(dependencies == null ? List.of() : dependencies);
-            this.logicalPaths = List.copyOf(logicalPaths == null ? List.of() : logicalPaths);
+            this.packageLogicalPaths = List.copyOf(packageLogicalPaths == null ? List.of() : packageLogicalPaths);
+            this.configLogicalPaths = List.copyOf(configLogicalPaths == null ? List.of() : configLogicalPaths);
+            LinkedHashSet<String> allPaths = new LinkedHashSet<>(this.packageLogicalPaths);
+            allPaths.addAll(this.configLogicalPaths);
+            this.logicalPaths = List.copyOf(allPaths);
             this.compiledFilePlans = compiledFilePlans;
             this.transferLease = transferLease;
         }
@@ -109,15 +130,21 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         final String configRelativePath;
         final List<Map<String,Object>> dependencies;
         final List<String> logicalPaths;
+        final List<String> packageLogicalPaths;
+        final List<String> configLogicalPaths;
 
         SourceSnapshot(String leaseId, RevisionSet revisions, Path directory, Path packageRoot, Path configRoot, Path workerConfigPath,
                        Path archivePath, String archiveSha256, String configRelativePath,
-                       List<Map<String,Object>> dependencies, List<String> logicalPaths) {
+                       List<Map<String,Object>> dependencies, List<String> packageLogicalPaths,
+                       List<String> configLogicalPaths) {
             this.leaseId=leaseId;this.revisions=revisions;this.directory=directory;this.packageRoot=packageRoot;
             this.configRoot=configRoot;this.workerConfigPath=workerConfigPath;
             this.archivePath=archivePath;this.archiveSha256=archiveSha256;this.configRelativePath=configRelativePath;
             this.dependencies=List.copyOf(dependencies==null?List.of():dependencies);
-            this.logicalPaths=List.copyOf(logicalPaths==null?List.of():logicalPaths);
+            this.packageLogicalPaths=List.copyOf(packageLogicalPaths==null?List.of():packageLogicalPaths);
+            this.configLogicalPaths=List.copyOf(configLogicalPaths==null?List.of():configLogicalPaths);
+            LinkedHashSet<String> allPaths=new LinkedHashSet<>(this.packageLogicalPaths);allPaths.addAll(this.configLogicalPaths);
+            this.logicalPaths=List.copyOf(allPaths);
         }
     }
 
@@ -141,6 +168,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         public String configRoot;
         public String configPath;
         public List<String> logicalPaths;
+        public List<String> packageLogicalPaths;
+        public List<String> configLogicalPaths;
         public List<Map<String,Object>> dependencies;
         public String snapshotArchivePath;
         public String snapshotArchiveSha256;
@@ -209,6 +238,14 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                 compiledFilePlans,transferLease);
     }
 
+    SourceProvenance provenance(RevisionSet revisions, String validationFingerprint,
+                                List<Map<String,Object>> dependencies, List<String> packageLogicalPaths,
+                                List<String> configLogicalPaths, byte[] compiledFilePlans,
+                                att.server.api.internal.WorkerInspectionArtifact.Lease transferLease) {
+        return new SourceProvenance(revisions, validationFingerprint, dependencies, packageLogicalPaths,
+                configLogicalPaths, compiledFilePlans, transferLease);
+    }
+
     @Override public synchronized SourceLease acquire(SourceLeaseRequest request) throws IOException, StaleSourceException {
         return acquire(request, null, List.of(), null);
     }
@@ -238,7 +275,26 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         record.configRevisionKey = configKey;
         record.packageRoot = packageSource.root.toString();
         record.configRoot = configSource.root.toString();
-        record.logicalPaths = List.copyOf(request.logicalPaths);
+        if(request.legacyUnscopedPaths) {
+            LinkedHashSet<String> packagePaths=new LinkedHashSet<>(),configPaths=new LinkedHashSet<>();
+            for(String logicalPath:request.logicalPaths) {
+                Path packageFile=packageSource.root.resolve(logicalPath).normalize();
+                Path configFile=configSource.root.resolve(logicalPath).normalize();
+                if(!packageFile.startsWith(packageSource.root)||!configFile.startsWith(configSource.root))throw new StaleSourceException();
+                if(Files.exists(packageFile,LinkOption.NOFOLLOW_LINKS))packagePaths.add(logicalPath);
+                if(Files.exists(configFile,LinkOption.NOFOLLOW_LINKS))configPaths.add(logicalPath);
+                if(!Files.exists(packageFile,LinkOption.NOFOLLOW_LINKS)&&!Files.exists(configFile,LinkOption.NOFOLLOW_LINKS))
+                    throw new StaleSourceException();
+            }
+            record.packageLogicalPaths=List.copyOf(packagePaths);
+            record.configLogicalPaths=List.copyOf(configPaths);
+        } else {
+            record.packageLogicalPaths = List.copyOf(request.packageLogicalPaths);
+            record.configLogicalPaths = List.copyOf(request.configLogicalPaths);
+        }
+        LinkedHashSet<String> approvedPaths=new LinkedHashSet<>(record.packageLogicalPaths);
+        approvedPaths.addAll(record.configLogicalPaths);
+        record.logicalPaths = List.copyOf(approvedPaths);
         record.dependencies = List.of();
         record.owners = new LinkedHashSet<>(Set.of(request.ownerReference));
         if (workerConfigPath != null)
@@ -247,7 +303,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             createSnapshotArchive(record, compiledFilePlans);
             persist(record);
         } catch (IOException failure) {
-            deleteSnapshotFiles(record);
+            try { deleteSnapshotFiles(record); }
+            catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         }
         leases.put(record.id, record);
@@ -318,7 +375,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         try(DirectoryStream<Path> paths=Files.newDirectoryStream(leasesDirectory,"L*.json")) {
             for(Path path:paths) {
                 if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)
-                        ||Files.size(path)>1024*1024) { leaseIndexIncomplete=true;continue; }
+                        ||Files.size(path)>SourceSnapshotLimits.MAX_METADATA_BYTES) { leaseIndexIncomplete=true;continue; }
                 try {
                     LeaseRecord record=ServerRuntime.JSON.readValue(path.toFile(),LeaseRecord.class);
                     if(record.id==null||!record.id.matches("L[A-F0-9]{32}")||record.owners==null||record.owners.isEmpty()
@@ -326,6 +383,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                             ||!path.getFileName().toString().equals(record.id+".json")) {
                         leaseIndexIncomplete=true;continue;
                     }
+                    normalizeLeasePaths(record);
                     present.add(record.id);leases.put(record.id,record);
                 } catch(Exception invalid) { leaseIndexIncomplete=true; }
             }
@@ -352,9 +410,56 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                                                List<Map<String,Object>> dependencies,byte[] compiledFilePlans) throws IOException {
         LeaseRecord record=leases.get(leaseId);
         if(record==null)throw new IOException("The immutable source lease is unavailable");
-        configureSnapshot(record, workerConfigPath, dependencies, compiledFilePlans);
-        createSnapshotArchive(record,compiledFilePlans);
-        persist(record);
+        if(record.configPath!=null&&record.snapshotArchiveSha256!=null)
+            throw new IOException("The immutable source lease already has a Worker snapshot");
+        String oldConfigPath=record.configPath,oldPlansDigest=record.compiledFilePlansSha256;
+        String oldArchivePath=record.snapshotArchivePath,oldArchiveDigest=record.snapshotArchiveSha256;
+        String oldPackageDigest=record.packageTreeDigest,oldConfigDigest=record.configTreeDigest;
+        String oldPackageExecutableDigest=record.packageExecutableDigest,oldConfigExecutableDigest=record.configExecutableDigest;
+        List<String> oldLogicalPaths=record.logicalPaths;
+        List<String> oldPackageLogicalPaths=record.packageLogicalPaths,oldConfigLogicalPaths=record.configLogicalPaths;
+        List<Map<String,Object>> oldDependencies=record.dependencies;
+        Path archive=snapshotsDirectory.resolve(record.id+".zip"),rollbackArchive=null;
+        boolean rollbackArchiveReady=false;
+        byte[] oldLeaseBytes=null;
+        try {
+            Path lease=leasePath(record.id);
+            if(Files.isRegularFile(lease,LinkOption.NOFOLLOW_LINKS)&&!Files.isSymbolicLink(lease))
+                oldLeaseBytes=Files.readAllBytes(lease);
+            if(oldArchiveDigest!=null&&Files.isRegularFile(archive,LinkOption.NOFOLLOW_LINKS)
+                    &&!Files.isSymbolicLink(archive)) {
+                if(!oldArchiveDigest.equals(digestFile(archive)))throw new StaleSourceException();
+                rollbackArchive=snapshotsDirectory.resolve(".rollback-"+record.id+"-"+UUID.randomUUID().toString().replace("-",""));
+                Files.copy(archive,rollbackArchive,StandardCopyOption.COPY_ATTRIBUTES);
+                rollbackArchiveReady=true;
+            }
+            configureSnapshot(record, workerConfigPath, dependencies, compiledFilePlans);
+            createSnapshotArchive(record,compiledFilePlans);
+            persist(record);
+            if(rollbackArchive!=null)Files.deleteIfExists(rollbackArchive);
+        } catch(IOException failure) {
+            try {
+                if(rollbackArchiveReady&&rollbackArchive!=null&&Files.exists(rollbackArchive,LinkOption.NOFOLLOW_LINKS))
+                    Files.move(rollbackArchive,archive,StandardCopyOption.REPLACE_EXISTING);
+                else if(oldArchiveDigest==null||!oldArchiveDigest.equals(digestIfRegular(archive)))
+                    Files.deleteIfExists(archive);
+            } catch(IOException cleanup) { failure.addSuppressed(cleanup); }
+            record.configPath=oldConfigPath;record.compiledFilePlansSha256=oldPlansDigest;
+            record.logicalPaths=oldLogicalPaths;record.packageLogicalPaths=oldPackageLogicalPaths;
+            record.configLogicalPaths=oldConfigLogicalPaths;record.dependencies=oldDependencies;
+            record.snapshotArchivePath=oldArchivePath;record.snapshotArchiveSha256=oldArchiveDigest;
+            record.packageTreeDigest=oldPackageDigest;record.configTreeDigest=oldConfigDigest;
+            record.packageExecutableDigest=oldPackageExecutableDigest;record.configExecutableDigest=oldConfigExecutableDigest;
+            if(oldLeaseBytes!=null)try { writeAtomic(leasePath(record.id),oldLeaseBytes); }
+            catch(IOException cleanup) { failure.addSuppressed(cleanup); }
+            if(rollbackArchive!=null)try { Files.deleteIfExists(rollbackArchive); }
+            catch(IOException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
+    }
+
+    private static String digestIfRegular(Path path) throws IOException {
+        return !Files.isSymbolicLink(path)&&Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)?digestFile(path):null;
     }
 
     private static void configureSnapshot(LeaseRecord record, Path workerConfigPath,
@@ -365,9 +470,14 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         if(!file.startsWith(root)||!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)||Files.isSymbolicLink(workerConfigPath))
             throw new StaleSourceException();
         record.configPath=root.relativize(file).toString().replace(java.io.File.separatorChar,'/');
-        if(!record.logicalPaths.contains(record.configPath)) {
-            List<String> paths=new ArrayList<>(record.logicalPaths);paths.add(record.configPath);record.logicalPaths=List.copyOf(paths);
-        }
+        LinkedHashSet<String> configPaths=new LinkedHashSet<>(record.configLogicalPaths==null
+                ?Collections.<String>emptyList():record.configLogicalPaths);
+        configPaths.add(record.configPath);
+        record.configLogicalPaths=List.copyOf(configPaths);
+        LinkedHashSet<String> allPaths=new LinkedHashSet<>(record.packageLogicalPaths==null
+                ?Collections.<String>emptyList():record.packageLogicalPaths);
+        allPaths.addAll(record.configLogicalPaths);
+        record.logicalPaths=List.copyOf(allPaths);
         record.dependencies=dependencies==null?List.of():List.copyOf(dependencies);
         record.compiledFilePlansSha256=digest(compiledFilePlans);
     }
@@ -380,7 +490,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
 
     synchronized SourceSnapshot snapshotForOwner(String ownerReference) throws IOException {
         for(LeaseRecord record:leases.values())if(record.owners!=null&&record.owners.contains(ownerReference)) {
-            if(!snapshotAvailable(record))throw new StaleSourceException();
+            verifySnapshot(record);
             Path root=materializeSnapshot(record);
             Path packageRoot=root.resolve("package");
             Path configRoot=root.resolve("config");
@@ -391,7 +501,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                     ||Files.isSymbolicLink(workerConfig))throw new StaleSourceException();
             return new SourceSnapshot(record.id,revisions,root,packageRoot,configRoot,workerConfig,
                     Path.of(record.snapshotArchivePath),record.snapshotArchiveSha256,record.configPath,
-                    record.dependencies,record.logicalPaths);
+                    record.dependencies,record.packageLogicalPaths,record.configLogicalPaths);
         }
         throw new StaleSourceException();
     }
@@ -453,6 +563,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                     throw new IOException("The source path is outside the approved closure");
                 RevisionSet revisions = revisionSet(record.revisions);
                 Path verified = verifiedArchiveCopy(record);
+                Throwable primaryFailure=null;
                 try (ZipFile archive = new ZipFile(verified.toFile())) {
                     ZipEntry entry = archive.getEntry("package/" + normalized);
                     RevisionIdentity identity = revisions.businessSource;
@@ -470,21 +581,32 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                         bytes = output.toByteArray();
                     }
                     return new VersionedSourceBytes(identity, normalized, digest(bytes), bytes);
-                } finally { Files.deleteIfExists(verified); }
+                } catch(IOException|RuntimeException failure) {
+                    primaryFailure=failure;
+                    throw failure;
+                } finally {
+                    try { Files.deleteIfExists(verified); }
+                    catch(IOException cleanup) {
+                        if(primaryFailure!=null)primaryFailure.addSuppressed(cleanup);
+                        else throw cleanup;
+                    }
+                }
             }
         }
         @Override public SourceLease retain(String ownerReference) throws IOException {
             if (ownerReference == null || ownerReference.isBlank()) throw new IllegalArgumentException("A source lease owner is required");
             synchronized (JobSourceClosureStore.this) {
                 LeaseRecord record = requireLease(id, owner);
-                if (record.owners.add(ownerReference)) persist(record);
+                if (record.owners.add(ownerReference)) try { persist(record); }
+                catch (IOException failure) { record.owners.remove(ownerReference); throw failure; }
                 return new LeaseHandle(id, ownerReference);
             }
         }
         @Override public void close() {
             if (closed) return;
             closed = true;
-            try { release(id, owner); } catch (IOException ignored) { }
+            try { release(id, owner); }
+            catch (IOException failure) { logLeaseFailure(id, owner, "source-lease.release", failure); }
         }
     }
 
@@ -496,26 +618,73 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     }
 
     private boolean snapshotAvailable(LeaseRecord record) {
+        try { verifySnapshot(record); return true; }
+        catch (Exception unavailable) {
+            String owner = record.owners == null || record.owners.isEmpty() ? "unavailable" : record.owners.iterator().next();
+            logLeaseFailure(record.id, owner, "source-snapshot.verify", unavailable);
+            return false;
+        }
+    }
+
+    void logOwnerFailure(String owner, String stage, Throwable failure) {
+        String id = "unavailable";
+        for (LeaseRecord record : leases.values())
+            if (record.owners != null && record.owners.contains(owner)) { id = record.id; break; }
+        logLeaseFailure(id, owner, stage, failure);
+    }
+
+    private void logLeaseFailure(String leaseId, String owner, String stage, Throwable failure) {
+        if (failure == null) return;
+        String correlation = owner != null && owner.matches("[A-Za-z0-9._:-]{1,160}") ? owner : "unavailable";
+        String lease = leaseId != null && leaseId.matches("[A-Za-z0-9._:-]{1,160}") ? leaseId : "unavailable";
+        String phase = stage != null && stage.matches("[A-Za-z0-9_.-]{1,100}") ? stage : "unknown";
+        java.io.StringWriter buffer = new java.io.StringWriter();
+        failure.printStackTrace(new java.io.PrintWriter(buffer));
+        String trace = att.security.SecretProtection.text(buffer.toString());
+        LeaseRecord record = leases.get(leaseId);
+        if (record != null) {
+            for (String root : new String[] { record.packageRoot, record.configRoot }) {
+                if (root == null) continue;
+                try { trace = att.core.PathPresentation.displayDiagnosticText(trace, java.nio.file.Paths.get(root)); }
+                catch (RuntimeException ignoredInvalidRoot) { }
+            }
+        }
+        trace = trace.replace("\r\n", "\n").replace('\r', '\n');
+        if (trace.length() > 12000) trace = trace.substring(0, 12000) + "\n... source lease trace truncated ...";
+        java.util.logging.Logger.getLogger(JobSourceClosureStore.class.getName()).warning(
+                "ATT protected failure ownerReference=" + correlation + " leaseId=" + lease
+                        + " stage=" + phase + "\nstackTrace:\n" + trace);
+    }
+
+    private void verifySnapshot(LeaseRecord record) throws IOException {
         if (record.configPath == null || record.logicalPaths == null || record.logicalPaths.isEmpty()
                 || record.snapshotArchiveSha256 == null || record.packageTreeDigest == null || record.configTreeDigest == null
                 || record.packageExecutableDigest == null || record.configExecutableDigest == null
                 || record.compiledFilePlansSha256 == null || !record.compiledFilePlansSha256.matches("[a-f0-9]{64}"))
-            return false;
+            throw new StaleSourceException();
         Path verified = null;
+        Throwable primaryFailure = null;
         try {
             verified = verifiedArchiveCopy(record);
             try (ZipFile archive = new ZipFile(verified.toFile())) {
                 JsonNode manifest = readSnapshotManifest(archive);
-                if (!snapshotManifestMatches(record, manifest)) return false;
+                if (!snapshotManifestMatches(record, manifest)) throw new StaleSourceException();
                 String configEntry = "config/" + record.configPath;
-                if (archive.getEntry(configEntry) == null) return false;
+                if (archive.getEntry(configEntry) == null) throw new StaleSourceException();
                 ZipEntry plans=archive.getEntry("file-plans.bin");
                 if(plans==null||plans.isDirectory()||plans.getSize()<=0||plans.getSize()>128L*1024L*1024L
-                        ||!record.compiledFilePlansSha256.equals(digestEntry(archive,plans)))return false;
-                return true;
+                        ||!record.compiledFilePlansSha256.equals(digestEntry(archive,plans)))throw new StaleSourceException();
             }
-        } catch (Exception unavailable) { return false; }
-        finally { if (verified != null) try { Files.deleteIfExists(verified); } catch (IOException ignored) { } }
+        } catch (java.util.zip.ZipException invalidArchive) {
+            primaryFailure=invalidArchive;
+            throw new StaleSourceException(invalidArchive);
+        } catch (IOException | RuntimeException unavailable) {
+            primaryFailure = unavailable;
+            throw unavailable;
+        } finally {
+            if (verified != null) try { Files.deleteIfExists(verified); }
+            catch (IOException cleanup) { if (primaryFailure != null) primaryFailure.addSuppressed(cleanup); else throw cleanup; }
+        }
     }
 
     private Path verifiedArchiveCopy(LeaseRecord record) throws IOException {
@@ -533,7 +702,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             if (!record.snapshotArchiveSha256.equals(digestFile(copy))) throw new StaleSourceException();
             return copy;
         } catch (Exception failure) {
-            Files.deleteIfExists(copy);
+            try { Files.deleteIfExists(copy); }
+            catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             if (failure instanceof IOException io) throw io;
             throw new IOException("The immutable source snapshot is unavailable", failure);
         }
@@ -542,10 +712,11 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private Path materializeSnapshot(LeaseRecord record) throws IOException {
         Path destination = materializedDirectory.resolve(record.id);
         if (materializedMatches(record, destination)) return destination;
-        deleteTree(destination);
+        deleteTreeStrict(destination);
         Path temporary = materializedDirectory.resolve("." + record.id + ".tmp-" + UUID.randomUUID().toString().replace("-", ""));
         createPrivateDirectory(temporary);
         Path verified = null;
+        Throwable primaryFailure = null;
         try {
             verified = verifiedArchiveCopy(record);
             try (ZipFile archive = new ZipFile(verified.toFile())) {
@@ -567,12 +738,20 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             forceDirectory(materializedDirectory);
             return destination;
         } catch (IOException failure) {
-            deleteTree(temporary);
+            primaryFailure = failure;
+            try { deleteTreeStrict(temporary); }
+            catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
-        } catch (Exception failure) {
-            deleteTree(temporary);
-            throw new IOException("The immutable source snapshot could not be restored", failure);
-        } finally { if (verified != null) Files.deleteIfExists(verified); }
+        } catch (Exception unavailable) {
+            IOException wrapped = new IOException("The immutable source snapshot could not be restored", unavailable);
+            primaryFailure = wrapped;
+            try { deleteTreeStrict(temporary); }
+            catch (IOException cleanup) { wrapped.addSuppressed(cleanup); }
+            throw wrapped;
+        } finally {
+            if (verified != null) try { Files.deleteIfExists(verified); }
+            catch (IOException cleanup) { if (primaryFailure != null) primaryFailure.addSuppressed(cleanup); else throw cleanup; }
+        }
     }
 
     private boolean materializedMatches(LeaseRecord record, Path destination) {
@@ -590,13 +769,18 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         } catch (Exception unavailable) { return false; }
     }
 
-    private JsonNode readSnapshotManifest(ZipFile archive) throws IOException {
+    JsonNode readSnapshotManifest(ZipFile archive) throws IOException {
         ZipEntry entry = archive.getEntry("manifest.json");
-        if (entry == null || entry.isDirectory() || entry.getSize() > 1024 * 1024) throw new StaleSourceException();
+        if (entry == null || entry.isDirectory() || entry.getSize() < 0
+                || entry.getSize() > SourceSnapshotLimits.MAX_METADATA_BYTES) throw new StaleSourceException();
         try (InputStream input = archive.getInputStream(entry)) {
-            byte[] bytes = input.readNBytes(1024 * 1024 + 1);
-            if (bytes.length > 1024 * 1024) throw new StaleSourceException();
-            JsonNode manifest = ServerRuntime.JSON.readTree(bytes);
+            byte[] bytes = input.readNBytes(SourceSnapshotLimits.MAX_METADATA_BYTES + 1);
+            if (bytes.length > SourceSnapshotLimits.MAX_METADATA_BYTES) throw new StaleSourceException();
+            JsonNode manifest;
+            try { manifest = ServerRuntime.JSON.readTree(bytes); }
+            catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+                throw new StaleSourceException(invalid);
+            }
             if (manifest == null || !SNAPSHOT_VERSION.equals(manifest.path("schemaVersion").asText())) throw new StaleSourceException();
             return manifest;
         }
@@ -614,6 +798,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                 && java.util.Objects.equals(record.configExecutableDigest,manifest.path("configExecutableDigest").asText(null))
                 && java.util.Objects.equals(record.packageExecutableDigest,executableDigestManifest(manifest.path("packageExecutableFiles")))
                 && java.util.Objects.equals(record.configExecutableDigest,executableDigestManifest(manifest.path("configExecutableFiles")))
+                && (!manifest.has("packageLogicalPaths") || manifestPathsMatch(manifest.path("packageLogicalPaths"),record.packageLogicalPaths))
+                && (!manifest.has("configLogicalPaths") || manifestPathsMatch(manifest.path("configLogicalPaths"),record.configLogicalPaths))
                 && revisions.packageSourceRevision.revision.equals(manifest.path("packageSourceRevision")
                         .asText(manifest.path("packageRevision").asText()))
                 && revisions.packageSourceRevision.revision.equals(manifest.path("packageRevision").asText(
@@ -622,6 +808,13 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                 && (revisions.executionRevisionDigest==null
                     ?manifest.path("executionRevisionDigest").isMissingNode()||manifest.path("executionRevisionDigest").isNull()
                     :revisions.executionRevisionDigest.revision.equals(manifest.path("executionRevisionDigest").asText()));
+    }
+
+    private static boolean manifestPathsMatch(JsonNode paths,List<String> expected) {
+        if(paths==null||!paths.isArray()||expected==null||paths.size()!=expected.size())return false;
+        for(int index=0;index<expected.size();index++)
+            if(!paths.get(index).isTextual()||!expected.get(index).equals(paths.get(index).asText()))return false;
+        return true;
     }
 
     private void extractSnapshotTree(ZipFile archive, Path destination, String tree, JsonNode symlinks,
@@ -697,31 +890,33 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private void createSnapshotArchive(LeaseRecord record,byte[] compiledFilePlans) throws IOException {
         Path packageRoot=Path.of(record.packageRoot),configRoot=Path.of(record.configRoot);
         try {
-            String packageBefore=SourceRevisionStore.treeDigest(packageRoot),configBefore=SourceRevisionStore.treeDigest(configRoot);
-            String packageModesBefore=executableDigestTree(packageRoot),configModesBefore=executableDigestTree(configRoot);
             List<CapturedEntry> packageEntries=new ArrayList<>(),configEntries=new ArrayList<>();
             Map<String,String> packageLinks=new LinkedHashMap<>(),configLinks=new LinkedHashMap<>();
             long[] total={0};
+            Set<String> packagePaths=selectedSnapshotPaths(record.packageLogicalPaths);
+            Set<String> configPaths=selectedSnapshotPaths(record.configLogicalPaths);
             Path archive=snapshotsDirectory.resolve(record.id+".zip");
             if(Files.isSymbolicLink(archive))throw new IOException("The source snapshot archive path is unsafe");
             Path temporary=snapshotsDirectory.resolve("."+record.id+".tmp-"+UUID.randomUUID().toString().replace("-",""));
             try {
                 try(OutputStream file=Files.newOutputStream(temporary,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
                     ZipOutputStream zip=new ZipOutputStream(file,StandardCharsets.UTF_8)) {
-                    captureTree(zip,packageRoot,"package",packageEntries,packageLinks,total);
-                    captureTree(zip,configRoot,"config",configEntries,configLinks,total);
+                    captureTree(zip,packageRoot,"package",packageEntries,packageLinks,total,packagePaths);
+                    captureTree(zip,configRoot,"config",configEntries,configLinks,total,configPaths);
+                    Set<String> capturedPackagePaths=new LinkedHashSet<>(),capturedConfigPaths=new LinkedHashSet<>();
+                    for(CapturedEntry entry:packageEntries)capturedPackagePaths.add(entry.path);
+                    for(CapturedEntry entry:configEntries)capturedConfigPaths.add(entry.path);
+                    if(!capturedPackagePaths.containsAll(packagePaths))
+                        throw new MissingSnapshotSourceException(firstMissing(packagePaths, capturedPackagePaths));
+                    if(!capturedConfigPaths.containsAll(configPaths))
+                        throw new MissingSnapshotSourceException(firstMissing(configPaths, capturedConfigPaths));
+                    verifyCapturedTree(packageRoot,packageEntries);
+                    verifyCapturedTree(configRoot,configEntries);
                     String packageDigest=treeDigest(packageEntries),configDigest=treeDigest(configEntries);
                     String packageModes=executableDigestEntries(packageEntries),configModes=executableDigestEntries(configEntries);
-                    if(!packageBefore.equals(packageDigest)||!configBefore.equals(configDigest)
-                            ||!packageBefore.equals(SourceRevisionStore.treeDigest(packageRoot))
-                            ||!configBefore.equals(SourceRevisionStore.treeDigest(configRoot))
-                            ||!packageModesBefore.equals(packageModes)||!configModesBefore.equals(configModes)
-                            ||!packageModes.equals(executableDigestTree(packageRoot))
-                            ||!configModes.equals(executableDigestTree(configRoot)))
-                        throw new StaleSourceException();
                     if(compiledFilePlans!=null)try {
                         att.template.FileExpressionResolver.FileExpressionSnapshot.restore(packageRoot,compiledFilePlans);
-                    } catch(Exception stalePlans) { throw new StaleSourceException(); }
+                    } catch(Exception stalePlans) { throw new IOException("The compiled File-expression snapshot could not be restored",stalePlans); }
                     if(compiledFilePlans!=null) {
                         if(compiledFilePlans.length==0||compiledFilePlans.length>128L*1024L*1024L)
                             throw new IOException("The compiled File-expression snapshot is oversized");
@@ -737,14 +932,17 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                         manifest.put("executionRevisionDigest",revisions.executionRevisionDigest.revision);
                     manifest.put("configurationPath",record.configPath);manifest.put("packageTreeDigest",packageDigest);
                     manifest.put("configTreeDigest",configDigest);manifest.put("logicalPaths",record.logicalPaths);
+                    manifest.put("packageLogicalPaths",record.packageLogicalPaths);
+                    manifest.put("configLogicalPaths",record.configLogicalPaths);
                     manifest.put("packageExecutableFiles",executablePaths(packageEntries));
                     manifest.put("configExecutableFiles",executablePaths(configEntries));
                     manifest.put("packageExecutableDigest",packageModes);manifest.put("configExecutableDigest",configModes);
                     manifest.put("dependencies",record.dependencies==null?List.of():record.dependencies);
                     manifest.put("compiledFilePlansSha256",compiledFilePlans==null?null:digest(compiledFilePlans));
                     manifest.put("packageSymlinks",packageLinks);manifest.put("configSymlinks",configLinks);
+                    byte[] manifestBytes=serializeSnapshotManifest(manifest);
                     ZipEntry manifestEntry=new ZipEntry("manifest.json");manifestEntry.setTime(0L);zip.putNextEntry(manifestEntry);
-                    zip.write(ServerRuntime.JSON.writeValueAsBytes(manifest));zip.closeEntry();
+                    zip.write(manifestBytes);zip.closeEntry();
                     zip.finish();
                     record.packageTreeDigest=packageDigest;record.configTreeDigest=configDigest;
                     record.packageExecutableDigest=packageModes;record.configExecutableDigest=configModes;
@@ -757,7 +955,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                 record.snapshotArchivePath=archive.toString();record.snapshotArchiveSha256=digestFile(archive);
                 forceDirectory(snapshotsDirectory);
             } catch(Exception failure) {
-                Files.deleteIfExists(temporary);
+                try { Files.deleteIfExists(temporary); }
+                catch(IOException cleanup) { failure.addSuppressed(cleanup); }
                 if(failure instanceof IOException io)throw io;
                 throw new IOException("Unable to capture immutable source bytes",failure);
             }
@@ -767,19 +966,32 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         }
     }
 
+    private static Set<String> selectedSnapshotPaths(List<String> paths) throws IOException {
+        if(paths==null)throw new StaleSourceException();
+        Set<String> selected=new LinkedHashSet<>();
+        for(String path:paths)selected.add(safeLogicalPath(path));
+        return selected;
+    }
+
+    static byte[] serializeSnapshotManifest(Map<String,Object> manifest) throws IOException {
+        byte[] bytes=ServerRuntime.JSON.writeValueAsBytes(manifest);
+        if(bytes.length>SourceSnapshotLimits.MAX_METADATA_BYTES)
+            throw new SnapshotSizeLimitException("ATT-SOURCE-SNAPSHOT-MANIFEST-LIMIT",
+                    "The immutable source snapshot manifest exceeds its metadata limit");
+        return bytes;
+    }
+
     private static void captureTree(ZipOutputStream zip,Path root,String prefix,List<CapturedEntry> captured,
-                                    Map<String,String> symlinks,long[] total) throws IOException {
+                                    Map<String,String> symlinks,long[] total,Set<String> selectedPaths) throws IOException {
         if(Files.isSymbolicLink(root)||!Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS))throw new StaleSourceException();
-        List<Path> entries=new ArrayList<>();
-        Files.walkFileTree(root,new SimpleFileVisitor<>() {
-            @Override public FileVisitResult visitFile(Path file,BasicFileAttributes attrs)throws IOException {
-                if(attrs.isSymbolicLink()||Files.isSymbolicLink(file)||attrs.isRegularFile()){entries.add(file);return FileVisitResult.CONTINUE;}
-                throw new IOException("Source snapshot contains an unsupported file");
-            }
-        });
-        entries.sort(Comparator.comparing(path->root.relativize(path).toString().replace(java.io.File.separatorChar,'/')));
-        for(Path file:entries) {
-            String relative=safeLogicalPath(root.relativize(file).toString().replace(java.io.File.separatorChar,'/'));
+        List<String> entries=new ArrayList<>(selectedPaths);
+        Collections.sort(entries);
+        for(String relative:entries) {
+            Path file=root.resolve(relative).normalize();
+            if(!file.startsWith(root))throw new StaleSourceException();
+            if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))throw new MissingSnapshotSourceException(relative);
+            if(!Files.isSymbolicLink(file)&&!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("A selected source dependency is not a regular file");
             if(Files.isSymbolicLink(file)) {
                 Path target=Files.readSymbolicLink(file);
                 if(target.isAbsolute()||!file.getParent().resolve(target).normalize().startsWith(root))throw new StaleSourceException();
@@ -803,6 +1015,30 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             if(copied!=declared||executable!=Files.isExecutable(file))throw new StaleSourceException();
             total[0]=total[0]-declared+copied;
             captured.add(new CapturedEntry(relative,"F",java.util.HexFormat.of().formatHex(content.digest()),executable));
+        }
+    }
+
+    private static String firstMissing(Set<String> expected, Set<String> captured) {
+        for(String path:expected)if(!captured.contains(path))return path;
+        return "unknown";
+    }
+
+    static final class MissingSnapshotSourceException extends IOException {
+        MissingSnapshotSourceException(String logicalPath) {
+            super("Selected source dependency is missing: " + logicalPath);
+        }
+    }
+
+    private static void verifyCapturedTree(Path root,List<CapturedEntry> captured) throws IOException {
+        for(CapturedEntry entry:captured) {
+            Path file=root.resolve(entry.path).normalize();
+            if(!file.startsWith(root))throw new StaleSourceException();
+            if("L".equals(entry.type)) {
+                if(!Files.isSymbolicLink(file)||!Files.readSymbolicLink(file).toString()
+                        .replace(java.io.File.separatorChar,'/').equals(entry.fingerprint))throw new StaleSourceException();
+            } else if(Files.isSymbolicLink(file)||!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)
+                    ||!entry.fingerprint.equals(digestFile(file))||entry.executable!=Files.isExecutable(file))
+                throw new StaleSourceException();
         }
     }
 
@@ -892,10 +1128,22 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         return java.util.HexFormat.of().formatHex(digest.digest());
     }
 
-    private void deleteSnapshotFiles(LeaseRecord record) {
+    private void deleteSnapshotFiles(LeaseRecord record) throws IOException {
         if(record==null)return;
-        try { Files.deleteIfExists(snapshotsDirectory.resolve(record.id+".zip")); } catch(IOException ignored) { }
-        deleteTree(materializedDirectory.resolve(record.id));
+        IOException failure=null;
+        try { Files.deleteIfExists(snapshotsDirectory.resolve(record.id+".zip")); }
+        catch(IOException cleanup) { failure=cleanup; }
+        try { deleteTreeStrict(materializedDirectory.resolve(record.id)); }
+        catch(IOException cleanup) { if(failure==null)failure=cleanup;else failure.addSuppressed(cleanup); }
+        if(failure!=null)throw failure;
+    }
+
+    private static void deleteTreeStrict(Path root) throws IOException {
+        if(root==null||!Files.exists(root,LinkOption.NOFOLLOW_LINKS))return;
+        Files.walkFileTree(root,new SimpleFileVisitor<>() {
+            @Override public FileVisitResult visitFile(Path file,BasicFileAttributes attrs)throws IOException { Files.deleteIfExists(file);return FileVisitResult.CONTINUE; }
+            @Override public FileVisitResult postVisitDirectory(Path dir,IOException error)throws IOException { if(error!=null)throw error;Files.deleteIfExists(dir);return FileVisitResult.CONTINUE; }
+        });
     }
 
     private static void deleteTree(Path root) {
@@ -920,7 +1168,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private void loadLeases() throws IOException {
         try (DirectoryStream<Path> paths = Files.newDirectoryStream(leasesDirectory, "L*.json")) {
             for (Path path : paths) {
-                if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 1024 * 1024) {
+                if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                        || Files.size(path) > SourceSnapshotLimits.MAX_METADATA_BYTES) {
                     leaseIndexIncomplete=true;
                     continue;
                 }
@@ -928,7 +1177,10 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                     LeaseRecord record = ServerRuntime.JSON.readValue(path.toFile(), LeaseRecord.class);
                     if (record.id != null && record.id.matches("L[A-F0-9]{32}") && record.owners != null && !record.owners.isEmpty()
                             && record.packageRoot != null && record.configRoot != null && record.revisions != null
-                            && path.getFileName().toString().equals(record.id + ".json")) leases.put(record.id, record);
+                            && path.getFileName().toString().equals(record.id + ".json")) {
+                        normalizeLeasePaths(record);
+                        leases.put(record.id, record);
+                    }
                     else leaseIndexIncomplete=true;
                 } catch (Exception invalid) {
                     leaseIndexIncomplete=true;
@@ -936,6 +1188,20 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                 }
             }
         }
+    }
+
+    private static void normalizeLeasePaths(LeaseRecord record) throws IOException {
+        List<String> legacyPaths=record.logicalPaths==null?Collections.<String>emptyList():record.logicalPaths;
+        if(record.packageLogicalPaths==null) {
+            record.packageLogicalPaths=List.copyOf(legacyPaths);
+        }
+        if(record.configLogicalPaths==null)
+            record.configLogicalPaths=List.copyOf(legacyPaths);
+        for(String path:record.packageLogicalPaths)safeLogicalPath(path);
+        for(String path:record.configLogicalPaths)safeLogicalPath(path);
+        LinkedHashSet<String> allPaths=new LinkedHashSet<>(record.packageLogicalPaths);
+        allPaths.addAll(record.configLogicalPaths);
+        record.logicalPaths=List.copyOf(allPaths);
     }
 
     private void loadRetired() throws IOException {
@@ -948,7 +1214,11 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     }
 
     private void persist(LeaseRecord record) throws IOException {
-        writeAtomic(leasePath(record.id), ServerRuntime.JSON.writeValueAsBytes(record));
+        byte[] bytes=ServerRuntime.JSON.writeValueAsBytes(record);
+        if(bytes.length>SourceSnapshotLimits.MAX_METADATA_BYTES)
+            throw new SnapshotSizeLimitException("ATT-SOURCE-LEASE-METADATA-LIMIT",
+                    "The immutable source lease metadata exceeds its limit");
+        writeAtomic(leasePath(record.id), bytes);
     }
 
     private Path leasePath(String id) throws IOException {
@@ -1002,14 +1272,20 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
 
     private static void writeAtomic(Path path, byte[] bytes) throws IOException {
         Path temporary = path.resolveSibling(path.getFileName() + ".tmp-" + UUID.randomUUID().toString().replace("-", ""));
-        try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-            channel.write(java.nio.ByteBuffer.wrap(bytes)); channel.force(true);
+        try {
+            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                channel.write(java.nio.ByteBuffer.wrap(bytes)); channel.force(true);
+            }
+            try { Files.setPosixFilePermissions(temporary, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)); }
+            catch (UnsupportedOperationException ignored) { }
+            try { Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (java.nio.file.AtomicMoveNotSupportedException unsupported) { Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING); }
+            forceDirectory(path.getParent());
+        } catch (IOException failure) {
+            try { Files.deleteIfExists(temporary); }
+            catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
         }
-        try { Files.setPosixFilePermissions(temporary, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)); }
-        catch (UnsupportedOperationException ignored) { }
-        try { Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
-        catch (java.nio.file.AtomicMoveNotSupportedException unsupported) { Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING); }
-        forceDirectory(path.getParent());
     }
 
     private static void forceDirectory(Path path) {

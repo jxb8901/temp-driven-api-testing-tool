@@ -248,8 +248,13 @@ class ArtifactPublicationFaultTest {
         String id = "J0000000000000001";
         try {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (!Files.exists(pidFile) && System.nanoTime() < deadline) Thread.sleep(10);
-            child = ProcessHandle.of(Long.parseLong(Files.readString(pidFile).trim())).orElseThrow();
+            String childPid = "";
+            while (childPid.isEmpty() && System.nanoTime() < deadline) {
+                if (Files.exists(pidFile)) childPid = Files.readString(pidFile).trim();
+                if (childPid.isEmpty()) Thread.sleep(10);
+            }
+            assertFalse(childPid.isEmpty(), "The shell fixture must publish its child PID before inspection");
+            child = ProcessHandle.of(Long.parseLong(childPid)).orElseThrow();
             WorkerProcessFence fence = new WorkerProcessFence(parent);
             ServerConfig config;
             try (ServerRuntime runtime = runtime(ArtifactArchive::build)) {
@@ -444,14 +449,18 @@ class ArtifactPublicationFaultTest {
 
     @Test void cancellationArchivesPartialOutputOnlyAfterTheSurvivingWriterIsStopped() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeFalse(isWindows(), "Uses a POSIX Worker and detached-writer fixture");
-        Files.createDirectories(temp.resolve("packages/p"));
-        Files.writeString(temp.resolve("packages/p/child-writer.sh"), "#!/bin/sh\ntrap '' TERM\n"
+        Path childWriterFixture = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+                .resolve("target/test-fixtures/child-writer-" + java.util.UUID.randomUUID() + ".sh");
+        Files.createDirectories(childWriterFixture.getParent());
+        Files.writeString(childWriterFixture, "#!/bin/sh\ntrap '' TERM\n"
                 + "printf 'password=att-test-private-canary\\nbusiness=partial\\n' >> \"$1/case.log\"\n"
                 + "touch \"$1/child.ready\"\n"
                 + "while :; do printf 'business=partial\\n' >> \"$1/case.log\"; sleep 0.02; done\n");
+        String childWriterPath=childWriterFixture.toString();
+        String childWriter=shellQuote(childWriterPath);
         String launcher = "#!/bin/sh\nfor argument do [ \"$argument\" = \"-version\" ] && exit 0; done\nIFS= read -r request\n"
                 + "output=$(printf '%s' \"$request\" | sed 's/.*\"outputDirectory\":\"\\([^\"]*\\)\".*/\\1/')\n"
-                + "sh ./child-writer.sh \"$output\" >/dev/null 2>&1 &\n"
+                + "sh " + childWriter + " \"$output\" >/dev/null 2>&1 &\n"
                 + "echo $! > \"$output/child.pid\"\nwait\n";
         var child = new java.util.concurrent.atomic.AtomicReference<ProcessHandle>();
         AtomicInteger publications = new AtomicInteger();
@@ -467,11 +476,13 @@ class ArtifactPublicationFaultTest {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 while ((!Files.exists(output.resolve("child.ready")) || !Files.exists(output.resolve("child.pid")))
                         && System.nanoTime() < deadline) Thread.sleep(10);
-                assertTrue(Files.exists(output.resolve("child.ready")));
+                assertTrue(Files.exists(output.resolve("child.ready")),
+                        "The Worker did not launch the detached writer; job=" + runtime.jobRecord(id)
+                                + " result=" + runtime.resultRecord(id));
                 Process worker = runtime.jobs.get(id).process;
                 long childDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 while (child.get() == null && System.nanoTime() < childDeadline) {
-                    child.set(processWithArgument(worker, "./child-writer.sh"));
+                    child.set(processWithArgument(worker, childWriterPath));
                     if (child.get() == null) Thread.sleep(10);
                 }
                 assertNotNull(child.get(), "The detached writer must be visible in the Worker process tree");
@@ -487,7 +498,7 @@ class ArtifactPublicationFaultTest {
                 assertEquals(1, publications.get());
                 assertFalse(child.get().isAlive());
             } finally { if (child.get() != null && child.get().isAlive()) child.get().destroyForcibly(); }
-        }
+        } finally { Files.deleteIfExists(childWriterFixture); }
     }
 
     @Test void queuedCancellationPublishesItsEmptyArchiveWithoutAReconciliationRetry() throws Exception {
@@ -553,6 +564,10 @@ class ArtifactPublicationFaultTest {
             Thread.sleep(10);
         } while (System.nanoTime() < deadline);
         fail("Archive did not become READY: " + runtime.artifactIndex(id));
+    }
+
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\"'\"'") + "'";
     }
 
     private static ProcessHandle processWithArgument(Process process, String argument) {

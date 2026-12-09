@@ -10,13 +10,19 @@ import java.util.regex.Pattern;
 final class EnvironmentReferences {
     private static final Pattern REFERENCE = Pattern.compile("\\$\\{ENV:([A-Za-z_][A-Za-z0-9_]*)}");
     private final boolean discovery;
+    private final boolean tolerateInvalidDescriptors;
+    private final boolean failOnInvalidPresentDescriptors;
     private final List<HelperDiscoveryFailure> helperFailures;
     private final List<EnvironmentRequirement> requirements;
     private final String helperType, helperId, descriptor;
 
-    private EnvironmentReferences(boolean discovery, List<EnvironmentRequirement> requirements,
+    private EnvironmentReferences(boolean discovery, boolean tolerateInvalidDescriptors,
+                                  boolean failOnInvalidPresentDescriptors,
+                                  List<EnvironmentRequirement> requirements,
                                   String helperType, String helperId, String descriptor, List<HelperDiscoveryFailure> helperFailures) {
         this.discovery = discovery;
+        this.tolerateInvalidDescriptors = tolerateInvalidDescriptors;
+        this.failOnInvalidPresentDescriptors = failOnInvalidPresentDescriptors;
         this.helperFailures = helperFailures;
         this.requirements = requirements;
         this.helperType = helperType;
@@ -24,14 +30,19 @@ final class EnvironmentReferences {
         this.descriptor = descriptor;
     }
 
-    static EnvironmentReferences execution() { return create(false); }
-    static EnvironmentReferences discovery() { return create(true); }
-    private static EnvironmentReferences create(boolean discovery) {
-        return new EnvironmentReferences(discovery, new ArrayList<EnvironmentRequirement>(), "", "", "", new ArrayList<HelperDiscoveryFailure>());
+    static EnvironmentReferences execution() { return create(false, false, false); }
+    static EnvironmentReferences executionSnapshot() { return create(false, true, false); }
+    static EnvironmentReferences acceptedExecutionSnapshot() { return create(false, true, true); }
+    static EnvironmentReferences discovery() { return create(true, true, false); }
+    private static EnvironmentReferences create(boolean discovery, boolean tolerateInvalidDescriptors,
+                                               boolean failOnInvalidPresentDescriptors) {
+        return new EnvironmentReferences(discovery, tolerateInvalidDescriptors, failOnInvalidPresentDescriptors,
+                new ArrayList<EnvironmentRequirement>(), "", "", "", new ArrayList<HelperDiscoveryFailure>());
     }
 
     EnvironmentReferences forHelper(String type, Object id, String path) {
-        return new EnvironmentReferences(discovery, requirements, type, String.valueOf(id), path, helperFailures);
+        return new EnvironmentReferences(discovery, tolerateInvalidDescriptors, failOnInvalidPresentDescriptors, requirements,
+                type, String.valueOf(id), path, helperFailures);
     }
 
     List<EnvironmentRequirement> requirements() {
@@ -39,6 +50,8 @@ final class EnvironmentReferences {
     }
 
     boolean isDiscovery() { return discovery; }
+    boolean tolerateInvalidDescriptors() { return tolerateInvalidDescriptors; }
+    boolean failOnInvalidPresentDescriptors() { return failOnInvalidPresentDescriptors; }
     int requirementCount() { return requirements.size(); }
     void discardRequirementsAfter(int count) { requirements.subList(count, requirements.size()).clear(); }
     void helperFailure(String type, String path, String state) {
@@ -61,8 +74,18 @@ final class EnvironmentReferences {
             return configured;
         }
         String value = att.security.ExecutionEnvironment.get(variable);
-        if (value == null || (nonEmpty && value.trim().isEmpty()))
-            throw new IllegalArgumentException(field + " references missing or empty environment variable " + variable);
+        if (value == null || (nonEmpty && value.trim().isEmpty())) {
+            String detail = field + " references missing or empty environment variable " + variable;
+            if (failOnInvalidPresentDescriptors) {
+                IllegalArgumentException cause = new IllegalArgumentException(detail);
+                throw new att.validation.DiagnosticException(att.validation.DiagnosticCodes.CONFIG_INVALID,
+                        "Selected Helper configuration requires an unavailable environment variable",
+                        "A required environment variable for the selected Helper is missing or empty.",
+                        descriptor, field, null, null, null, null, null,
+                        "Configure the required variable in the Worker execution environment, then retry.", cause);
+            }
+            throw new IllegalArgumentException(detail);
+        }
         return value;
     }
 }

@@ -49,7 +49,11 @@ final class ServerRuntimeTestSupport {
                     if(sourceOperationError==null||sourceOperationError.isBlank())sourceOperation(request);
                     else {
                         System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","DIAGNOSTIC",
-                                "code",sourceOperationError,"summary","fixture source operation failure")));
+                                "code",sourceOperationError,"summary","fixture source operation failure",
+                                "protectedCause","java.io.IOException: selected dependency capture failed\n"
+                                        +"\\tat fixture.SourceClosure.capture(SourceClosure.java:42)\n"
+                                        +"Caused by: java.lang.IllegalStateException: token=visible-canary\n"
+                                        +"Suppressed: java.io.IOException: cleanup failed\n")));
                         System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","ERROR","exitCode",1)));
                         System.out.flush();
                         continue;

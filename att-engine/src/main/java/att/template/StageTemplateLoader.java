@@ -92,6 +92,18 @@ public final class StageTemplateLoader {
         return load(reference);
     }
 
+    /** Resolves a symbolic name or root-relative path to its canonical templates-root-relative path. */
+    public String canonicalPath(String reference) throws Exception {
+        Path directory = byName.get(reference);
+        if (directory == null) {
+            att.core.IdentifierValidator.relativePath(reference, "Template path");
+            directory = byPath.get(reference);
+        }
+        if (directory == null)
+            throw new IllegalArgumentException("No template has the requested symbolic name or path");
+        return root.relativize(directory).toString().replace('\\', '/');
+    }
+
     public List<StageTemplate> all() throws Exception {
         List<String> paths = new ArrayList<String>(byPath.keySet());
         java.util.Collections.sort(paths);

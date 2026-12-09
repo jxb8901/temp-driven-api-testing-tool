@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +31,24 @@ public final class PackageToolRegistry {
     private PackageToolRegistry() {}
 
     public static Map<String, ToolConfig> load(Path packageRoot) throws IOException {
+        return load(packageRoot, false);
+    }
+
+    /**
+     * Loads healthy Package Tools for metadata discovery. Execution config remains strict;
+     * discovery can ignore unrelated invalid descriptors so selected resources are not blocked
+     * by files outside their dependency closure. Strict Package validation still uses load().
+     */
+    public static Map<String, ToolConfig> loadDiscovery(Path packageRoot) throws IOException {
+        return load(packageRoot, true);
+    }
+
+    /** Loads usable Package Tools from a pinned execution snapshot; full Package validation stays strict. */
+    public static Map<String, ToolConfig> loadExecutionSnapshot(Path packageRoot) throws IOException {
+        return load(packageRoot, true);
+    }
+
+    private static Map<String, ToolConfig> load(Path packageRoot, boolean tolerateInvalidStandalone) throws IOException {
         Path root = packageRoot.toAbsolutePath().normalize();
         Path toolsRoot = root.resolve("tools");
         if (!Files.exists(toolsRoot, LinkOption.NOFOLLOW_LINKS)) return Collections.emptyMap();
@@ -56,21 +75,47 @@ public final class PackageToolRegistry {
         Path toolSchema = SchemaFiles.resolve(root, "att-tool-v1.schema.json");
         Path groupSchema = SchemaFiles.resolve(root, "att-tool-group-v3.0.schema.json");
         Map<String, ToolConfig> result = new LinkedHashMap<String, ToolConfig>();
+        Set<String> ambiguousTools = new HashSet<String>();
         Set<String> groups = new HashSet<String>();
         int count = 0;
         for (Path candidate : standalone) {
             if (++count > MAX_TOOLS) throw new IOException("Package Tool count exceeds " + MAX_TOOLS);
-            loadTool(root, toolsRoot, toolSchema, candidate, "", Collections.<String>emptyList(), "", "", result);
+            Map<String, ToolConfig> candidateTools = new LinkedHashMap<String, ToolConfig>();
+            try {
+                loadTool(root, toolsRoot, toolSchema, candidate, "", Collections.<String>emptyList(), "", "", candidateTools);
+            } catch (att.validation.DiagnosticException invalid) {
+                if (!tolerateInvalidStandalone) throw invalid;
+            }
+            for (Map.Entry<String, ToolConfig> tool : candidateTools.entrySet()) {
+                String key = tool.getKey();
+                if (ambiguousTools.contains(key)) continue;
+                if (result.containsKey(key)) {
+                    if (!tolerateInvalidStandalone)
+                        throw new IOException("Duplicate Package Tool id: " + key);
+                    result.remove(key);
+                    ambiguousTools.add(key);
+                } else result.put(key, tool.getValue());
+            }
         }
         for (Path folder : groupDirs) {
             Path manifest = folder.resolve(GROUP_FILENAME);
+            Map<String, ToolConfig> groupTools = new LinkedHashMap<String, ToolConfig>();
             try {
                 Map<?, ?> group = readYaml(root, toolsRoot, manifest, groupSchema);
                 String groupId = String.valueOf(group.get("id"));
                 if (!groupId.matches("[A-Za-z_][A-Za-z0-9_-]*"))
                     throw new IllegalArgumentException("Invalid Tool Group id: " + groupId);
-                if (!groups.add(groupId))
+                if (!groups.add(groupId)) {
+                    Iterator<Map.Entry<String, ToolConfig>> priorGroup = result.entrySet().iterator();
+                    while (priorGroup.hasNext()) {
+                        Map.Entry<String, ToolConfig> prior = priorGroup.next();
+                        if (groupId.equals(prior.getValue().groupId())) {
+                            ambiguousTools.add(prior.getKey());
+                            priorGroup.remove();
+                        }
+                    }
                     throw new IllegalArgumentException("Duplicate Tool Group id: " + groupId);
+                }
                 List<String> script = command(group.get("script"));
                 for (String token : script) {
                     if (token.trim().isEmpty() || token.contains("$" + "{") || token.contains("#" + "{"))
@@ -96,13 +141,46 @@ public final class PackageToolRegistry {
                         throw new IllegalArgumentException("Duplicate group member filename: " + filename);
                     if (++count > MAX_TOOLS)
                         throw new IOException("Package Tool count exceeds " + MAX_TOOLS);
-                    loadTool(root, toolsRoot, toolSchema, folder.resolve(filename),
-                            groupId, script, sshHelper, sshStrategy, result);
+                    Map<String, ToolConfig> memberTools = new LinkedHashMap<String, ToolConfig>();
+                    Path memberPath = folder.resolve(filename);
+                    if (tolerateInvalidStandalone && (Files.isSymbolicLink(memberPath)
+                            || !Files.isRegularFile(memberPath, LinkOption.NOFOLLOW_LINKS))) continue;
+                    try {
+                        loadTool(root, toolsRoot, toolSchema, memberPath,
+                                groupId, script, sshHelper, sshStrategy, memberTools);
+                    } catch (Exception invalidMember) {
+                        if (!tolerateInvalidStandalone) {
+                            if (invalidMember instanceof IOException) throw (IOException) invalidMember;
+                            throw invalid(manifest, "Invalid Package Tool Group member", invalidMember);
+                        }
+                        continue;
+                    }
+                    for (Map.Entry<String, ToolConfig> tool : memberTools.entrySet()) {
+                        String key = tool.getKey();
+                        if (groupTools.containsKey(key) || result.containsKey(key) || ambiguousTools.contains(key)) {
+                            result.remove(key);
+                            ambiguousTools.add(key);
+                            throw new IllegalArgumentException("Duplicate Package Tool id: " + key);
+                        }
+                        groupTools.put(key, tool.getValue());
+                    }
                 }
+                result.putAll(groupTools);
             } catch (att.validation.DiagnosticException diagnostic) {
-                throw diagnostic;
+                if (!tolerateInvalidStandalone) throw diagnostic;
             } catch (Exception failure) {
+                if (tolerateInvalidStandalone && failure instanceof IOException
+                        && failure.getMessage() != null && failure.getMessage().startsWith("Package Tool count exceeds"))
+                    throw (IOException) failure;
+                if (tolerateInvalidStandalone) continue;
                 throw invalid(manifest, "Invalid Package Tool Group", failure);
+            }
+        }
+        if (tolerateInvalidStandalone) {
+            Iterator<Map.Entry<String, ToolConfig>> discovered = result.entrySet().iterator();
+            while (discovered.hasNext()) {
+                try { PackageToolScripts.referenced(root, discovered.next().getValue()); }
+                catch (Exception unavailable) { discovered.remove(); }
             }
         }
         return Collections.unmodifiableMap(result);

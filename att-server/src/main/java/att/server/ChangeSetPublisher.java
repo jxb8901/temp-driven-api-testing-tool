@@ -1943,7 +1943,19 @@ final class ChangeSetPublisher implements AutoCloseable {
         return result.toString();
     }
     private void safeAudit(String actor, String action, String domain, String scopeId, String detail) {
-        try { audit.record(actor, action, domain, scopeId, detail); } catch (Exception ignored) { }
+        try { audit.record(actor, action, domain, scopeId, detail); }
+        catch (Exception failure) {
+            String requestId = "unavailable";
+            String prefix = "requestId=";
+            if (detail != null && detail.startsWith(prefix)) {
+                int end = detail.indexOf(' ', prefix.length());
+                String candidate = end < 0 ? detail.substring(prefix.length())
+                        : detail.substring(prefix.length(), end);
+                if (candidate.matches("[A-Za-z0-9._-]{1,80}")) requestId = candidate;
+            }
+            java.util.logging.Logger.getLogger(ChangeSetPublisher.class.getName()).warning(
+                    ServerRuntime.protectedSubmissionFailure(requestId, "source-change-set.audit.secondary", failure));
+        }
     }
     private static String requireDigest(String value) {
         if (value == null || !value.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("A valid source revision is required");

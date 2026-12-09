@@ -14,6 +14,116 @@ import static org.junit.jupiter.api.Assertions.*;
 class PackageValidatorTest {
     @TempDir Path tempDir;
 
+    private static void executable(Path path, boolean enabled) throws Exception {
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> permissions = enabled
+                ? java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x")
+                : java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--");
+        Files.setPosixFilePermissions(path, permissions);
+    }
+
+    private FrameworkConfig toolConfig(Path root) throws Exception {
+        att.TestSchemas.install(root);
+        Path config = root.resolve("config/config.yaml");
+        Files.createDirectories(config.getParent());
+        Files.write(config, "schemaVersion: att-config/v2.13\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return new FrameworkConfigLoader().load(config, root, root, "SIT");
+    }
+
+    @Test void nonExecutableToolReportsSafePathRoleAndCorrelatedProtectedContext() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("package-with-script"));
+        Path tools = Files.createDirectories(root.resolve("tools"));
+        Path executable = tools.resolve("exehelper.sh");
+        Files.write(executable, "#!/bin/sh\nexit 0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path descriptor = tools.resolve("check.yaml");
+        Files.write(descriptor, ("schemaVersion: att-tool/v1\nid: check\nname: Check\n"
+                + "description: Check executable access\ncommand: [./tools/exehelper.sh]\nstdoutFormat: text\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path decoy = Files.createDirectories(tempDir.resolve("other-package/tools")).resolve("exehelper.sh");
+        Files.write(decoy, "#!/bin/sh\nexit 0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(executable).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        executable(executable, false);
+        executable(decoy, true);
+
+        List<String> protectedLog = new ArrayList<String>();
+        String revision = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        Diagnostic result;
+        try (DiagnosticLogContext.Scope ignored = DiagnosticLogContext.bind("Iexec-check-1", "pkg-diagnostic", "SIT",
+                "LIVE", revision, (requestId, stage, details) -> protectedLog.add(requestId + " " + stage + " " + details))) {
+            PackageValidator.ValidationSummary summary = new PackageValidator(root, toolConfig(root)).validateSelectedResource("tool", "check");
+            assertFalse(summary.valid());
+            result = summary.diagnostics.get(0);
+        }
+
+        assertEquals(DiagnosticCodes.TOOL_EXECUTABLE_NOT_EXECUTABLE, result.code());
+        assertEquals("command[0]", result.field());
+        assertEquals("UNGROUPED_COMMAND", result.action());
+        assertTrue(result.detail().contains("check=effective-executable"), result.detail());
+        assertTrue(result.detail().contains("toolId=check"), result.detail());
+        assertTrue(result.detail().contains("resolvedPath=tools/exehelper.sh"), result.detail());
+        assertTrue(result.detail().contains("sourceRole=LIVE"), result.detail());
+        assertTrue(result.detail().contains("posixMode=rw-r--r--"), result.detail());
+        assertTrue(result.detail().contains("effectiveExecutable=false"), result.detail());
+        assertFalse(result.detail().contains(root.toString()), result.detail());
+        assertFalse(result.detail().contains(decoy.toString()), result.detail());
+        assertEquals(1, protectedLog.size());
+        assertTrue(protectedLog.get(0).contains("Iexec-check-1 validation.executable.effective-executable"), protectedLog.toString());
+        assertTrue(protectedLog.get(0).contains(executable.toRealPath().toString()), protectedLog.toString());
+        assertFalse(protectedLog.get(0).contains(decoy.toRealPath().toString()), protectedLog.toString());
+        assertTrue(protectedLog.get(0).contains("sourceRevision=" + revision), protectedLog.toString());
+    }
+
+    @Test void groupedDispatcherAndMemberUseSeparateExecutableChecks() throws Exception {
+        Path root = Files.createDirectories(tempDir.resolve("grouped-executable"));
+        Path tools = Files.createDirectories(root.resolve("tools"));
+        Path group = Files.createDirectories(tools.resolve("sample"));
+        Path dispatcher = tools.resolve("dispatcher.sh");
+        Path member = tools.resolve("member.sh");
+        Files.write(dispatcher, "#!/bin/sh\nexit 0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(member, "#!/bin/sh\nexit 0\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(group.resolve("tool-group.yaml"), ("schemaVersion: att-tool-group/v3.0\nid: sample\nname: Sample\n"
+                + "description: Group\nscript: [./tools/dispatcher.sh]\ntools: [member.yaml]\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(group.resolve("member.yaml"), ("schemaVersion: att-tool/v1\nid: member\nname: Member\n"
+                + "description: Member command\ncommand: [./tools/member.sh]\nstdoutFormat: text\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(dispatcher).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        executable(dispatcher, true);
+        executable(member, true);
+        FrameworkConfig loaded = toolConfig(root);
+        PackageValidator validator = new PackageValidator(root, loaded);
+        assertTrue(validator.validateSelectedResource("tool", "sample.member").valid());
+
+        executable(member, false);
+        PackageValidator.ValidationSummary failed = validator.validateSelectedResource("tool", "sample.member");
+        Diagnostic diagnostic = failed.diagnostics.stream()
+                .filter(item -> DiagnosticCodes.TOOL_EXECUTABLE_NOT_EXECUTABLE.equals(item.code())
+                        && "MEMBER".equals(item.action()))
+                .findFirst().orElseThrow(() -> new AssertionError(failed.diagnostics.toString()));
+        assertTrue(diagnostic.detail().contains("resolvedPath=tools/member.sh"), diagnostic.detail());
+        assertTrue(diagnostic.detail().contains("effectiveExecutable=false"), diagnostic.detail());
+        executable(member, true);
+        assertTrue(validator.validateSelectedResource("tool", "sample.member").valid());
+    }
+
+    @Test void malformedDiagnosticPathDoesNotThrowDuringFormatting() throws Exception {
+        FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 1000, tempDir,
+                Collections.<String,ToolConfig>emptyMap(), null, null);
+        PackageValidator validator = new PackageValidator(tempDir, config);
+        DiagnosticException malformed = new DiagnosticException(DiagnosticCodes.CONFIG_INVALID, "Invalid path",
+                "Unable to format source", "bad\u0000path", null, null, null, null, null, null, null, null);
+        java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod(
+                "diagnostic", String.class, Exception.class, Path.class);
+        method.setAccessible(true);
+
+        Diagnostic result = (Diagnostic) method.invoke(validator, DiagnosticCodes.CONFIG_INVALID, malformed,
+                tempDir.resolve("fallback.yaml"));
+
+        assertNotNull(result);
+        assertEquals(DiagnosticCodes.CONFIG_INVALID, result.code());
+    }
+
     @Test void selectedResourceValidationRejectsAValidTemplateWithAnUnresolvedFlow() throws Exception {
         Path root = Files.createDirectories(tempDir.resolve("selected-resource"));
         Path config = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
@@ -284,6 +394,66 @@ class PackageValidatorTest {
         assertEquals("schemaVersion", historical.field());
         assertTrue(historical.message().contains("att-debug/v1.0"));
         assertTrue(historical.suggestion().contains("att-debug/v1.2"));
+    }
+
+    @Test void packageWideValidationKeepsDebugActionDiagnosticAndWorkbookLocation() throws Exception {
+        Path root=Files.createDirectories(tempDir.resolve("debug-diagnostic-package"));
+        att.TestSchemas.install(root);
+        Path configPath=root.resolve("config/config.yaml");
+        Files.createDirectories(configPath.getParent());
+        Files.write(configPath,"schemaVersion: att-config/v2.13\noutputDirectory: output\ntemplates: {root: templates}\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.createDirectories(root.resolve("testcase"));
+        Files.createDirectories(root.resolve("templates/T"));
+        Files.write(root.resolve("templates/T/template.yaml"),
+                ("schemaVersion: att-template/v3.6\nname: T\ndescription: selected input diagnostic\nactions:\n"
+                 +"  show:\n    type: log\n    message: '${EXEC.INPUT.required}'\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path debugSidecar=root.resolve("templates/T/debug.yaml");
+        Files.write(debugSidecar,"schemaVersion: att-debug/v1.2\ninputs: {}\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Path suite=root.resolve("testcase/sample.xlsx");
+        try(org.apache.poi.xssf.usermodel.XSSFWorkbook workbook=new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+                java.io.OutputStream output=Files.newOutputStream(suite)) {
+            org.apache.poi.ss.usermodel.Sheet sheet=workbook.createSheet("Cases");
+            org.apache.poi.ss.usermodel.Row header=sheet.createRow(0);
+            String[] columns={"ID","Tags","Name","Template"};
+            for(int i=0;i<columns.length;i++)header.createCell(i).setCellValue(columns[i]);
+            org.apache.poi.ss.usermodel.Row row=sheet.createRow(1);
+            row.createCell(0).setCellValue("C1");row.createCell(1).setCellValue("smoke");
+            row.createCell(2).setCellValue("Missing selected input");row.createCell(3).setCellValue("T");
+            workbook.write(output);
+        }
+        Files.write(root.resolve("testcase/sample.yaml"),
+                ("schemaVersion: att-sidecar/v2.2\nid: sample\nexcel:\n  sheet: Cases\n  caseId: ID\n  tags: Tags\n"
+                 +"  dataColumns: caseName=Name\nstages:\n  - key: invoke\n    template: Template\n    required: true\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        FrameworkConfig loaded=new FrameworkConfigLoader().load(configPath,root,root,null);
+        PackageValidator.ValidationSummary summary=new PackageValidator(root,loaded)
+                .validate(att.core.ExecutionOptionsTestSupport.parse(new String[]{"validate","--package","--config",configPath.toString()}));
+
+        Diagnostic debug=summary.diagnostics.stream().filter(item->DiagnosticCodes.CONTEXT_INVALID.equals(item.code())
+                && item.context().casePath()!=null&&item.context().casePath().endsWith("templates/T/debug.yaml"))
+                .findFirst().orElse(null);
+        assertNotNull(debug,summary.diagnostics.toString());
+        assertEquals("debug",debug.context().caseSheet());
+        assertEquals(Integer.valueOf(1),debug.context().caseRow());
+        assertTrue(debug.message().contains("required"),debug.message());
+        assertFalse(summary.diagnostics.stream().anyMatch(item->"ATT-RUN-001".equals(item.code())),summary.diagnostics.toString());
+        String text=DiagnosticRenderer.validation(debug);
+        assertTrue(text.contains("casePath: templates/T/debug.yaml"),text);
+        assertTrue(text.contains("caseSheet: debug"),text);
+        assertTrue(debug.toJson().contains("\"casePath\""),debug.toJson());
+        assertTrue(debug.toJson().contains("\"caseSheet\":\"debug\""),debug.toJson());
+
+        Map<?,?> excel=debug.affectedCases().stream().filter(item->String.valueOf(item.get("casePath"))
+                .endsWith("testcase/sample.xlsx")).findFirst().orElse(null);
+        assertNotNull(excel,debug.toJson());
+        assertEquals("Cases",excel.get("caseSheet"));
+        assertEquals(2,((Number)excel.get("caseRow")).intValue());
+        assertTrue(debug.toJson().contains("\"caseSheet\":\"Cases\""),debug.toJson());
+        assertEquals("templates/T/debug.yaml", debug.context().physicalCaseFile().replace('\\','/'));
     }
 
     @Test void packageValidationFindsHistoricalDebugSidecarsForFlowsAndBothToolKinds() throws Exception {
@@ -1203,6 +1373,9 @@ class PackageValidatorTest {
         assertEquals("CT", error.sheet());
         assertEquals(Integer.valueOf(3), error.row());
         assertEquals("testcase/payment2.xlsx!CT:3", error.context().toMap().get("caseFile"));
+        assertEquals("testcase/payment2.xlsx", error.context().toMap().get("casePath"));
+        assertEquals("CT", error.context().toMap().get("caseSheet"));
+        assertEquals(Integer.valueOf(3), error.context().toMap().get("caseRow"));
         assertTrue(error.format().contains("testcase/payment2.xlsx!CT:3"));
     }
 

@@ -186,7 +186,8 @@ public final class LoadRunCoordinator implements AutoCloseable {
             try {
                 resources.prepareResources(runId);
             } catch (LoadResourcePreparationException failure) {
-                cancelAll();
+                cancelAll(failure);
+                logProtectedFailure("load.resource-preparation",failure);
                 long failedAt = timing.now();
                 LoadMetrics failedMetrics = LoadMetrics.forScenario(scenario, failedAt, rateWindow);
                 failedMetrics.finish(failedAt);
@@ -292,7 +293,8 @@ public final class LoadRunCoordinator implements AutoCloseable {
             resourceSnapshot.put("generator", generator);
             return result.withResources(resourceSnapshot);
         } catch (Exception failure) {
-            cancelAll();
+            cancelAll(failure);
+            logProtectedFailure("load.coordinator",failure);
             throw failure;
         } finally {
             shutdownCoordinator();
@@ -304,18 +306,42 @@ public final class LoadRunCoordinator implements AutoCloseable {
         Map<String, Object> map = new LinkedHashMap<String, Object>(); map.put(key, value); map.put(key2, value2); return map;
     }
 
-    private void cancelAll() {
+    private void cancelAll() { cancelAll(null); }
+
+    private void cancelAll(Throwable primaryFailure) {
         for (LoadScheduler scheduler : schedulers.values()) {
-            try { scheduler.cancel(); } catch (Exception ignored) { }
+            try { scheduler.cancel(); }
+            catch (Exception cleanupFailure) {
+                if(primaryFailure!=null) {
+                    primaryFailure.addSuppressed(cleanupFailure);
+                    logProtectedFailure("load.scheduler-cancel",primaryFailure);
+                } else logProtectedFailure("load.scheduler-cancel",cleanupFailure);
+            }
         }
     }
 
     @Override public void close() {
         cancelAll();
         for (LoadScheduler scheduler : schedulers.values()) {
-            try { scheduler.close(); } catch (Exception ignored) { }
+            try { scheduler.close(); }
+            catch (Exception cleanupFailure) { logProtectedFailure("load.scheduler-close",cleanupFailure); }
         }
         shutdownCoordinator();
+    }
+
+    private void logProtectedFailure(String stage,Throwable failure) {
+        if(failure==null)return;
+        String correlation=runId!=null&&runId.matches("[A-Za-z0-9._:-]{1,100}")?runId:"unavailable";
+        java.io.StringWriter buffer=new java.io.StringWriter();
+        failure.printStackTrace(new java.io.PrintWriter(buffer));
+        String trace=att.security.SecretProtection.text(buffer.toString());
+        trace=att.core.PathPresentation.displayDiagnosticText(trace,projectRoot)
+                .replace("\r\n","\n").replace('\r','\n');
+        if(trace.length()>12000)trace=trace.substring(0,12000)+"\n... LOAD trace truncated ...";
+        java.util.logging.Logger.getLogger(LoadRunCoordinator.class.getName()).warning(
+                "ATT protected failure runId="+correlation+" stage="
+                        +(stage!=null&&stage.matches("[A-Za-z0-9_.-]{1,100}")?stage:"unknown")
+                        +"\nstackTrace:\n"+trace);
     }
 
     private void shutdownCoordinator() {

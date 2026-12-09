@@ -49,6 +49,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
@@ -78,6 +79,33 @@ import att.server.api.LimitOutcome;
 public final class PackageResourceInspector implements AutoCloseable {
     public static final int MAX_PAGE_SIZE = 100;
     public static final int DEFAULT_PAGE_SIZE = 50;
+
+    /** A root in one accepted execution's package resource graph. */
+    public static final class ExecutionResourceRoot {
+        public final String type;
+        public final String logicalId;
+        public final String sourcePath;
+
+        public ExecutionResourceRoot(String type, String logicalId) { this(type, logicalId, null); }
+        public ExecutionResourceRoot(String type, String logicalId, String sourcePath) {
+            if (type == null || type.trim().isEmpty() || logicalId == null || logicalId.trim().isEmpty())
+                throw new IllegalArgumentException("Execution resource roots require a type and logical ID");
+            this.type = type.trim().toLowerCase(Locale.ROOT);
+            this.logicalId = logicalId.trim();
+            this.sourcePath = sourcePath == null || sourcePath.trim().isEmpty() ? null : sourcePath;
+        }
+    }
+
+    /** A selected resource or one of its transitive dependencies is invalid or unresolved. */
+    public static final class UnresolvedExecutionDependencyException extends IllegalArgumentException {
+        public final String type;
+        public final String logicalId;
+        public UnresolvedExecutionDependencyException(String type, String logicalId, String detail) {
+            super(detail);
+            this.type = type;
+            this.logicalId = logicalId;
+        }
+    }
     private static final int MAX_INLINE_BACK_REFERENCES = 100;
     private static final int MAX_SOURCE_REFERENCES = 100;
     private static final int MAX_PACKAGE_FILE_INDEX_ENTRIES = 20000;
@@ -98,6 +126,7 @@ public final class PackageResourceInspector implements AutoCloseable {
     private static final int MAX_YAML_CANDIDATES = 20000;
     private static final int MAX_CONFIG_TREE_ENTRIES = 5000;
     private static final long MAX_CONFIG_TREE_BYTES = 256L * 1024L * 1024L;
+    private static final Set<String> BUILTIN_CALLS = new att.template.DefaultBuiltInProvider().names();
     private static final Set<String> AUTHORING_ACTION_REFERENCE_FIELDS = new HashSet<String>(Arrays.asList(
             "assert", "actual", "call", "expected", "expression", "message", "payload", "query", "sql", "update", "value"));
     private static final Pattern TOOL_CALL = Pattern.compile("#\\{\\s*([A-Za-z_][A-Za-z0-9_.-]*)\\s*\\(");
@@ -507,6 +536,77 @@ public final class PackageResourceInspector implements AutoCloseable {
                     throw new IllegalArgumentException("Package dependency inventory exceeds its limit");
             }
         }
+    }
+
+    /**
+     * Returns only resources reachable from the selected execution roots. The index remains the
+     * same safe index used by the Studio inspector, while invalid unrelated resources are not
+     * promoted into this execution's dependency closure.
+     */
+    public List<Map<String, Object>> executionDependencyResources(Collection<ExecutionResourceRoot> roots) throws Exception {
+        if (roots == null) return Collections.emptyList();
+        Index snapshot = buildExecutionIndex(roots);
+        ArrayDeque<Resource> pending = new ArrayDeque<Resource>();
+        for (ExecutionResourceRoot root : roots) {
+            if (root == null) continue;
+            Resource resource = null;
+            if ("case".equals(root.type)) {
+                Path workbook = root.sourcePath == null ? null
+                        : resources.resolvePackageRelative(root.sourcePath, PackageResourceResolver.Kind.FILE).canonicalPath();
+                for (Resource candidate : snapshot.ordered) {
+                    if ("case".equals(candidate.type) && root.logicalId.equals(candidate.logicalId)
+                            && workbook != null && workbook.equals(candidate.workbookSource)) {
+                        resource = candidate;
+                        break;
+                    }
+                }
+            } else resource = snapshot.resolve(root.type, root.logicalId);
+            if (resource == null)
+                throw new UnresolvedExecutionDependencyException(root.type, root.logicalId,
+                        "Selected " + root.type + " '" + root.logicalId + "' is unavailable");
+            pending.add(resource);
+        }
+
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        Set<String> visited = new LinkedHashSet<String>();
+        while (!pending.isEmpty()) {
+            Resource current = pending.removeFirst();
+            if (!visited.add(current.resourceId)) continue;
+            if (!"ready".equals(current.state))
+                throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                        "Selected " + current.type + " '" + current.logicalId + "' is invalid");
+            if (visited.size() > 1024)
+                throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                        "Selected execution dependency closure exceeds its resource limit");
+            for (Map<String, Object> file : current.fileDependencies) {
+                if (!Boolean.TRUE.equals(file.get("available")) || !"resolved".equals(file.get("resolution")))
+                    throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                            "A selected " + current.type + " file dependency is unavailable");
+            }
+            Map<String,Object> selectedSummary=summary(current,snapshot);
+            // Execution capture needs the exact descriptor bytes even when Studio source browsing
+            // policy hides the corresponding path from public inspection projections.
+            Path executionSource=current.yamlSource!=null?current.yamlSource:current.textSource;
+            if(executionSource!=null)
+                selectedSummary.put("sourcePath",resources.fromInternalPath(executionSource,
+                        PackageResourceResolver.Kind.FILE).logicalName());
+            result.add(selectedSummary);
+            for (Map<String, Object> reference : current.references) {
+                Object targetId = reference.get("resourceId");
+                if (targetId instanceof String) {
+                    Resource target = snapshot.byId.get(targetId);
+                    if (target == null)
+                        throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                                "A selected " + current.type + " dependency is unavailable");
+                    pending.addLast(target);
+                } else if (!"helper".equals(reference.get("targetKind"))
+                        && "unresolved".equals(reference.get("resolution"))) {
+                    throw new UnresolvedExecutionDependencyException(current.type, current.logicalId,
+                            "Selected " + current.type + " dependency '" + reference.get("logicalId") + "' is unresolved");
+                }
+            }
+        }
+        return Collections.unmodifiableList(result);
     }
 
     /** Builds a Package-wide, revision-fenced index from the same safe references used by source inspection. */
@@ -1474,7 +1574,19 @@ public final class PackageResourceInspector implements AutoCloseable {
         finally { InspectionMetrics.JVM.record(INDEX_BUILD,System.nanoTime()-buildStarted); }
     }
 
+    private Index buildExecutionIndex(Collection<ExecutionResourceRoot> roots) throws Exception {
+        indexBuildCount++;
+        long buildStarted = System.nanoTime();
+        try { return buildIndexContents(roots); }
+        finally { InspectionMetrics.JVM.record(INDEX_BUILD,System.nanoTime()-buildStarted); }
+    }
+
     private Index buildIndexContents() throws Exception {
+        return buildIndexContents(null);
+    }
+
+    private Index buildIndexContents(Collection<ExecutionResourceRoot> executionRoots) throws Exception {
+        boolean executionScoped = executionRoots != null;
         Index index = new Index();
         FileStamp configStampBefore=validationConfigStamp();
         Path configFile = resolveConfigFile();
@@ -1490,21 +1602,27 @@ public final class PackageResourceInspector implements AutoCloseable {
         Path templatesCandidate = config.templatesRoot().isAbsolute()
                 ? config.templatesRoot() : packageRoot.resolve(config.templatesRoot());
         Path templatesRoot = optionalPackageDirectory(templatesCandidate, "resources.templatesRoot");
-        if (templatesRoot != null) indexTemplates(index, config, templatesRoot);
-        indexFlows(index, config);
-        indexTools(index, config);
-        indexRuntimeConfigFiles(index);
-        indexCases(index, config);
-        indexDebugSidecars(index, config);
-        indexQuickLoadPolicies(index);
+        if (executionScoped) {
+            indexExecutionClosure(index, config, templatesRoot, executionRoots);
+        } else {
+            if (templatesRoot != null) indexTemplates(index, config, templatesRoot, null);
+            indexFlows(index, config, null);
+            indexTools(index, config, null);
+            indexRuntimeConfigFiles(index);
+            indexCases(index, config, null, null);
+            indexDebugSidecars(index, config);
+            indexQuickLoadPolicies(index);
+        }
         resolveReferences(index, config);
         resolveReadiness(index, config);
-        att.config.PackageConfig manifest=att.config.PackageConfig.load(packageRoot);
-        index.packageManifestDigest=manifest.digest();
-        Map<Path,FileStamp> sharedConfigStamps=sharedConfigFileStamps(index.sharedConfigFiles);
-        index.revisionDigest = digestFiles(index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
-        index.sharedConfigStamps=sharedConfigStamps;
-        index.sharedConfigStable=sharedConfigStamps!=null&&sameFileStamps(sharedConfigStamps);
+        if (!executionScoped) {
+            att.config.PackageConfig manifest=att.config.PackageConfig.load(packageRoot);
+            index.packageManifestDigest=manifest.digest();
+            Map<Path,FileStamp> sharedConfigStamps=sharedConfigFileStamps(index.sharedConfigFiles);
+            index.revisionDigest = digestFiles(index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
+            index.sharedConfigStamps=sharedConfigStamps;
+            index.sharedConfigStable=sharedConfigStamps!=null&&sameFileStamps(sharedConfigStamps);
+        }
         FileStamp configStampAfter=validationConfigStamp();
         index.configStamp=configStampAfter;
         index.validationConfigStable=configStampBefore.equals(configStampAfter);
@@ -1514,6 +1632,42 @@ public final class PackageResourceInspector implements AutoCloseable {
             }
         });
         return index;
+    }
+
+    private void indexExecutionClosure(Index index, FrameworkConfig config, Path templatesRoot,
+                                       Collection<ExecutionResourceRoot> roots) throws Exception {
+        Set<String> templates = new LinkedHashSet<String>();
+        Set<String> flows = new LinkedHashSet<String>();
+        Set<String> tools = new LinkedHashSet<String>();
+        Map<Path, Set<String>> cases = new LinkedHashMap<Path, Set<String>>();
+        for (ExecutionResourceRoot root : roots) {
+            if (root == null) continue;
+            if ("template".equals(root.type)) templates.add(root.logicalId);
+            else if ("flow".equals(root.type)) flows.add(root.logicalId);
+            else if ("tool".equals(root.type)) tools.add(root.logicalId);
+            else if ("case".equals(root.type) && root.sourcePath != null) {
+                Path workbook=resources.resolvePackageRelative(root.sourcePath,PackageResourceResolver.Kind.FILE).canonicalPath();
+                cases.computeIfAbsent(workbook, ignored -> new LinkedHashSet<String>()).add(root.logicalId);
+            }
+        }
+        int previousSize = -1;
+        while (previousSize != index.ordered.size()) {
+            previousSize = index.ordered.size();
+            if (templatesRoot != null) indexTemplates(index, config, templatesRoot, templates);
+            indexFlows(index, config, flows);
+            indexTools(index, config, tools);
+            for (Map.Entry<Path, Set<String>> selected : cases.entrySet())
+                indexCases(index, config, Collections.singleton(selected.getKey()), selected.getValue());
+            for (Resource resource : index.ordered) for (Relation relation : resource.relations) {
+                if ("tool".equals(relation.type) && configuredHelperCall(relation.logicalId, config)) continue;
+                if ("template".equals(relation.type)) templates.add(relation.logicalId);
+                else if ("flow".equals(relation.type)) flows.add(relation.logicalId);
+                else if ("tool".equals(relation.type)) tools.add(relation.logicalId);
+            }
+            if (index.ordered.size() > 1024)
+                throw new UnresolvedExecutionDependencyException("execution", "selected-closure",
+                        "Selected execution dependency closure exceeds its resource limit");
+        }
     }
 
     /** Returns a safe, fixed-target Debug form projection and its private package revision. */
@@ -1595,7 +1749,7 @@ public final class PackageResourceInspector implements AutoCloseable {
                                                     Map<String, Object> loadOverrides,
                                                     Map<String, Object> workloadExecution,
                                                     List<String> testdata) throws Exception {
-        FrameworkConfig config = frameworkConfig();
+        FrameworkConfig config = executionSnapshotConfig();
         DebugEngine engine = debugEngine(config);
         Map<String, Object> projectedInput = engine.projectLoadBusinessInput(resource.type, resource.logicalId, businessInput);
         @SuppressWarnings("unchecked") Map<String, Object> normalizedInput =
@@ -1704,7 +1858,7 @@ public final class PackageResourceInspector implements AutoCloseable {
                 ? (Map<String,Object>)input.get("definition") : original;
         if (!original.get("mode").equals(definition.get("mode"))) throw new IllegalArgumentException("Template mode changed; reselect the template");
         @SuppressWarnings("unchecked") Map<String,Object> bindings = (Map<String,Object>)input.get("bindings");
-        DebugEngine engine = debugEngine(frameworkConfig());
+        DebugEngine engine = debugEngine(executionSnapshotConfig());
         att.load.LoadScenario scenario = catalog.compose(definition, bindings,
                 (type,id) -> engine.loadBootstrapInputForLoad(type,id));
         Map<String,Object> result = validateLoadScenario(scenario.toMap());
@@ -1717,7 +1871,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (requested == null) throw new IllegalArgumentException("Load scenario is required");
         Index index = index();
         Map<String, Object> normalizedRequest = att.load.LoadIsolation.deepCopyMap(requested);
-        FrameworkConfig config = frameworkConfig();
+        FrameworkConfig config = executionSnapshotConfig();
         DebugEngine engine = debugEngine(config);
         restoreAdvancedBusinessDefaults(normalizedRequest, engine);
         Map<String, Object> policy = new LinkedHashMap<String, Object>(normalizedRequest);
@@ -1741,7 +1895,7 @@ public final class PackageResourceInspector implements AutoCloseable {
     public Map<String, Object> validateLoadScenarioFile(String relativePath) throws Exception {
         if (relativePath == null || relativePath.trim().isEmpty()) throw new IllegalArgumentException("Load scenario path is required");
         Index index = index();
-        FrameworkConfig config = frameworkConfig();
+        FrameworkConfig config = executionSnapshotConfig();
         DebugEngine engine = debugEngine(config);
         PackageResourceResolver.PackageResource source = resources.resolvePackageRelative(relativePath, PackageResourceResolver.Kind.FILE);
         att.load.LoadScenario scenario = new att.load.LoadScenarioLoader(packageRoot).load(source.canonicalPath());
@@ -2109,7 +2263,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         Index index = refreshedIndexForVerification();
         Resource resource = index.resolve(type, logicalId);
         if (resource == null || !"ready".equals(resource.state)) throw new ResourceNotFoundException();
-        DebugEngine engine = debugEngine(frameworkConfig());
+        DebugEngine engine = debugEngine(executionSnapshotConfig());
         Map<String, Object> projection = engine.validateInlineInput(type, resource.logicalId, input);
         verifyRevision(index.revisionDigest);
         Map<String, Object> result = new LinkedHashMap<String, Object>();
@@ -2276,6 +2430,11 @@ public final class PackageResourceInspector implements AutoCloseable {
         return new FrameworkConfigLoader().loadDiscovery(resolveConfigFile(), runtimeConfigRoot, packageRoot, environment);
     }
 
+    /** Runtime config for one selected dependency closure; unrelated descriptors stay optional. */
+    private FrameworkConfig executionSnapshotConfig() throws Exception {
+        return new FrameworkConfigLoader().loadExecutionSnapshot(resolveConfigFile(), runtimeConfigRoot, packageRoot, environment);
+    }
+
     private FrameworkConfig frameworkConfig() throws Exception {
         Path file = resolveConfigFile();
         return new FrameworkConfigLoader().load(file, runtimeConfigRoot, packageRoot, environment);
@@ -2402,10 +2561,28 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (watch != null) watch.close();
     }
 
-    private void indexTemplates(Index index, FrameworkConfig config, Path templatesRoot) {
+    private void indexTemplates(Index index, FrameworkConfig config, Path templatesRoot, Set<String> selectedIds) {
         try {
             StageTemplateLoader loader = new StageTemplateLoader(packageRoot, templatesRoot, false);
+            Set<String> selectedPaths = null;
+            if (selectedIds != null) {
+                selectedPaths = new LinkedHashSet<String>();
+                for (String selectedId : selectedIds) {
+                    try {
+                        String canonical = loader.canonicalPath(selectedId);
+                        // Load by the caller's symbolic name/path as well, so the same public
+                        // resolution contract used by execution is checked before indexing.
+                        loader.loadSelected(selectedId);
+                        selectedPaths.add(canonical);
+                    } catch (Exception invalidSelected) {
+                        // Keep indexing other selected targets; a missing or invalid selection is
+                        // reported by the resulting incomplete/invalid resource closure.
+                    }
+                }
+            }
             for (String relative : loader.paths()) {
+                if (selectedPaths != null && !selectedPaths.contains(relative)) continue;
+                if (index.byId.containsKey(resourceId("template", relative))) continue;
                 if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
                 Path descriptor = templatesRoot.resolve(relative).resolve("template.yaml");
                 Path authoredDescriptor=descriptor;
@@ -2445,10 +2622,12 @@ public final class PackageResourceInspector implements AutoCloseable {
         }
     }
 
-    private void indexFlows(Index index, FrameworkConfig config) {
+    private void indexFlows(Index index, FrameworkConfig config, Set<String> selectedIds) {
         try {
             FlowRegistry registry = new FlowRegistry(packageRoot, config, false);
             for (String id : registry.ids()) {
+                if (selectedIds != null && !selectedIds.contains(id)) continue;
+                if (index.byId.containsKey(resourceId("flow", id))) continue;
                 if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
                 Resource resource = new Resource("flow", resourceId("flow", id), id);
                 index.flowAliases.put(alias("flow", id), resource);
@@ -2484,10 +2663,12 @@ public final class PackageResourceInspector implements AutoCloseable {
         }
     }
 
-    private void indexTools(Index index, FrameworkConfig config) {
+    private void indexTools(Index index, FrameworkConfig config, Set<String> selectedIds) {
         List<String> keys = new ArrayList<String>(config.tools().keySet());
         Collections.sort(keys);
         for (String key : keys) {
+            if (selectedIds != null && !selectedIds.contains(key)) continue;
+            if (index.byId.containsKey(resourceId("tool", key))) continue;
             if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
             ToolConfig tool = config.tools().get(key);
             Resource resource = new Resource("tool", resourceId("tool", key), key);
@@ -2541,16 +2722,17 @@ public final class PackageResourceInspector implements AutoCloseable {
         }
     }
 
-    private void indexCases(Index index, FrameworkConfig config) {
+    private void indexCases(Index index, FrameworkConfig config, Set<Path> selectedWorkbooks, Set<String> selectedCaseIds) {
         Path testcasesRoot = config.testcasesRoot().isAbsolute()
                 ? config.testcasesRoot() : packageRoot.resolve(config.testcasesRoot());
         testcasesRoot = optionalPackageDirectory(testcasesRoot, "resources.testcaseRoot");
         if (testcasesRoot == null) return;
-        indexNativeCaseSources(index, testcasesRoot);
+        if (selectedWorkbooks == null) indexNativeCaseSources(index, testcasesRoot);
         List<Path> workbooks = new ArrayList<Path>();
         try (Stream<Path> paths = Files.walk(testcasesRoot)) {
             paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                     .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xlsx"))
+                    .filter(path -> selectedWorkbooks == null || selectedWorkbooks.contains(path.toAbsolutePath().normalize()))
                     .forEach(path -> {
                         if (workbooks.size() >= MAX_WORKBOOKS)
                             throw new ResourceLimitException("resourceInspector.maxWorkbooks", MAX_WORKBOOKS, workbooks.size() + 1L);
@@ -2585,9 +2767,11 @@ public final class PackageResourceInspector implements AutoCloseable {
                 List<TestCase> cases = new ExcelTestSuiteLoader(suiteConfig).load(canonical);
                 InspectionMetrics.JVM.record(WORKBOOK_PARSE, System.nanoTime() - workbookStarted);
                 for (TestCase testCase : cases) {
+                    if (selectedCaseIds != null && !selectedCaseIds.contains(testCase.caseId())) continue;
                     if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
                     Resource resource = new Resource("case",
                             resourceId("case", suite + "\n" + testCase.caseId()), testCase.caseId());
+                    if (index.byId.containsKey(resource.resourceId)) continue;
                     resource.workbookSource = canonical;
                     resource.name = testCase.caseName();
                     resource.state = "ready";
@@ -2752,29 +2936,37 @@ public final class PackageResourceInspector implements AutoCloseable {
     }
 
     static boolean configuredHelperCall(String expression, FrameworkConfig config) {
-        if (expression == null || config == null) return false;
+        return !configuredPackageToolAlias(expression, config)
+                && configuredHelperBindingId(expression, config) != null;
+    }
+
+    public static boolean configuredPackageToolAlias(String expression, FrameworkConfig config) {
+        return expression != null && config != null && config.tool(expression) != null;
+    }
+
+    public static String configuredHelperBindingId(String expression, FrameworkConfig config) {
+        if (expression == null || config == null) return null;
         String[] parts = expression.split("\\.", -1);
         if (parts.length == 2) {
             ToolConfig alias = config.tool(expression);
-            if (alias == null || !alias.callBacked()) return false;
+            if (alias == null || !alias.callBacked()) return null;
             try {
-                String target = new att.template.ToolCallParser().parse(alias.call()).name();
-                return configuredNamespacedHelperCall(target, config);
-            } catch (RuntimeException invalidAlias) { return false; }
+                expression = new att.template.ToolCallParser().parse(alias.call()).name();
+                parts = expression.split("\\.", -1);
+            } catch (RuntimeException invalidAlias) { return null; }
         }
-        return configuredNamespacedHelperCall(expression, config);
+        return configuredNamespacedHelperBindingId(parts, config);
     }
 
-    private static boolean configuredNamespacedHelperCall(String expression, FrameworkConfig config) {
-        String[] parts = expression.split("\\.", -1);
-        if (parts.length != 3 || parts[1].isEmpty()) return false;
+    private static String configuredNamespacedHelperBindingId(String[] parts, FrameworkConfig config) {
+        if (parts.length != 3 || parts[1].isEmpty()) return null;
         String namespace = parts[0], id = parts[1], method = parts[2];
-        if (!HelperCallOperations.supports(namespace, method)) return false;
-        if ("db".equals(namespace)) return config.dbHelper(id) != null;
-        if ("mq".equals(namespace)) return config.mqHelper(id) != null;
-        if ("ssh".equals(namespace)) return config.sshHelper(id) != null;
-        if ("http".equals(namespace)) return config.httpHelper(id) != null;
-        return false;
+        if (!HelperCallOperations.supports(namespace, method)) return null;
+        if ("db".equals(namespace) && config.dbHelper(id) != null) return namespace + "." + id;
+        if ("mq".equals(namespace) && config.mqHelper(id) != null) return namespace + "." + id;
+        if ("ssh".equals(namespace) && config.sshHelper(id) != null) return namespace + "." + id;
+        if ("http".equals(namespace) && config.httpHelper(id) != null) return namespace + "." + id;
+        return null;
     }
 
     private void resolveReadiness(Index index, FrameworkConfig config) {
@@ -3741,7 +3933,10 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (call == null) return Collections.emptyList();
         Matcher matcher = TOOL_CALL.matcher(call);
         List<String> result = new ArrayList<String>();
-        while (matcher.find()) result.add(matcher.group(1));
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            if (!BUILTIN_CALLS.contains(name)) result.add(name);
+        }
         return result;
     }
 

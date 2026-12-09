@@ -346,17 +346,42 @@ public final class SourceManagementContracts {
         public final String environment;
         public final RevisionSet expectedRevisions;
         public final List<String> logicalPaths;
+        public final List<String> packageLogicalPaths;
+        public final List<String> configLogicalPaths;
         public final String ownerReference;
+        public final boolean legacyUnscopedPaths;
 
         public SourceLeaseRequest(String packageId, String environment, RevisionSet expectedRevisions,
                                   List<String> logicalPaths, String ownerReference) {
+            // Preserve the legacy contract: the former single path list applied to both source trees.
+            this(packageId, environment, expectedRevisions, logicalPaths, logicalPaths, ownerReference, true);
+        }
+
+        public SourceLeaseRequest(String packageId, String environment, RevisionSet expectedRevisions,
+                                  List<String> packageLogicalPaths, List<String> configLogicalPaths,
+                                  String ownerReference) {
+            this(packageId, environment, expectedRevisions, packageLogicalPaths, configLogicalPaths, ownerReference, false);
+        }
+
+        private SourceLeaseRequest(String packageId, String environment, RevisionSet expectedRevisions,
+                                   List<String> packageLogicalPaths, List<String> configLogicalPaths,
+                                   String ownerReference, boolean legacyUnscopedPaths) {
             this.packageId = optionalToken(packageId, "packageId", 160);
             this.environment = optionalToken(environment, "environment", 64);
             this.expectedRevisions = expectedRevisions == null ? RevisionSet.empty() : expectedRevisions;
-            List<String> paths = new ArrayList<String>();
-            if (logicalPaths != null) for (String path : logicalPaths) paths.add(requiredLogicalPath(path));
-            this.logicalPaths = Collections.unmodifiableList(paths);
+            this.packageLogicalPaths = immutableLogicalPaths(packageLogicalPaths);
+            this.configLogicalPaths = immutableLogicalPaths(configLogicalPaths);
+            LinkedHashSet<String> paths = new LinkedHashSet<String>(this.packageLogicalPaths);
+            paths.addAll(this.configLogicalPaths);
+            this.logicalPaths = Collections.unmodifiableList(new ArrayList<String>(paths));
             this.ownerReference = requiredToken(ownerReference, "ownerReference", 160);
+            this.legacyUnscopedPaths = legacyUnscopedPaths;
+        }
+
+        private static List<String> immutableLogicalPaths(List<String> paths) {
+            LinkedHashSet<String> values = new LinkedHashSet<String>();
+            if (paths != null) for (String path : paths) values.add(requiredLogicalPath(path));
+            return Collections.unmodifiableList(new ArrayList<String>(values));
         }
     }
 
@@ -378,6 +403,7 @@ public final class SourceManagementContracts {
     public static final class StaleSourceException extends IOException {
         public final String code = "ATT-SOURCE-REVISION-STALE";
         public StaleSourceException() { super("The requested source revision is stale"); }
+        public StaleSourceException(Throwable cause) { super("The requested source revision is stale", cause); }
     }
 
     public enum ApprovalPhase { VALIDATE, REVIEW, PRECOMMIT, COMMIT_FENCE }

@@ -18,7 +18,7 @@ final class HelperDiscoveryLoader {
 
     static <T> Map<String, T> load(String type, Object configured, Path root,
                                  EnvironmentReferences references, Loader<T> loader) throws Exception {
-        if (!references.isDiscovery()) return loader.load(configured, root);
+        if (!references.tolerateInvalidDescriptors()) return loader.load(configured, root);
         if (configured == null) return Collections.emptyMap();
         if (!(configured instanceof Iterable)) throw new IllegalArgumentException("Helper paths must be a list");
         String schema = "db".equals(type) ? "att-dbhelper-v2.6.schema.json"
@@ -68,6 +68,7 @@ final class HelperDiscoveryLoader {
                 throw interrupted;
             } catch (Exception invalid) {
                 references.discardRequirementsAfter(checkpoint);
+                if (references.failOnInvalidPresentDescriptors()) throw invalid;
                 references.helperFailure(type, path.getKey(), "invalid");
                 continue;
             }

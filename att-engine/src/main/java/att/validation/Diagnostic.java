@@ -147,8 +147,10 @@ public final class Diagnostic implements Comparable<Diagnostic> {
         Object contextValue = map.get("context");
         if (contextValue instanceof java.util.Map) {
             java.util.Map<String, ?> value = (java.util.Map<String, ?>) contextValue;
-            context = new DiagnosticContext(nullableText(value.get("caseFile")), nullableText(value.get("caseId")),
-                    nullableText(value.get("stage")), nullableText(value.get("flowId")), strings(value.get("callChain")));
+            context = new DiagnosticContext(
+                    nullableText(value.containsKey("casePath") ? value.get("casePath") : value.get("caseFile")),
+                    nullableText(value.get("caseId")), nullableText(value.get("stage")), nullableText(value.get("flowId")),
+                    strings(value.get("callChain")), nullableText(value.get("caseSheet")), nullableInteger(value.get("caseRow")));
         }
         java.util.List<java.util.Map<String, Object>> violations = objectMaps(map.get("schemaViolations"));
         java.util.List<java.util.Map<String, Object>> cases = objectMaps(map.get("affectedCases"));

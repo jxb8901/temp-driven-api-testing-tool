@@ -29,6 +29,8 @@ final class LoadSchedule {
     public boolean catalogSnapshot;
     /** Server-validated immutable Debug input snapshot; secret defaults use path-bound keep markers. */
     public Map<String,Object> inlineDebugInput;
+    /** Effective, validated Testdata imports retained without the other inline Debug values. */
+    public List<String> inlineDebugTestdataPaths;
     public String debugTargetType;
     public String debugTargetId;
     public String debugResourceId;
@@ -86,6 +88,7 @@ final class LoadSchedule {
         copy.sourceJobId=sourceJobId;copy.savedScenarioId=savedScenarioId;copy.savedScenarioRevision=savedScenarioRevision;copy.id=id;copy.name=name;copy.description=description;copy.packageId=packageId;copy.jobType=jobType==null?"load":jobType;copy.scenario=scenario;
         copy.inlineScenario=inlineScenario==null?null:ServerRuntime.JSON.convertValue(inlineScenario,Map.class);copy.catalogSnapshot=catalogSnapshot;copy.loadModel=loadModel;
         copy.inlineDebugInput=inlineDebugInput==null?null:new LinkedHashMap<>(inlineDebugInput);
+        copy.inlineDebugTestdataPaths=inlineDebugTestdataPaths==null?null:List.copyOf(inlineDebugTestdataPaths);
         copy.debugTargetType=debugTargetType;copy.debugTargetId=debugTargetId;copy.debugResourceId=debugResourceId;
         copy.expectedRevisionDigest=expectedRevisionDigest;copy.packageChangePolicy=packageChangePolicy;copy.packageRootIdentity=packageRootIdentity;
         copy.sourceStatus=sourceStatus;copy.currentRevisionDigest=currentRevisionDigest;copy.autoPauseReason=autoPauseReason;copy.autoPausedAt=autoPausedAt;

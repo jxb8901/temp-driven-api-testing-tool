@@ -146,10 +146,10 @@ class ServerRuntimeTest {
         }
         ServerRuntime runtime=new ServerRuntime(config,libs.toString());
         try {
-            ServerRuntime.JobConflictException missing=assertThrows(ServerRuntime.JobConflictException.class,
+            ServerRuntime.DraftValidationException missing=assertThrows(ServerRuntime.DraftValidationException.class,
                     ()->runtime.submit("debug",ServerRuntime.JSON.readTree(
                             "{\"packageId\":\"p\",\"target\":{\"type\":\"template\",\"id\":\"missing\"}}"),"ci-test"));
-            assertEquals("ATT-SOURCE-EXECUTION-ROOT-MISSING",missing.code);
+            assertEquals("ATT-SOURCE-EXECUTION-ROOT-MISSING",missing.diagnostics.get(0).get("code"));
             JsonNode request=ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"target\":{\"type\":\"template\",\"id\":\"SIMPLE\"}}");
             Map<String,Object> submitted=runtime.submit("debug",request,"ci-test");String id=(String)submitted.get("jobId");
             long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);Map<String,Object> record=runtime.jobRecord(id);while(!List.of("PASS","FAIL","ERROR","INVALID","CANCELLED").contains(record.get("status"))&&System.nanoTime()<deadline){Thread.sleep(20);record=runtime.jobRecord(id);}

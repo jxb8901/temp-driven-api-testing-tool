@@ -433,7 +433,7 @@ final class SourceFileTransaction {
                 catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
                 try { deleteTree(transaction); } catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
             } else if (transaction != null) {
-                try { deleteTree(transaction); } catch (Exception ignored) { }
+                try { deleteTree(transaction); } catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
             }
             throw failure;
         }
@@ -444,6 +444,7 @@ final class SourceFileTransaction {
         Lock writeLock = barrier.writeLock();
         writeLock.lock();
         List<SourceRevisionStore.WriterLock> rootLocks = new ArrayList<>();
+        Throwable primaryFailure=null;
         try {
             acquireTrustedRootLocks(trustedRoots, rootLocks);
             if (!Files.isDirectory(transactionRoot, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(transactionRoot))
@@ -482,11 +483,26 @@ final class SourceFileTransaction {
                         trusted.getKey().substring(separator + 1), trusted.getValue(), true);
             }
             return recovered;
+        } catch(Exception|Error failure) {
+            primaryFailure=failure;
+            throw failure;
         } finally {
+            Exception cleanupFailure=null;
             for (int index = rootLocks.size() - 1; index >= 0; index--) {
-                try { rootLocks.get(index).close(); } catch (Exception ignored) { }
+                try { rootLocks.get(index).close(); }
+                catch(Exception failure) {
+                    if(primaryFailure!=null)primaryFailure.addSuppressed(failure);
+                    else if(cleanupFailure==null)cleanupFailure=failure;
+                    else cleanupFailure.addSuppressed(failure);
+                }
             }
-            writeLock.unlock();
+            try { writeLock.unlock(); }
+            catch(RuntimeException failure) {
+                if(primaryFailure!=null)primaryFailure.addSuppressed(failure);
+                else if(cleanupFailure==null)cleanupFailure=failure;
+                else cleanupFailure.addSuppressed(failure);
+            }
+            if(primaryFailure==null&&cleanupFailure!=null)throw cleanupFailure;
         }
     }
 
@@ -954,7 +970,7 @@ final class SourceFileTransaction {
     private static void forceDirectory(Path directory) {
         if (directory == null) return;
         try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) { channel.force(true); }
-        catch (Exception ignored) { /* Directory fsync is not supported by every provider. */ }
+        catch (IOException | UnsupportedOperationException unsupported) { /* Directory fsync is not supported by every provider. */ }
     }
 
     private static String hashFile(Path file) throws Exception {
@@ -987,10 +1003,17 @@ final class SourceFileTransaction {
         setPrivate(directory);
     }
 
-    private static void setPrivate(Path path) {
+    private static void setPrivate(Path path) throws IOException {
         try { Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions.fromString(
                 Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) ? "rwx------" : "rw-------")); }
-        catch (Exception ignored) { }
+        catch (UnsupportedOperationException unsupported) {
+            boolean directory=Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS);
+            boolean safe=path.toFile().setReadable(false,false)&&path.toFile().setWritable(false,false)
+                    &&(!directory||path.toFile().setExecutable(false,false))
+                    &&path.toFile().setReadable(true,true)&&path.toFile().setWritable(true,true)
+                    &&(!directory||path.toFile().setExecutable(true,true));
+            if(!safe)throw new IOException("Source transaction storage cannot be protected from other principals",unsupported);
+        }
     }
 
     private static void deleteTree(Path root) throws IOException {

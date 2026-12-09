@@ -227,6 +227,173 @@ class ServerRuntimeInspectionTest {
         } finally {runtime.close();}
     }
 
+    @Test void reportsExecutableFailureFromTheInspectionWorkerWithSafeApiDetailsAndCorrelatedProtectedLog() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("tool-validation-packages"));
+        Path executableRoot=createExecutableToolPackage(allowed,"executable",true,true);
+        Path nonExecutableRoot=createExecutableToolPackage(allowed,"non-executable-member",false,true);
+        Path nonExecutableDispatcherRoot=createExecutableToolPackage(allowed,"non-executable-dispatcher",true,false);
+        Path executable=executableRoot.resolve("tools/exehelper.sh");
+        Path nonExecutable=nonExecutableRoot.resolve("tools/exehelper.sh");
+        Path nonExecutableDispatcher=nonExecutableDispatcherRoot.resolve("tools/dispatcher.sh");
+        Path decoy=Files.createDirectories(temp.resolve("other-package/tools")).resolve("exehelper.sh");
+        Files.writeString(decoy,"#!/bin/sh\nexit 0\n");
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(executable).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> executablePermissions=
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> nonExecutablePermissions=
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--");
+        Files.setPosixFilePermissions(decoy,executablePermissions);
+
+        Path runtimeConfig=Files.createDirectories(temp.resolve("tool-validation-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\n"
+                +"environments:\n  SIT: {}\ntestcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path dataDir=temp.resolve("tool-validation-data");
+        Path serverConfig=temp.resolve("tool-validation-server.yaml");
+        Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(dataDir)
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  inspection:\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 30000\n    heapMaxMb: 256\nworkers: {}\npackages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(allowed)
+                +"\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(executableRoot)
+                +"\n    n: "+ServerRuntimeTestSupport.yaml(nonExecutableRoot)
+                +"\n    g: "+ServerRuntimeTestSupport.yaml(nonExecutableDispatcherRoot)+"\n");
+        Path libs=Files.createDirectory(temp.resolve("tool-validation-WEB-INF-lib"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-server-api",Path.of("att-server-api/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+
+        java.util.List<String> protectedLogs=new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Logger logger=java.util.logging.Logger.getLogger(ServerRuntime.class.getName());
+        java.util.logging.Handler capture=new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record) {
+                if(record!=null&&record.getMessage()!=null)protectedLogs.add(record.getMessage());
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString());
+        logger.addHandler(capture);
+        try {
+            String executableTarget=toolResourceId(runtime,"p");
+            String nonExecutableTarget=toolResourceId(runtime,"n");
+            String nonExecutableDispatcherTarget=toolResourceId(runtime,"g");
+            com.fasterxml.jackson.databind.JsonNode executablePlan=toolValidationPlan("p",executableTarget);
+            com.fasterxml.jackson.databind.JsonNode nonExecutablePlan=toolValidationPlan("n",nonExecutableTarget);
+            com.fasterxml.jackson.databind.JsonNode nonExecutableDispatcherPlan=toolValidationPlan("g",nonExecutableDispatcherTarget);
+            Path executableRevision=runtime.packageRoot("p");
+            Path nonExecutableRevision=runtime.packageRoot("n");
+            Path nonExecutableDispatcherRevision=runtime.packageRoot("g");
+            assertTrue(Files.isExecutable(executableRevision.resolve("tools/exehelper.sh")));
+            assertFalse(Files.isExecutable(nonExecutableRevision.resolve("tools/exehelper.sh")));
+            assertFalse(Files.isExecutable(nonExecutableDispatcherRevision.resolve("tools/dispatcher.sh")));
+
+            Map<String,Object> valid=runtime.validateVNext(executablePlan,"alice");
+            assertEquals("PASS",valid.get("overallStatus"),valid.toString());
+
+            Map<String,Object> invalid=runtime.validateVNext(nonExecutablePlan,"alice");
+            String requestId=String.valueOf(invalid.get("requestId"));
+            String sourceRevision=String.valueOf(((Map<?,?>)invalid.get("context")).get("sourceRevision"));
+            String publicReport=ServerRuntime.JSON.writeValueAsString(invalid);
+            assertEquals("INVALID",invalid.get("overallStatus"),publicReport);
+            assertTrue(publicReport.contains("ATT-TOOL-EXEC-005"),publicReport);
+            assertTrue(publicReport.contains("check=effective-executable"),publicReport);
+            assertTrue(publicReport.contains("commandRole=MEMBER"),publicReport);
+            assertTrue(publicReport.contains("resolvedPath=tools/exehelper.sh"),publicReport);
+            assertTrue(publicReport.contains("sourceRole=REVISION"),publicReport);
+            assertTrue(publicReport.contains("posixMode=r--r--r--"),publicReport);
+            assertTrue(publicReport.contains("effectiveExecutable=false"),publicReport);
+            assertTrue(publicReport.contains(requestId),publicReport);
+            assertFalse(publicReport.contains(executableRoot.toRealPath().toString()),publicReport);
+            assertFalse(publicReport.contains(nonExecutableRoot.toRealPath().toString()),publicReport);
+            assertFalse(publicReport.contains(decoy.toRealPath().toString()),publicReport);
+
+            String protectedLog=protectedLogs.stream().filter(value->value.contains("requestId="+requestId))
+                    .findFirst().orElseThrow(()->new AssertionError("No protected log correlated to "+requestId+": "+protectedLogs));
+            assertTrue(protectedLog.contains("stage=validation.executable.effective-executable"),protectedLog);
+            assertTrue(protectedLog.contains("packageRoot="+nonExecutableRevision.toRealPath()),protectedLog);
+            assertTrue(protectedLog.contains("resolvedExecutable="+nonExecutableRevision.resolve("tools/exehelper.sh").toRealPath()),protectedLog);
+            assertFalse(protectedLog.contains(decoy.toRealPath().toString()),protectedLog);
+            assertTrue(protectedLog.contains("commandRole=MEMBER"),protectedLog);
+            assertTrue(protectedLog.contains("workerIdentity="),protectedLog);
+            assertTrue(protectedLog.contains("ownerGroup="),protectedLog);
+            assertTrue(protectedLog.contains("acl=unknown mountNoExec=unknown"),protectedLog);
+            assertTrue(protectedLog.contains("sourceRevision="+sourceRevision),protectedLog);
+            assertFalse(protectedLog.contains("originalCauseAndStack"),protectedLog);
+
+            Map<String,Object> dispatcherFailure=runtime.validateVNext(nonExecutableDispatcherPlan,"alice");
+            String dispatcherRequestId=String.valueOf(dispatcherFailure.get("requestId"));
+            String dispatcherReport=ServerRuntime.JSON.writeValueAsString(dispatcherFailure);
+            assertEquals("INVALID",dispatcherFailure.get("overallStatus"),dispatcherReport);
+            assertTrue(dispatcherReport.contains("commandRole=GROUP_DISPATCHER"),dispatcherReport);
+            assertTrue(dispatcherReport.contains("field\":\"script[0]"),dispatcherReport);
+            assertTrue(dispatcherReport.contains("resolvedPath=tools/dispatcher.sh"),dispatcherReport);
+            String dispatcherExecutablePath=nonExecutableDispatcherRevision.resolve("tools/dispatcher.sh").toRealPath().toString();
+            assertTrue(protectedLogs.stream().anyMatch(value->value.contains("requestId="+dispatcherRequestId)
+                    &&value.contains("commandRole=GROUP_DISPATCHER")
+                    &&value.contains("resolvedExecutable="+dispatcherExecutablePath)));
+
+            // Mode-only edits do not advance the retained source revision yet; record both directions for #447.
+            Files.setPosixFilePermissions(executable,nonExecutablePermissions);
+            assertFalse(Files.isExecutable(executable));
+            assertTrue(Files.isExecutable(runtime.packageRoot("p").resolve("tools/exehelper.sh")));
+            Map<String,Object> retainedExecutable=runtime.validateVNext(executablePlan,"alice");
+            assertEquals("PASS",retainedExecutable.get("overallStatus"),retainedExecutable.toString());
+
+            Files.setPosixFilePermissions(nonExecutable,executablePermissions);
+            assertTrue(Files.isExecutable(nonExecutable));
+            assertFalse(Files.isExecutable(runtime.packageRoot("n").resolve("tools/exehelper.sh")));
+            runtime.close();
+            runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString());
+            Map<String,Object> retainedNonExecutable=runtime.validateVNext(nonExecutablePlan,"alice");
+            String restartedRequestId=String.valueOf(retainedNonExecutable.get("requestId"));
+            assertEquals("INVALID",retainedNonExecutable.get("overallStatus"),retainedNonExecutable.toString());
+            assertEquals(sourceRevision,String.valueOf(((Map<?,?>)retainedNonExecutable.get("context")).get("sourceRevision")));
+            assertTrue(ServerRuntime.JSON.writeValueAsString(retainedNonExecutable).contains("sourceRole=REVISION"));
+            String retainedExecutablePath=nonExecutableRevision.resolve("tools/exehelper.sh").toRealPath().toString();
+            assertTrue(protectedLogs.stream().anyMatch(value->value.contains("requestId="+restartedRequestId)
+                    &&value.contains("resolvedExecutable="+retainedExecutablePath)));
+        } finally {
+            logger.removeHandler(capture);
+            runtime.close();
+        }
+    }
+
+    private Path createExecutableToolPackage(Path allowed,String id,boolean memberExecutable,boolean dispatcherExecutable) throws Exception {
+        Path packageRoot=Files.createDirectories(allowed.resolve(id));
+        Path tools=Files.createDirectories(packageRoot.resolve("tools"));
+        Path group=Files.createDirectories(tools.resolve("sample"));
+        Files.writeString(packageRoot.resolve("package.yaml"),"schemaVersion: att-package/v1\nmetadata:\n  name: Executable validation "+id+"\n");
+        Files.writeString(tools.resolve("dispatcher.sh"),"#!/bin/sh\nexit 0\n");
+        Files.writeString(tools.resolve("exehelper.sh"),"#!/bin/sh\nexit 0\n");
+        Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: sample\nname: Sample\n"
+                +"description: Executable validation group\nscript: [./tools/dispatcher.sh]\ntools: [member.yaml]\n");
+        Files.writeString(group.resolve("member.yaml"),"schemaVersion: att-tool/v1\nid: member\nname: Member\n"
+                +"description: Executable validation Tool\ncommand: [./tools/exehelper.sh]\nstdoutFormat: text\n");
+        Files.setPosixFilePermissions(tools.resolve("dispatcher.sh"),java.nio.file.attribute.PosixFilePermissions.fromString(
+                dispatcherExecutable?"rwxr-xr-x":"rw-r--r--"));
+        Files.setPosixFilePermissions(tools.resolve("exehelper.sh"),java.nio.file.attribute.PosixFilePermissions.fromString(
+                memberExecutable?"rwxr-xr-x":"rw-r--r--"));
+        ServerRuntimeTestSupport.copySchemas(packageRoot);
+        return packageRoot;
+    }
+
+    private static String toolResourceId(ServerRuntime runtime,String packageId) throws Exception {
+        Map<String,Object> page=runtime.inspectResource(packageId,"list","tool",null,null,25,null,"name","asc",null,"alice");
+        @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)page.get("items");
+        assertEquals(1,items.size(),items.toString());
+        assertEquals("sample.member",items.get(0).get("logicalId"),items.toString());
+        return String.valueOf(items.get(0).get("resourceId"));
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode toolValidationPlan(String packageId,String target) {
+        return ServerRuntime.JSON.valueToTree(Map.of("command","validate","targetKind","tool",
+                "packageId",packageId,"target",target,"environment","SIT"));
+    }
+
     private static void writeMinimalTemplate(Path packageRoot,String id,String label) throws Exception {
         Path directory=Files.createDirectories(packageRoot.resolve("templates").resolve(id));
         Files.writeString(directory.resolve("template.yaml"),

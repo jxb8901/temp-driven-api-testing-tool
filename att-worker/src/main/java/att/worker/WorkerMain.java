@@ -149,6 +149,7 @@ public final class WorkerMain {
         try {
             request=mapper.treeToValue(input,WorkerRequest.class);
             request.normalizeExpectedExecutionRevisionDigest();
+            currentWorkerRequest=request;
             if(request.maxResponseBytes!=null)inspectionResponseLimit=request.maxResponseBytes;
         }
         catch(Exception error) { return fail("WORKER_REQUEST_INVALID","Unable to decode Worker request"); }
@@ -168,7 +169,14 @@ public final class WorkerMain {
                 sourceSnapshot.guardExecution(Thread.currentThread());
             }
         } catch(Exception invalidSnapshot) {
-            return fail("WORKER_SOURCE_SNAPSHOT_INVALID","The accepted source snapshot is unavailable or failed integrity verification");
+            String detail=invalidSnapshot.getMessage();
+            if(detail==null||detail.trim().isEmpty())detail=invalidSnapshot.getClass().getSimpleName();
+            detail=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
+                    att.server.api.internal.DiagnosticSanitizer.redactText(detail));
+            detail=detail.replace('\r',' ').replace('\n',' ').replace('\t',' ');
+            if(detail.length()>512)detail=detail.substring(0,512)+"...";
+            return fail("WORKER_SOURCE_SNAPSHOT_INVALID",
+                    "The accepted source snapshot is unavailable or failed integrity verification: "+detail);
         }
         currentCommand=request.command;
         currentWorkerRequest=request;
@@ -215,6 +223,19 @@ public final class WorkerMain {
             control.setDaemon(true);
             control.start();
         }
+        final att.validation.DiagnosticLogContext.Scope diagnosticScope = att.validation.DiagnosticLogContext.bind(
+                request.requestId == null ? request.jobId : request.requestId,
+                request.registeredPackageId, request.environment,
+                request.inspectionSourceRole == null
+                        ? sourceSnapshot != null ? "MATERIALIZED" : request.expectedExecutionRevisionDigest != null ? "REVISION" : "unknown"
+                        : request.inspectionSourceRole,
+                request.inspectionSourceRevision == null ? request.expectedExecutionRevisionDigest : request.inspectionSourceRevision,
+                (correlation, stage, details) -> {
+                    try { emit(WorkerEvent.Type.PROTECTED_DIAGNOSTIC,
+                            fields("requestId", correlation == null ? "unavailable" : correlation,
+                                    "stage", stage, "details", details)); }
+                    catch (Exception ignored) { /* Best effort; never mask the validation failure. */ }
+                });
         long processingStarted=System.nanoTime();
         long buildsBefore=InspectionMetrics.JVM.count(INDEX_BUILD),loadsBefore=InspectionMetrics.JVM.count(CONFIG_LOAD),bytesBefore=InspectionMetrics.JVM.count(READ_BYTES);
         try {
@@ -225,8 +246,16 @@ public final class WorkerMain {
                     throw new IllegalArgumentException("Approved Package configuration identity is invalid");
                 Path root=Paths.get(request.packageRoot).toAbsolutePath().normalize();
                 Path config=att.config.RuntimeConfigPath.resolve(path(request.config),root);
-                att.config.FrameworkConfig current=new att.config.FrameworkConfigLoader().load(config,att.config.RuntimeConfigPath.root(config),root,request.environment);
-                if(!current.effectiveConfiguration().identity().equals(configuration.get("configurationIdentity")))
+                att.config.FrameworkConfigLoader configLoader=new att.config.FrameworkConfigLoader();
+                att.config.FrameworkConfig current=sourceSnapshot==null
+                        ? configLoader.load(config,att.config.RuntimeConfigPath.root(config),root,request.environment)
+                        : configLoader.loadAcceptedExecutionSnapshot(config,att.config.RuntimeConfigPath.root(config),root,request.environment);
+                // The Server verified this identity against the full immutable source before it
+                // captured the selected execution closure. A retained closure intentionally omits
+                // unrelated descriptors, so recomputing the whole-config identity from that
+                // reduced tree would reject valid pinned jobs.
+                if(sourceSnapshot==null
+                        &&!current.effectiveConfiguration().identity().equals(configuration.get("configurationIdentity")))
                     throw new PackageResourceInspector.StaleResourceCursorException();
             }
             OperationResult result=dispatch(request);
@@ -306,6 +335,20 @@ public final class WorkerMain {
             }
             if(request.registeredPackageId!=null&&request.registeredPackageId.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"))
                 diagnostic.put("packageId",request.registeredPackageId);
+            if(!inspectionDaemon) {
+                java.io.StringWriter trace=new java.io.StringWriter();
+                error.printStackTrace(new java.io.PrintWriter(trace));
+                String protectedTrace=att.security.SecretProtection.text(trace.toString());
+                if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
+                diagnostic.put("protectedCause",protectedTrace);
+            }
+            if(inspectionDaemon&&"source-operation".equals(request.inspectionAction)) {
+                java.io.StringWriter trace=new java.io.StringWriter();
+                error.printStackTrace(new java.io.PrintWriter(trace));
+                String protectedTrace=att.security.SecretProtection.text(trace.toString());
+                if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
+                diagnostic.put("protectedCause",protectedTrace);
+            }
             boolean draftInspection="inspect".equals(request.command)&&(("package-configuration".equals(request.inspectionType)&&"validate".equals(request.inspectionAction))||"debug-input".equals(request.inspectionAction)||"debug-form".equals(request.inspectionAction)
                     ||"quick-load-input".equals(request.inspectionAction)||"quick-load-form".equals(request.inspectionAction)
                     ||"load-templates".equals(request.inspectionAction)||"load-template-compose".equals(request.inspectionAction)
@@ -350,6 +393,8 @@ public final class WorkerMain {
             }
             emitResult(fields("status",status,"exitCode",exit,"result",failedResult));
             return exit;
+        } finally {
+            diagnosticScope.close();
         }
     }
 
@@ -368,7 +413,22 @@ public final class WorkerMain {
     }
     private void closeSourceSnapshot() {
         WorkerSourceSnapshot snapshot=sourceSnapshot;sourceSnapshot=null;
-        if(snapshot!=null)snapshot.close();
+        if(snapshot!=null)try{snapshot.close();}
+        catch(Exception cleanup) {
+            java.io.StringWriter trace=new java.io.StringWriter();
+            cleanup.printStackTrace(new java.io.PrintWriter(trace));
+            String protectedTrace=att.security.SecretProtection.text(trace.toString());
+            if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
+            String requestId=currentWorkerRequest==null?null:currentWorkerRequest.requestId;
+            if(requestId==null||!requestId.matches("[A-Za-z0-9._-]{1,100}"))requestId="unavailable";
+            System.err.println("ATT protected failure requestId="
+                    +requestId
+                    +" stage=source-snapshot.cleanup\nworkerStackTrace:\n"+protectedTrace);
+        }
+    }
+    private <T extends att.api.AttRequest> T workerRequest(T request) {
+        if(sourceSnapshot!=null) request.markAcceptedExecutionSnapshot();
+        return request;
     }
     private OperationResult dispatch(WorkerRequest r) throws Exception {
         if(r.packageRoot==null||r.packageRoot.trim().isEmpty()) throw new IllegalArgumentException("packageRoot is required");
@@ -390,10 +450,11 @@ public final class WorkerMain {
                     :att.api.NativeSuiteRetryLineage.fromMap(r.nativeSuiteRetry);
             if(retryLineage!=null&&!r.nativeSuiteQualifiedCaseIds.equals(retryLineage.failedQualifiedCaseIds()))
                 throw new IllegalArgumentException("Native Suite retry selection does not match its frozen failed Qualified Case IDs");
-            return service.runNativeCaseSuite(new NativeCaseSuiteRunRequest(root,config,r.environment,output,r.runId,
+            NativeCaseSuiteRunRequest nativeSuiteRequest=new NativeCaseSuiteRunRequest(root,config,r.environment,output,r.runId,
                     r.registeredPackageId,r.nativeSuiteDefinitionIds,r.nativeSuiteQualifiedCaseIds,
                     Collections.<String>emptyList(),Collections.<String>emptyList(),false,false,bool(r.dryRun),bool(r.failFast),
-                    retryLineage,event -> emitRunExecution(event,r.diagnosticMode)));
+                    retryLineage,event -> emitRunExecution(event,r.diagnosticMode));
+            return service.runNativeCaseSuite(workerRequest(nativeSuiteRequest));
         }
         if("run".equals(r.command)&&r.nativeCaseDefinitionId!=null) {
             if(r.nativeResolvedCaseIds==null||r.nativeResolvedCaseIds.isEmpty()||r.nativeCaseSourcePath==null)
@@ -401,18 +462,24 @@ public final class WorkerMain {
             Map<String,Object> pinned=resolveNativeRunInput(r,root,config);
             if(!r.nativeCaseSourcePath.equals(pinned.get("sourcePath")))
                 throw new IllegalArgumentException("Native Case RUN Definition source does not match the accepted source closure");
-            return service.runNativeCases(new NativeCaseRunRequest(root,config,r.environment,output,r.runId,
+            NativeCaseRunRequest nativeCaseRequest=new NativeCaseRunRequest(root,config,r.environment,output,r.runId,
                     r.registeredPackageId,r.nativeCaseDefinitionId,r.nativeResolvedCaseIds,bool(r.dryRun),bool(r.failFast),
-                    event -> emitRunExecution(event,r.diagnosticMode)));
+                    event -> emitRunExecution(event,r.diagnosticMode));
+            return service.runNativeCases(workerRequest(nativeCaseRequest));
         }
         if("run".equals(r.command)&&r.target!=null) {
             Map<String,Object> t=requiredTarget(r);
-            return service.debug(new DebugRequest(root,config,r.environment,output,r.runId,text(t,"type"),text(t,"id"),path(r.debugInput),false,event -> emitRunExecution(event,r.diagnosticMode),r.debugId,r.overrides,false,null,r.inlineDebugInput));
+            DebugRequest targetRunRequest=new DebugRequest(root,config,r.environment,output,r.runId,text(t,"type"),text(t,"id"),path(r.debugInput),false,event -> emitRunExecution(event,r.diagnosticMode),r.debugId,r.overrides,false,null,r.inlineDebugInput);
+            return service.debug(workerRequest(targetRunRequest));
         }
-        if("run".equals(r.command)) return service.run(new RunRequest(root,config,r.environment,output,r.runId,paths(r.suites),path(r.suiteDirectory),set(r.caseIds),set(r.tags),set(r.excludeTags),bool(r.all),bool(r.rerunFailed),bool(r.dryRun),bool(r.failFast),null,"reject",false,event -> emitRunExecution(event,r.diagnosticMode)));
+        if("run".equals(r.command)) {
+            RunRequest runRequest=new RunRequest(root,config,r.environment,output,r.runId,paths(r.suites),path(r.suiteDirectory),set(r.caseIds),set(r.tags),set(r.excludeTags),bool(r.all),bool(r.rerunFailed),bool(r.dryRun),bool(r.failFast),null,"reject",false,event -> emitRunExecution(event,r.diagnosticMode));
+            return service.run(workerRequest(runRequest));
+        }
         if("debug".equals(r.command)) { Map<String,Object> t=requiredTarget(r);
             if(r.expectedExecutionRevisionDigest!=null) verifyRevision(root,config,r);
-            return service.debug(new DebugRequest(root,config,r.environment,output,r.runId,text(t,"type"),text(t,"id"),path(r.debugInput),bool(r.unsafeFailureDetails),event -> emitExecution(event),r.debugId,r.overrides,false,null,r.inlineDebugInput)); }
+            DebugRequest debugRequest=new DebugRequest(root,config,r.environment,output,r.runId,text(t,"type"),text(t,"id"),path(r.debugInput),bool(r.unsafeFailureDetails),event -> emitExecution(event),r.debugId,r.overrides,false,null,r.inlineDebugInput);
+            return service.debug(workerRequest(debugRequest)); }
         if("load".equals(r.command)) { Map<String,Object> t=r.target==null?Collections.<String,Object>emptyMap():r.target; Map<String,String> l=r.load==null?Collections.<String,String>emptyMap():r.load;
             final CheckpointProjection checkpoints = new CheckpointProjection(executionOutput, r.runId);
             loadSampler=new att.load.LoadConsoleSampler(r.runId,5000L,1000L,null,(line,progress) -> { try { checkpoints.addTo(progress); emit(WorkerEvent.Type.PROGRESS, fields("console",line,"phase","PROGRESS","loadProgress",progress)); } catch(Exception error) { throw new IllegalStateException(error); } });
@@ -446,9 +513,13 @@ public final class WorkerMain {
             if(r.inlineLoadScenario!=null) {
                 if(r.expectedExecutionRevisionDigest!=null) verifyRevision(root,config,r);
                 att.load.LoadScenario parsed=new att.load.LoadScenarioLoader(root).loadInline(r.inlineLoadScenario);
-                loadResult=service.load(new LoadRequest(root,config,r.environment,output,r.runId,null,null,null,
-                        null,null,null,null,null,null,null,null,null,r.overrides,observer,parsed,false));
-            } else loadResult=service.load(new LoadRequest(root,config,r.environment,output,r.runId,path(r.scenario),optionalText(t,"type"),optionalText(t,"id"),l.get("users"),l.get("arrivalRate"),l.get("warmup"),l.get("rampUp"),l.get("duration"),l.get("rampDown"),l.get("thinkTime"),l.get("maxConcurrent"),l.get("overloadPolicy"),r.overrides,observer));
+                LoadRequest inlineLoadRequest=new LoadRequest(root,config,r.environment,output,r.runId,null,null,null,
+                        null,null,null,null,null,null,null,null,null,r.overrides,observer,parsed,false);
+                loadResult=service.load(workerRequest(inlineLoadRequest));
+            } else {
+                LoadRequest loadRequest=new LoadRequest(root,config,r.environment,output,r.runId,path(r.scenario),optionalText(t,"type"),optionalText(t,"id"),l.get("users"),l.get("arrivalRate"),l.get("warmup"),l.get("rampUp"),l.get("duration"),l.get("rampDown"),l.get("thinkTime"),l.get("maxConcurrent"),l.get("overloadPolicy"),r.overrides,observer);
+                loadResult=service.load(workerRequest(loadRequest));
+            }
             } finally { checkpoints.close(); }
             loadSummaryLine=loadSampler.finish(loadResult.status());
             return loadResult; }
@@ -804,9 +875,19 @@ public final class WorkerMain {
                         request.sourceOperationLoadScenarioPath,
                         request.sourceOperationInlineLoadScenario);
             } catch (att.validation.SourceCandidateValidator.UnresolvedExecutionRootException missing) {
-                throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-ROOT-MISSING",
-                        "A selected execution source is unavailable.", missing.getMessage(),
-                        "Restore the selected source or choose a valid execution target.");
+                String detail=missing.getMessage();
+                for(Throwable cause=missing.getCause();cause!=null;cause=cause.getCause()) {
+                    String causeMessage=cause.getMessage();
+                    if(causeMessage!=null&&causeMessage.startsWith("Package resource not found:")) {
+                        String safe=att.core.PathPresentation.displayDiagnosticText(
+                                att.security.SecretProtection.text(causeMessage),packagePath);
+                        detail=detail+"; "+safe;
+                        break;
+                    }
+                }
+                throw new att.validation.DiagnosticException("ATT-SOURCE-EXECUTION-ROOT-MISSING",
+                        "A selected execution source is unavailable.", detail, null, null, null,
+                        null, null, null, null, "Restore the selected source or choose a valid execution target.", missing);
             }
             if (request.sourceOperationExpectedConfigurationIdentity == null
                     || !request.sourceOperationExpectedConfigurationIdentity.equals(closure.configurationIdentity))
@@ -821,7 +902,10 @@ public final class WorkerMain {
                         "The selected execution dependency closure could not be captured completely.", null,
                         "Resolve the reported source dependencies before accepting this execution.");
             verifySourceOperationRevision(inspector, beforeRevision);
-            resultBytes = mapper.writeValueAsBytes(resolution);
+            Map<String,Object> closureResult = new LinkedHashMap<String,Object>();
+            closureResult.put("resolution", resolution);
+            closureResult.put("sourcePaths", closure.sourcePaths);
+            resultBytes = mapper.writeValueAsBytes(closureResult);
             payload = closure.compiledPlans();
         } else {
             throw new IllegalArgumentException("Unsupported internal source operation");
@@ -905,8 +989,8 @@ public final class WorkerMain {
         try {
             inspector.verifyRevision(expectedRevision);
         } catch (PackageResourceInspector.StaleResourceCursorException stale) {
-            throw att.validation.DiagnosticException.of("ATT-SOURCE-EXECUTION-REVISION-STALE",
-                    "The approved Package source revision changed during dependency capture.", null,
+            throw att.validation.DiagnosticException.wrap("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The approved Package source revision changed during dependency capture.", stale, null, null,
                     "Refresh the accepted source and retry the execution.");
         }
     }
@@ -935,7 +1019,7 @@ public final class WorkerMain {
             throw new IllegalArgumentException("Native Test Case preview requires a registered Package");
 
         Path selectedConfig=RuntimeConfigPath.resolve(config,root);
-        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().load(selectedConfig,
+        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().loadDiscovery(selectedConfig,
                 RuntimeConfigPath.root(selectedConfig),root,request.environment);
         att.resource.PackageResourceResolver resources=new att.resource.PackageResourceResolver(root);
         Path testcaseRoot=effective.testcasesRoot().isAbsolute()?effective.testcasesRoot():root.resolve(effective.testcasesRoot());
@@ -1054,7 +1138,7 @@ public final class WorkerMain {
             selectedQualified.add(request.nativeCaseDefinitionId+"."+local);
         }
         Path selectedConfig=RuntimeConfigPath.resolve(config,root);
-        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().load(selectedConfig,
+        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().loadDiscovery(selectedConfig,
                 RuntimeConfigPath.root(selectedConfig),root,request.environment);
         att.testcase.TestCaseDefinitionResolver resolver=new att.testcase.TestCaseDefinitionResolver(
                 att.validation.SchemaFiles.resolve(root,"att-testcase-v1.schema.json"));
@@ -1105,7 +1189,7 @@ public final class WorkerMain {
                 ||request.registeredPackageId==null)
             throw new IllegalArgumentException("Native Suite RUN requires between 1 and 100 Definition IDs");
         Path selectedConfig=RuntimeConfigPath.resolve(config,root);
-        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().load(selectedConfig,
+        att.config.FrameworkConfig effective=new att.config.FrameworkConfigLoader().loadDiscovery(selectedConfig,
                 RuntimeConfigPath.root(selectedConfig),root,request.environment);
         att.testcase.TestCaseSuiteResolver resolver=new att.testcase.TestCaseSuiteResolver(
                 att.validation.SchemaFiles.resolve(root,"att-testcase-v1.schema.json"));
@@ -1141,6 +1225,7 @@ public final class WorkerMain {
     private OperationResult validateVNext(WorkerRequest request,Path packageRoot,Path configPath) throws Exception {
         String scope=request.validationScope==null?"config":request.validationScope;
         String sourceRevisionBefore=Boolean.TRUE.equals(request.all)?null:validationSourceRevision(request,packageRoot,configPath);
+        att.validation.DiagnosticLogContext.sourceRevision(sourceRevisionBefore);
         Path runtimeRoot=RuntimeConfigPath.root(configPath);
         boolean packageCheck=request.registeredPackageId!=null;
         att.validation.PackageValidationBudget.Result packageBudget=null;
@@ -1470,6 +1555,10 @@ public final class WorkerMain {
             // classification of every counter name adds work to every inspection read.
             // Authored results, diagnostics and Worker telemetry still pass the sanitizer.
             safe.put("inspectionMetrics",metrics);
+        } else if(type==WorkerEvent.Type.PROTECTED_DIAGNOSTIC) {
+            safe=new LinkedHashMap<String,Object>(sanitizeInput);
+            Object details=safe.get("details");
+            if(details instanceof String)safe.put("details",att.security.SecretProtection.text((String)details));
         } else safe=DiagnosticSanitizer.sanitize(sanitizeInput);
         if(preservedSource!=null)restoreValidatedNativeTestCaseMapping(safe,preservedSource.marker,preservedSource.mapping);
         if(!inspectionDaemon&&!inspectionRequest) {

@@ -110,6 +110,24 @@ public final class FrameworkConfigLoader {
         return loadInternal(path,runtimeConfigRoot,packageRoot,selectedEnvironment,null,false,EnvironmentReferences.execution());
     }
 
+    /**
+     * Loads runnable configuration from an accepted execution snapshot. The Server has already
+     * validated the selected dependency closure; unrelated descriptors may be absent or invalid
+     * because immutable Config and Tool Group manifests are retained verbatim.
+     */
+    public FrameworkConfig loadExecutionSnapshot(Path path, Path runtimeConfigRoot, Path packageRoot,
+                                                 String selectedEnvironment) throws IOException {
+        return loadInternal(path, runtimeConfigRoot, packageRoot, selectedEnvironment, null, false,
+                EnvironmentReferences.executionSnapshot());
+    }
+
+    /** Loads an accepted Worker snapshot and preserves failures from included helper descriptors. */
+    public FrameworkConfig loadAcceptedExecutionSnapshot(Path path, Path runtimeConfigRoot, Path packageRoot,
+                                                         String selectedEnvironment) throws IOException {
+        return loadInternal(path, runtimeConfigRoot, packageRoot, selectedEnvironment, null, false,
+                EnvironmentReferences.acceptedExecutionSnapshot());
+    }
+
     /** Trusted parsed root for inspection snapshots; all schema and profile validation is unchanged. */
     public FrameworkConfig loadParsed(Path path, Path projectRoot, String selectedEnvironment, Object loaded) throws IOException {
         return loadInternal(path,projectRoot,projectRoot,selectedEnvironment,loaded,true,EnvironmentReferences.execution());
@@ -584,7 +602,11 @@ public final class FrameworkConfigLoader {
             if (validateSutMetrics && currentConfig) loadDataSourceDescriptors(map.get("sutMetrics"), runtimeConfigRoot);
             rejectLegacyGlobalTools(map);
             validateGlobalMappings(map);
-            Map<String, ToolConfig> tools = packageAware ? PackageToolRegistry.load(packageRoot)
+            Map<String, ToolConfig> tools = packageAware ? (references.isDiscovery()
+                    ? PackageToolRegistry.loadDiscovery(packageRoot)
+                    : references.tolerateInvalidDescriptors()
+                            ? PackageToolRegistry.loadExecutionSnapshot(packageRoot)
+                            : PackageToolRegistry.load(packageRoot))
                     : Collections.<String, ToolConfig>emptyMap();
             Map<String, SshHelperConfig> sshHelpers = (v29 || v28 || v27)
                     ? HelperDiscoveryLoader.load("ssh", map.get("sshhelpers"), runtimeConfigRoot, references,
@@ -604,7 +626,7 @@ public final class FrameworkConfigLoader {
                     ? HelperDiscoveryLoader.load("mq", map.get("mqhelpers"), runtimeConfigRoot, references,
                             new MqHelperConfigLoader(references)::load)
                     : Collections.<String, MqHelperConfig>emptyMap();
-            if (!references.isDiscovery()) for (ToolConfig tool : tools.values()) {
+            if (!references.tolerateInvalidDescriptors()) for (ToolConfig tool : tools.values()) {
                 if (tool.sshHelper().isEmpty()) continue;
                 boolean known = false;
                 for (String id : sshHelpers.keySet()) if (id.equalsIgnoreCase(tool.sshHelper())) known = true;

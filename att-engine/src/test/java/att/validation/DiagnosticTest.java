@@ -11,6 +11,8 @@ class DiagnosticTest {
 
     @Test void physicalSourceDoesNotReplaceExcelLocationAndSurvivesWrapping() {
         IllegalArgumentException cause = new IllegalArgumentException("bad token");
+        IllegalStateException suppressed = new IllegalStateException("secondary failure");
+        cause.addSuppressed(suppressed);
         SourceLocation source = new SourceLocation("flows/a/flow.yaml", 12, 9, 12, 10, "        )");
         DiagnosticException inner = new DiagnosticException(DiagnosticCodes.TEMPLATE_INVALID, "Invalid expression", "Expected operand",
                 "flows/a/flow.yaml", "actions.invoke.call", "Cases", 7, 3, "Flow A", "invoke", "Supply an operand.", cause)
@@ -18,6 +20,9 @@ class DiagnosticTest {
         DiagnosticException outer = DiagnosticException.wrap(DiagnosticCodes.RUN_FAILED, "Run failed", inner,
                 "template.yaml", "actions.flowCall", "Retry").atSource("template.yaml", "actions.flowCall");
         assertSame(source, outer.source());
+        assertSame(inner, outer.getCause());
+        assertTrue(hasCause(outer, cause));
+        assertSame(suppressed, cause.getSuppressed()[0]);
         assertEquals("flows/a/flow.yaml", outer.file());
         assertEquals("actions.invoke.call", outer.field());
         assertEquals(7, outer.row());
@@ -33,6 +38,12 @@ class DiagnosticTest {
         assertTrue(DiagnosticRenderer.jsonError(outer.toDiagnostic()).contains("\"field\":\"actions.invoke.call\""));
     }
 
+    private static boolean hasCause(Throwable failure, Throwable expected) {
+        for (Throwable current = failure; current != null; current = current.getCause())
+            if (current == expected) return true;
+        return false;
+    }
+
     @Test void semanticContextPathBecomesExactSourceFieldOnlyOnce() {
         DiagnosticException error = new DiagnosticException(DiagnosticCodes.CONTEXT_INVALID, "Missing value", "requestedPath: CASE.x",
                 null, "CASE.x", null, null, null, null, null, null, null);
@@ -45,6 +56,35 @@ class DiagnosticTest {
     @Test void sourceRangeRejectsInvalidCoordinates() {
         assertThrows(IllegalArgumentException.class, () -> new SourceLocation("a", 0, 1, 1, 1, null));
         assertThrows(IllegalArgumentException.class, () -> new SourceLocation("a", 2, 4, 2, 3, null));
+    }
+
+    @Test void caseLocationKeepsWindowsDrivePathSeparateFromSheetAndRow() {
+        String physical = "C:\\workspace\\package\\templates\\PAYMENT\\debug.yaml";
+        DiagnosticContext context = new DiagnosticContext(physical, "debug", null, null,
+                java.util.Collections.<String>emptyList(), "debug", Integer.valueOf(1));
+
+        assertEquals(physical, context.physicalCaseFile());
+        assertEquals(physical + "!debug:1", context.toMap().get("caseFile"));
+        assertEquals(physical, context.toMap().get("casePath"));
+        assertEquals("debug", context.toMap().get("caseSheet"));
+        assertEquals(Integer.valueOf(1), context.toMap().get("caseRow"));
+
+        DiagnosticContext roundTrip = Diagnostic.fromMap(new Diagnostic(
+                "ATT-TEMPLATE-INVALID", Diagnostic.Severity.ERROR, "failure", physical, null,
+                null, null, null, null, null, null, null, null, null, context).toMap()).context();
+        assertEquals(physical, roundTrip.physicalCaseFile());
+        assertEquals(physical + "!debug:1", roundTrip.caseLocation());
+
+        DiagnosticContext legacy = new DiagnosticContext(physical + "!debug:1", "debug", null, null,
+                java.util.Collections.<String>emptyList());
+        assertEquals(physical, legacy.physicalCaseFile());
+        assertEquals(physical + "!debug:1", legacy.caseLocation());
+
+        DiagnosticContext mixedLegacy = new DiagnosticContext(physical + "!debug:1", "debug", null, null,
+                java.util.Collections.<String>emptyList(), "debug", Integer.valueOf(1));
+        assertEquals(physical, mixedLegacy.physicalCaseFile());
+        assertEquals(physical, mixedLegacy.toMap().get("casePath"));
+        assertEquals(physical + "!debug:1", mixedLegacy.caseLocation());
     }
 
     @Test void packageDiagnosticsDoNotExposePhysicalPackageRoot() {
