@@ -36,7 +36,7 @@ class ApiServletLimitDiagnosticTest {
 
     @Test void internalSubmissionFailureReturnsOnlySafeSummaryAndRequestId() throws Exception {
         ServerRuntime.SubmissionFailureException failure=new ServerRuntime.SubmissionFailureException(500,
-                "ATT-SERVER-SOURCE-SNAPSHOT-FAILED","The approved source snapshot could not be captured or restored.",
+                "ATT-SERVER-SOURCE-SNAPSHOT-FAILED","The approved source snapshot could not be captured or restored during admission. Revalidate the selected Package sources and retry.",
                 new IOException("restore failed at /private/server/token=visible-canary"));
         CapturingResponse capture=new CapturingResponse();
         ApiServlet.error(capture.response(),failure.status,failure.code,failure.summary,"req-snapshot-13");

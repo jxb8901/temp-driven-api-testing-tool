@@ -7,12 +7,18 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InvalidClassException;
+import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -199,6 +205,63 @@ class FileExpressionResolverTest {
                 paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> { try { Files.deleteIfExists(path); } catch (Exception ignored) { } });
             }
         }
+    }
+
+
+    @Test void portableSnapshotRestoresXmlFileCallsWithPositionalNumericLiterals() throws Exception {
+        Path templateDirectory = Files.createDirectories(project.resolve("templates/T"));
+        Path source = write("templates/T/request.xml", "<request integer=\"#{probe(6)}\" decimal=\"#{probe(1.25)}\""
+                + " negative=\"#{probe(-2)}\" large=\"#{probe(123456789012345678901234567890)}\"/>");
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "assign", "name", "request",
+                        "expression", "&{./request.xml}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        FileExpressionResolver.FileExpressionSnapshot accepted = new FileExpressionResolver(project)
+                .snapshotFor(template, null);
+        byte[] encoded = accepted.serialize();
+
+        Path workerRoot = Files.createDirectories(project.resolveSibling("worker-numeric-plan-" + System.nanoTime()));
+        Path workerDirectory = Files.createDirectories(workerRoot.resolve("templates/T"));
+        Files.copy(source, workerDirectory.resolve("request.xml"));
+        FileExpressionResolver.FileExpressionSnapshot restored = FileExpressionResolver.FileExpressionSnapshot.restore(workerRoot, encoded);
+        final List<BigDecimal> received = new ArrayList<BigDecimal>();
+        FileExpressionResolver.Runtime numericRuntime = new FileExpressionResolver.Runtime() {
+            @Override public Object context(String path, boolean optional) { throw new AssertionError(path); }
+            @Override public Object call(String name, Map<String, Object> arguments) {
+                assertEquals("probe", name);
+                Object value = arguments.get("arg0");
+                assertTrue(value instanceof BigDecimal, String.valueOf(value));
+                received.add((BigDecimal) value);
+                return value;
+            }
+            @Override public String interpolate(String value) { return value; }
+            @Override public boolean hasContext(String path) { return false; }
+            @Override public String file(String path) { throw new AssertionError(path); }
+        };
+        try (AutoCloseable ignored = FileExpressionResolver.registerApprovedSnapshot(workerRoot, restored)) {
+            String rendered = new FileExpressionResolver(workerRoot).evaluate("./request.xml", workerDirectory, numericRuntime);
+            assertEquals("<request integer=\"6\" decimal=\"1.25\" negative=\"-2\" large=\"123456789012345678901234567890\"/>", rendered);
+            assertEquals(Arrays.asList(new BigDecimal("6"), new BigDecimal("1.25"), new BigDecimal("-2"),
+                    new BigDecimal("123456789012345678901234567890")), received);
+        } finally {
+            try (java.util.stream.Stream<Path> paths = Files.walk(workerRoot)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
+    @Test void portableSnapshotStillRejectsClassesOutsideItsNarrowAllowlist() throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream output = new ObjectOutputStream(bytes)) {
+            output.writeObject(new ArrayList<Object>(Collections.<Object>singletonList(new java.io.File("outside.txt"))));
+        }
+
+        InvalidClassException rejected = assertThrows(InvalidClassException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.restore(project, bytes.toByteArray()));
+
+        assertTrue(rejected.getMessage().contains("java.io.File"), rejected.getMessage());
     }
 
     @Test void directFlowLoadSnapshotTraversesTheActualFlowBehindItsSyntheticWrapper() throws Exception {

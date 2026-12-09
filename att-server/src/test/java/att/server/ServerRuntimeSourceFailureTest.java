@@ -3,6 +3,7 @@ package att.server;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.InvalidClassException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,6 +46,25 @@ class ServerRuntimeSourceFailureTest {
         assertTrue(message.contains("Suppressed:"));
         assertTrue(message.contains("stackTrace:"));
         assertFalse(message.contains("visible-canary"),message);
+    }
+
+
+    @Test void compiledPlanRestoreFailureKeepsInvalidClassCauseAndDoesNotMasqueradeAsStaleSource() {
+        InvalidClassException rejected=new InvalidClassException("Unsupported compiled plan class","[B");
+        IOException restore=new IOException("The compiled File-expression snapshot could not be restored",rejected);
+
+        Exception mapped=ServerRuntime.sourceSnapshotAdmissionFailure("req-numeric-plan",restore);
+        String protectedLog=ServerRuntime.protectedSubmissionFailure("req-numeric-plan","source-snapshot.admission",restore);
+
+        assertInstanceOf(ServerRuntime.SubmissionFailureException.class,mapped);
+        assertEquals("ATT-SERVER-SOURCE-SNAPSHOT-FAILED",((ServerRuntime.SubmissionFailureException)mapped).code);
+        assertSame(restore,mapped.getCause());
+        assertFalse(((ServerRuntime.SubmissionFailureException)mapped).summary.contains("InvalidClassException"));
+        assertTrue(((ServerRuntime.SubmissionFailureException)mapped).summary.contains("Revalidate the selected Package sources"));
+        assertTrue(protectedLog.contains("requestId=req-numeric-plan"),protectedLog);
+        assertTrue(protectedLog.contains("stage=source-snapshot.admission"),protectedLog);
+        assertTrue(protectedLog.contains("InvalidClassException"),protectedLog);
+        assertTrue(protectedLog.contains("java.io.InvalidClassException: Unsupported compiled plan class; [B"),protectedLog);
     }
 
     @Test void malformedCorrelationIdentifiersAreNotCopiedIntoProtectedLogs() {

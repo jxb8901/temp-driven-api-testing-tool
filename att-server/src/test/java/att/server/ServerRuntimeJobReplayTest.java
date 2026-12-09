@@ -625,6 +625,51 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+
+    @Test void numericFileExpressionSnapshotExecutesInDebugRunScheduledRunAndLoadWorkers() throws Exception {
+        Fixture fixture=fixture();
+        assumeSourceSnapshotIsolationAvailable();
+        Files.writeString(fixture.root.resolve("files/numeric-request.xml"),"<request id=\"#{seq.next(6)}\"/>");
+        Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Numeric File-expression snapshot fixture\nactions:\n"
+                        +"  show: {type: log, message: '&{../../files/numeric-request.xml}'}\n");
+
+        Files.writeString(fixture.root.resolve("templates/SIMPLE/debug.yaml"),"schemaVersion: att-debug/v1.2\ninputs: {}\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            var debugInput=ServerRuntime.JSON.createObjectNode();debugInput.put("packageId","p");debugInput.put("environment","SIT");
+            debugInput.putObject("target").put("type","template").put("id","SIMPLE");
+            debugInput.putObject("input");
+            Map<String,Object> debugDraft=runtime.createDebugDraft(debugInput,"alice");
+            String debugId=String.valueOf(runtime.submitDebugDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",debugDraft.get("draftId"))),"alice").get("jobId"));
+            await(runtime,debugId);
+            assertEquals("PASS",runtime.jobRecord(debugId).get("status"),runtime.resultRecord(debugId).toString());
+
+            var runDefinition=ServerRuntime.JSON.createObjectNode();runDefinition.put("schemaVersion",RunDefinition.VERSION);
+            runDefinition.put("executionType","run");runDefinition.put("packageId","p");runDefinition.put("environment","SIT");
+            runDefinition.putObject("target").put("type","template").put("id","SIMPLE");runDefinition.putObject("input");
+            Map<String,Object> runDraft=runtime.createRunDraft(runDefinition,"alice");
+            String runId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(runDraft.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,runId);
+            assertEquals("PASS",runtime.jobRecord(runId).get("status"),runtime.resultRecord(runId).toString());
+
+            Map<String,Object> scheduledDraft=runtime.createRunDraft(runDefinition,"alice");
+            LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
+                    "name","Numeric File-expression replay","executionType","run","packageId","p","environment","SIT",
+                    "draftId",scheduledDraft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
+            String scheduledId=String.valueOf(runtime.triggerLoadSchedule(schedule.id,"alice").get("jobId"));
+            await(runtime,scheduledId);
+            assertEquals("PASS",runtime.jobRecord(scheduledId).get("status"),runtime.resultRecord(scheduledId).toString());
+
+            String loadId=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","environment","SIT","scenario","load/smoke.yaml")),"alice").get("jobId"));
+            await(runtime,loadId);
+            assertEquals("PASS",runtime.jobRecord(loadId).get("status"),runtime.resultRecord(loadId).toString());
+        }
+    }
+
     @Test void explicitExcelSelectionCapturesMetadataForEveryRequestedSuite() throws Exception {
         Fixture fixture=fixture();
         assumeSourceSnapshotIsolationAvailable();

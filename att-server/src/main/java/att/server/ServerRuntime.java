@@ -9928,7 +9928,7 @@ final class ServerRuntime implements AutoCloseable {
         }
         logSubmissionFailure(requestId,"source-snapshot.admission",failure);
         return new SubmissionFailureException(500,"ATT-SERVER-SOURCE-SNAPSHOT-FAILED",
-                "The approved source snapshot could not be captured or restored.",failure);
+                "The approved source snapshot could not be captured or restored during admission. Revalidate the selected Package sources and retry.",failure);
     }
 
     private static void logProtectedWorkerFailure(String requestId,String stage,String trace) {
