@@ -3,7 +3,7 @@
 # Usage: scripts/ci-mvn-with-central-retry.sh [mvn args...]
 set -euo pipefail
 
-attempts="${ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS:-4}"
+attempts="${ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS:-8}"
 case "$attempts" in
   [1-9]|[1-9][0-9]) ;;
   *)
@@ -12,22 +12,36 @@ case "$attempts" in
     ;;
 esac
 
-# Ensure aether retries are high enough for a single attempt before the outer loop.
-aether_retry=(-Daether.connector.http.retryHandler.count="${ATT_MAVEN_HTTP_RETRY_COUNT:-8}")
-case " $* " in
-  *" -Daether.connector.http.retryHandler.count="*) aether_retry=() ;;
-esac
+# Desynchronize parallel CI jobs that all hit Central at checkout+setup completion.
+jitter_max="${ATT_MAVEN_CENTRAL_JITTER_SECONDS:-20}"
+if [ "$jitter_max" -gt 0 ] 2>/dev/null; then
+  jitter=$(( (RANDOM % jitter_max) + 1 ))
+  echo "Maven Central retry helper: initial jitter ${jitter}s" >&2
+  sleep "$jitter"
+fi
+
+# Prefer both Resolver and Wagon knobs; Maven versions differ on which transport is active.
+# "attempt 1 of 4" in CI logs means the default count=3 is still in force unless these stick.
+http_retries=(
+  -Daether.connector.http.retryHandler.count="${ATT_MAVEN_HTTP_RETRY_COUNT:-10}"
+  -Daether.connector.http.retryHandler.requestSentEnabled=true
+  -Dmaven.wagon.http.retryHandler.count="${ATT_MAVEN_HTTP_RETRY_COUNT:-10}"
+  -Dmaven.wagon.http.retryHandler.requestSentEnabled=true
+)
 
 for attempt in $(seq 1 "$attempts"); do
   log="$(mktemp)"
-  if mvn ${aether_retry[@]+"${aether_retry[@]}"} "$@" 2>&1 | tee "$log"; then
+  if mvn "${http_retries[@]}" "$@" 2>&1 | tee "$log"; then
     exit 0
   fi
   if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Connection reset|Remote host terminated the handshake|HTTP Status: 429' "$log"; then
     echo "Maven failed without a Maven Central transfer error; not retrying" >&2
     exit 1
   fi
-  echo "Maven Central attempt ${attempt}/${attempts} failed; backing off before retry" >&2
-  sleep $((attempt * 15))
+  # Exponential-ish backoff: 30s, 60s, 90s, ... capped at 180s.
+  backoff=$((attempt * 30))
+  if [ "$backoff" -gt 180 ]; then backoff=180; fi
+  echo "Maven Central attempt ${attempt}/${attempts} failed; backing off ${backoff}s before retry" >&2
+  sleep "$backoff"
 done
 exit 1
