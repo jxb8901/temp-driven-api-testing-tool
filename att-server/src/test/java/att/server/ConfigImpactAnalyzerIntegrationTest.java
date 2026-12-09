@@ -78,6 +78,10 @@ class ConfigImpactAnalyzerIntegrationTest {
             @Override public ActivationStatus status(String scopeId) { return runtimeStatuses.get(scopeId); }
         });
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        transaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                ChangeSetPublisher.CENTRAL_SCOPE_ID, runtime, configFile);
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE, "default", packageRoot);
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE, "global-default", globalDefaultPackageRoot);
         String schemaRevision = SchemaFiles.registryDigest();
         ConfigImpactAnalyzer analyzer = new ConfigImpactAnalyzer(new ConfigImpactAnalyzer.Inventory() {
             @Override public PackageRegistry.Snapshot registry() { return registry.get(); }

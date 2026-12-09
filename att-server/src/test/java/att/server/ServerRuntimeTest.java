@@ -212,6 +212,8 @@ class ServerRuntimeTest {
             assertTrue(Files.isRegularFile(ready)&&Files.size(ready)>0,"configuration resolver did not publish its inspection fence");
             String resolvedAgainst=Files.readString(ready);
             SourceFileTransaction otherServer=new SourceFileTransaction(data,new SourcePublicationBarrier());
+            otherServer.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                    runtimeRoot.toRealPath(),runtimeConfig);
             Path active=otherServer.pin(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,runtimeRoot.toRealPath());
             Map<String,SourceFileTransaction.Write> writes=Map.of("config/config.yaml",
                     new SourceFileTransaction.Write("config/config.yaml",newConfig.getBytes(java.nio.charset.StandardCharsets.UTF_8),digest(oldConfig)));

@@ -96,6 +96,9 @@ class ConfigImpactAnalyzerConcurrencyTest {
             @Override public List<LoadSchedule> schedules() { return schedules.get(); }
         }, PackageConfigurationPolicy.load(null), "strict", engine, guard, 2500);
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        transaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                ChangeSetPublisher.CENTRAL_SCOPE_ID, runtime, configFile);
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE, "default", packageRoot);
         ChangeSetPublisher publisher = new ChangeSetPublisher(Clock.systemUTC(), 8, 2, 300,
                 (domain, scopeId, actor, admin) -> new ChangeSetPublisher.Scope(domain, scopeId,
                         transaction.pin(domain, scopeId, runtime), runtime, null,
@@ -181,6 +184,10 @@ class ConfigImpactAnalyzerConcurrencyTest {
             @Override public List<LoadSchedule> schedules() { return List.of(); }
         }, PackageConfigurationPolicy.load(null), "strict", engine, guard, 2500);
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        Path configFile = runtime.resolve("config/config.yaml");
+        transaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                ChangeSetPublisher.CENTRAL_SCOPE_ID, runtime, configFile);
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE, "default", packageRoot);
         ChangeSetPublisher publisher = new ChangeSetPublisher(Clock.systemUTC(), 8, 2, 300,
                 (domain, scopeId, actor, admin) -> new ChangeSetPublisher.Scope(domain, scopeId,
                         transaction.pin(domain, scopeId, runtime), runtime, null, SchemaFiles.registryDigest()),

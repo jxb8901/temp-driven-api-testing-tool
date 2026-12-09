@@ -73,8 +73,11 @@ class ServerRuntimeScheduleTest {
             try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs)) {
                 runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
                 LoadSchedule schedule=fixture.createSchedule(runtime,packageChanged);
-                if(packageChanged)Files.writeString(fixture.packageRoot.resolve("templates/RACE/template.yaml"),
-                        "\n# package revision changed after the occurrence was claimed\n",StandardOpenOption.APPEND);
+                if(packageChanged) {
+                    Files.writeString(fixture.packageRoot.resolve("templates/RACE/template.yaml"),
+                            "\n# package revision changed after the occurrence was claimed\n",StandardOpenOption.APPEND);
+                    runtime.importConfiguredPackageSource("p","alice","test-import-schedule-claim-package-changed");
+                }
                 String occurrence="Oclaim-"+System.nanoTime();
                 assertTrue(runtime.store.advanceAndClaim(schedule,occurrence,null));
 
@@ -95,8 +98,11 @@ class ServerRuntimeScheduleTest {
                 runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
                 LoadSchedule schedule=fixture.createSchedule(runtime,true);
                 String acceptedRevision=schedule.expectedRevisionDigest;
-                if(revalidated)Files.writeString(fixture.packageRoot.resolve("templates/RACE/template.yaml"),
-                        "\n# package revision changed before automatic revalidation\n",StandardOpenOption.APPEND);
+                if(revalidated) {
+                    Files.writeString(fixture.packageRoot.resolve("templates/RACE/template.yaml"),
+                            "\n# package revision changed before automatic revalidation\n",StandardOpenOption.APPEND);
+                    runtime.importConfiguredPackageSource("p","alice","test-import-schedule-admission-revalidated");
+                }
                 String occurrence="Oadmit-"+System.nanoTime();
                 assertTrue(runtime.store.advanceAndClaim(schedule,occurrence,null));
 
@@ -732,9 +738,11 @@ class ServerRuntimeScheduleTest {
         Path data=temp.resolve(name+"-data"),serverFile=temp.resolve(name+"-server.yaml");
         Files.writeString(serverFile,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
-                +"\n  auth: {mode: local}\n  scheduling: {enabled: true, minimumIntervalMinutes: 1, pollIntervalSeconds: 300}\n"
+                +"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: true}\n"
+                +"  scheduling: {enabled: true, minimumIntervalMinutes: 1, pollIntervalSeconds: 300}\n"
                 +"  inlineLoad: {enabled: true, maxAggregateArrivalRatePerSecond: 200}\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 2\n  maxConcurrentLoad: 1\npackages:\n"
-                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n");
+                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries:\n    p: {path: "
+                +ServerRuntimeTestSupport.yaml(packageRoot)+", editors: [alice]}\n");
         ServerConfig config=ServerConfig.load(serverFile);Path libs=Files.createDirectories(temp.resolve(name+"-lib"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
