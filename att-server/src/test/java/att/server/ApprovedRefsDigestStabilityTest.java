@@ -1,5 +1,6 @@
 package att.server;
 
+import att.Version;
 import att.template.FileExpressionResolver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,13 +16,49 @@ import java.util.jar.JarOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Engine identity digest must match across exploded classes and a packed Engine jar. */
 public class ApprovedRefsDigestStabilityTest {
     @TempDir Path temp;
 
-    @Test void encodeThenOpenUsesStableDigestInSameJvm() throws Exception {
+    @Test void encodeThenOpenUsesForcedDigestIdentityInControlledScope() throws Exception {
+        Method digest = FileExpressionResolver.class.getDeclaredMethod("compilerCompatibilityDigest");
+        digest.setAccessible(true);
+        Field cached = FileExpressionResolver.class.getDeclaredField("cachedCompilerCompatibilityDigest");
+        cached.setAccessible(true);
+        cached.set(null, null);
+        String first = (String) digest.invoke(null);
+        String digestIdentity = "digest:" + first;
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(
+                Version.PRODUCT, digestIdentity)) {
+            byte[] bytes = FileExpressionResolver.FileExpressionSnapshot.empty(temp).encodeApprovedReferences();
+            String json = new String(bytes, StandardCharsets.UTF_8);
+            assertTrue(json.contains("\"engineGitCommit\":\"" + digestIdentity + "\""), json);
+            assertEquals(first, digest.invoke(null));
+            assertDoesNotThrow(() -> FileExpressionResolver.FileExpressionSnapshot.open(temp, bytes));
+        }
+        cached.set(null, null);
+        assertEquals(first, digest.invoke(null));
+    }
+
+    @Test void encodeThenOpenUsesKnownGitCommitWhenConfigured() throws Exception {
+        String knownCommit = "test-known-commit-abcdef0123456789";
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(
+                Version.PRODUCT, knownCommit)) {
+            byte[] bytes = FileExpressionResolver.FileExpressionSnapshot.empty(temp).encodeApprovedReferences();
+            String json = new String(bytes, StandardCharsets.UTF_8);
+            assertTrue(json.contains("\"engineGitCommit\":\"" + knownCommit + "\""), json);
+            assertFalse(json.contains("\"engineGitCommit\":\"digest:"), json);
+            assertDoesNotThrow(() -> FileExpressionResolver.FileExpressionSnapshot.open(temp, bytes));
+        }
+    }
+
+    @Test void placeholderPackagedGitCommitFallsBackToCompilerDigest() throws Exception {
+        assumeTrue(isUntrustedCommit(Version.GIT_COMMIT),
+                "packaged att.gitCommit is already trusted; digest fallback is not selected");
         Method digest = FileExpressionResolver.class.getDeclaredMethod("compilerCompatibilityDigest");
         digest.setAccessible(true);
         Field cached = FileExpressionResolver.class.getDeclaredField("cachedCompilerCompatibilityDigest");
@@ -31,10 +68,7 @@ public class ApprovedRefsDigestStabilityTest {
         byte[] bytes = FileExpressionResolver.FileExpressionSnapshot.empty(temp).encodeApprovedReferences();
         String json = new String(bytes, StandardCharsets.UTF_8);
         assertTrue(json.contains("\"engineGitCommit\":\"digest:" + first + "\""), json);
-        assertEquals(first, digest.invoke(null));
         assertDoesNotThrow(() -> FileExpressionResolver.FileExpressionSnapshot.open(temp, bytes));
-        cached.set(null, null);
-        assertEquals(first, digest.invoke(null));
     }
 
     @Test void packedEngineJarAndExplodedClassesShareCompatibilityDigest() throws Exception {
@@ -54,8 +88,6 @@ public class ApprovedRefsDigestStabilityTest {
             });
         }
 
-        Method digestMethod = FileExpressionResolver.class.getDeclaredMethod("compilerCompatibilityDigest");
-        digestMethod.setAccessible(true);
         Method jarMethod = FileExpressionResolver.class.getDeclaredMethod("updateDigestFromJarEntries",
                 java.security.MessageDigest.class, Path.class);
         jarMethod.setAccessible(true);
@@ -111,8 +143,7 @@ public class ApprovedRefsDigestStabilityTest {
         java.security.MessageDigest locationDigest = java.security.MessageDigest.getInstance("SHA-256");
         jarMethod.invoke(null, jarDigest, jar);
         String nested = war.toUri() + "*/WEB-INF/lib/att-engine.jar";
-        String warLocation = "war:" + nested;
-        warMethod.invoke(null, warDigest, warLocation);
+        warMethod.invoke(null, warDigest, "war:" + nested);
         java.net.URL warUrl = new java.net.URL("war", "", -1, nested, new java.net.URLStreamHandler() {
             @Override protected java.net.URLConnection openConnection(java.net.URL url) {
                 throw new UnsupportedOperationException("war CodeSource digests must not open the URL stream");
@@ -122,6 +153,12 @@ public class ApprovedRefsDigestStabilityTest {
         String expected = hex(jarDigest.digest());
         assertEquals(expected, hex(warDigest.digest()));
         assertEquals(expected, hex(locationDigest.digest()));
+    }
+
+    private static boolean isUntrustedCommit(String value) {
+        if (value == null) return true;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() || "unknown".equalsIgnoreCase(trimmed) || trimmed.startsWith("${");
     }
 
     private static String hex(byte[] bytes) {
