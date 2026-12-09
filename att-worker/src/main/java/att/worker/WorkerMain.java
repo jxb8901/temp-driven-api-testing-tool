@@ -178,7 +178,7 @@ public final class WorkerMain {
                     att.server.api.internal.DiagnosticSanitizer.redactText(detail));
             detail=detail.replace('\r',' ').replace('\n',' ').replace('\t',' ');
             if(detail.length()>512)detail=detail.substring(0,512)+"...";
-            if(filePlan!=null)return fail(code,detail,invalidSnapshot);
+            if(filePlan!=null)return failFilePlan(filePlan,detail,invalidSnapshot);
             return fail(code,"The accepted source snapshot is unavailable or failed integrity verification: "+detail,invalidSnapshot);
         }
         currentCommand=request.command;
@@ -1816,8 +1816,24 @@ public final class WorkerMain {
     }
     private int fail(String code,String message) throws Exception { return fail(code,message,null); }
     private int fail(String code,String message,Throwable error) throws Exception {
-        Map<String,Object> diagnostic=fields("code",code,"message",message,
-                "outcome",att.server.api.LimitOutcome.SUBMISSION_REJECTED.name(),"stage","submission");
+        return failDiagnostic(fields("code",code,"message",message,
+                "outcome",att.server.api.LimitOutcome.SUBMISSION_REJECTED.name(),"stage","submission"),error);
+    }
+    private int failFilePlan(att.template.FileExpressionResolver.FileExpressionPlanException filePlan,
+                             String message,Throwable error) throws Exception {
+        Map<String,Object> diagnostic=fields("code",filePlan.code,"message",message,
+                "outcome",att.server.api.LimitOutcome.SUBMISSION_REJECTED.name(),
+                "stage",filePlan.stage==null||filePlan.stage.trim().isEmpty()?"submission":filePlan.stage);
+        if(filePlan.logicalPath!=null&&!filePlan.logicalPath.trim().isEmpty())
+            diagnostic.put("file",att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
+                    att.server.api.internal.DiagnosticSanitizer.redactText(filePlan.logicalPath)));
+        if(filePlan.authoredPath!=null&&!filePlan.authoredPath.trim().isEmpty())
+            diagnostic.put("authoredPath",att.server.api.internal.DiagnosticSanitizer.redactText(filePlan.authoredPath));
+        if(filePlan.callSite!=null&&!filePlan.callSite.trim().isEmpty())
+            diagnostic.put("callSite",att.server.api.internal.DiagnosticSanitizer.redactText(filePlan.callSite));
+        return failDiagnostic(diagnostic,error);
+    }
+    private int failDiagnostic(Map<String,Object> diagnostic,Throwable error) throws Exception {
         if(error!=null) {
             java.io.StringWriter trace=new java.io.StringWriter();
             error.printStackTrace(new java.io.PrintWriter(trace));

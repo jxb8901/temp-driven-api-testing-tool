@@ -512,11 +512,15 @@ public final class FileExpressionResolver {
             Path root = projectRoot.toRealPath().normalize();
             Map<ReferenceKey, CompiledFilePlan> merged = new LinkedHashMap<ReferenceKey, CompiledFilePlan>();
             List<CompiledFileReference> mergedReferences = new ArrayList<CompiledFileReference>();
+            Set<String> seenReferenceEdges = new LinkedHashSet<String>();
             if (snapshots != null) for (FileExpressionSnapshot snapshot : snapshots) {
                 if (snapshot == null) continue;
                 if (!root.equals(snapshot.projectRoot.toRealPath().normalize()))
                     throw new IllegalArgumentException("Compiled File-expression snapshots belong to different Packages");
-                mergedReferences.addAll(snapshot.references);
+                for (CompiledFileReference reference : snapshot.references) {
+                    if (seenReferenceEdges.add(referenceEdgeKey(reference)))
+                        mergedReferences.add(reference);
+                }
                 for (Map.Entry<ReferenceKey, CompiledFilePlan> entry : snapshot.plans.entrySet()) {
                     CompiledFilePlan previous = merged.putIfAbsent(entry.getKey(), entry.getValue());
                     if (previous != null && (!previous.source().equals(entry.getValue().source())
@@ -534,11 +538,17 @@ public final class FileExpressionResolver {
         public byte[] encodeApprovedReferences() throws Exception {
             try {
                 Path root = projectRoot.toRealPath().normalize();
+                String engineProduct = approvedRefsEngineProduct();
+                String engineGitCommit = approvedRefsEngineGitCommit();
+                if (untrustedEngineIdentity(engineProduct) || untrustedEngineIdentity(engineGitCommit))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", null, null, null,
+                            "FILE_PLAN_ENCODE",
+                            "Approved File-expression references require a trustworthy Engine product/build identity");
                 Map<String, Object> document = new LinkedHashMap<String, Object>();
                 document.put("schemaVersion", APPROVED_REFS_SCHEMA);
                 document.put("format", APPROVED_REFS_FORMAT);
-                document.put("engineProduct", approvedRefsEngineProduct());
-                document.put("engineGitCommit", approvedRefsEngineGitCommit());
+                document.put("engineProduct", engineProduct);
+                document.put("engineGitCommit", engineGitCommit);
                 List<Map<String, Object>> planEntries = new ArrayList<Map<String, Object>>();
                 for (CompiledFileDependency dependency : dependencies()) {
                     Map<String, Object> entry = new LinkedHashMap<String, Object>();
@@ -550,7 +560,9 @@ public final class FileExpressionResolver {
                 }
                 document.put("plans", planEntries);
                 List<Map<String, Object>> referenceEntries = new ArrayList<Map<String, Object>>();
+                Set<String> seenReferenceEdges = new LinkedHashSet<String>();
                 for (CompiledFileReference reference : references) {
+                    if (!seenReferenceEdges.add(referenceEdgeKey(reference))) continue;
                     Map<String, Object> entry = new LinkedHashMap<String, Object>();
                     entry.put("authoredPath", reference.authoredPath());
                     entry.put("sourceDirectory", reference.sourceDirectory());
@@ -678,22 +690,8 @@ public final class FileExpressionResolver {
                 if (!fingerprint.matches("[a-f0-9]{64}"))
                     throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", logicalPath, authored, callSite,
                             "FILE_PLAN_REBUILD", "Approved File-expression fingerprint is invalid");
-                Path sourceDirectory;
-                try {
-                    sourceDirectory = root.resolve(resolvePortablePath(sourceDirectoryRelative, true)).normalize();
-                    if (!sourceDirectory.startsWith(root) || !Files.isDirectory(sourceDirectory, LinkOption.NOFOLLOW_LINKS))
-                        throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
-                                "FILE_PLAN_REBUILD", "Approved File-expression caller directory is unavailable");
-                    sourceDirectory = sourceDirectory.toRealPath().normalize();
-                } catch (FileExpressionPlanException failure) {
-                    throw failure;
-                } catch (Exception failure) {
-                    throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
-                            "FILE_PLAN_REBUILD", "Approved File-expression caller directory is unavailable", failure);
-                }
-                if (!sourceDirectory.startsWith(root))
-                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
-                            "FILE_PLAN_REBUILD", "Approved File-expression caller directory escapes its Package");
+                Path sourceDirectory = resolveApprovedCallerDirectory(root, sourceDirectoryRelative,
+                        logicalPath, authored, callSite);
                 CompiledFilePlan compiled;
                 try {
                     compiled = compiler.compile(authored, sourceDirectory);
@@ -732,17 +730,15 @@ public final class FileExpressionResolver {
 
             List<CompiledFileReference> rebuiltReferences = new ArrayList<CompiledFileReference>();
             Set<String> seenReferenceKeys = new LinkedHashSet<String>();
+            Set<ReferenceKey> referencedPlans = new LinkedHashSet<ReferenceKey>();
             for (JsonNode referenceNode : referenceNodes) {
                 String authored = requiredText(referenceNode, "authoredPath");
                 String sourceDirectoryRelative = requiredPathText(referenceNode, "sourceDirectory");
                 String logicalPath = requiredPathText(referenceNode, "logicalPath");
                 String fingerprint = requiredText(referenceNode, "sourceFingerprint");
                 String callSite = requiredText(referenceNode, "callSite");
-                Path sourceDirectory = root.resolve(resolvePortablePath(sourceDirectoryRelative, true)).normalize();
-                if (!sourceDirectory.startsWith(root) || !Files.isDirectory(sourceDirectory, LinkOption.NOFOLLOW_LINKS))
-                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
-                            "FILE_PLAN_REBUILD", "Approved File-expression reference caller directory is unavailable");
-                sourceDirectory = sourceDirectory.toRealPath().normalize();
+                Path sourceDirectory = resolveApprovedCallerDirectory(root, sourceDirectoryRelative,
+                        logicalPath, authored, callSite);
                 CompiledFilePlan plan = rebuilt.get(ReferenceKey.of(authored, sourceDirectory));
                 if (plan == null)
                     throw FileExpressionPlanException.io("ATT-FILE-PLAN-UNAPPROVED-REFERENCE", logicalPath, authored, callSite,
@@ -759,11 +755,20 @@ public final class FileExpressionResolver {
                 if (!seenReferenceKeys.add(identity))
                     throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", logicalPath, authored, callSite,
                             "FILE_PLAN_REBUILD", "Approved File-expression metadata contains a duplicate call-site edge");
+                referencedPlans.add(ReferenceKey.of(authored, sourceDirectory));
                 rebuiltReferences.add(new CompiledFileReference(root, plan, callSite));
             }
             if (rebuilt.isEmpty() && !referenceNodes.isEmpty())
                 throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID", null, null, null,
                         "FILE_PLAN_REBUILD", "Approved File-expression references require matching plan entries");
+            for (Map.Entry<ReferenceKey, CompiledFilePlan> entry : rebuilt.entrySet()) {
+                if (!referencedPlans.contains(entry.getKey()))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID",
+                            relative(root, entry.getValue().file()), entry.getValue().authoredPath(), null,
+                            "FILE_PLAN_REBUILD",
+                            "Approved File-expression plan has no matching call-site reference: "
+                                    + entry.getValue().authoredPath());
+            }
             return new FileExpressionSnapshot(root, rebuilt, rebuiltReferences);
         }
 
@@ -862,6 +867,34 @@ public final class FileExpressionResolver {
             return root.relativize(path).toString().replace('\\', '/');
         }
 
+        private static String referenceEdgeKey(CompiledFileReference reference) {
+            return reference.authoredPath() + "\0" + reference.sourceDirectory() + "\0" + reference.callSite();
+        }
+
+        private static Path resolveApprovedCallerDirectory(Path root, String sourceDirectoryRelative,
+                                                           String logicalPath, String authored, String callSite)
+                throws FileExpressionPlanException {
+            try {
+                Path sourceDirectory = root.resolve(resolvePortablePath(sourceDirectoryRelative, true)).normalize();
+                if (!sourceDirectory.startsWith(root))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
+                            "FILE_PLAN_REBUILD", "Approved File-expression caller directory escapes its Package");
+                if (!Files.isDirectory(sourceDirectory, LinkOption.NOFOLLOW_LINKS))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
+                            "FILE_PLAN_REBUILD", "Approved File-expression caller directory is unavailable");
+                sourceDirectory = sourceDirectory.toRealPath().normalize();
+                if (!sourceDirectory.startsWith(root))
+                    throw FileExpressionPlanException.io("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
+                            "FILE_PLAN_REBUILD", "Approved File-expression caller directory escapes its Package");
+                return sourceDirectory;
+            } catch (FileExpressionPlanException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw FileExpressionPlanException.wrap("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
+                        "FILE_PLAN_REBUILD", "Approved File-expression caller directory is unavailable", failure);
+            }
+        }
+
         private static FileExpressionPlanException classifyRebuildCompileFailure(Exception failure,
                                                                                  String logicalPath,
                                                                                  String authored,
@@ -877,18 +910,18 @@ public final class FileExpressionResolver {
             String detail = failure.getMessage() == null ? "" : failure.getMessage();
             Throwable root = failure;
             while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            if (detail.contains("escapes the package root")
+                    || detail.contains("must be package-relative")
+                    || detail.contains("Package resource is not a directory")
+                    || detail.contains("source directory is unavailable"))
+                return FileExpressionPlanException.wrap("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
+                        "FILE_PLAN_REBUILD", "Approved File-expression path is out of scope for " + logicalPath, failure);
             if (root instanceof java.nio.file.NoSuchFileException
                     || detail.contains("Package resource not found")
-                    || detail.contains("source directory is unavailable")
-                    || detail.contains("escapes the package root")
-                    || detail.contains("must be package-relative")
                     || detail.contains("Package resource is not a regular file")
-                    || detail.contains("Package resource is not a directory"))
-                return FileExpressionPlanException.wrap("ATT-FILE-PLAN-PATH-SCOPE", logicalPath, authored, callSite,
-                        "FILE_PLAN_REBUILD", "Approved File-expression path is unavailable for " + logicalPath, failure);
-            if (root instanceof java.io.IOException
                     || detail.contains("Unable to read package resource")
-                    || detail.contains("not valid UTF-8"))
+                    || detail.contains("not valid UTF-8")
+                    || root instanceof java.io.IOException)
                 return FileExpressionPlanException.wrap("ATT-FILE-PLAN-IO", logicalPath, authored, callSite,
                         "FILE_PLAN_REBUILD", "Unable to read approved file reference " + logicalPath, failure);
             if (detail.contains("not captured in the active Load snapshot"))
@@ -967,6 +1000,8 @@ public final class FileExpressionResolver {
         };
     }
 
+    private static volatile String cachedCompilerCompatibilityDigest;
+
     static String approvedRefsEngineProduct() {
         String override = APPROVED_REFS_ENGINE_PRODUCT.get();
         if (override != null) return override;
@@ -975,12 +1010,23 @@ public final class FileExpressionResolver {
         return Version.PRODUCT;
     }
 
+    /**
+     * Prefer a real {@code att.gitCommit} from packaged builds. When that value is a placeholder,
+     * bind approved-refs metadata to a deterministic compiler compatibility digest of this runtime
+     * instead of emitting or accepting {@code unknown}.
+     */
     static String approvedRefsEngineGitCommit() {
         String override = APPROVED_REFS_ENGINE_GIT_COMMIT.get();
         if (override != null) return override;
         String property = System.getProperty("att.approvedRefs.engineGitCommit");
         if (property != null && !property.trim().isEmpty()) return property.trim();
-        return Version.GIT_COMMIT;
+        String commit = Version.GIT_COMMIT;
+        if (!untrustedEngineIdentity(commit)) return commit;
+        return compilerCompatibilityIdentity();
+    }
+
+    static String compilerCompatibilityIdentity() {
+        return "digest:" + compilerCompatibilityDigest();
     }
 
     static boolean untrustedEngineIdentity(String value) {
@@ -989,23 +1035,56 @@ public final class FileExpressionResolver {
         return trimmed.isEmpty() || "unknown".equalsIgnoreCase(trimmed) || trimmed.startsWith("${");
     }
 
+    private static String compilerCompatibilityDigest() {
+        String cached = cachedCompilerCompatibilityDigest;
+        if (cached != null) return cached;
+        synchronized (FileExpressionResolver.class) {
+            if (cachedCompilerCompatibilityDigest != null) return cachedCompilerCompatibilityDigest;
+            try {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                digest.update(APPROVED_REFS_SCHEMA.getBytes(StandardCharsets.UTF_8));
+                digest.update((byte) 0);
+                digest.update(Version.PRODUCT.getBytes(StandardCharsets.UTF_8));
+                digest.update((byte) 0);
+                byte[] catalog = classpathBytes("/att-schemas/catalog.yaml");
+                if (catalog != null) digest.update(catalog);
+                digest.update((byte) 0);
+                byte[] resolverClass = classpathBytes("/"
+                        + FileExpressionResolver.class.getName().replace('.', '/') + ".class");
+                if (resolverClass != null) digest.update(resolverClass);
+                cachedCompilerCompatibilityDigest = hex(digest.digest());
+                return cachedCompilerCompatibilityDigest;
+            } catch (Exception failure) {
+                throw new IllegalStateException("Unable to derive File Expression compiler compatibility digest", failure);
+            }
+        }
+    }
+
+    private static byte[] classpathBytes(String resource) throws IOException {
+        try (java.io.InputStream input = FileExpressionResolver.class.getResourceAsStream(resource)) {
+            if (input == null) return null;
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) >= 0) bytes.write(buffer, 0, read);
+            return bytes.toByteArray();
+        }
+    }
+
     private static void requireCompatibleEngineIdentity(String engineProduct, String engineGitCommit)
             throws FileExpressionPlanException {
         String runtimeProduct = approvedRefsEngineProduct();
         String runtimeCommit = approvedRefsEngineGitCommit();
-        // Exact match only: never accept an arbitrary metadata commit when the local build identity is
-        // "unknown"/placeholder. Packaged builds should set att.gitCommit via build.sh.
-        if (untrustedEngineIdentity(engineProduct) || untrustedEngineIdentity(runtimeProduct)
-                || !engineProduct.equals(runtimeProduct))
+        if (untrustedEngineIdentity(engineProduct) || untrustedEngineIdentity(engineGitCommit)
+                || untrustedEngineIdentity(runtimeProduct) || untrustedEngineIdentity(runtimeCommit))
             throw FileExpressionPlanException.io("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", null, null, null,
                     "FILE_PLAN_REBUILD",
-                    "Approved File-expression references require Engine " + engineProduct
-                            + " but this runtime is " + runtimeProduct);
-        if (!engineGitCommit.equals(runtimeCommit))
+                    "Approved File-expression references require a trustworthy Engine product/build identity");
+        if (!engineProduct.equals(runtimeProduct) || !engineGitCommit.equals(runtimeCommit))
             throw FileExpressionPlanException.io("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", null, null, null,
                     "FILE_PLAN_REBUILD",
-                    "Approved File-expression references require Engine build " + engineGitCommit
-                            + " but this runtime is " + runtimeCommit);
+                    "Approved File-expression references require Engine " + engineProduct + "/" + engineGitCommit
+                            + " but this runtime is " + runtimeProduct + "/" + runtimeCommit);
     }
 
     /**

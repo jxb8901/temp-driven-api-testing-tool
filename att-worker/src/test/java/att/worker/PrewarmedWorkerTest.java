@@ -561,6 +561,8 @@ class PrewarmedWorkerTest {
         byte[] compiledPlans=compiledPlansOverride!=null?compiledPlansOverride
                 :att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences();
         manifest.put("compiledFilePlansSha256",digest(compiledPlans));
+        manifest.put("compiledFilePlansFormat",
+                att.template.FileExpressionResolver.FileExpressionSnapshot.payloadFormat(compiledPlans));
         Path archive=temp.resolve("accepted-"+UUID.randomUUID()+".zip");
         try(OutputStream file=Files.newOutputStream(archive);ZipOutputStream zip=new ZipOutputStream(file,StandardCharsets.UTF_8)) {
             writeTree(zip,packageRoot,"package");writeTree(zip,configRoot,"config");

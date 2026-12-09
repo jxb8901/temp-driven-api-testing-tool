@@ -364,7 +364,7 @@ class FileExpressionResolverTest {
         assertEquals("root-body.txt", rebuilt.dependencies().get(0).logicalPath());
     }
 
-    @Test void approvedReferenceRebuildRequiresExactEngineIdentityMatch() throws Exception {
+    @Test void approvedReferenceRebuildRequiresTrustedExactEngineIdentityMatch() throws Exception {
         write("templates/T/request.txt", "identity");
         Path templateDirectory = project.resolve("templates/T");
         Files.createDirectories(templateDirectory);
@@ -376,7 +376,6 @@ class FileExpressionResolverTest {
         try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "encode-build-commit")) {
             metadata = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
         }
-        // Local placeholder/unknown must not accept a distinct known metadata commit.
         FileExpressionResolver.FileExpressionPlanException mismatched = assertThrows(
                 FileExpressionResolver.FileExpressionPlanException.class,
                 () -> FileExpressionResolver.FileExpressionSnapshot.open(project, metadata));
@@ -387,9 +386,24 @@ class FileExpressionResolverTest {
                     () -> FileExpressionResolver.FileExpressionSnapshot.open(project, metadata));
             assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", other.code);
         }
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "unknown")) {
+            FileExpressionResolver.FileExpressionPlanException bothUnknown = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> FileExpressionResolver.FileExpressionSnapshot.open(project, metadata));
+            assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", bothUnknown.code);
+            FileExpressionResolver.FileExpressionPlanException encodeUnknown = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences());
+            assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", encodeUnknown.code);
+        }
         try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "encode-build-commit")) {
             assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, metadata).size());
         }
+        byte[] digestMetadata = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        String digestJson = new String(digestMetadata, StandardCharsets.UTF_8);
+        assertTrue(digestJson.contains("\"engineGitCommit\":\"digest:")
+                || !digestJson.contains("\"engineGitCommit\":\"unknown\""), digestJson);
+        assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, digestMetadata).size());
         String missingCommit = new String(metadata, StandardCharsets.UTF_8)
                 .replaceFirst("\"engineGitCommit\"\\s*:\\s*\"[^\"]*\"\\s*,", "");
         FileExpressionResolver.FileExpressionPlanException missing = assertThrows(
@@ -399,7 +413,25 @@ class FileExpressionResolverTest {
         assertEquals("ATT-FILE-PLAN-METADATA-INVALID", missing.code);
     }
 
-    @Test void approvedReferenceRebuildClassifiesMissingSourceAsPathScopeWithCallSite() throws Exception {
+    @Test void approvedReferenceMergeAndEncodeAreIdempotentForDuplicateCallSiteEdges() throws Exception {
+        write("templates/T/request.txt", "shared");
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "assign", "name", "request",
+                        "expression", "&{./request.txt}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        FileExpressionResolver.FileExpressionSnapshot snapshot =
+                new FileExpressionResolver(project).snapshotFor(template, null);
+        FileExpressionResolver.FileExpressionSnapshot merged =
+                FileExpressionResolver.FileExpressionSnapshot.merge(project, Arrays.asList(snapshot, snapshot));
+        assertEquals(1, merged.references().size());
+        byte[] metadata = merged.encodeApprovedReferences();
+        assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, metadata).size());
+        assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, metadata).references().size());
+    }
+
+    @Test void approvedReferenceRebuildClassifiesMissingSourceAsIoWithCallSite() throws Exception {
         write("templates/T/request.txt", "present");
         Path templateDirectory = project.resolve("templates/T");
         Files.createDirectories(templateDirectory);
@@ -414,7 +446,7 @@ class FileExpressionResolverTest {
             FileExpressionResolver.FileExpressionPlanException failure = assertThrows(
                     FileExpressionResolver.FileExpressionPlanException.class,
                     () -> FileExpressionResolver.FileExpressionSnapshot.open(workerRoot, metadata));
-            assertEquals("ATT-FILE-PLAN-PATH-SCOPE", failure.code);
+            assertEquals("ATT-FILE-PLAN-IO", failure.code);
             assertTrue(failure.callSite != null && failure.callSite.contains("actions[request]"),
                     String.valueOf(failure.callSite));
         } finally {

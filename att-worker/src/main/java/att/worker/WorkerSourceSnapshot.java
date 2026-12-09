@@ -171,10 +171,23 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         String expected=manifest.path("compiledFilePlansSha256").asText(null);
         if(entry==null||entry.isDirectory()||entry.getSize()<=0||entry.getSize()>128L*1024L*1024L
                 ||expected==null||!expected.matches("[a-f0-9]{64}"))
-            throw new IOException("The accepted compiled File-expression plans are unavailable");
+            throw FileExpressionResolver.FileExpressionPlanException.io("ATT-FILE-PLAN-MISSING",null,null,null,
+                    "FILE_PLAN_OPEN","The accepted compiled File-expression plans are unavailable");
+        String declaredFormat=manifest.path("compiledFilePlansFormat").asText(null);
+        if(declaredFormat!=null
+                &&!FileExpressionResolver.APPROVED_REFS_FORMAT.equals(declaredFormat)
+                &&!FileExpressionResolver.LEGACY_AST_FORMAT.equals(declaredFormat))
+            throw FileExpressionResolver.FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID",null,null,null,
+                    "FILE_PLAN_OPEN","Unsupported compiled File-expression plans format: "+declaredFormat);
         try(InputStream input=zip.getInputStream(entry)) {
             byte[] bytes=readBounded(input,128L*1024L*1024L);
-            if(!expected.equals(digest(bytes)))throw new IOException("The accepted compiled File-expression plans failed their integrity check");
+            if(!expected.equals(digest(bytes)))
+                throw FileExpressionResolver.FileExpressionPlanException.io("ATT-FILE-PLAN-SOURCE-INTEGRITY",null,null,null,
+                        "FILE_PLAN_OPEN","The accepted compiled File-expression plans failed their integrity check");
+            String actualFormat=FileExpressionResolver.FileExpressionSnapshot.payloadFormat(bytes);
+            if(declaredFormat!=null&&!declaredFormat.equals(actualFormat))
+                throw FileExpressionResolver.FileExpressionPlanException.io("ATT-FILE-PLAN-METADATA-INVALID",null,null,null,
+                        "FILE_PLAN_OPEN","compiledFilePlansFormat does not match file-plans.bin payload");
             return bytes;
         }
     }
