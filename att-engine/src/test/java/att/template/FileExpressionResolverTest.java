@@ -335,6 +335,88 @@ class FileExpressionResolverTest {
             assertEquals("ATT-FILE-PLAN-SOURCE-INTEGRITY", failure.code);
             assertEquals("FILE_PLAN_REBUILD", failure.stage);
             assertEquals("templates/T/request.txt", failure.logicalPath);
+            assertTrue(failure.callSite != null && failure.callSite.contains("actions[request]"),
+                    String.valueOf(failure.callSite));
+        } finally {
+            try (java.util.stream.Stream<Path> paths = Files.walk(workerRoot)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                    try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
+    @Test void approvedReferenceMetadataPreservesEmptyPackageRootSourceDirectory() throws Exception {
+        write("root-body.txt", "root-owned");
+        StageTemplate template = new StageTemplate("Root", project, Collections.singletonList(
+                new TemplateAction("body", values("type", "assign", "name", "body",
+                        "expression", "&{./root-body.txt}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                project.resolve("template.yaml"));
+        FileExpressionResolver.FileExpressionSnapshot accepted = new FileExpressionResolver(project).snapshotFor(template, null);
+        assertEquals("", accepted.dependencies().get(0).sourceDirectory());
+        byte[] metadata = accepted.encodeApprovedReferences();
+        String json = new String(metadata, StandardCharsets.UTF_8);
+        assertTrue(json.contains("\"sourceDirectory\":\"\""), json);
+        FileExpressionResolver.FileExpressionSnapshot rebuilt =
+                FileExpressionResolver.FileExpressionSnapshot.open(project, metadata);
+        assertEquals(1, rebuilt.size());
+        assertEquals("", rebuilt.dependencies().get(0).sourceDirectory());
+        assertEquals("root-body.txt", rebuilt.dependencies().get(0).logicalPath());
+    }
+
+    @Test void approvedReferenceRebuildRequiresExactEngineIdentityMatch() throws Exception {
+        write("templates/T/request.txt", "identity");
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "log", "message", "&{./request.txt}"),
+                        Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        byte[] metadata;
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "encode-build-commit")) {
+            metadata = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        }
+        // Local placeholder/unknown must not accept a distinct known metadata commit.
+        FileExpressionResolver.FileExpressionPlanException mismatched = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project, metadata));
+        assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", mismatched.code);
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "other-build-commit")) {
+            FileExpressionResolver.FileExpressionPlanException other = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> FileExpressionResolver.FileExpressionSnapshot.open(project, metadata));
+            assertEquals("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE", other.code);
+        }
+        try (AutoCloseable ignored = FileExpressionResolver.withApprovedRefsEngineIdentity(Version.PRODUCT, "encode-build-commit")) {
+            assertEquals(1, FileExpressionResolver.FileExpressionSnapshot.open(project, metadata).size());
+        }
+        String missingCommit = new String(metadata, StandardCharsets.UTF_8)
+                .replaceFirst("\"engineGitCommit\"\\s*:\\s*\"[^\"]*\"\\s*,", "");
+        FileExpressionResolver.FileExpressionPlanException missing = assertThrows(
+                FileExpressionResolver.FileExpressionPlanException.class,
+                () -> FileExpressionResolver.FileExpressionSnapshot.open(project,
+                        missingCommit.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("ATT-FILE-PLAN-METADATA-INVALID", missing.code);
+    }
+
+    @Test void approvedReferenceRebuildClassifiesMissingSourceAsPathScopeWithCallSite() throws Exception {
+        write("templates/T/request.txt", "present");
+        Path templateDirectory = project.resolve("templates/T");
+        Files.createDirectories(templateDirectory);
+        StageTemplate template = new StageTemplate("T", templateDirectory, Collections.singletonList(
+                new TemplateAction("request", values("type", "assign", "name", "request",
+                        "expression", "&{./request.txt}"), Version.TEMPLATE_SCHEMA)), Version.TEMPLATE_SCHEMA,
+                templateDirectory.resolve("template.yaml"));
+        byte[] metadata = new FileExpressionResolver(project).snapshotFor(template, null).encodeApprovedReferences();
+        Path workerRoot = Files.createDirectories(project.resolveSibling("worker-missing-" + System.nanoTime()));
+        Files.createDirectories(workerRoot.resolve("templates/T"));
+        try {
+            FileExpressionResolver.FileExpressionPlanException failure = assertThrows(
+                    FileExpressionResolver.FileExpressionPlanException.class,
+                    () -> FileExpressionResolver.FileExpressionSnapshot.open(workerRoot, metadata));
+            assertEquals("ATT-FILE-PLAN-PATH-SCOPE", failure.code);
+            assertTrue(failure.callSite != null && failure.callSite.contains("actions[request]"),
+                    String.valueOf(failure.callSite));
         } finally {
             try (java.util.stream.Stream<Path> paths = Files.walk(workerRoot)) {
                 paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {

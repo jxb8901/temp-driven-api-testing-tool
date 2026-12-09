@@ -105,6 +105,26 @@ class PrewarmedWorkerTest {
         } finally {process.destroyForcibly();}
     }
 
+    @Test void filePlanRebuildFailureOnAcceptedSnapshotKeepsProtectedCause() throws Exception {
+        Path root=fixture();
+        byte[] foreignPlans;
+        try(AutoCloseable ignored=att.template.FileExpressionResolver.withApprovedRefsEngineIdentity(
+                att.Version.PRODUCT,"foreign-engine-commit")) {
+            foreignPlans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(root).encodeApprovedReferences();
+        }
+        SourceArchive accepted=sourceArchive(root,foreignPlans);
+        Map<String,Object> request=request(root,"debug");attachSnapshot(request,accepted);
+        org.junit.jupiter.api.Assumptions.assumeTrue(osSandboxAvailable(accepted,root.resolve("output")),"OS-enforced Worker sandbox unavailable in this host");
+        Process process=startCold(root,accepted);
+        try {
+            String output=assign(process,mapper.writeValueAsString(request));
+            assertNotEquals(0,process.exitValue(),output);
+            assertTrue(output.contains("ATT-FILE-PLAN-ENGINE-INCOMPATIBLE"),output);
+            assertTrue(output.contains("\"protectedCause\""),output);
+            assertTrue(output.contains("FileExpressionPlanException")||output.contains("FILE_PLAN_REBUILD"),output);
+        } finally {process.destroyForcibly();}
+    }
+
     @Test void packageLocalExecutableToolSurvivesColdAndWarmRunDebugAndLoadSnapshots() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeFalse(isWindows(),"Package-local shell executable requires POSIX permissions");
         Path probe=fixture(temp.resolve("sandbox-probe-"+UUID.randomUUID()));SourceArchive source=sourceArchive(probe);
@@ -510,7 +530,8 @@ class PrewarmedWorkerTest {
             this.executionRevisionDigest=executionRevisionDigest;
         }
     }
-    private SourceArchive sourceArchive(Path root) throws Exception {
+    private SourceArchive sourceArchive(Path root) throws Exception { return sourceArchive(root,null); }
+    private SourceArchive sourceArchive(Path root,byte[] compiledPlansOverride) throws Exception {
         Path directory=Files.createDirectories(temp.resolve("worker-source-"+UUID.randomUUID()));
         Path packageRoot=Files.createDirectories(directory.resolve("package"));
         Path configRoot=Files.createDirectories(directory.resolve("config"));
@@ -537,7 +558,8 @@ class PrewarmedWorkerTest {
         manifest.put("executionRevisionDigest",executionRevisionDigest);
         manifest.put("logicalPaths",Arrays.asList("templates/ENV/template.yaml","templates/ENV/debug.yaml","config/config.yaml"));
         manifest.put("dependencies",Collections.emptyList());manifest.put("packageSymlinks",Collections.emptyMap());manifest.put("configSymlinks",Collections.emptyMap());
-        byte[] compiledPlans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences();
+        byte[] compiledPlans=compiledPlansOverride!=null?compiledPlansOverride
+                :att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences();
         manifest.put("compiledFilePlansSha256",digest(compiledPlans));
         Path archive=temp.resolve("accepted-"+UUID.randomUUID()+".zip");
         try(OutputStream file=Files.newOutputStream(archive);ZipOutputStream zip=new ZipOutputStream(file,StandardCharsets.UTF_8)) {
