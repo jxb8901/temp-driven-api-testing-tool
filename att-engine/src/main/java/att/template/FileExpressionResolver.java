@@ -38,6 +38,7 @@ import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLConnection;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -53,6 +54,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.jar.JarInputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * Resolves and evaluates the v1 one-file/one-String {@code &{...}} value
@@ -1084,11 +1088,13 @@ public final class FileExpressionResolver {
     }
 
     /**
-     * Fingerprints Engine CodeSource contents (jar entries or exploded classes tree) plus the
-     * approved-refs schema/product so placeholder Git commits still pin rebuild to this artifact.
-     * Absolute install paths and packaging form (jar vs directory) are intentionally excluded so
-     * Server and Worker processes that load the same Engine bytes agree on identity.
-     * Fails closed when the CodeSource location cannot be resolved or hashed.
+     * Fingerprints Engine compiler-relevant bytes by sorted entry name so a packed Engine jar,
+     * an exploded Engine classes tree, a multi-module fat/local jar, and Tomcat {@code war:}
+     * nested Engine libraries share one digest when {@code att.gitCommit} is a placeholder.
+     * Absolute paths are excluded. Only Engine-owned packages/resources are hashed so Worker
+     * fat jars and Server WEB-INF class trees do not pull in sibling ATT modules. Nested Tomcat
+     * {@code war:}/{@code jar:} CodeSource URLs are opened without a {@code war} FileSystem
+     * provider. Fails closed when unavailable.
      */
     private static String compilerCompatibilityDigest() {
         String cached = cachedCompilerCompatibilityDigest;
@@ -1096,12 +1102,13 @@ public final class FileExpressionResolver {
         synchronized (FileExpressionResolver.class) {
             if (cachedCompilerCompatibilityDigest != null) return cachedCompilerCompatibilityDigest;
             try {
+                URL location = engineCodeSourceLocation();
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 digest.update(APPROVED_REFS_SCHEMA.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
                 digest.update(Version.PRODUCT.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
-                updateDigestFromEngineCodeSource(digest, engineCodeSourceLocation());
+                updateDigestFromCodeSourceLocation(digest, location);
                 cachedCompilerCompatibilityDigest = hex(digest.digest());
                 return cachedCompilerCompatibilityDigest;
             } catch (RuntimeException failure) {
@@ -1130,7 +1137,7 @@ public final class FileExpressionResolver {
      * nested-jar {@code war:} locations ({@code *} or {@code ^} separators) are opened via the
      * outer WAR zip entry.
      */
-    static void updateDigestFromEngineCodeSource(MessageDigest digest, URL location) throws Exception {
+    static void updateDigestFromCodeSourceLocation(MessageDigest digest, URL location) throws Exception {
         if (location == null)
             throw new IllegalStateException("Engine CodeSource location is unavailable for approved-refs identity");
         String protocol = location.getProtocol();
@@ -1141,7 +1148,17 @@ public final class FileExpressionResolver {
             updateDigestFromEngineArtifact(digest, path);
             return;
         }
-        NestedEngineArtifact nested = resolveNestedEngineArtifact(location);
+        if ("jar".equalsIgnoreCase(protocol)) {
+            updateDigestFromJarUrl(digest, location);
+            return;
+        }
+        if (!"war".equalsIgnoreCase(protocol))
+            throw new IllegalStateException("Unsupported Engine CodeSource protocol: " + protocol);
+        updateDigestFromWarLocation(digest, location.toExternalForm());
+    }
+
+    private static void updateDigestFromWarLocation(MessageDigest digest, String external) throws Exception {
+        NestedEngineArtifact nested = resolveNestedEngineArtifact(external);
         if (nested.directoryPrefix != null) {
             updateDigestFromNestedWarDirectory(digest, nested.container, nested.directoryPrefix);
             return;
@@ -1160,13 +1177,8 @@ public final class FileExpressionResolver {
         }
     }
 
-    private static NestedEngineArtifact resolveNestedEngineArtifact(URL location) throws Exception {
-        String external = location.toExternalForm();
-        String remainder;
-        if (external.regionMatches(true, 0, "war:", 0, 4)) remainder = external.substring(4);
-        else if (external.regionMatches(true, 0, "jar:", 0, 4)) remainder = external.substring(4);
-        else
-            throw new IllegalStateException("Unsupported Engine CodeSource protocol: " + location.getProtocol());
+    private static NestedEngineArtifact resolveNestedEngineArtifact(String external) throws Exception {
+        String remainder = external.substring(4);
         int separator = indexOfNestedArchiveSeparator(remainder);
         if (separator < 0)
             throw new IllegalStateException("Engine CodeSource nested location is missing an archive separator: " + external);
@@ -1182,9 +1194,9 @@ public final class FileExpressionResolver {
             return new NestedEngineArtifact(container, null, entry);
         if (!entry.endsWith(".jar"))
             throw new IllegalStateException("Engine CodeSource nested entry must be a jar or classes directory: " + entry);
-        java.util.zip.ZipFile zip = new java.util.zip.ZipFile(container.toFile());
+        ZipFile zip = new ZipFile(container.toFile());
         try {
-            java.util.zip.ZipEntry zipEntry = zip.getEntry(entry);
+            ZipEntry zipEntry = zip.getEntry(entry);
             if (zipEntry == null || zipEntry.isDirectory())
                 throw new IllegalStateException("Engine CodeSource nested jar is missing: " + entry);
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -1249,17 +1261,17 @@ public final class FileExpressionResolver {
         if (!prefix.isEmpty() && !prefix.endsWith("/")) prefix = prefix + "/";
         final List<String> names = new ArrayList<String>();
         final Map<String, byte[]> payloads = new LinkedHashMap<String, byte[]>();
-        java.util.zip.ZipFile zip = new java.util.zip.ZipFile(war.toFile());
+        ZipFile zip = new ZipFile(war.toFile());
         try {
-            Enumeration<? extends java.util.zip.ZipEntry> entries = zip.entries();
+            Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
-                java.util.zip.ZipEntry entry = entries.nextElement();
+                ZipEntry entry = entries.nextElement();
                 if (entry.isDirectory()) continue;
                 String name = entry.getName().replace('\\', '/');
                 if (name.startsWith("/")) name = name.substring(1);
                 if (!prefix.isEmpty() && !name.startsWith(prefix)) continue;
                 String relative = prefix.isEmpty() ? name : name.substring(prefix.length());
-                if (!digestableEngineEntry(relative)) continue;
+                if (!digestableEngineArtifactName(relative)) continue;
                 names.add(relative);
                 ByteArrayOutputStream buffer = new ByteArrayOutputStream();
                 InputStream input = zip.getInputStream(entry);
@@ -1279,19 +1291,118 @@ public final class FileExpressionResolver {
         if (names.isEmpty())
             throw new IllegalStateException("Engine CodeSource nested classes tree has no digestable artifacts: " + war);
         for (String name : names) {
-            digest.update(name.getBytes(StandardCharsets.UTF_8));
-            digest.update((byte) 0);
-            digest.update(payloads.get(name));
-            digest.update((byte) 0);
+            updateDigestFromNamedEntry(digest, name, new ByteArrayInputStream(payloads.get(name)));
         }
     }
 
-    private static void updateDigestFromFile(MessageDigest digest, Path file) throws IOException {
-        byte[] buffer = new byte[8192];
-        try (InputStream input = Files.newInputStream(file)) {
-            int read;
-            while ((read = input.read(buffer)) >= 0) digest.update(buffer, 0, read);
+    private static void updateDigestFromJarUrl(MessageDigest digest, URL location) throws Exception {
+        URLConnection connection = location.openConnection();
+        if (connection instanceof java.net.JarURLConnection) {
+            java.net.JarURLConnection jarConnection = (java.net.JarURLConnection) connection;
+            JarFile archive = jarConnection.getJarFile();
+            updateDigestFromOpenJarFile(digest, archive);
+            return;
         }
+        String external = location.toExternalForm();
+        int bang = external.indexOf("!/");
+        if (bang > 0 && external.startsWith("jar:")) {
+            String nested = external.substring(4, bang);
+            if (nested.startsWith("file:")) {
+                Path jar = Paths.get(URI.create(nested)).toRealPath(LinkOption.NOFOLLOW_LINKS);
+                updateDigestFromJarEntries(digest, jar);
+                return;
+            }
+            if (nested.startsWith("war:")) {
+                updateDigestFromWarLocation(digest, nested);
+                return;
+            }
+        }
+        try (InputStream input = location.openStream(); JarInputStream jar = new JarInputStream(input)) {
+            updateDigestFromJarInputStream(digest, jar);
+        }
+    }
+
+    private static void updateDigestFromOpenJarFile(MessageDigest digest, JarFile archive) throws IOException {
+        List<String> names = new ArrayList<String>();
+        Enumeration<JarEntry> entries = archive.entries();
+        while (entries.hasMoreElements()) {
+            JarEntry entry = entries.nextElement();
+            if (entry.isDirectory()) continue;
+            String name = entry.getName().replace('\\', '/');
+            if (digestableArtifactName(name)) names.add(name);
+        }
+        Collections.sort(names);
+        if (names.isEmpty())
+            throw new IllegalStateException("Engine CodeSource jar has no digestable artifacts");
+        for (String name : names) {
+            JarEntry entry = archive.getJarEntry(name);
+            if (entry == null)
+                throw new IOException("Engine CodeSource jar entry disappeared during digest: " + name);
+            try (InputStream input = archive.getInputStream(entry)) {
+                updateDigestFromNamedEntry(digest, name, input);
+            }
+        }
+    }
+
+    private static void updateDigestFromJarInputStream(MessageDigest digest, JarInputStream jar) throws IOException {
+        Map<String, byte[]> entries = new LinkedHashMap<String, byte[]>();
+        for (JarEntry entry; (entry = jar.getNextJarEntry()) != null; ) {
+            if (entry.isDirectory()) continue;
+            String name = entry.getName().replace('\\', '/');
+            if (!digestableArtifactName(name)) continue;
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = jar.read(buffer)) >= 0) bytes.write(buffer, 0, read);
+            entries.put(name, bytes.toByteArray());
+        }
+        if (entries.isEmpty())
+            throw new IllegalStateException("Engine CodeSource jar stream has no digestable artifacts");
+        List<String> names = new ArrayList<String>(entries.keySet());
+        Collections.sort(names);
+        for (String name : names) {
+            updateDigestFromNamedEntry(digest, name, new ByteArrayInputStream(entries.get(name)));
+        }
+    }
+
+    private static boolean digestableArtifactName(String name) {
+        return digestableEngineArtifactName(name);
+    }
+
+    /**
+     * Engine-owned compiler inputs only. Sibling ATT modules that share a fat jar or
+     * {@code WEB-INF/classes} tree ({@code att.worker}, {@code att.server}, CLI, …) are excluded
+     * so Worker encode and Server/Tomcat rebuild agree. {@code att-build.properties} is omitted
+     * because module resource filtering can stamp different buildTimes into the same logical
+     * fat jar; product identity is already mixed into the digest prefix via {@link Version#PRODUCT}.
+     */
+    private static boolean digestableEngineArtifactName(String name) {
+        if (name == null || name.isEmpty() || name.endsWith("/")) return false;
+        String normalized = name.replace('\\', '/');
+        while (normalized.startsWith("./")) normalized = normalized.substring(2);
+        String fileName = normalized.substring(normalized.lastIndexOf('/') + 1);
+        if (normalized.equals("att-schemas/catalog.yaml") || normalized.endsWith("/att-schemas/catalog.yaml")
+                || (normalized.startsWith("att-schemas/") && fileName.endsWith(".schema.json"))
+                || (normalized.contains("/att-schemas/") && fileName.endsWith(".schema.json")))
+            return true;
+        if (!fileName.endsWith(".class")) return false;
+        if (normalized.equals("att/Version.class")) return true;
+        return normalized.startsWith("att/api/")
+                || normalized.startsWith("att/config/")
+                || normalized.startsWith("att/core/")
+                || normalized.startsWith("att/debug/")
+                || normalized.startsWith("att/excel/")
+                || normalized.startsWith("att/exec/")
+                || normalized.startsWith("att/flow/")
+                || normalized.startsWith("att/load/")
+                || normalized.startsWith("att/logging/")
+                || normalized.startsWith("att/report/")
+                || normalized.startsWith("att/resource/")
+                || normalized.startsWith("att/snapshot/")
+                || normalized.startsWith("att/template/")
+                || normalized.startsWith("att/testcase/")
+                || normalized.startsWith("att/testdata/")
+                || normalized.startsWith("att/validation/");
     }
 
     private static void updateDigestFromStream(MessageDigest digest, InputStream input) throws IOException {
@@ -1300,46 +1411,23 @@ public final class FileExpressionResolver {
         while ((read = input.read(buffer)) >= 0) digest.update(buffer, 0, read);
     }
 
-    private static boolean digestableEngineEntry(String relativePath) {
-        if (relativePath == null || relativePath.isEmpty() || relativePath.endsWith("/")) return false;
-        int slash = relativePath.lastIndexOf('/');
-        String name = slash < 0 ? relativePath : relativePath.substring(slash + 1);
-        return name.endsWith(".class") || name.endsWith(".jar") || name.equals("catalog.yaml")
-                || name.endsWith(".schema.json") || name.equals("att-build.properties");
+    private static void updateDigestFromFile(MessageDigest digest, Path file) throws IOException {
+        try (InputStream input = Files.newInputStream(file)) {
+            updateDigestFromStream(digest, input);
+        }
+    }
+
+    private static void updateDigestFromNamedEntry(MessageDigest digest, String relative, InputStream input)
+            throws IOException {
+        digest.update(relative.replace('\\', '/').getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+        updateDigestFromStream(digest, input);
+        digest.update((byte) 0);
     }
 
     private static void updateDigestFromJarEntries(MessageDigest digest, Path jar) throws IOException {
-        final List<String> names = new ArrayList<String>();
-        JarFile jarFile = new JarFile(jar.toFile(), true);
-        try {
-            Enumeration<JarEntry> entries = jarFile.entries();
-            while (entries.hasMoreElements()) {
-                JarEntry entry = entries.nextElement();
-                if (entry.isDirectory()) continue;
-                String name = entry.getName().replace('\\', '/');
-                if (name.startsWith("/")) name = name.substring(1);
-                if (!digestableEngineEntry(name)) continue;
-                names.add(name);
-            }
-            Collections.sort(names);
-            if (names.isEmpty())
-                throw new IllegalStateException("Engine CodeSource jar has no digestable artifacts: " + jar);
-            for (String name : names) {
-                JarEntry entry = jarFile.getJarEntry(name);
-                if (entry == null)
-                    throw new IOException("Engine CodeSource jar is missing digestable entry: " + name);
-                digest.update(name.getBytes(StandardCharsets.UTF_8));
-                digest.update((byte) 0);
-                InputStream input = jarFile.getInputStream(entry);
-                try {
-                    updateDigestFromStream(digest, input);
-                } finally {
-                    input.close();
-                }
-                digest.update((byte) 0);
-            }
-        } finally {
-            jarFile.close();
+        try (JarFile archive = new JarFile(jar.toFile())) {
+            updateDigestFromOpenJarFile(digest, archive);
         }
     }
 
@@ -1352,7 +1440,7 @@ public final class FileExpressionResolver {
                 if (!attributes.isRegularFile())
                     throw new IOException("Engine CodeSource tree contains an unsupported entry: " + file);
                 String relative = root.relativize(file).toString().replace('\\', '/');
-                if (digestableEngineEntry(relative)) entries.add(file);
+                if (digestableArtifactName(relative)) entries.add(file);
                 return FileVisitResult.CONTINUE;
             }
         });
@@ -1366,10 +1454,9 @@ public final class FileExpressionResolver {
             throw new IllegalStateException("Engine CodeSource classes tree has no digestable artifacts: " + root);
         for (Path entry : entries) {
             String relative = root.relativize(entry).toString().replace('\\', '/');
-            digest.update(relative.getBytes(StandardCharsets.UTF_8));
-            digest.update((byte) 0);
-            updateDigestFromFile(digest, entry);
-            digest.update((byte) 0);
+            try (InputStream input = Files.newInputStream(entry)) {
+                updateDigestFromNamedEntry(digest, relative, input);
+            }
         }
     }
 

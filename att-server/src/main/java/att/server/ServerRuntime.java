@@ -261,18 +261,18 @@ final class ServerRuntime implements AutoCloseable {
         sourcePublicationBarrier=new SourcePublicationBarrier();
         sourceFileTransaction=new SourceFileTransaction(config.dataDir,sourcePublicationBarrier);
         Map<String,Path> sourceRecoveryRoots=new LinkedHashMap<String,Path>();
-        for(Map.Entry<String,Path> entry:config.packages.entrySet())
-            sourceRecoveryRoots.put(ChangeSetPublisher.PACKAGE_SOURCE+":"+entry.getKey(),entry.getValue().toRealPath());
+        // Recovery locks every trusted source store before reading its journal.
+        for(Map.Entry<String,Path> entry:config.packages.entrySet()) {
+            Path packageRoot=entry.getValue().toRealPath();
+            sourceFileTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),packageRoot);
+            sourceRecoveryRoots.put(ChangeSetPublisher.PACKAGE_SOURCE+":"+entry.getKey(),packageRoot);
+        }
         Path centralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
         sourceRecoveryRoots.put(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG+":"+ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot);
         sourceFileTransaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                 ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot,config.runtimeConfigPath);
         sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit);
         for(Map.Entry<String,Path> entry:config.packages.entrySet()) {
-            sourceFileTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
-            // Initial migration: register creates the first immutable revision when none exists.
-            // Opt-in auto-import runs after ChangeSetPublisher is constructed so it uses the full
-            // journaled publication pipeline (auth/audit/validation), not a bare store write.
             Path snapshot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
             observedSourceRevisionIds.put(sourceRevisionKey(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey()),
                     immutableSourceRevisionId(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),snapshot));

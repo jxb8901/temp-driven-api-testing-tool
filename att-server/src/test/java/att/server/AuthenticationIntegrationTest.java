@@ -202,8 +202,20 @@ class AuthenticationIntegrationTest {
                     "schemaVersion: att-package/v1\npayload: |\n  <payload><![CDATA[{\"classification\":\"secret\",\"value\":\"route-xml-cdata-canary\"}]]></payload>\n",
                     "schemaVersion: att-package/v1\npayload: |\n  records:\n    opaqueConfigValue: route-configured-canary\n",
                     "schemaVersion: att-package/v1\npayload: \"{\\\"classification\\\":\\\"secret\\\",\\\"value\\\":\\\"route-escaped-canary\\\"}\"\n");
+            boolean firstEmbedded=true;
             for(String embedded:embeddedProtectedRecords) {
                 Files.writeString(pkg.resolve("package.yaml"),embedded);
+                HttpResponse<String> unchanged=sendWithCookie(client,port,"GET",rawPath,owner.cookie,null,null,null);
+                if(firstEmbedded) {
+                    assertEquals(200,unchanged.statusCode(),unchanged.body());
+                    assertEquals(original,ServerRuntime.JSON.readTree(unchanged.body()).path("text").asText());
+                    firstEmbedded=false;
+                } else {
+                    assertEquals(404,unchanged.statusCode(),unchanged.body());
+                }
+                HttpResponse<String> imported=sendWithCookie(client,port,"POST",
+                        "/att/api/v1/packages/owner/configured-source/import",owner.cookie,origin,owner.csrf,"{}");
+                assertEquals(201,imported.statusCode(),imported.body());
                 assertEquals(404,sendWithCookie(client,port,"GET",rawPath,owner.cookie,null,null,null).statusCode(),
                         "The owner-only Package source route must withhold protected embedded scalar content");
                 Files.writeString(centralSource,embedded);
@@ -213,6 +225,9 @@ class AuthenticationIntegrationTest {
                         "Central authoring reads only the active approved revision, not direct deployment-mirror edits");
             }
             Files.writeString(pkg.resolve("package.yaml"),original);Files.writeString(centralSource,centralText);
+            HttpResponse<String> restoredMirror=sendWithCookie(client,port,"POST",
+                    "/att/api/v1/packages/owner/configured-source/import",owner.cookie,origin,owner.csrf,"{}");
+            assertEquals(201,restoredMirror.statusCode(),restoredMirror.body());
             String candidate="schemaVersion: att-package/v1\ndefaultEnvironment: SIT\ndefaults: {timeoutMs: 12000}\n";
             String body=ServerRuntime.JSON.writeValueAsString(Map.of("source",candidate,"expectedManifestDigest",digest));
             assertEquals(403,sendWithCookie(client,port,"POST",base+"/drafts",owner.cookie,origin,null,body).statusCode());
@@ -292,12 +307,12 @@ class AuthenticationIntegrationTest {
             HttpResponse<String> firstHistoryPage=sendWithCookie(client,port,"GET",sourceHistoryPath+"?offset=0&limit=1",owner.cookie,null,null,null);
             assertEquals(200,firstHistoryPage.statusCode(),firstHistoryPage.body());
             JsonNode firstHistoryPageBody=ServerRuntime.JSON.readTree(firstHistoryPage.body());
-            assertEquals(1,firstHistoryPageBody.path("items").size());assertEquals(2,firstHistoryPageBody.path("total").asInt());
+            assertEquals(1,firstHistoryPageBody.path("items").size());assertEquals(10,firstHistoryPageBody.path("total").asInt());
             assertTrue(firstHistoryPageBody.path("hasMore").asBoolean(),"The first history page reports another retained transaction");
             HttpResponse<String> secondHistoryPage=sendWithCookie(client,port,"GET",sourceHistoryPath+"?offset=1&limit=1",owner.cookie,null,null,null);
             assertEquals(200,secondHistoryPage.statusCode(),secondHistoryPage.body());
             JsonNode secondHistoryPageBody=ServerRuntime.JSON.readTree(secondHistoryPage.body());
-            assertEquals(1,secondHistoryPageBody.path("items").size());assertFalse(secondHistoryPageBody.path("hasMore").asBoolean());
+            assertEquals(1,secondHistoryPageBody.path("items").size());assertTrue(secondHistoryPageBody.path("hasMore").asBoolean());
             assertEquals(publication.path("transactionId").asText(),secondHistoryPageBody.path("items").get(0).path("transactionId").asText());
 
             HttpResponse<String> editorPackages=sendWithCookie(client,port,"GET","/att/api/v1/packages",editor.cookie,null,null,null);
@@ -427,7 +442,12 @@ class AuthenticationIntegrationTest {
                 id=ServerRuntime.JSON.readTree(staged.body()).path("draftId").asText();
                 for(String action:List.of("validate","review"))assertEquals(200,sendWithCookie(client,port,"POST",base+"/drafts/"+id+"/"+action,owner.cookie,origin,owner.csrf,"{}").statusCode());
                 if(revoke)assertEquals(200,sendWithCookie(client,port,"DELETE","/att/api/v1/auth/users/owner",admin.cookie,origin,admin.csrf,"{}").statusCode());
-                else Files.writeString(pkg.resolve("package.yaml"),candidate+"# external publication\n");
+                else {
+                    Files.writeString(pkg.resolve("package.yaml"),candidate+"# external publication\n");
+                    HttpResponse<String> imported=sendWithCookie(client,port,"POST",
+                            "/att/api/v1/packages/owner/configured-source/import",owner.cookie,origin,owner.csrf,"{}");
+                    assertEquals(201,imported.statusCode(),imported.body());
+                }
                 String before=Files.readString(pkg.resolve("package.yaml"));
                 published=sendWithCookie(client,port,"POST",base+"/drafts/"+id+"/publish",owner.cookie,origin,owner.csrf,"{}");
                 assertEquals(revoke?401:409,published.statusCode(),published.body());assertEquals(before,Files.readString(pkg.resolve("package.yaml")));

@@ -19,6 +19,11 @@ import java.util.Set;
 /** H2-backed bounded control-plane metadata store. Evidence remains on disk under each job directory. */
 final class JobStore implements AutoCloseable {
     static final Duration REPLAY_INTENT_RETENTION=Duration.ofDays(30);
+
+    static void rollbackPreservingFailure(Connection connection, Throwable primary) {
+        try { connection.rollback(); }
+        catch (Exception rollbackFailure) { if (rollbackFailure != primary) primary.addSuppressed(rollbackFailure); }
+    }
     private static final Object DRIVER_LIFECYCLE=new Object();
     private static final Set<String> VALIDATION_OUTCOMES=Set.of("PASS","INVALID","PARTIAL");
     private static int openStores;
@@ -192,7 +197,7 @@ final class JobStore implements AutoCloseable {
                     }
                 }
                 c.commit();return batch.size();
-            } catch(Exception failure){c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
 
@@ -262,7 +267,7 @@ final class JobStore implements AutoCloseable {
                     p.setLong(5,job.createdAt.plus(REPLAY_INTENT_RETENTION).toEpochMilli());p.executeUpdate();
                 }
                 c.commit();
-            } catch(Exception failure){c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
 
@@ -501,7 +506,7 @@ final class JobStore implements AutoCloseable {
                     }
                     c.commit();return schedule;
                 }
-            } catch(Exception failure) {c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
 
@@ -597,7 +602,7 @@ final class JobStore implements AutoCloseable {
                     }
                     c.commit();
                 }
-            } catch(Exception failure){c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
 
@@ -635,7 +640,7 @@ final class JobStore implements AutoCloseable {
                     }
                     c.commit();
                 }
-            } catch(Exception failure){c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
     synchronized void recordScheduleSourceRestored(LoadSchedule expected,String currentRevision,String at) throws Exception {
@@ -659,7 +664,7 @@ final class JobStore implements AutoCloseable {
                     }
                     c.commit();
                 }
-            } catch(Exception failure){c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
     synchronized boolean advanceAndClaim(LoadSchedule expected,String occurrenceId,String nextFire) throws Exception {
@@ -945,7 +950,7 @@ final class JobStore implements AutoCloseable {
                 }
                 c.commit();
             } catch(Exception failure) {
-                try {c.rollback();}catch(Exception ignored){}
+                rollbackPreservingFailure(c,failure);
                 throw failure;
             }
         }
@@ -1000,7 +1005,7 @@ final class JobStore implements AutoCloseable {
                     p.setString(1,nextLanguage);p.setString(2,nextTheme);p.setLong(3,nextVersion);p.setString(4,updatedAt);p.setString(5,subject);p.executeUpdate();
                 }
                 c.commit();return userPreferences(subject);
-            } catch(Exception failure){c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
     private static void validatePreferenceSubject(String subject) {
@@ -1085,7 +1090,7 @@ final class JobStore implements AutoCloseable {
                 List<String> triggerActors=identitySuggestions(c,"triggered_by","text".equals(query.triggeredByMode)?query.triggeredBy:null);
                 try(PreparedStatement p=c.prepareStatement("SELECT DISTINCT package_id FROM jobs WHERE (retention_state IS NULL OR retention_state<>'DELETING') ORDER BY package_id LIMIT 100");ResultSet r=p.executeQuery()){while(r.next())packages.add(r.getString(1));}
                 c.commit();Map<String,Object> response=new LinkedHashMap<>();response.put("items",items);response.put("total",total);response.put("offset",query.offset);response.put("limit",query.limit);response.put("nextOffset",query.offset+(long)items.size()<total?query.offset+items.size():null);response.put("groups",groups);response.put("principalSuggestions",principals);response.put("executionPrincipalSuggestions",executionPrincipals);response.put("scheduleOwnerSuggestions",scheduleOwners);response.put("triggeredBySuggestions",triggerActors);response.put("packageSuggestions",packages);return response;
-            } catch(Exception failure){c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
     private static List<String> identitySuggestions(Connection c,String column,String search) throws Exception {
@@ -1133,7 +1138,7 @@ final class JobStore implements AutoCloseable {
                 if(update.executeUpdate()==0)throw new AuthService.AuthFailure(404,"ATT-AUTH-USER-NOT-FOUND");
                 try(PreparedStatement revoke=c.prepareStatement("DELETE FROM auth_sessions WHERE login_id=?")){revoke.setString(1,login);revoke.executeUpdate();}
                 c.commit();
-            } catch(Exception failure) {c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
     synchronized void recoverExistingAdmin(String login,String hash,String csrf) throws Exception {
@@ -1156,7 +1161,7 @@ final class JobStore implements AutoCloseable {
                     audit.setString(1,"offline-admin-recovery:"+login);audit.setString(2,"ADMIN_RECOVERY");audit.setString(3,Instant.now().toString());audit.setString(4,"SUCCESS");audit.executeUpdate();
                 }
                 c.commit();
-            } catch(Exception failure) {c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
     synchronized void setAuthActive(String login,boolean active) throws Exception {
@@ -1183,7 +1188,7 @@ final class JobStore implements AutoCloseable {
                 }
                 if(!active)try(PreparedStatement revoke=c.prepareStatement("DELETE FROM auth_sessions WHERE login_id=?")){revoke.setString(1,login);revoke.executeUpdate();}
                 c.commit();
-            } catch(Exception failure) {c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
     synchronized void saveAuthSession(String tokenHash,String login,String csrf,long now,long expiry) throws Exception {try(Connection c=connect();PreparedStatement p=c.prepareStatement("INSERT INTO auth_sessions(token_hash,login_id,csrf_token,created_at,last_seen,absolute_expiry) VALUES(?,?,?,?,?,?)")){p.setString(1,tokenHash);p.setString(2,login);p.setString(3,csrf);p.setLong(4,now);p.setLong(5,now);p.setLong(6,expiry);p.executeUpdate();}}
@@ -1222,7 +1227,7 @@ final class JobStore implements AutoCloseable {
                     p.setString(10,planJson);p.setLong(11,bytes);p.executeUpdate();
                 }
                 c.commit();return null;
-            } catch(Exception failure) {c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
 
@@ -1360,7 +1365,7 @@ final class JobStore implements AutoCloseable {
                     p.setString(7,overallStatus);p.setString(8,errorCode);p.setString(9,bounded(errorMessage==null?"":errorMessage,512));p.setLong(10,additionalBytes);p.setString(11,id);
                     boolean updated=p.executeUpdate()==1;c.commit();return updated;
                 }
-            } catch(Exception failure) {c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
 
@@ -1555,7 +1560,7 @@ final class JobStore implements AutoCloseable {
                     p.setString(1,bounded(actor,256));p.setString(2,"JOB_PIN");p.setString(3,id);p.setString(4,Instant.now().toString());p.setString(5,previous+"->"+pinned);p.setString(6,pinned?reason:null);p.executeUpdate();
                 }
                 c.commit();return previous==pinned?"ALREADY_IN_STATE":pinned?"PINNED":"UNPINNED";
-            } catch(Exception error){c.rollback();throw error;}
+            } catch(Exception error){rollbackPreservingFailure(c,error);throw error;}
         }
     }
     synchronized boolean markManualDeleting(String id,String actor) throws Exception {
@@ -1593,7 +1598,7 @@ final class JobStore implements AutoCloseable {
                     audit.setString(3,id);audit.setString(4,Instant.ofEpochMilli(now).toString());audit.setString(5,outcome);audit.executeUpdate();
                 }
                 c.commit();return outcome;
-            } catch(Exception failed){c.rollback();throw failed;}
+            } catch(Exception failed){rollbackPreservingFailure(c,failed);throw failed;}
         }
     }
     synchronized List<String> requestedDeletionIds(long before) throws Exception {
@@ -1613,7 +1618,7 @@ final class JobStore implements AutoCloseable {
                     p.setString(1,Instant.now().toString());p.setString(2,id);p.executeUpdate();
                 }
                 c.commit();return true;
-            } catch(Exception failed){c.rollback();throw failed;}
+            } catch(Exception failed){rollbackPreservingFailure(c,failed);throw failed;}
         }
     }
 
@@ -1690,7 +1695,7 @@ final class JobStore implements AutoCloseable {
             }
             if(!alreadyAudited)try(PreparedStatement p=c.prepareStatement("INSERT INTO audit(principal,action,job_id,created_at,outcome) VALUES(?,?,?,?,?)")){p.setString(1,bounded(principal,256));p.setString(2,action);p.setString(3,id);p.setString(4,Instant.now().toString());p.setString(5,outcome);p.executeUpdate();}
             c.commit();
-        }catch(Exception failure){c.rollback();throw failure;}}
+        }catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}}
     }
     synchronized List<java.util.Map<String,Object>> staleWorkers() throws Exception {
         List<java.util.Map<String,Object>> rows=new ArrayList<>();
@@ -1705,7 +1710,7 @@ final class JobStore implements AutoCloseable {
                     p.setString(1,id);p.setLong(2,identity.pid());p.setString(3,text(identity.start()));p.addBatch();
                 }
                 p.executeBatch();c.commit();
-            } catch(Exception failure){c.rollback();throw failure;}
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
     }
 
