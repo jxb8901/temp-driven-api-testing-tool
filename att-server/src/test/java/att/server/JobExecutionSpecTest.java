@@ -12,9 +12,9 @@ class JobExecutionSpecTest {
         for(String path:new String[]{"/srv/private/file.yaml","../file.yaml","C:/private/file.yaml","dir/../file.yaml","dir\\file.yaml"})
             assertThrows(IllegalArgumentException.class,()->new JobExecutionSpec(run(),"a".repeat(64),path));
         JobExecutionSpec spec=new JobExecutionSpec(run(),"a".repeat(64),"testcase/cases.xlsx");
-        var unknown=spec.value.deepCopy();unknown.put("schemaVersion","future");
+        var unknown=spec.view();unknown.put("schemaVersion","future");
         String unsupported=unknown.toString();assertThrows(IllegalArgumentException.class,()->JobExecutionSpec.parse(unsupported));
-        unknown=spec.value.deepCopy();unknown.put("packageRoot","/private");String unexpected=unknown.toString();
+        unknown=spec.view();unknown.put("packageRoot","/private");String unexpected=unknown.toString();
         assertThrows(IllegalArgumentException.class,()->JobExecutionSpec.parse(unexpected));
     }
     @Test void workerTransportCannotEnterTheBrowserDefinition() {
@@ -44,9 +44,10 @@ class JobExecutionSpecTest {
         dependency.put("canonicalPath","files/value.txt");dependency.put("sourceFingerprint","c".repeat(64));
         dependency.put("relationship","file-expression");dependency.put("callSite","templates/SIMPLE/template.yaml");
         dependency.put("certainty","KNOWN");
-        spec.withSourceProvenance(ServerRuntime.JSON.convertValue(provenance,java.util.Map.class));
-        JobExecutionSpec parsed=JobExecutionSpec.parse(spec.json());
-        assertEquals("files/value.txt",parsed.value.path("sourceProvenance").path("dependencyClosure").get(0).path("canonicalPath").asText());
+        JobExecutionSpec enriched=spec.withSourceProvenance(ServerRuntime.JSON.convertValue(provenance,java.util.Map.class));
+        JobExecutionSpec parsed=JobExecutionSpec.parse(enriched.json());
+        assertFalse(spec.view().has("sourceProvenance"));
+        assertEquals("files/value.txt",parsed.view().path("sourceProvenance").path("dependencyClosure").get(0).path("canonicalPath").asText());
         assertFalse(parsed.json().contains("file-content"));
 
         ((com.fasterxml.jackson.databind.node.ObjectNode)provenance.path("dependencyClosure").get(0)).put("secretValue","must-not-be-retained");

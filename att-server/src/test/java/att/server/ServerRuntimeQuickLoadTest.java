@@ -103,6 +103,8 @@ class ServerRuntimeQuickLoadTest {
             assertFalse(brokenFlowError.diagnostics.isEmpty());
             assertTrue(brokenFlowError.diagnostics.toString().contains("missing.inner.v1"),brokenFlowError.diagnostics.toString());
             assertTrue(brokenFlowError.diagnostics.toString().contains("suggestion"),brokenFlowError.diagnostics.toString());
+            String approvedPackageRevision=runtime.executionPackageRoot("p").getFileName().toString();
+            String approvedConfigRevision=runtime.executionCentralSourceRoot().getFileName().toString();
             Map<String,Object> draft=runtime.createQuickLoadDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
             assertEquals(1,inspectorStarts.get(),"Quick Load inspection and draft validation should reuse one bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Draft validation must not invoke package Tools");
@@ -113,6 +115,12 @@ class ServerRuntimeQuickLoadTest {
             String jobId=String.valueOf(accepted.get("jobId"));long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);Map<String,Object> record=runtime.jobRecord(jobId);
             while(!List.of("PASS","FAIL","ERROR","INVALID","CANCELLED").contains(record.get("status"))&&System.nanoTime()<deadline){Thread.sleep(20);record=runtime.jobRecord(jobId);}
             assertEquals("PASS",record.get("status"),String.valueOf(runtime.resultRecord(jobId)));
+            JobExecutionSpec spec=JobExecutionSpec.parse(runtime.store.executionSpec(jobId).get("spec"));
+            JsonNode revisions=spec.path("sourceProvenance").path("revisions");
+            assertEquals("p",revisions.path("packageSourceRevision").path("scopeId").asText());
+            assertEquals(approvedPackageRevision,revisions.path("packageSourceRevision").path("revision").asText());
+            assertEquals("central-runtime-config",revisions.path("configSource").path("scopeId").asText());
+            assertEquals(approvedConfigRevision,revisions.path("configSource").path("revision").asText());
             assertEquals("load",record.get("command"));assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar));
             long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
             while(((Number)runtime.counts().get("activeWorkers")).intValue()>0&&System.nanoTime()<releaseDeadline)Thread.sleep(10);

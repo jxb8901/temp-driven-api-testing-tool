@@ -12,7 +12,7 @@ final class JobExecutionSpec {
     static final String VERSION="att-job-execution/v2";
     private static final String LEGACY_VERSION="att-job-execution/v1";
     static final int MAX_BYTES=262144;
-    final ObjectNode value;
+    private final ObjectNode value;
 
     JobExecutionSpec(ObjectNode definition,String revision,String sourcePath) {
         value=ServerRuntime.JSON.createObjectNode();value.put("schemaVersion",VERSION);
@@ -33,18 +33,22 @@ final class JobExecutionSpec {
         if(result.getBytes(StandardCharsets.UTF_8).length>MAX_BYTES)throw new IllegalArgumentException("Execution snapshot exceeds the retention limit");
         return result;
     }
+    ObjectNode view(){return value.deepCopy();}
+    JsonNode path(String field){return value.path(field).deepCopy();}
+    boolean has(String field){return value.has(field);}
     ObjectNode definition(){return ((ObjectNode)value.get("definition")).deepCopy();}
     java.util.Map<String,Object> configuration(){return value.path("configuration").isObject()?att.server.api.ConfigurationSnapshot.copy(ServerRuntime.JSON.convertValue(value.get("configuration"),java.util.Map.class)):null;}
     JobExecutionSpec withConfiguration(java.util.Map<String,Object> configuration) {
-        if(configuration!=null)value.set("configuration",ServerRuntime.JSON.valueToTree(att.server.api.ConfigurationSnapshot.copy(configuration)));
-        return this;
+        if(configuration==null)return this;
+        ObjectNode copy=view();
+        copy.set("configuration",ServerRuntime.JSON.valueToTree(att.server.api.ConfigurationSnapshot.copy(configuration)));
+        return new JobExecutionSpec(copy);
     }
     JobExecutionSpec withSourceProvenance(Map<String,Object> provenance) {
-        if (provenance != null) {
-            value.set("sourceProvenance", ServerRuntime.JSON.valueToTree(provenance));
-            validate();
-        }
-        return this;
+        if(provenance==null)return this;
+        ObjectNode copy=view();
+        copy.set("sourceProvenance",ServerRuntime.JSON.valueToTree(provenance));
+        return new JobExecutionSpec(copy);
     }
     String revision(){return value.path("revision").asText();}
     private void validate() {
@@ -77,18 +81,24 @@ final class JobExecutionSpec {
             throw new IllegalArgumentException("Execution source must be package-relative");
     }
     JobExecutionSpec withScheduleSnapshot(String id,long version) {
-        ObjectNode snapshot=value.putObject("scheduleSnapshot");snapshot.put("scheduleId",id);snapshot.put("version",version);validate();return this;
+        ObjectNode copy=view();
+        ObjectNode snapshot=copy.putObject("scheduleSnapshot");
+        snapshot.put("scheduleId",id);snapshot.put("version",version);
+        return new JobExecutionSpec(copy);
     }
     JobExecutionSpec withReplaySource(String sourceJobId,String sourcePolicy,String originalRevision,String effectiveRevision) {
         if(!"current".equals(sourcePolicy)&&!"strict".equals(sourcePolicy))throw new IllegalArgumentException("Unsupported replay source policy");
-        ObjectNode replay=value.putObject("replay");replay.put("sourceJobId",sourceJobId);replay.put("sourcePolicy",sourcePolicy);
+        ObjectNode copy=view();
+        ObjectNode replay=copy.putObject("replay");replay.put("sourceJobId",sourceJobId);replay.put("sourcePolicy",sourcePolicy);
         replay.put("originalRevision",originalRevision);replay.put("effectiveRevision",effectiveRevision);
-        return this;
+        return new JobExecutionSpec(copy);
     }
     JobExecutionSpec withNativeSuiteRetry(Map<String,Object> retry) {
         att.api.NativeSuiteRetryLineage lineage=att.api.NativeSuiteRetryLineage.fromMap(retry);
         if(lineage.sourceJobId()==null)throw new IllegalArgumentException("Server Native Suite retry source Job ID is required");
-        value.set("nativeSuiteRetry",ServerRuntime.JSON.valueToTree(lineage.toMap()));validate();return this;
+        ObjectNode copy=view();
+        copy.set("nativeSuiteRetry",ServerRuntime.JSON.valueToTree(lineage.toMap()));
+        return new JobExecutionSpec(copy);
     }
     private void validateNativeSuiteRetry(JsonNode retry,JsonNode definition) {
         Map<?,?> fields=ServerRuntime.JSON.convertValue(retry,Map.class);

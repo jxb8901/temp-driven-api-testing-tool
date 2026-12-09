@@ -937,7 +937,7 @@ class ServerRuntimeJobReplayTest {
         legacy.put("revisionPolicy","reject-package-changes");legacy.put("revision","a".repeat(64));
         var definition=legacy.putObject("definition");definition.put("executionType","load");definition.put("packageId","p");definition.putObject("scenario").put("schemaVersion","att-load/v1.9");
         JobExecutionSpec parsed=JobExecutionSpec.parse(ServerRuntime.JSON.writeValueAsString(legacy));
-        assertEquals("att-job-execution/v1",parsed.value.path("schemaVersion").asText());assertEquals("p",parsed.definition().path("packageId").asText());
+        assertEquals("att-job-execution/v1",parsed.view().path("schemaVersion").asText());assertEquals("p",parsed.definition().path("packageId").asText());
     }
     private static void await(ServerRuntime runtime,String id) throws Exception {
         Instant deadline=Instant.now().plusSeconds(30);
@@ -1890,9 +1890,9 @@ class ServerRuntimeJobReplayTest {
             String rerunId=String.valueOf(rerun.get("jobId"));assertEquals(original,runtime.jobRecord(rerunId).get("rerunOfJobId"));
             assertEquals(rerunId,runtime.rerunJob(original,replayConfirmation(review,true,"current"),"alice").get("jobId"));
             JobExecutionSpec rerunSpec=JobExecutionSpec.parse(runtime.store.executionSpec(rerunId).get("spec"));
-            assertEquals("current",rerunSpec.value.path("replay").path("sourcePolicy").asText());
-            assertEquals(originalRevision,rerunSpec.value.path("replay").path("originalRevision").asText());
-            assertEquals(review.get("currentRevision"),rerunSpec.value.path("replay").path("effectiveRevision").asText());
+            assertEquals("current",rerunSpec.view().path("replay").path("sourcePolicy").asText());
+            assertEquals(originalRevision,rerunSpec.view().path("replay").path("originalRevision").asText());
+            assertEquals(review.get("currentRevision"),rerunSpec.view().path("replay").path("effectiveRevision").asText());
             assertEquals("24h",rerunSpec.definition().path("scenario").path("load").path("duration").asText());
             assertEquals(originalResult,runtime.store.get(original).get("resultJson"));
             assertEquals(originalRevision,JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec")).revision());

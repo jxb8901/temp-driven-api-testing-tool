@@ -824,9 +824,9 @@ class ServerRuntimeNativeRunTest {
             assertEquals(rerunId,runtime.rerunJob(original,replayConfirmation(review,true,"current"),"alice").get("jobId"),
                     "Confirming the same replay intent is idempotent");
             JobExecutionSpec rerunSpec=JobExecutionSpec.parse(runtime.store.executionSpec(rerunId).get("spec"));
-            assertEquals("current",rerunSpec.value.path("replay").path("sourcePolicy").asText());
-            assertEquals(originalRevision,rerunSpec.value.path("replay").path("originalRevision").asText());
-            assertEquals(review.get("currentRevision"),rerunSpec.value.path("replay").path("effectiveRevision").asText());
+            assertEquals("current",rerunSpec.view().path("replay").path("sourcePolicy").asText());
+            assertEquals(originalRevision,rerunSpec.view().path("replay").path("originalRevision").asText());
+            assertEquals(review.get("currentRevision"),rerunSpec.view().path("replay").path("effectiveRevision").asText());
             assertEquals(List.of("first"),runtime.jobs.get(rerunId).request.nativeResolvedCaseIds);
             Map<String,Object> rerunResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,rerunId);
             assertEquals("PASS",((Map<?,?>)rerunResult.get("job")).get("status"),rerunResult.toString());
