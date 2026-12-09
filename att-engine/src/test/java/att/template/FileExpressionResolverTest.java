@@ -471,9 +471,9 @@ class FileExpressionResolverTest {
         MessageDigest fromWarStar = MessageDigest.getInstance("SHA-256");
         MessageDigest fromWarCaret = MessageDigest.getInstance("SHA-256");
         FileExpressionResolver.updateDigestFromEngineArtifact(fromFile, engineJar);
-        FileExpressionResolver.updateDigestFromEngineCodeSource(fromWarStar,
+        FileExpressionResolver.updateDigestFromCodeSourceLocation(fromWarStar,
                 nestedWarUrl(war, "*/WEB-INF/lib/att-engine.jar"));
-        FileExpressionResolver.updateDigestFromEngineCodeSource(fromWarCaret,
+        FileExpressionResolver.updateDigestFromCodeSourceLocation(fromWarCaret,
                 nestedWarUrl(war, "^/WEB-INF/lib/att-engine.jar"));
         String expected = hexDigest(fromFile.digest());
         assertEquals(expected, hexDigest(fromWarStar.digest()),

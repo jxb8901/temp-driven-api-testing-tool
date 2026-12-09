@@ -571,8 +571,9 @@ class ApiServletIntegratedLimitsTest {
         Files.writeString(packageRoot.resolve("templates/SAMPLE/input.json"),"{\"ok\":true}\n");
         Files.writeString(packageRoot.resolve("templates/SAMPLE/archive.xml"),"<archive/>\n");
         Path runtimeConfig=sharedRuntimeConfig();
-        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"package-file-index-data",DEFAULT_INSPECTION_TIMEOUT_MS,null,
+        try(ServerRuntime runtime=authoringRuntime(packages,packageRoot,runtimeConfig,"package-file-index-data",DEFAULT_INSPECTION_TIMEOUT_MS,null,
                 workerLibraries("package-file-index-libs"))) {
+            addAuthoringUsers(runtime);
             ApiServlet servlet=servlet(runtime);
             Captured resources=invokeAs(servlet,"alice","GET","/packages/alice/resources",
                     Map.of("type","template"),new byte[0]);
@@ -604,6 +605,7 @@ class ApiServletIntegratedLimitsTest {
                     secondPage.path("items").get(0).path("uses").get(0).path("callSites").spliterator(),false)
                     .map(callSite->callSite.path("actionId").asText()).collect(java.util.stream.Collectors.toSet()));
             Files.writeString(packageRoot.resolve("templates/SAMPLE/input.json"),"{\"ok\":false}\n");
+            runtime.importConfiguredPackageSource("alice","alice","test-import-file-index-change");
             Captured stale=invokeAs(servlet,"alice","GET","/packages/alice/resources/files",
                     Map.of("limit","1","cursor",cursor),new byte[0]);
             JsonNode staleBody=ServerRuntime.JSON.readTree(stale.body());
@@ -1784,6 +1786,8 @@ class ApiServletIntegratedLimitsTest {
         Path packages=Files.createDirectories(temp.resolve("native-preview-packages"));
         Path ownerPackage=createPackage(packages.resolve("alice"));
         Path workbook=writeNativePreviewPackage(ownerPackage,"case-1","17");
+        Path badWorkbook=ownerPackage.resolve("testcase/native/bad-cases.xlsx");
+        writeNativePreviewWorkbook(badWorkbook,"not-used","17",true);
         Path runtimeConfig=sharedRuntimeConfig();
         try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"native-preview-data",
                 DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("native-preview-libs"),"container")) {
@@ -1823,8 +1827,6 @@ class ApiServletIntegratedLimitsTest {
             assertEquals(jobsBefore,runtime.jobs.size(),"Read-only preview must not create a Job");
             assertEquals(draftsBefore,runDraftCount(runtime),"Read-only preview must not create a RunDraft");
 
-            Path badWorkbook=ownerPackage.resolve("testcase/native/bad-cases.xlsx");
-            writeNativePreviewWorkbook(badWorkbook,"not-used","17",true);
             String badDefinition=nativePreviewDefinition().replace("testcase/native/cases.xlsx","testcase/native/bad-cases.xlsx");
             Captured invalid=invokeAs(servlet,"alice","POST","/packages/alice/native-testcase-preview",Collections.emptyMap(),
                     ServerRuntime.JSON.writeValueAsBytes(Map.of("path","testcase/native/testcase.yaml","source",badDefinition)));
@@ -1844,23 +1846,26 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
-    @Test void nativeTestCasePreviewRejectsPackageMutationDuringWorkerResolution() throws Exception {
+    @Test void nativeTestCasePreviewRejectsPackagePublicationDuringWorkerResolution() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("native-preview-stale-packages"));
         Path ownerPackage=createPackage(packages.resolve("alice"));
         Path workbook=writeNativePreviewPackage(ownerPackage,"case-1","17");
         Path runtimeConfig=sharedRuntimeConfig();
         java.util.concurrent.atomic.AtomicBoolean changed=new java.util.concurrent.atomic.AtomicBoolean();
+        var runtimeRef=new java.util.concurrent.atomic.AtomicReference<ServerRuntime>();
         ServerRuntime.WorkerProcessLauncher mutatingLauncher=builder->{
-            try{return mutateWorkbookAfterPreviewRequest(builder,workbook,changed);}
+            try{return mutateWorkbookAfterPreviewRequest(builder,workbook,changed,
+                    ()->runtimeRef.get().importConfiguredPackageSource("alice","alice","test-import-preview-race"));}
             catch(Exception failure){throw new IllegalStateException("Unable to launch mutating preview worker",failure);}
         };
         try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"native-preview-stale-data",
                 DEFAULT_INSPECTION_TIMEOUT_MS,mutatingLauncher,workerLibraries("native-preview-stale-libs"))) {
+            runtimeRef.set(runtime);
             addAuthoringUsers(runtime);ApiServlet servlet=servlet(runtime);
             byte[] before=Files.readAllBytes(workbook);
             Captured stale=invokeAs(servlet,"alice","POST","/packages/alice/native-testcase-preview",Collections.emptyMap(),
                     ServerRuntime.JSON.writeValueAsBytes(Map.of("path","testcase/native/testcase.yaml","source",nativePreviewDefinition())));
-            assertTrue(changed.get(),"The test mutator must change the workbook after Server revision capture and before Worker resolution");
+            assertTrue(changed.get(),"The test mutator must publish the workbook after Server revision capture and before Worker resolution");
             assertEquals(409,stale.status,new String(stale.body(),StandardCharsets.UTF_8));
             assertEquals("ATT-PACKAGE-SOURCE-CONFLICT",ServerRuntime.JSON.readTree(stale.body()).path("error").path("code").asText());
             assertFalse(java.util.Arrays.equals(before,Files.readAllBytes(workbook)));
@@ -2502,7 +2507,8 @@ class ApiServletIntegratedLimitsTest {
     }
 
     private Process mutateWorkbookAfterPreviewRequest(ProcessBuilder builder,Path workbook,
-                                                       java.util.concurrent.atomic.AtomicBoolean changed) throws Exception {
+                                                       java.util.concurrent.atomic.AtomicBoolean changed,
+                                                       java.util.concurrent.Callable<?> publish) throws Exception {
         Process delegate=builder.start();
         OutputStream observed=new FilterOutputStream(delegate.getOutputStream()) {
             private final StringBuilder request=new StringBuilder();
@@ -2510,7 +2516,10 @@ class ApiServletIntegratedLimitsTest {
                 request.append(value);
                 if(!changed.get()&&request.indexOf("\"inspectionAction\":\"native-case-preview\"")>=0
                         &&changed.compareAndSet(false,true)) {
-                    try {writeNativePreviewWorkbook(workbook,"case-1","99",false);}
+                    try {
+                        writeNativePreviewWorkbook(workbook,"case-1","99",false);
+                        publish.call();
+                    }
                     catch(Exception failure){throw new java.io.IOException("Unable to mutate preview workbook for the stale-source regression",failure);}
                 }
                 if(request.length()>2_000_000)request.setLength(0);

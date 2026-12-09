@@ -53,6 +53,11 @@ class ExecutionWorkerSemanticParityTest {
         new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(pkg,runtimeConfig,"SIT",
                 List.of(Path.of("testcase/cases.xlsx")),null,java.util.Set.of(),false));
 
+        Path loadDirectory=Files.createDirectories(pkg.resolve("load"));
+        Files.writeString(loadDirectory.resolve("smoke.yaml"),"schemaVersion: att-load/v1.6\nworkloads:\n"
+                +"  - id: one-shot-control\n    target: {type: template, id: SIMPLE}\n"
+                +"    load: {users: 1, duration: 1s}\n");
+
         Path libs=Files.createDirectories(temp.resolve("libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
             ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
@@ -77,10 +82,6 @@ class ExecutionWorkerSemanticParityTest {
         RunCapture warmDebugFailure=executeDebug(true,allowed,pkg,runtimeConfig,libs,"BAD","warm-debug-failure");
         assertEquivalent("FAIL",coldDebugFailure,warmDebugFailure);
 
-        Path loadDirectory=Files.createDirectories(pkg.resolve("load"));
-        Files.writeString(loadDirectory.resolve("smoke.yaml"),"schemaVersion: att-load/v1.6\nworkloads:\n"
-                +"  - id: one-shot-control\n    target: {type: template, id: SIMPLE}\n"
-                +"    load: {users: 1, duration: 1s}\n");
         RunCapture load=executeLoadWithPrewarm(allowed,pkg,runtimeConfig,libs,"load-cold-control");
         assertEquals("PASS",load.status,"The LOAD control should complete successfully with prewarming enabled");
         assertEquals("cold",load.dispatch,"LOAD must keep the existing isolated cold one-shot path");

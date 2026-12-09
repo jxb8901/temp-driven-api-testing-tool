@@ -34,14 +34,17 @@ for attempt in $(seq 1 "$attempts"); do
   if mvn "${http_retries[@]}" "$@" 2>&1 | tee "$log"; then
     exit 0
   fi
-  if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Connection reset|Remote host terminated the handshake|HTTP Status: 429' "$log"; then
+  if ! grep -Eq '429 Too Many Requests|Could not transfer artifact|Could not transfer|Plugin .+ could not be resolved|Connection reset|Remote host terminated the handshake|HTTP Status: 429|Transfer failed' "$log"; then
     echo "Maven failed without a Maven Central transfer error; not retrying" >&2
     exit 1
   fi
-  # Exponential-ish backoff: 30s, 60s, 90s, ... capped at 180s.
-  backoff=$((attempt * 30))
-  if [ "$backoff" -gt 180 ]; then backoff=180; fi
-  echo "Maven Central attempt ${attempt}/${attempts} failed; backing off ${backoff}s before retry" >&2
-  sleep "$backoff"
+  # Exponential-ish backoff with jitter: 20s, 40s, 60s, ... capped at 120s.
+  # Keeps multi-attempt recovery inside typical 25m job budgets when Central rate-limits.
+  backoff=$((attempt * 20))
+  if [ "$backoff" -gt 120 ]; then backoff=120; fi
+  jitter=$(( (RANDOM % 15) + 1 ))
+  wait=$((backoff + jitter))
+  echo "Maven Central attempt ${attempt}/${attempts} failed; backing off ${wait}s before retry" >&2
+  sleep "$wait"
 done
 exit 1

@@ -42,7 +42,7 @@ class PackageManifestPublisherTest {
         root=Files.createDirectories(temporary.resolve("package")).toRealPath();
         transaction=new SourceFileTransaction(temporary.resolve("private"),new SourcePublicationBarrier());
         return new PackageManifestPublisher(temporary.resolve("private"),PackageConfigurationPolicy.load(options),clock,
-                (id,actor)->{if(!authorized.get()||!"owner".equals(id)||!"owner".equals(actor))throw new PackageManifestPublisher.Denied();return transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,id,root);},
+                this::registeredFixtureRoot,
                 (id,source)->Map.of("valid",true,"manifestDigest",sha(source),"validationRevision",sha(source+dependencies.get()),
                         "environment","UAT","configurationIdentity",sha(source+"identity")),
                 null,(actor,action,id,detail)->audits.add(action),
@@ -52,7 +52,7 @@ class PackageManifestPublisherTest {
         root=Files.createDirectories(temporary.resolve("package")).toRealPath();
         transaction=new SourceFileTransaction(temporary.resolve("private"),new SourcePublicationBarrier());
         return new PackageManifestPublisher(temporary.resolve("private"),PackageConfigurationPolicy.load(options),clock,
-                (id,actor)->{if(!authorized.get()||!"owner".equals(id)||!"owner".equals(actor))throw new PackageManifestPublisher.Denied();return transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,id,root);},
+                this::registeredFixtureRoot,
                 (id,source)->Map.of("valid",true,"manifestDigest",sha(source),"validationRevision",sha(source+dependencies.get()),
                         "environment","UAT","configurationIdentity",sha(source+"identity")),
                 (id,actor,path,environment,source)->{
@@ -98,7 +98,7 @@ class PackageManifestPublisherTest {
             }
         };
         return new PackageManifestPublisher(temporary.resolve("private"),PackageConfigurationPolicy.load(options),clock,
-                (id,actor)->{if(!authorized.get()||!"owner".equals(id)||!"owner".equals(actor))throw new PackageManifestPublisher.Denied();return transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,id,root);},
+                this::registeredFixtureRoot,
                 (id,source)->Map.of("valid",true,"manifestDigest",sha(source),"validationRevision",sha(source+dependencies.get()),
                         "environment","UAT","configurationIdentity",sha(source+"identity")),
                 validator,(actor,action,id,detail)->{
@@ -106,6 +106,11 @@ class PackageManifestPublisherTest {
                     if("PKG_SUT_MANIFEST_INTENT".equals(action)&&failBeforeManifestActivation.compareAndSet(true,false))
                         throw new java.io.IOException("Injected failure before Package Manifest activation");
                 },transaction);
+    }
+    private Path registeredFixtureRoot(String id,String actor) throws Exception {
+        if(!authorized.get()||!"owner".equals(id)||!"owner".equals(actor))throw new PackageManifestPublisher.Denied();
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,id,root);
+        return transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,id,root);
     }
     private String activeManifest() throws Exception {return Files.readString(transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,"owner",root).resolve("package.yaml"));}
     private String staged(PackageManifestPublisher publisher,String source,String before) throws Exception {
@@ -198,7 +203,7 @@ class PackageManifestPublisherTest {
         transaction=new SourceFileTransaction(temporary.resolve("private"),new SourcePublicationBarrier());
         PackageManifestPublisher publisher=new PackageManifestPublisher(temporary.resolve("private"),
                 PackageConfigurationPolicy.load(Map.of("sourceEditingEnabled",true)),clock,
-                (id,actor)->transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,id,root),
+                this::registeredFixtureRoot,
                 (id,source)->Map.of("valid",true,"manifestDigest",sha(source),"validationRevision",sha(source+"stable"),
                         "environment","UAT","configurationIdentity",sha(source+"identity")),
                 null,

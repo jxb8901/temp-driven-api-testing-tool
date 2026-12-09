@@ -91,9 +91,9 @@ class ServerRuntimeNativeRunTest {
         Path data=temp.resolve("excel-retry-data"),serverConfig=temp.resolve("excel-retry-server.yaml");
         Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
-                +"\n  auth: {mode: local}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
+                +"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: true}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
                 +"workers: {maxConcurrent: 1, queuedLimit: 2}\npackages:\n  allowedRoots: ["
-                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: {path: "+ServerRuntimeTestSupport.yaml(packageRoot)+", editors: [alice]}}\n");
         Path libs=Files.createDirectories(temp.resolve("excel-retry-libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
             ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
@@ -123,6 +123,7 @@ class ServerRuntimeNativeRunTest {
                 changed.getSheet("Cases").getRow(1).getCell(1).setCellValue(777);
                 try(var output=Files.newOutputStream(workbook)){changed.write(output);}
             }
+            runtime.importConfiguredPackageSource("p","alice","test-import-retry-workbook");
             JsonNode retryBody=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion",RunDefinition.NATIVE_CASE_VERSION,
                     "executionType","run","packageId","p","target",Map.of("type","nativeSuite",
                             "definitionIds",List.of("payments.excel"),"selection",Map.of("rerunFailed",true)),
@@ -636,10 +637,10 @@ class ServerRuntimeNativeRunTest {
         Path data=temp.resolve("retry-data"),serverConfig=temp.resolve("retry-server.yaml");
         Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
-                +"\n  auth: {mode: local}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
+                +"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: true}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
                 +"  scheduling: {enabled: true, minimumIntervalMinutes: 1, maxConcurrentRuns: 1}\n"
                 +"workers: {maxConcurrent: 1, queuedLimit: 2}\npackages:\n  allowedRoots: ["
-                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: {path: "+ServerRuntimeTestSupport.yaml(packageRoot)+", editors: [alice]}}\n");
         Path libs=Files.createDirectories(temp.resolve("retry-libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
             ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
@@ -750,6 +751,7 @@ class ServerRuntimeNativeRunTest {
             runtime.deleteLoadSchedule(retrySchedule.id,"alice");
 
             Files.writeString(flow,Files.readString(flow)+"# changed after the completed retry\n");
+            runtime.importConfiguredPackageSource("p","alice","test-import-suite-retry-flow");
             assertThrows(ServerRuntime.JobConflictException.class,()->runtime.createRunDraft(retryBody,"alice"),
                     "A retry draft must reject source revision changes since the latest eligible Native Suite RUN");
         }
@@ -777,9 +779,9 @@ class ServerRuntimeNativeRunTest {
         Path data=temp.resolve("server-data"),serverConfig=temp.resolve("server.yaml");
         Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
-                +"\n  auth: {mode: local}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
+                +"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: true}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
                 +"workers: {maxConcurrent: 1, queuedLimit: 2}\npackages:\n  allowedRoots: ["
-                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: {path: "+ServerRuntimeTestSupport.yaml(packageRoot)+", editors: [alice]}}\n");
         Path libs=Files.createDirectories(temp.resolve("libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
             ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
@@ -798,6 +800,7 @@ class ServerRuntimeNativeRunTest {
             long jobsBeforeReplay=runtime.jobs.size();
 
             Files.writeString(definition,definitionYaml(70,13));
+            runtime.importConfiguredPackageSource("p","alice","test-import-replay-definition");
             ServerRuntime.JobConflictException strict=assertThrows(ServerRuntime.JobConflictException.class,
                     ()->runtime.createJobReplayDraft(original,"alice",
                             ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","strict"))),
@@ -845,6 +848,7 @@ class ServerRuntimeNativeRunTest {
             }
 
             Files.writeString(definition,definitionYamlWithoutFirst(13));
+            runtime.importConfiguredPackageSource("p","alice","test-import-replay-removed-case");
             long jobsBeforeInvalid=runtime.jobs.size();
             Map<String,Object> invalid=runtime.createJobReplayDraft(original,"alice",
                     ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","current")));
