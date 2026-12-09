@@ -265,6 +265,18 @@ class JobSourceClosureStoreTest {
         assertNotNull(schedule.leaseId());
     }
 
+    @Test void incompleteLeaseWriteBlocksRevisionCollectionAcrossRestart() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("interrupted-lease-data"));
+        new JobSourceClosureStore(data);
+        Path pending=data.resolve("job-source-closures/leases/L00000000000000000000000000000001.json.tmp-interrupted");
+        Files.writeString(pending,"{\"owners\":[\"job:J0000000000000001\"]}");
+        JobSourceClosureStore restarted=new JobSourceClosureStore(data);
+        assertThrows(java.io.IOException.class,()->restarted.retainedSourceRevisionIds(
+                ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID));
+        Files.delete(pending);
+        assertEquals(Set.of(),restarted.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID));
+    }
+
     @Test void leaseReadsStayInsideTheApprovedLogicalPathClosure() throws Exception {
         Path data=Files.createDirectories(temp.resolve("data"));
         Path packageRoot=sourceTree("R20000000000000000000000000000001","Pinned Package",true);

@@ -313,13 +313,20 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
 
     @Override public synchronized void release(String leaseId, String ownerReference) throws IOException {
         LeaseRecord record = leases.get(leaseId);
-        if (record == null || record.owners == null || !record.owners.remove(ownerReference)) return;
-        if (record.owners.isEmpty()) {
-            leases.remove(leaseId);
+        if (record == null || record.owners == null || !record.owners.contains(ownerReference)) return;
+        if (record.owners.size() == 1) {
             Files.deleteIfExists(leasePath(leaseId));
-            deleteSnapshotFiles(record);
             forceDirectory(leasesDirectory);
-        } else persist(record);
+            leases.remove(leaseId);
+            deleteSnapshotFiles(record);
+        } else {
+            record.owners.remove(ownerReference);
+            try { persist(record); }
+            catch (IOException failure) {
+                record.owners.add(ownerReference);
+                throw failure;
+            }
+        }
     }
 
     /** Releases a durable Job or Schedule owner without requiring the caller to retain a handle. */
@@ -372,8 +379,13 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private void refreshDurableLeases() throws IOException {
         Set<String> present=new LinkedHashSet<>();
         leaseIndexIncomplete=false;
-        try(DirectoryStream<Path> paths=Files.newDirectoryStream(leasesDirectory,"L*.json")) {
+        try(DirectoryStream<Path> paths=Files.newDirectoryStream(leasesDirectory)) {
             for(Path path:paths) {
+                // An interrupted atomic write or an unrecognized file may contain ownership
+                // metadata. Never treat an incomplete index as proof that a revision is free.
+                if(!path.getFileName().toString().matches("L[A-F0-9]{32}\\.json")) {
+                    leaseIndexIncomplete=true;continue;
+                }
                 if(Files.isSymbolicLink(path)||!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)
                         ||Files.size(path)>SourceSnapshotLimits.MAX_METADATA_BYTES) { leaseIndexIncomplete=true;continue; }
                 try {
