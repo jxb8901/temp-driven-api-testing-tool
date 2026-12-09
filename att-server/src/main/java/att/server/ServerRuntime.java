@@ -5698,12 +5698,15 @@ final class ServerRuntime implements AutoCloseable {
                 WorkerRequest target=new WorkerRequest();
                 target.command=scheduledCommand;
                 target.target=Map.of("type",schedule.debugTargetType,"id",schedule.debugTargetId);
-                if(schedule.inlineDebugInput!=null)target.inlineDebugInput=Collections.emptyMap();
+                if(schedule.inlineDebugInput!=null)target.inlineDebugInput=scheduledInlineDebugSelection(schedule);
                 selections.add(target);
             }
             if(schedule.runInput!=null) {
                 WorkerRequest scheduled=JSON.convertValue(schedule.runInput,WorkerRequest.class);
-                if(scheduled!=null)scheduled.command=scheduledCommand;
+                if(scheduled!=null) {
+                    scheduled.command=scheduledCommand;
+                    if(schedule.inlineDebugInput!=null)scheduled.inlineDebugInput=scheduledInlineDebugSelection(schedule);
+                }
                 if(scheduled!=null)selections.add(selectionOnly(scheduled));
             }
         }
@@ -5720,10 +5723,38 @@ final class ServerRuntime implements AutoCloseable {
         selection.suiteDirectory=source.suiteDirectory;
         selection.nativeCaseSourcePath=source.nativeCaseSourcePath;
         selection.debugInput=source.debugInput;
-        if(source.inlineDebugInput!=null)selection.inlineDebugInput=Collections.emptyMap();
+        if(source.inlineDebugInput!=null)selection.inlineDebugInput=inlineDebugTestdataSelection(source.inlineDebugInput);
         selection.nativeSuiteQualifiedCaseIds=source.nativeSuiteQualifiedCaseIds==null?null:List.copyOf(source.nativeSuiteQualifiedCaseIds);
         if(source.nativeSuiteSourcePaths!=null)selection.nativeSuiteSourcePaths=Map.copyOf(source.nativeSuiteSourcePaths);
         return selection;
+    }
+
+    private static Map<String,Object> scheduledInlineDebugSelection(LoadSchedule schedule) {
+        if(schedule.inlineDebugTestdataPaths!=null)
+            return Map.of("testdata",List.copyOf(schedule.inlineDebugTestdataPaths));
+        return legacyInlineDebugTestdataSelection(schedule.inlineDebugInput);
+    }
+
+    private static Map<String,Object> legacyInlineDebugTestdataSelection(Map<String,Object> inlineInput) {
+        if(inlineInput==null||!inlineInput.containsKey("testdata"))return null;
+        return inlineDebugTestdataSelection(inlineInput);
+    }
+
+    private static Map<String,Object> inlineDebugTestdataSelection(Map<String,Object> inlineInput) {
+        LinkedHashSet<String> paths=new LinkedHashSet<>();
+        Object raw=inlineInput==null?null:inlineInput.get("testdata");
+        if(raw instanceof Iterable<?>)for(Object value:(Iterable<?>)raw)
+            if(value instanceof String&&!((String)value).trim().isEmpty())paths.add((String)value);
+        return Map.of("testdata",List.copyOf(paths));
+    }
+
+    private static List<String> normalizedDebugTestdataPaths(Map<String,Object> normalizedInput) {
+        Object raw=normalizedInput==null?null:normalizedInput.get("testdata");
+        if(!(raw instanceof Iterable<?>))return List.of();
+        LinkedHashSet<String> paths=new LinkedHashSet<>();
+        for(Object value:(Iterable<?>)raw)
+            if(value instanceof String&&!((String)value).trim().isEmpty())paths.add((String)value);
+        return List.copyOf(paths);
     }
 
     private JobSourceClosureStore.SourceProvenance jobSourceProvenance(String packageId,PackageRegistry.Snapshot registry,
@@ -7031,7 +7062,7 @@ final class ServerRuntime implements AutoCloseable {
         view.put("storedRevisionDigest",schedule.expectedRevisionDigest);view.remove("packageRootIdentity");
         view.remove("sourceLeaseId");
         if(schedule.sourceProvenance!=null)projectSnapshotAvailability(view,scheduleSourceOwner(schedule.id,schedule.snapshotVersion));
-        view.remove("inlineScenario");view.remove("inlineDebugInput");view.remove("debugResourceId");view.remove("expectedRevisionDigest");view.remove("catalogSnapshot");
+        view.remove("inlineScenario");view.remove("inlineDebugInput");view.remove("inlineDebugTestdataPaths");view.remove("debugResourceId");view.remove("expectedRevisionDigest");view.remove("catalogSnapshot");
         view.put("jobType",schedule.effectiveJobType());
         view.put("targetIdentity",schedule.inlineScenario==null?(schedule.listSummary==null?Map.of():schedule.listSummary):JobListIdentity.load(JSON.valueToTree(schedule.inlineScenario)));
         view.put("inlineSnapshot",Boolean.valueOf(schedule.inlineScenario!=null||schedule.inlineDebugInput!=null||schedule.runInput!=null));
@@ -7310,7 +7341,8 @@ final class ServerRuntime implements AutoCloseable {
             LoadSchedule execution=buildLoadSchedule(build,null,principal);
             if(!review.executionType().equals(execution.effectiveJobType())||!review.revision().equals(execution.expectedRevisionDigest))throw new StaleDraftException();
             LoadSchedule replacement=prior.copy();replacement.runInput=execution.runInput;replacement.inlineScenario=execution.inlineScenario;
-            replacement.inlineDebugInput=execution.inlineDebugInput;replacement.debugTargetType=execution.debugTargetType;replacement.debugTargetId=execution.debugTargetId;replacement.debugResourceId=execution.debugResourceId;
+            replacement.inlineDebugInput=execution.inlineDebugInput;replacement.inlineDebugTestdataPaths=execution.inlineDebugTestdataPaths;
+            replacement.debugTargetType=execution.debugTargetType;replacement.debugTargetId=execution.debugTargetId;replacement.debugResourceId=execution.debugResourceId;
             replacement.catalogSnapshot=execution.catalogSnapshot;replacement.loadModel=execution.loadModel;replacement.listSummary=execution.listSummary;
             replacement.expectedRevisionDigest=execution.expectedRevisionDigest;replacement.configuration=execution.configuration;replacement.environment=execution.environment;replacement.config=execution.config;
             replacement.savedScenarioId=null;replacement.savedScenarioRevision=null;replacement.sourceJobId=null;
@@ -7370,7 +7402,9 @@ final class ServerRuntime implements AutoCloseable {
             if(!java.util.Objects.equals(a,b))return false;
         }
         return jsonEqual(left.runInput,right.runInput)&&jsonEqual(left.inlineScenario,right.inlineScenario)
-                &&jsonEqual(left.inlineDebugInput,right.inlineDebugInput)&&jsonEqual(left.load,right.load)
+                &&jsonEqual(left.inlineDebugInput,right.inlineDebugInput)
+                &&java.util.Objects.equals(left.inlineDebugTestdataPaths,right.inlineDebugTestdataPaths)
+                &&jsonEqual(left.load,right.load)
                 &&java.util.Objects.equals(left.scenario,right.scenario);
     }
 
@@ -7910,16 +7944,18 @@ final class ServerRuntime implements AutoCloseable {
                     DebugDraft debug=draft.resourceDebugDraft;
                     if(debug.containsSensitiveValues)throw new IllegalArgumentException("A RUN schedule cannot persist submitted sensitive values");
                     s.inlineDebugInput=deepMap(debug.scheduleInput);s.runInput.put("inlineDebugInput",s.inlineDebugInput);
+                    s.inlineDebugTestdataPaths=normalizedDebugTestdataPaths(debug.input);
                     s.debugTargetType=debug.targetType;s.debugTargetId=debug.targetId;s.debugResourceId=debug.resourceId;
                 }
             } else if("debug".equals(jobType)) {
                 DebugDraft debug=scheduleDraftDebug(draftId,principal,s.packageId,draftEnvironment);
                 if(debug.containsSensitiveValues)throw new IllegalArgumentException("A Debug schedule cannot persist submitted credentials, private values, or other classified sensitive fields. Keep classified package defaults protected or remove them from the override.");
                 s.scenario=null;s.inlineScenario=null;s.inlineDebugInput=deepMap(debug.scheduleInput);
+                s.inlineDebugTestdataPaths=normalizedDebugTestdataPaths(debug.input);
                 s.debugTargetType=debug.targetType;s.debugTargetId=debug.targetId;s.debugResourceId=debug.resourceId;
                 s.expectedRevisionDigest=debug.revisionDigest;s.loadModel=null;s.load=new LinkedHashMap<>();
             } else {
-                s.scenario=null;s.inlineDebugInput=null;s.debugTargetType=null;s.debugTargetId=null;s.debugResourceId=null;s.expectedRevisionDigest=null;
+                s.scenario=null;s.inlineDebugInput=null;s.inlineDebugTestdataPaths=null;s.debugTargetType=null;s.debugTargetId=null;s.debugResourceId=null;s.expectedRevisionDigest=null;
                 CatalogLoadDraftState catalogDraft=scheduleCatalogLoadDraft(draftId,principal,s.packageId,draftEnvironment);
                 if(catalogDraft!=null) {
                     s.inlineScenario=deepMap(catalogDraft.scenario);s.catalogSnapshot=true;

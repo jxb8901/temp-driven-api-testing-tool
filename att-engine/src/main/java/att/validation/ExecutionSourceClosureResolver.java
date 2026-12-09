@@ -117,15 +117,16 @@ public final class ExecutionSourceClosureResolver {
                 || !(selection.target.get("type") instanceof String)
                 || !(selection.target.get("id") instanceof String)) return;
         PackageResourceResolver resources = new PackageResourceResolver(packageRoot);
+        boolean inline = selection.inlineDebugInput != null;
         if (!isBlank(selection.debugInput)) {
             PackageResourceResolver.PackageResource explicit = resources.resolvePackageRelative(
                     selection.debugInput, PackageResourceResolver.Kind.FILE);
             selectedPaths.add(explicit.logicalName());
-            addDebugTestdataPaths(packageRoot, explicit.canonicalPath(), selectedPaths);
+            if (!inline) addDebugTestdataPaths(packageRoot, explicit.canonicalPath(), selectedPaths);
         }
         // Auto-discovered input is mandatory without inline input. Inline values also
         // inherit redacted defaults from the target sidecar.
-        if (selection.debugInput != null && selection.inlineDebugInput == null) {
+        if (selection.debugInput != null && !inline) {
             addDefaultLoadPolicy(packageRoot, selection, selectedPaths);
             return;
         }
@@ -159,6 +160,7 @@ public final class ExecutionSourceClosureResolver {
                     "Selected " + type + " Debug input could not be resolved", unavailable);
         }
         if (!Files.exists(sidecar, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (inline) addInlineDebugTestdataPaths(packageRoot, selection.inlineDebugInput, selectedPaths);
             addDefaultLoadPolicy(packageRoot, selection, selectedPaths);
             return;
         }
@@ -172,7 +174,8 @@ public final class ExecutionSourceClosureResolver {
             PackageResourceResolver.PackageResource resource = resources
                     .resolvePackageRelative(relative, PackageResourceResolver.Kind.FILE);
             selectedPaths.add(resource.logicalName());
-            addDebugTestdataPaths(packageRoot, canonical, selectedPaths);
+            if (inline) addInlineDebugTestdataPaths(packageRoot, selection.inlineDebugInput, selectedPaths);
+            else addDebugTestdataPaths(packageRoot, canonical, selectedPaths);
             addDefaultLoadPolicy(packageRoot, selection, selectedPaths);
         } catch (Exception unavailable) {
             throw new SourceCandidateValidator.UnresolvedExecutionRootException(type, id,
@@ -198,6 +201,19 @@ public final class ExecutionSourceClosureResolver {
         Object loaded = att.config.YamlSupport.load(inputFile);
         if (!(loaded instanceof Map<?, ?>)) return;
         Object raw = ((Map<?, ?>) loaded).get("testdata");
+        if (!(raw instanceof List<?>)) return;
+        PackageResourceResolver resources = new PackageResourceResolver(packageRoot);
+        for (Object value : (List<?>) raw) {
+            if (!(value instanceof String) || ((String) value).trim().isEmpty()) continue;
+            PackageResourceResolver.PackageResource descriptor = resources.resolvePackageRelative(
+                    (String) value, PackageResourceResolver.Kind.FILE);
+            selectedPaths.add(descriptor.logicalName());
+        }
+    }
+
+    private static void addInlineDebugTestdataPaths(Path packageRoot, Map<String,Object> input,
+            Set<String> selectedPaths) throws Exception {
+        Object raw = input == null ? null : input.get("testdata");
         if (!(raw instanceof List<?>)) return;
         PackageResourceResolver resources = new PackageResourceResolver(packageRoot);
         for (Object value : (List<?>) raw) {
@@ -294,17 +310,17 @@ public final class ExecutionSourceClosureResolver {
             FrameworkConfig suiteConfig = resolver.resolve(workbook);
             PackageResourceResolver.PackageResource workbookSource = new PackageResourceResolver(packageRoot)
                     .fromInternalPath(workbook, PackageResourceResolver.Kind.FILE);
+            selectedPaths.add(workbookSource.logicalName());
+            Path snapshot = new att.snapshot.TestcaseSnapshotService().snapshotPath(workbook);
+            if (Files.exists(snapshot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                selectedPaths.add(new PackageResourceResolver(packageRoot)
+                        .fromInternalPath(snapshot, PackageResourceResolver.Kind.FILE).logicalName());
+            Path sidecar = workbook.resolveSibling(workbook.getFileName().toString().replaceFirst("(?i)\\.xlsx$", ".yaml"));
+            selectedPaths.add(new PackageResourceResolver(packageRoot)
+                    .fromInternalPath(sidecar, PackageResourceResolver.Kind.FILE).logicalName());
             for (TestCase testCase : new ExcelTestSuiteLoader(suiteConfig).load(workbook)) {
                 if (!allCases && !selected.contains(testCase.caseId())) continue;
                 matched.add(testCase.caseId());
-                selectedPaths.add(workbookSource.logicalName());
-                Path snapshot = new att.snapshot.TestcaseSnapshotService().snapshotPath(workbook);
-                if (Files.exists(snapshot, java.nio.file.LinkOption.NOFOLLOW_LINKS))
-                    selectedPaths.add(new PackageResourceResolver(packageRoot)
-                            .fromInternalPath(snapshot, PackageResourceResolver.Kind.FILE).logicalName());
-                Path sidecar = workbook.resolveSibling(workbook.getFileName().toString().replaceFirst("(?i)\\.xlsx$", ".yaml"));
-                selectedPaths.add(new PackageResourceResolver(packageRoot)
-                        .fromInternalPath(sidecar, PackageResourceResolver.Kind.FILE).logicalName());
                 resourceRoots.add(new PackageResourceInspector.ExecutionResourceRoot("case", testCase.caseId(),
                         workbookSource.logicalName()));
                 for (StageCaseData stage : testCase.stages().values()) {

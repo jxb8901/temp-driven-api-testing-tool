@@ -574,6 +574,112 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void inlineDebugTestdataSnapshotIncludesEffectiveImportsForDebugRunNowAndScheduledReplay() throws Exception {
+        Fixture fixture=fixture();
+        assumeSourceSnapshotIsolationAvailable();
+        Files.createDirectories(fixture.root.resolve("templates/INLINE_ONLY"));
+        Files.createDirectories(fixture.root.resolve("templates/OVERRIDE"));
+        Files.writeString(fixture.root.resolve("templates/INLINE_ONLY/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: INLINE_ONLY\ndescription: Inline Testdata fixture\nactions:\n"
+                        +"  show: {type: log, message: inline-only}\n");
+        Files.writeString(fixture.root.resolve("templates/OVERRIDE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: OVERRIDE\ndescription: Inline Testdata override fixture\nactions:\n"
+                        +"  show: {type: log, message: override}\n");
+        Files.writeString(fixture.root.resolve("templates/OVERRIDE/debug.yaml"),
+                "schemaVersion: att-debug/v1.2\ntestdata: [testdata/sidecar-old.yaml]\n");
+        Files.writeString(fixture.root.resolve("testdata/inline-only.yaml"),
+                "schemaVersion: att-testdata/v1.0\nid: inlineOnly\nrecords: [{id: INLINE}]\n");
+        Files.writeString(fixture.root.resolve("testdata/inline-override.yaml"),
+                "schemaVersion: att-testdata/v1.0\nid: inlineOverride\nrecords: [{id: OVERRIDE}]\n");
+        Files.writeString(fixture.root.resolve("testdata/sidecar-old.yaml"),
+                "schemaVersion: att-testdata/v1.0\nid: oldSidecar\nrecords: [{id: OLD}]\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            var debugInput=ServerRuntime.JSON.createObjectNode();debugInput.put("packageId","p");debugInput.put("environment","SIT");
+            debugInput.putObject("target").put("type","template").put("id","INLINE_ONLY");
+            debugInput.putObject("input").putArray("testdata").add("testdata/inline-only.yaml");
+            Map<String,Object> debugDraft=runtime.createDebugDraft(debugInput,"alice");
+            String debugId=String.valueOf(runtime.submitDebugDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",debugDraft.get("draftId"))),"alice").get("jobId"));
+            await(runtime,debugId);
+            assertEquals("PASS",runtime.jobRecord(debugId).get("status"),runtime.resultRecord(debugId).toString());
+            assertInlineDebugTestdataSnapshot(fixture,debugId,"inline-only.yaml",null);
+
+            Map<String,Object> runDefinition=inlineDebugRunDefinition("OVERRIDE","testdata/inline-override.yaml");
+            Map<String,Object> runDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(runDefinition),"alice");
+            String runId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(runDraft.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,runId);
+            assertEquals("PASS",runtime.jobRecord(runId).get("status"),runtime.resultRecord(runId).toString());
+            assertInlineDebugTestdataSnapshot(fixture,runId,"inline-override.yaml","sidecar-old.yaml");
+
+            Map<String,Object> scheduledDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(runDefinition),"alice");
+            LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
+                    "name","Inline Testdata replay","executionType","run","packageId","p","environment","SIT",
+                    "draftId",scheduledDraft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
+            assertEquals(List.of("testdata/inline-override.yaml"),schedule.inlineDebugTestdataPaths);
+            String scheduledId=String.valueOf(runtime.triggerLoadSchedule(schedule.id,"alice").get("jobId"));
+            await(runtime,scheduledId);
+            assertEquals("PASS",runtime.jobRecord(scheduledId).get("status"),runtime.resultRecord(scheduledId).toString());
+            assertInlineDebugTestdataSnapshot(fixture,scheduledId,"inline-override.yaml","sidecar-old.yaml");
+        }
+    }
+
+    @Test void explicitExcelSelectionCapturesMetadataForEveryRequestedSuite() throws Exception {
+        Fixture fixture=fixture();
+        assumeSourceSnapshotIsolationAvailable();
+        Path second=fixture.root.resolve("testcase/second.xlsx");
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(second)) {
+            var sheet=book.createSheet("Cases");String[] columns={"ID","Tags","Template"};var header=sheet.createRow(0);
+            for(int i=0;i<columns.length;i++)header.createCell(i).setCellValue(columns[i]);
+            var row=sheet.createRow(1);row.createCell(0).setCellValue("C3");row.createCell(1).setCellValue("slow");row.createCell(2).setCellValue("name: SIMPLE");
+            book.write(out);
+        }
+        Files.writeString(fixture.root.resolve("testcase/second.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: second\nexcel:\n  sheet: default=Cases\n  caseId: ID\n  tags: Tags\n"
+                        +"stages:\n  - key: main\n    template: Template\n    required: true\n");
+        Path runtimeConfig=fixture.root.getParent().resolve("unified-runtime/config/config.yaml");
+        new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(fixture.root,runtimeConfig,"SIT",
+                List.of(second),null,Set.of(),false));
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            for(Map<String,?> filter:List.of(
+                    Map.of("caseIds",List.of("cases.default.C1")),
+                    Map.of("tags",List.of("smoke")))) {
+                var run=ServerRuntime.JSON.createObjectNode();run.put("schemaVersion",RunDefinition.VERSION);
+                run.put("executionType","run");run.put("packageId","p");run.put("environment","SIT");
+                var selection=run.putObject("selection");selection.putArray("suites").add("testcase/cases.xlsx").add("testcase/second.xlsx");
+                filter.forEach((key,value)->selection.set(key,ServerRuntime.JSON.valueToTree(value)));
+                Map<String,Object> draft=runtime.createRunDraft(run,"alice");
+                String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
+                await(runtime,id);
+                assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
+                JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                        ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                    assertNotNull(archive.getEntry("package/testcase/second.xlsx"));
+                    assertNotNull(archive.getEntry("package/testcase/second.yaml"),"Every explicitly requested suite needs its mandatory sidecar");
+                    assertNotNull(archive.getEntry("package/testcase/second.xml"),"Every explicitly requested suite needs its XML snapshot");
+                }
+            }
+        }
+    }
+
+    private static Map<String,Object> inlineDebugRunDefinition(String targetId,String testdataPath) {
+        return Map.of("schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                "target",Map.of("type","template","id",targetId),"input",Map.of("testdata",List.of(testdataPath)));
+    }
+
+    private static void assertInlineDebugTestdataSnapshot(Fixture fixture,String jobId,String included,String omitted) throws Exception {
+        JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
+        try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+            assertNotNull(archive.getEntry("package/testdata/"+included),"Effective inline Testdata must be retained");
+            if(omitted!=null)assertNull(archive.getEntry("package/testdata/"+omitted),"Superseded sidecar Testdata must not enter the snapshot");
+        }
+    }
+
     @Test void excelRunSelectionIgnoresUnrelatedMissingFileExpression() throws Exception {
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("flows/broken"));
