@@ -5693,14 +5693,17 @@ final class ServerRuntime implements AutoCloseable {
         List<WorkerRequest> selections=new ArrayList<>();
         if(request!=null)selections.add(selectionOnly(request));
         if(schedule!=null) {
+            String scheduledCommand=schedule.effectiveJobType();
             if(schedule.debugTargetType!=null&&schedule.debugTargetId!=null) {
                 WorkerRequest target=new WorkerRequest();
+                target.command=scheduledCommand;
                 target.target=Map.of("type",schedule.debugTargetType,"id",schedule.debugTargetId);
                 if(schedule.inlineDebugInput!=null)target.inlineDebugInput=Collections.emptyMap();
                 selections.add(target);
             }
             if(schedule.runInput!=null) {
                 WorkerRequest scheduled=JSON.convertValue(schedule.runInput,WorkerRequest.class);
+                if(scheduled!=null)scheduled.command=scheduledCommand;
                 if(scheduled!=null)selections.add(selectionOnly(scheduled));
             }
         }

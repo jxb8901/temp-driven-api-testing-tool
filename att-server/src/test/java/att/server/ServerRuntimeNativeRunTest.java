@@ -566,8 +566,11 @@ class ServerRuntimeNativeRunTest {
             LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of("name","Native Suite schedule",
                     "packageId","p","executionType","run","draftId",scheduledDraft.get("draftId"),
                     "timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
-            assertEquals(List.of("payments.refund.refund1","payments.transfer.first"),
+            assertEquals(List.of("payments.transfer.first"),
                     schedule.runInput.get("nativeSuiteQualifiedCaseIds"));
+            assertEquals(Map.of("payments.transfer","testcase/payments/transfer/testcase.yaml",
+                    "payments.refund","testcase/payments/refund/testcase.yaml"),
+                    schedule.runInput.get("nativeSuiteSourcePaths"));
             Map<String,Object> occurrence=runtime.triggerLoadSchedule(schedule.id,"alice");
             assertEquals("submitted",occurrence.get("status"),occurrence.toString());
             Map<String,Object> scheduledResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,
