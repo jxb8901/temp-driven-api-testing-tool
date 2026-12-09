@@ -61,7 +61,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '8'
-          cache: maven
+
+      # setup-java's shared Maven cache key is saved by whichever job finishes
+      # first, but jobs resolve different dependency sets (Java 8 modules only,
+      # the tomcat-11 profile). Key per job so each restores what it needs
+      # instead of fetching the rest from Maven Central and hitting HTTP 429.
+      - name: Cache Maven repository for this job
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - name: Verify Java 8 modules
         run: mvn -B -ntp -U -pl att-engine,att-cli,att-worker -am clean verify
@@ -142,7 +154,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
+
+      - name: Cache Maven repository for this job
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - name: Set up pinned Node.js for ATT Web module
         uses: actions/setup-node@v4
@@ -227,7 +247,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
+
+      - name: Cache Maven repository for this job
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - name: Set up pinned Node.js for ATT Web module
         uses: actions/setup-node@v4
@@ -304,7 +332,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
+
+      - name: Cache Maven repository for this job
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - name: Prepare isolated ATT_HOME for Server and WAR tests
         run: |
@@ -426,7 +462,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
+
+      - name: Cache Maven repository for this job
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
 
       - name: Verify same-JVM redeploy lifecycle on Tomcat 11
         # ServerWarUiIT assembles a Local runtime from att-worker/target/classes,
