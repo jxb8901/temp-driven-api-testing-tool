@@ -1749,7 +1749,7 @@ public final class PackageResourceInspector implements AutoCloseable {
                                                     Map<String, Object> loadOverrides,
                                                     Map<String, Object> workloadExecution,
                                                     List<String> testdata) throws Exception {
-        FrameworkConfig config = frameworkConfig();
+        FrameworkConfig config = executionSnapshotConfig();
         DebugEngine engine = debugEngine(config);
         Map<String, Object> projectedInput = engine.projectLoadBusinessInput(resource.type, resource.logicalId, businessInput);
         @SuppressWarnings("unchecked") Map<String, Object> normalizedInput =
@@ -1858,7 +1858,7 @@ public final class PackageResourceInspector implements AutoCloseable {
                 ? (Map<String,Object>)input.get("definition") : original;
         if (!original.get("mode").equals(definition.get("mode"))) throw new IllegalArgumentException("Template mode changed; reselect the template");
         @SuppressWarnings("unchecked") Map<String,Object> bindings = (Map<String,Object>)input.get("bindings");
-        DebugEngine engine = debugEngine(frameworkConfig());
+        DebugEngine engine = debugEngine(executionSnapshotConfig());
         att.load.LoadScenario scenario = catalog.compose(definition, bindings,
                 (type,id) -> engine.loadBootstrapInputForLoad(type,id));
         Map<String,Object> result = validateLoadScenario(scenario.toMap());
@@ -1871,7 +1871,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (requested == null) throw new IllegalArgumentException("Load scenario is required");
         Index index = index();
         Map<String, Object> normalizedRequest = att.load.LoadIsolation.deepCopyMap(requested);
-        FrameworkConfig config = frameworkConfig();
+        FrameworkConfig config = executionSnapshotConfig();
         DebugEngine engine = debugEngine(config);
         restoreAdvancedBusinessDefaults(normalizedRequest, engine);
         Map<String, Object> policy = new LinkedHashMap<String, Object>(normalizedRequest);
@@ -1895,7 +1895,7 @@ public final class PackageResourceInspector implements AutoCloseable {
     public Map<String, Object> validateLoadScenarioFile(String relativePath) throws Exception {
         if (relativePath == null || relativePath.trim().isEmpty()) throw new IllegalArgumentException("Load scenario path is required");
         Index index = index();
-        FrameworkConfig config = frameworkConfig();
+        FrameworkConfig config = executionSnapshotConfig();
         DebugEngine engine = debugEngine(config);
         PackageResourceResolver.PackageResource source = resources.resolvePackageRelative(relativePath, PackageResourceResolver.Kind.FILE);
         att.load.LoadScenario scenario = new att.load.LoadScenarioLoader(packageRoot).load(source.canonicalPath());
@@ -2263,7 +2263,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         Index index = refreshedIndexForVerification();
         Resource resource = index.resolve(type, logicalId);
         if (resource == null || !"ready".equals(resource.state)) throw new ResourceNotFoundException();
-        DebugEngine engine = debugEngine(frameworkConfig());
+        DebugEngine engine = debugEngine(executionSnapshotConfig());
         Map<String, Object> projection = engine.validateInlineInput(type, resource.logicalId, input);
         verifyRevision(index.revisionDigest);
         Map<String, Object> result = new LinkedHashMap<String, Object>();
@@ -2428,6 +2428,11 @@ public final class PackageResourceInspector implements AutoCloseable {
 
     private FrameworkConfig discoveryConfig() throws Exception {
         return new FrameworkConfigLoader().loadDiscovery(resolveConfigFile(), runtimeConfigRoot, packageRoot, environment);
+    }
+
+    /** Runtime config for one selected dependency closure; unrelated descriptors stay optional. */
+    private FrameworkConfig executionSnapshotConfig() throws Exception {
+        return new FrameworkConfigLoader().loadExecutionSnapshot(resolveConfigFile(), runtimeConfigRoot, packageRoot, environment);
     }
 
     private FrameworkConfig frameworkConfig() throws Exception {

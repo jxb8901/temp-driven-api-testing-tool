@@ -1,5 +1,6 @@
 package att.resource;
 
+import att.config.FrameworkConfigLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.apache.poi.ss.usermodel.Row;
@@ -1805,6 +1806,30 @@ class PackageResourceInspectorTest {
             assertTrue(inspector.indexBuildCount()>=2,
                     "the cached package index must have been rebuilt before rejecting the stale cursor");
         } finally { inspector.close(); }
+    }
+
+    @Test void selectedDebugInputSkipsUnselectedMissingAndInvalidHelpersButStrictLoadRejectsThem() throws Exception {
+        Path root=packageWithTemplate("selected-debug-config", "DEPENDENT", "description: selected Helper target");
+        Path helpers=Files.createDirectories(root.resolve("config/dbhelpers"));
+        writeUtf8(helpers.resolve("orders.yaml"),"schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\n"
+                +"description: Selected Helper\nconnection: {url: 'jdbc:att-test:orders'}\n");
+        writeUtf8(helpers.resolve("audit.yaml"),"[invalid: unrelated Helper YAML\n");
+        Path config=root.resolve("config/config.yaml");
+        writeUtf8(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\n"
+                +"environments:\n  SIT:\n    dbhelpers: [config/dbhelpers/orders.yaml, config/dbhelpers/audit.yaml, config/dbhelpers/missing.yaml]\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        writeUtf8(root.resolve("templates/DEPENDENT/template.yaml"),"schemaVersion: att-template/v3.6\nname: DEPENDENT\n"
+                +"description: Selected Helper target\nactions:\n"
+                +"  query: {type: tool, call: \"#{db.orders.scalar(sql='select 1')}\"}\n");
+
+        try(PackageResourceInspector inspector=new PackageResourceInspector(root,config,"SIT",Collections.<String>emptyList(),65536,262144)) {
+            Map<String,Object> validated=inspector.validateDebugInput("template","DEPENDENT",
+                    Collections.<String,Object>singletonMap("schemaVersion","att-debug/v1.2"));
+            assertEquals("DEPENDENT",((Map<?,?>)validated.get("target")).get("id"));
+        }
+        assertThrows(IllegalArgumentException.class,
+                ()->new FrameworkConfigLoader().load(config,root,root,"SIT"),
+                "Full execution configuration loading must remain strict");
     }
 
     @Test void reusesOneIndexAcrossPagedAndSelectedLookupsForALargePackage() throws Exception {
