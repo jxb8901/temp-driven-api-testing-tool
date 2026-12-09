@@ -1855,7 +1855,7 @@ class PackageResourceInspectorTest {
             assertEquals("payments.alias.v1",((Map<?,?>)alias.get("target")).get("id"));
         }
         assertThrows(IllegalArgumentException.class,
-                ()->new FrameworkConfigLoader().load(config,root,root,"SIT"),
+                ()->new FrameworkConfigLoader().load(config,att.config.RuntimeConfigPath.root(config),root,"SIT"),
                 "Full execution configuration loading must remain strict");
     }
 

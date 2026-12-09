@@ -248,8 +248,13 @@ class ArtifactPublicationFaultTest {
         String id = "J0000000000000001";
         try {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (!Files.exists(pidFile) && System.nanoTime() < deadline) Thread.sleep(10);
-            child = ProcessHandle.of(Long.parseLong(Files.readString(pidFile).trim())).orElseThrow();
+            String childPid = "";
+            while (childPid.isEmpty() && System.nanoTime() < deadline) {
+                if (Files.exists(pidFile)) childPid = Files.readString(pidFile).trim();
+                if (childPid.isEmpty()) Thread.sleep(10);
+            }
+            assertFalse(childPid.isEmpty(), "The shell fixture must publish its child PID before inspection");
+            child = ProcessHandle.of(Long.parseLong(childPid)).orElseThrow();
             WorkerProcessFence fence = new WorkerProcessFence(parent);
             ServerConfig config;
             try (ServerRuntime runtime = runtime(ArtifactArchive::build)) {

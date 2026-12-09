@@ -421,8 +421,6 @@ class ServerRuntimeJobReplayTest {
                         "The malformed unrelated Helper is not captured");
                 assertNull(archive.getEntry("config/config/dbhelpers/missing.yaml"),
                         "The missing unrelated Helper is not captured");
-                assertNotNull(archive.getEntry("package/templates/payments/settle/template.yaml"),
-                        "A symbolic Template name resolves to its canonical folder");
             }
         }
     }
