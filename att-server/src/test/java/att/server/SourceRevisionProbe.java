@@ -47,8 +47,32 @@ public final class SourceRevisionProbe {
             case "--publish-paused" -> publishPaused(args);
             case "--recover" -> recover(args);
             case "--collect" -> collect(args);
+            case "--temporary-owner" -> temporaryOwner(args);
             default -> throw new IllegalArgumentException("Unknown source revision probe mode");
         }
+    }
+
+    private static void temporaryOwner(String[] args) throws Exception {
+        Path data=Path.of(args[1]), packageRoot=Path.of(args[2]), configRoot=Path.of(args[3]), ready=Path.of(args[4]);
+        var pkg=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
+                att.server.api.source.SourceManagementContracts.RevisionKind.PACKAGE_SOURCE,"p",packageRoot.getFileName().toString());
+        var config=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
+                att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,"central-runtime-config",configRoot.getFileName().toString());
+        var revisions=new att.server.api.source.SourceManagementContracts.RevisionSet(null,null,null,null,config,null,null,null,null,pkg,null);
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        store.startTemporarySession();
+        var draft=store.acquireRevisionPair(pkg,packageRoot,config,configRoot,store.temporaryOwner("draft"));
+        store.markDraftQuiescent(draft.leaseId());
+        var busy=store.acquireRevisionPair(pkg,packageRoot,config,configRoot,store.temporaryOwner("draft"));
+        store.markDraftQuiescent(busy.leaseId());
+        busy.retain(store.temporaryOwner("admission"));
+        store.registerSnapshot(pkg,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(config,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        var job=store.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest("p","SIT",revisions,
+                java.util.List.of("templates/use.yaml","config.yaml"),"job:J0000000000000099"));
+        store.bindWorkerConfiguration(job.leaseId(),configRoot.resolve("config.yaml"));
+        Files.writeString(ready,draft.leaseId()+"\n"+busy.leaseId());
+        Thread.sleep(TimeUnit.MINUTES.toMillis(2));
     }
 
     private static void collect(String[] args) throws Exception {

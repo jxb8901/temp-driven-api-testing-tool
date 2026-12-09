@@ -632,8 +632,11 @@ class ServerRuntimeJobReplayTest {
             assertInlineDebugTestdataSnapshot(fixture,debugId,"inline-only.yaml",null);
 
             Map<String,Object> runDefinition=inlineDebugRunDefinition("OVERRIDE","testdata/inline-override.yaml");
+            long beforeRunCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> runDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(runDefinition),"alice");
+            assertEquals(beforeRunCapture+1,runtime.sourceClosureCaptureCount());
             String runId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(runDraft.get("draftId"))),"alice","alice").get("jobId"));
+            assertEquals(beforeRunCapture+1,runtime.sourceClosureCaptureCount(),"RUN admission reuses its approved closure");
             await(runtime,runId);
             assertEquals("PASS",runtime.jobRecord(runId).get("status"),runtime.resultRecord(runId).toString());
             assertInlineDebugTestdataSnapshot(fixture,runId,"inline-override.yaml","sidecar-old.yaml");

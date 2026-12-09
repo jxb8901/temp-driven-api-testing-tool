@@ -105,6 +105,7 @@ class ServerRuntimeQuickLoadTest {
             assertTrue(brokenFlowError.diagnostics.toString().contains("suggestion"),brokenFlowError.diagnostics.toString());
             String approvedPackageRevision=runtime.executionPackageRoot("p").getFileName().toString();
             String approvedConfigRevision=runtime.executionCentralSourceRoot().getFileName().toString();
+            long beforeCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> draft=runtime.createQuickLoadDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
             Path dataDir=temp.resolve("quick-load-data").toRealPath();
             JobSourceClosureStore recoveredReferences=new JobSourceClosureStore(dataDir);
@@ -121,12 +122,14 @@ class ServerRuntimeQuickLoadTest {
             assertTrue(new JobSourceClosureStore(dataDir).retainedSourceRevisionIds(
                     ChangeSetPublisher.PACKAGE_SOURCE,"p").contains(approvedPackageRevision),
                     "a rejected admission must preserve the owner's live draft");
+            assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount());
             assertEquals(1,inspectorStarts.get(),"Quick Load inspection and draft validation should reuse one bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Draft validation must not invoke package Tools");
             assertFalse(draft.toString().contains("debugAccounts"));assertFalse(draft.toString().contains("testdata/load.yaml"));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getQuickLoadDraft(draftId,"bob"));
             assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar),"Draft validation must leave Debug sidecars unchanged");
             Map<String,Object> accepted=runtime.submitQuickLoadDraft(ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"alice");
+            assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount(),"Quick Load admission reuses its approved closure");
             String jobId=String.valueOf(accepted.get("jobId"));long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);Map<String,Object> record=runtime.jobRecord(jobId);
             assertTrue(new JobSourceClosureStore(dataDir).hasOwner("job:"+jobId),"accepted Job ownership is durable");
             while(!List.of("PASS","FAIL","ERROR","INVALID","CANCELLED").contains(record.get("status"))&&System.nanoTime()<deadline){Thread.sleep(20);record=runtime.jobRecord(jobId);}
@@ -159,9 +162,11 @@ class ServerRuntimeQuickLoadTest {
             assertTrue(brokenAdvancedError.diagnostics.toString().contains("missing.inner.v1"),brokenAdvancedError.diagnostics.toString());
             assertEquals(1,inspectorStarts.get(),"Failed Advanced Load validation should stay on the existing Inspector");
             assertFalse(hasToolInvocation(jobsDirectory),"A rejected Advanced Load draft must not invoke package Tools");
+            long beforeAdvancedCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> advancedDraft;
             try { advancedDraft=runtime.createAdvancedLoadDraft(advancedBody,"alice"); }
             catch(ServerRuntime.DraftValidationException invalid) { throw new AssertionError(invalid.diagnostics.toString(),invalid); }
+            assertEquals(beforeAdvancedCapture+1,runtime.sourceClosureCaptureCount());
             String advancedDraftId=String.valueOf(advancedDraft.get("draftId"));
             assertEquals(Boolean.FALSE,advancedDraft.get("redacted"));assertTrue(advancedDraft.toString().contains("CORR-176"));assertTrue(advancedDraft.toString().contains("ARG-176"));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getAdvancedLoadDraft(advancedDraftId,"bob"));
@@ -176,7 +181,9 @@ class ServerRuntimeQuickLoadTest {
             assertNull(runtime.store.savedLoadScenario(savedRecord.id,runtime.store.localPreferenceSubject("bob")));
             com.fasterxml.jackson.databind.node.ObjectNode sensitiveBody=advancedBody.deepCopy();
             ((com.fasterxml.jackson.databind.node.ObjectNode)sensitiveBody.path("scenario").path("workloads").get(0).path("inputs")).put("password","private-value");
+            long beforeSensitiveCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> sensitiveDraft=runtime.createAdvancedLoadDraft(sensitiveBody,"alice");
+            assertEquals(beforeSensitiveCapture,runtime.sourceClosureCaptureCount(),"Sensitive inputs do not retain a closure");
             save.put("draftId",String.valueOf(sensitiveDraft.get("draftId")));
             assertThrows(IllegalArgumentException.class,()->runtime.saveLoadScenario(save,"alice"));
             assertEquals(1,runtime.store.savedLoadScenarioSummaries(aliceSubject,10,0).size());
@@ -184,6 +191,7 @@ class ServerRuntimeQuickLoadTest {
             assertEquals(1,inspectorStarts.get(),"Quick and Advanced Load validation should share the bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Advanced Load draft validation must not invoke package Tools");
             Map<String,Object> advancedAccepted=runtime.submitAdvancedLoadDraft(ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+advancedDraftId+"\"}"),"alice");
+            assertEquals(beforeSensitiveCapture,runtime.sourceClosureCaptureCount(),"Advanced Load admission reuses its approved closure");
             String advancedJobId=String.valueOf(advancedAccepted.get("jobId"));long advancedDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);Map<String,Object> advancedRecord=runtime.jobRecord(advancedJobId);
             while(!List.of("PASS","FAIL","ERROR","INVALID","CANCELLED").contains(advancedRecord.get("status"))&&System.nanoTime()<advancedDeadline){Thread.sleep(20);advancedRecord=runtime.jobRecord(advancedJobId);}
             assertEquals("PASS",advancedRecord.get("status"),"The executable Tool asserts it received both restored values: "+runtime.resultRecord(advancedJobId));
@@ -232,6 +240,20 @@ class ServerRuntimeQuickLoadTest {
                 }
             }
             assertTrue(new JobSourceClosureStore(dataDir).hasOwner("job:"+jobId),"draft expiry must not release the retained Job");
+            Map<String,Object> cancellationDraft=runtime.createQuickLoadDraft(body,"alice");
+            var workersField=ServerRuntime.class.getDeclaredField("workers");workersField.setAccessible(true);
+            java.util.concurrent.ThreadPoolExecutor workers=(java.util.concurrent.ThreadPoolExecutor)workersField.get(runtime);
+            CountDownLatch workerOccupied=new CountDownLatch(1),releaseWorker=new CountDownLatch(1);
+            workers.execute(()->{workerOccupied.countDown();try {releaseWorker.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}});
+            assertTrue(workerOccupied.await(5,TimeUnit.SECONDS));
+            try {
+                String queued=String.valueOf(runtime.submitQuickLoadDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                        "packageId","p","draftId",cancellationDraft.get("draftId"))),"alice").get("jobId"));
+                assertEquals("QUEUED",runtime.jobRecord(queued).get("status"));
+                assertEquals("CANCELLED",runtime.cancel(queued,"alice"));
+                assertTrue(new JobSourceClosureStore(dataDir).hasOwner("job:"+queued),
+                        "a cancelled retained Job must keep its source owner");
+            } finally {releaseWorker.countDown();}
         } finally {runtime.close();}
     }
 

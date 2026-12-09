@@ -17,6 +17,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.FileVisitResult;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
@@ -178,6 +180,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         public String configTreeDigest;
         public String packageExecutableDigest;
         public String configExecutableDigest;
+        // True only after validation has returned; admission clears it before work starts.
+        public boolean quiescentDraft;
         public Set<String> owners;
     }
 
@@ -190,6 +194,10 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private final Map<String, LeaseRecord> leases = new ConcurrentHashMap<>();
     private final Set<String> retired = ConcurrentHashMap.newKeySet();
     private volatile boolean leaseIndexIncomplete;
+    private Path sessionDirectory;
+    private String sessionId;
+    private FileChannel sessionChannel;
+    private FileLock sessionLock;
 
     JobSourceClosureStore(Path dataDirectory) throws IOException {
         directory = dataDirectory.resolve("job-source-closures").toAbsolutePath().normalize();
@@ -203,6 +211,81 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         createPrivateDirectory(materializedDirectory);
         loadRetired();
         loadLeases();
+    }
+
+    /** Server lifetime fence. A crashed process releases its OS lock, even across JVMs. */
+    synchronized void startTemporarySession() throws IOException {
+        if(sessionLock!=null)throw new IllegalStateException("Source reference session already started");
+        sessionDirectory=directory.resolve("sessions");
+        createPrivateDirectory(sessionDirectory);
+        sessionId="S"+UUID.randomUUID().toString().replace("-","").toUpperCase(java.util.Locale.ROOT);
+        sessionChannel=FileChannel.open(sessionDirectory.resolve(sessionId+".lock"),
+                StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
+        try {sessionLock=sessionChannel.lock();}
+        catch(IOException|RuntimeException failure){sessionChannel.close();sessionChannel=null;throw failure;}
+        try {recoverTemporaryOwners();}
+        catch(Exception failure) {
+            java.util.logging.Logger.getLogger(JobSourceClosureStore.class.getName()).log(
+                    java.util.logging.Level.WARNING,"Source reference recovery deferred; uncertain owners remain protected",failure);
+        }
+    }
+
+    synchronized String temporaryOwner(String kind) {
+        if(sessionLock==null||!sessionLock.isValid()||!("draft".equals(kind)||"admission".equals(kind)))
+            throw new IllegalStateException("Source reference session is unavailable");
+        return kind+":"+sessionId+":"+UUID.randomUUID();
+    }
+
+    private static String temporarySession(String owner) {
+        if(owner==null||!owner.matches("(?:draft|admission):S[A-F0-9]{32}:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"))return null;
+        return owner.split(":")[1];
+    }
+
+    /** Only remove records wholly owned by one provably dead session; preserve all ambiguity. */
+    private void recoverTemporaryOwners() throws IOException {
+        refreshDurableLeases();
+        if(leaseIndexIncomplete)throw new IOException("The immutable source lease index is incomplete");
+        Set<String> candidates=new LinkedHashSet<>();
+        for(LeaseRecord record:leases.values()) for(String owner:record.owners) {
+            String session=temporarySession(owner);
+            if(session!=null&&!session.equals(sessionId))candidates.add(session);
+            else if(session==null&&(owner.startsWith("draft:")||owner.startsWith("admission:")))
+                java.util.logging.Logger.getLogger(JobSourceClosureStore.class.getName()).warning(
+                        "Unverifiable temporary source owner retained for operator review");
+        }
+        for(String candidate:candidates) {
+            Path lockPath=sessionDirectory.resolve(candidate+".lock");
+            if(Files.isSymbolicLink(lockPath)||!Files.isRegularFile(lockPath,LinkOption.NOFOLLOW_LINKS)) {
+                java.util.logging.Logger.getLogger(JobSourceClosureStore.class.getName()).warning(
+                        "Temporary source owner session metadata unavailable; retaining ownership");
+                continue;
+            }
+            try(FileChannel channel=FileChannel.open(lockPath,StandardOpenOption.WRITE)) {
+                FileLock lock;
+                try {lock=channel.tryLock();}catch(OverlappingFileLockException live){continue;}
+                if(lock==null)continue;
+                try(lock) {
+                    // Another recovery process may have changed the index while we waited.
+                    refreshDurableLeases();
+                    if(leaseIndexIncomplete)throw new IOException("The immutable source lease index is incomplete");
+                    for(LeaseRecord record:new ArrayList<>(leases.values())) {
+                        if(record.owners.isEmpty())continue;
+                        boolean eligible=true;
+                        for(String owner:record.owners)if(!candidate.equals(temporarySession(owner))){eligible=false;break;}
+                        if(!eligible||record.snapshotArchivePath!=null||!record.quiescentDraft||record.owners.size()!=1) {
+                            if(record.owners.stream().anyMatch(owner->candidate.equals(temporarySession(owner))))
+                                java.util.logging.Logger.getLogger(JobSourceClosureStore.class.getName()).warning(
+                                        "Temporary source ownership is not provably quiescent; retained for operator review");
+                            continue;
+                        }
+                        for(String owner:new ArrayList<>(record.owners))release(record.id,owner);
+                    }
+                }
+            } catch(IOException failure) {
+                java.util.logging.Logger.getLogger(JobSourceClosureStore.class.getName()).log(
+                        java.util.logging.Level.WARNING,"Temporary source owner recovery deferred; ownership retained",failure);
+            }
+        }
     }
 
     synchronized void registerSnapshot(RevisionIdentity identity, String domain, Path root) throws IOException {
@@ -249,6 +332,14 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         persist(record);
         leases.put(record.id, record);
         return new LeaseHandle(record.id, owner);
+    }
+
+    synchronized void markDraftQuiescent(String leaseId) throws IOException {
+        LeaseRecord record=leases.get(leaseId);
+        if(record==null||record.snapshotArchivePath!=null||record.owners.size()!=1
+                ||!record.owners.iterator().next().startsWith("draft:"))throw new IOException("Draft source reference is unavailable");
+        record.quiescentDraft=true;
+        try {persist(record);}catch(IOException failure){record.quiescentDraft=false;throw failure;}
     }
 
     SourceProvenance provenance(RevisionSet revisions, String validationFingerprint,
@@ -640,8 +731,12 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             if (ownerReference == null || ownerReference.isBlank()) throw new IllegalArgumentException("A source lease owner is required");
             synchronized (JobSourceClosureStore.this) {
                 LeaseRecord record = requireLease(id, owner);
-                if (record.owners.add(ownerReference)) try { persist(record); }
-                catch (IOException failure) { record.owners.remove(ownerReference); throw failure; }
+                if (record.owners.add(ownerReference)) {
+                    boolean wasQuiescent=record.quiescentDraft;
+                    if(ownerReference.startsWith("admission:"))record.quiescentDraft=false;
+                    try { persist(record); }
+                    catch (IOException failure) { record.owners.remove(ownerReference);record.quiescentDraft=wasQuiescent;throw failure; }
+                }
                 return new LeaseHandle(id, ownerReference);
             }
         }
