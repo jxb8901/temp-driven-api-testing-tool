@@ -38,3 +38,7 @@ Parent architecture: [#447](https://github.com/jxb8901/temp-driven-api-testing-t
 ## Results
 
 Capture JSON reports under `docs/performance/baselines/issue-448/` with environment, workload hashes, and commit SHA. Compare against the post-#453 cutover report owned by the parent #447 acceptance. This Phase 1 PR establishes the measurement contract and side-effect-free readers; fill numeric baselines from representative CI or lab runs before the final #447 gate.
+
+## Deferred numeric baseline (#453)
+
+Measured p50/p95 numbers for the workloads above are **deferred** to [#453](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/453) (parent [#447](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/447) cutover acceptance). Phase 1 lands the side-effect-free reader/publish contracts and this reproducible pre-refactor workload definition; the final gate compares a recorded baseline revision against the post-#453 cutover report using the same Package fixture and workload hashes.
