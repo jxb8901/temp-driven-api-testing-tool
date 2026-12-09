@@ -6082,7 +6082,12 @@ final class ServerRuntime implements AutoCloseable {
     }
     private Map<String,Object> validateManifestCandidate(String packageId,String source) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
+        // Manifest drafts are authored against the configured Package working tree. Validate there
+        // so declared dependencies and publish-time fences observe unpublished mirror content
+        // without importing it into the active immutable revision.
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        Path root=registry.packages.get(packageId);if(root==null)throw new NotFoundException();
+        validateConfiguredPackageRoot(packageId,root);
         WorkerRequest request=inspectionRequest(packageId,root,null);
         request.inspectionType="package-configuration";request.inspectionAction="validate";request.packageManifestSource=source;
         return executeInspection(root,request);
@@ -6656,8 +6661,10 @@ final class ServerRuntime implements AutoCloseable {
     private Map<String,Object> runInspectionWorker(Path root,WorkerRequest request) throws Exception {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         boolean privateCandidateRoot=isActiveSourceCandidateRoot(root,request);
+        boolean liveConfiguredManifestValidate=isLiveConfiguredManifestValidate(root,request,registry);
         if(request.registeredPackageId!=null&&!request.registeredPackageId.isBlank()
                 &&!privateCandidateRoot
+                &&!liveConfiguredManifestValidate
                 &&!(sourceFileTransaction.ownsRevision(ChangeSetPublisher.PACKAGE_SOURCE,request.registeredPackageId,
                         registry.packages.get(request.registeredPackageId),root)
                     ||sourceFileTransaction.ownsExecutionRevision(ChangeSetPublisher.PACKAGE_SOURCE,
@@ -6682,6 +6689,21 @@ final class ServerRuntime implements AutoCloseable {
                 ||"candidate-central".equals(request.sourceOperation)
                 ||"testcase-snapshot".equals(request.sourceOperation)
                 ||"effective-resolution".equals(request.sourceOperation));
+    }
+
+    private static boolean isLiveConfiguredManifestValidate(Path root,WorkerRequest request,
+                                                            PackageRegistry.Snapshot registry) {
+        if(request==null||root==null||registry==null)return false;
+        if(!"package-configuration".equals(request.inspectionType)||!"validate".equals(request.inspectionAction))
+            return false;
+        if(request.registeredPackageId==null||request.registeredPackageId.isBlank())return false;
+        Path configured=registry.packages.get(request.registeredPackageId);
+        if(configured==null)return false;
+        try {
+            return root.toRealPath().equals(configured.toRealPath());
+        } catch(Exception unavailable) {
+            return false;
+        }
     }
 
     private boolean isActiveSourceCandidateRoot(Path root,WorkerRequest request) {
@@ -6962,7 +6984,10 @@ final class ServerRuntime implements AutoCloseable {
                 Path requestedRoot=root.toRealPath();
                 Path configuredRoot=centralSourceRoot();
                 if(!requestedRoot.equals(configuredRoot))throw new NotFoundException();
-            } else if(!isActiveSourceCandidateRoot(root,request))validatePackageRoot(root);
+            } else if(!isActiveSourceCandidateRoot(root,request)
+                    &&!isLiveConfiguredManifestValidate(root,request,packageRegistry.snapshot())) {
+                validatePackageRoot(root);
+            }
             List<String> classpathEntries=workerClasspath();
             String cp=String.join(java.io.File.pathSeparator,classpathEntries);
             ProcessBuilder builder=new ProcessBuilder(config.javaExecutable.toString(),"-Xmx"+config.inspection.heapMaxMb+"m",
@@ -8624,6 +8649,21 @@ final class ServerRuntime implements AutoCloseable {
                 ||!Files.isReadable(current)||!Files.isExecutable(current)
                 ||!ServerConfig.hasReadSearchPermissionBits(current)
                 ||!registeredRevision)
+            throw new IllegalArgumentException("Configured Package root is no longer available under the original allowed root, canonical, and accessible");
+    }
+
+    /** Allows the registered configured Package working tree (LIVE), not only immutable revision roots. */
+    private void validateConfiguredPackageRoot(String packageId,Path root) throws Exception {
+        Path current=root.toRealPath();
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        Path configured=registry.packages.get(packageId);
+        boolean registeredConfigured=configured!=null
+                &&current.equals(configured.toRealPath())
+                &&registry.allowedRoots.stream().anyMatch(current::startsWith);
+        if(!current.equals(root)||!Files.isDirectory(current,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                ||!Files.isReadable(current)||!Files.isExecutable(current)
+                ||!ServerConfig.hasReadSearchPermissionBits(current)
+                ||!registeredConfigured)
             throw new IllegalArgumentException("Configured Package root is no longer available under the original allowed root, canonical, and accessible");
     }
     private Path acceptedPackageRoot(Job job) {

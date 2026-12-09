@@ -201,6 +201,7 @@ class ServerRuntimeNativeRunTest {
             Files.writeString(flow,"schemaVersion: att-flow/v3.6\nid: payments.transfer.v1\nname: Transfer\n"
                     +"description: Invalid Tool dependency fixture\nactions:\n"
                     +"  invoke: {type: tool, call: \"#{missing.tool()}\"}\n");
+            runtime.importConfiguredPackageSource("p","alice","test-import-bad-flow");
             ServerRuntime.DraftValidationException badDependency=assertThrows(ServerRuntime.DraftValidationException.class,
                     ()->runtime.createRunDraft(nativeRun("first"),"alice"),
                     "Native RUN draft validation must reject an unresolved selected Flow Tool dependency");
@@ -210,15 +211,19 @@ class ServerRuntimeNativeRunTest {
                     +"description: Native Case immutable-source fixture\nactions:\n"
                     +"  verify: {type: assert, assert: '#{${EXEC.INPUT.amount} <= 13}'}\n"
                     +"  log: {type: log, message: 'amount=${EXEC.INPUT.amount}'}\n");
+            runtime.importConfiguredPackageSource("p","alice","test-import-restored-flow");
 
             Map<String,Object> staleDraft=runtime.createRunDraft(nativeRun("first"),"alice");
             assertDraftSelection(staleDraft);
             assertEquals(original,Files.readString(definition),"Draft validation must not mutate the authored Definition");
             Files.writeString(definition,definitionYaml(70,13));
-            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(
+            runtime.importConfiguredPackageSource("p","alice","test-import-stale-definition");
+            // Configured-source import publishes the mutation and invalidates open Package drafts.
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(
                     ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",staleDraft.get("draftId"))),"alice","alice"));
 
             Files.writeString(definition,original);
+            runtime.importConfiguredPackageSource("p","alice","test-import-restored-definition");
             Map<String,Object> acceptedDraft=runtime.createRunDraft(nativeRun("first"),"alice");
             assertDraftSelection(acceptedDraft);
             assertEquals("native-first",((Map<?,?>)acceptedDraft.get("options")).get("runId"));
@@ -293,10 +298,12 @@ class ServerRuntimeNativeRunTest {
             assertArrayEquals(originalExcel,Files.readAllBytes(excelWorkbook),"Native Excel draft validation must not mutate the source workbook");
 
             Files.write(excelWorkbook,"changed after validation".getBytes(StandardCharsets.UTF_8));
-            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
+            runtime.importConfiguredPackageSource("p","alice","test-import-stale-excel-workbook");
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
                     Map.of("packageId","p","draftId",excelDraft.get("draftId"))),"alice","alice"),
-                    "Changing the source workbook after preview makes the accepted draft stale");
+                    "Publishing a source workbook change after preview invalidates the accepted draft");
             Files.write(excelWorkbook,originalExcel);
+            runtime.importConfiguredPackageSource("p","alice","test-import-restored-excel-workbook");
 
             Map<String,Object> acceptedExcelDraft=runtime.createRunDraft(nativeRun("payments.excel","beta"),"alice");
             Map<String,Object> acceptedExcel=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
@@ -345,6 +352,7 @@ class ServerRuntimeNativeRunTest {
             String threadedCommentCanary="server-threaded-comment-canary";
             byte[] threadedExcel=addThreadedCommentParts(originalExcel,threadedCommentCanary);
             Files.write(excelWorkbook,threadedExcel);
+            runtime.importConfiguredPackageSource("p","alice","test-import-threaded-excel-workbook");
             JsonNode threadedRun=nativeRun("payments.excel","beta");
             ((com.fasterxml.jackson.databind.node.ObjectNode)threadedRun.get("options"))
                     .put("runId","native-threaded-comments");
@@ -411,6 +419,7 @@ class ServerRuntimeNativeRunTest {
             Files.writeString(errorDefinition,"schemaVersion: att-testcase/v1\nid: payments.error\nname: Error outcome\n"
                     +"flow: payments.error.v1\ndataSource:\n  type: inline\n  records:\n"
                     +"    - recordId: error\n      data: {amount: 7}\ninputs:\n  amount:\n    from: DATA.amount\n");
+            runtime.importConfiguredPackageSource("p","alice","test-import-error-outcome-fixture");
             Map<String,Object> errorDraft=runtime.createRunDraft(nativeRun("payments.error","error"),"alice");
             assertEquals(List.of("error"),errorDraft.get("selectedCaseIds"));
             Map<String,Object> errorAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
@@ -516,10 +525,12 @@ class ServerRuntimeNativeRunTest {
         Path data=temp.resolve("suite-data"),serverConfig=temp.resolve("suite-server.yaml");
         Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
-                +"\n  auth: {mode: local}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
+                +"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: true}\n"
+                +"  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
                 +"  scheduling: {enabled: true, minimumIntervalMinutes: 1, maxConcurrentRuns: 1}\n"
                 +"workers: {maxConcurrent: 1, queuedLimit: 2}\npackages:\n  allowedRoots: ["
-                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+                +ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: {path: "+ServerRuntimeTestSupport.yaml(packageRoot)
+                +", editors: [alice]}}\n");
         Path libs=Files.createDirectories(temp.resolve("suite-libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
             ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
@@ -585,7 +596,8 @@ class ServerRuntimeNativeRunTest {
             Map<String,Object> staleDraft=runtime.createRunDraft(staleBody,"alice");
             int jobsBeforeStaleSubmit=runtime.jobs.size();
             Files.writeString(refundDefinition,Files.readString(refundDefinition)+"\n# changed after suite draft\n");
-            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
+            runtime.importConfiguredPackageSource("p","alice","test-import-stale-suite-definition");
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
                     Map.of("packageId","p","draftId",staleDraft.get("draftId"))),"alice","alice"));
             assertEquals(jobsBeforeStaleSubmit,runtime.jobs.size(),
                     "A changed Definition must reject the complete Suite before creating a Job");

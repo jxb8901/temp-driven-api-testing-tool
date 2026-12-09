@@ -109,6 +109,9 @@ class ServerRuntimePackageManifestTest {
             for(int i=0;i<10001;i++)Files.createFile(archive.resolve("fixture-"+i));
             Path descriptor=Files.createDirectories(pkg.resolve("testdata")).resolve("base.yaml");
             Files.writeString(descriptor,"schemaVersion: att-testdata/v1.0\nid: accounts\nrecords: [{id: first}]\n");
+            // Publish the working-tree testdata into the active revision before Manifest validation so a
+            // later package.yaml publish/export cannot wipe undeclared mirror-only files (#448).
+            runtime.importConfiguredPackageSource("owner","owner","test-import-manifest-testdata");
             String source="schemaVersion: att-package/v1\ndefaultEnvironment: UAT\ntestdata: {descriptors: [testdata/base.yaml]}\n";
             String before=PackageManifestPublisher.digest(new byte[0]);
             String id=(String)runtime.manifestPublisher.stage("owner","owner",source,before).get("draftId");
@@ -140,6 +143,7 @@ class ServerRuntimePackageManifestTest {
         String jobId,scheduleId;Map<String,Object> approved;
         try(var runtime=runtime("")) {
             Files.writeString(pkg.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: UAT\n");
+            runtime.importConfiguredPackageSource("owner","owner","test-import-package-manifest");
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","owner");body.put("model","virtualUsers");
             body.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));
             body.set("input",ServerRuntime.JSON.valueToTree(Map.of()));body.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","100ms")));
@@ -208,13 +212,17 @@ class ServerRuntimePackageManifestTest {
     @Test void pinsResolvedEnvironmentAndRejectsImplicitRestrictedDefaultsBeforeTargetValidation() throws Exception {
         try(var runtime=runtime("    allowedEnvironments: [SIT, UAT]\n    requireExplicitEnvironments: [UAT]\n")) {
             Files.writeString(pkg.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: SIT\n");
+            runtime.importConfiguredPackageSource("owner","owner","test-import-sit-default");
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","owner");body.put("model","virtualUsers");
             body.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));
             body.set("input",ServerRuntime.JSON.valueToTree(Map.of()));body.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","1s")));
             Map<String,Object> draft=runtime.createQuickLoadDraft(body,"alice");
             assertEquals("SIT",draft.get("environment"));
-            Files.writeString(pkg.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: UAT\n");
             assertEquals("SIT",runtime.getQuickLoadDraft((String)draft.get("draftId"),"alice").get("environment"));
+            Files.writeString(pkg.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: UAT\n");
+            // Explicit import publishes the UAT default and invalidates open drafts for the Package.
+            runtime.importConfiguredPackageSource("owner","owner","test-import-uat-default");
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getQuickLoadDraft((String)draft.get("draftId"),"alice"));
             assertThrows(PackageConfigurationPolicy.EnvironmentDeniedException.class,()->runtime.createQuickLoadDraft(body,"alice"));
             body.put("environment","uat");assertEquals("UAT",runtime.createQuickLoadDraft(body,"alice").get("environment"));
         }

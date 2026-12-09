@@ -80,13 +80,18 @@ class InspectionCacheRuntimeTest {
         try(ServerRuntime runtime=new ServerRuntime(config(root,1,""),libs().toString(),ProcessBuilder::start)) {
             Map<String,Object> baseline=runtime.packageScope("p");
             Path manifest=root.resolve("package.yaml");
-            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.packageScope("p",()->{
+            // Unpublished configured-mirror edits must not drift the pinned revision tuple (#448).
+            Map<String,Object> duringMirrorEdit=runtime.packageScope("p",()->{
                 try {Files.writeString(manifest,"schemaVersion: att-package/v1\n");}
                 catch(IOException failed){throw new UncheckedIOException(failed);}
-            }),"Manifest changes between snapshots must reject a mixed revision tuple");
+            });
+            assertEquals(baseline.get("packageSourceRevision"),duringMirrorEdit.get("packageSourceRevision"));
+            assertEquals(baseline.get("packageManifestRevision"),duringMirrorEdit.get("packageManifestRevision"),
+                    "Configured-mirror Manifest edits stay unpublished until an explicit import");
+            assertEquals(baseline.get("executionRevisionDigest"),duringMirrorEdit.get("executionRevisionDigest"));
             Map<String,Object> afterManifest=runtime.packageScope("p");
             assertEquals(baseline.get("packageSourceRevision"),afterManifest.get("packageSourceRevision"));
-            assertNotEquals(baseline.get("packageManifestRevision"),afterManifest.get("packageManifestRevision"));
+            assertEquals(baseline.get("packageManifestRevision"),afterManifest.get("packageManifestRevision"));
 
             Path central=temp.resolve("shared-config/config/config.yaml");
             Map<String,Object> afterExternalMirrorEdit=runtime.packageScope("p",()->{

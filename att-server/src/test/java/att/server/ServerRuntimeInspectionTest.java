@@ -192,7 +192,7 @@ class ServerRuntimeInspectionTest {
         byte[] originalSidecar=Files.readAllBytes(debugSidecar);
         Path javaBin=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
         Path configFile=temp.resolve("debug-draft-server.yaml");Files.writeString(configFile,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("debug-draft-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
-                +"\n  inspection:\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 30000\n    heapMaxMb: 256\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 2\npackages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(allowed)+"\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n");
+                +"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: true}\n  inspection:\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 30000\n    heapMaxMb: 256\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 2\npackages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(allowed)+"\n  entries:\n    p:\n      path: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n      editors: [alice]\n");
         Path libs=Files.createDirectory(temp.resolve("debug-draft-WEB-INF-lib"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-server-api",Path.of("att-server-api/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
@@ -205,6 +205,8 @@ class ServerRuntimeInspectionTest {
         }
         ServerRuntime runtime=new ServerRuntime(ServerConfig.load(configFile),libs.toString());
         try {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            runtime.store.createAuthUser("bob","Bob","unused","USER","csrf");
             Map<String,Object> page=runtime.inspectResource("p","list","template",null,null,10,null,"alice");
             @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)page.get("items");
             String resourceId=String.valueOf(items.get(0).get("resourceId"));
@@ -220,7 +222,8 @@ class ServerRuntimeInspectionTest {
             assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar),"Draft creation must not modify the package sidecar");
 
             Files.writeString(debugSidecar,"schemaVersion: att-debug/v1.2\ninputs:\n  value: changed\n");
-            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitDebugDraft(
+            runtime.importConfiguredPackageSource("p","alice","test-import-stale-debug-sidecar");
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitDebugDraft(
                     ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"alice"));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getDebugDraft(draftId,"alice"));
             assertTrue(Files.exists(debugSidecar));

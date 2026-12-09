@@ -54,9 +54,13 @@ class ServerRuntimeQuickLoadTest {
         byte[] originalToolSidecar=Files.readAllBytes(toolSidecar);
         Path loadPolicy=Files.createDirectories(packageRoot.resolve("load")).resolve("load.visualuser.yaml");
         Files.writeString(loadPolicy,"schemaVersion: att-load/v1.6\nload: {users: 1, duration: 1s}\n");
+        // Present before Server start so the initial immutable Package revision includes it.
+        // Post-start mirror writes stay unpublished until an explicit configured-source import (#448).
+        Path arrivalPolicy=packageRoot.resolve("load/load.arrivalrate.yaml");
+        Files.writeString(arrivalPolicy,"schemaVersion: att-load/v1.6\nload: {arrivalRate: '2/s', maxConcurrent: 3, overloadPolicy: drop, duration: 2m}\n");
         Path javaBin=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
         Path configFile=temp.resolve("quick-load-server.yaml");Files.writeString(configFile,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("quick-load-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
-                +"\n  inlineLoad:\n    enabled: true\n  inspection:\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 30000\n    heapMaxMb: 256\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 2\n  maxConcurrentLoad: 1\npackages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(allowed)+"\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n");
+                +"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: true}\n  inlineLoad:\n    enabled: true\n  inspection:\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 30000\n    heapMaxMb: 256\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 2\n  maxConcurrentLoad: 1\npackages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(allowed)+"\n  entries:\n    p:\n      path: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n      editors: [alice]\n");
         Path libs=Files.createDirectory(temp.resolve("quick-load-WEB-INF-lib"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-server-api",Path.of("att-server-api/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
@@ -73,8 +77,8 @@ class ServerRuntimeQuickLoadTest {
             return builder.start();
         },clock);
         try {
-            Path arrivalPolicy=Files.createFile(packageRoot.resolve("load/load.arrivalrate.yaml"));
-            Files.writeString(arrivalPolicy,"schemaVersion: att-load/v1.6\nload: {arrivalRate: '2/s', maxConcurrent: 3, overloadPolicy: drop, duration: 2m}\n");
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            runtime.store.createAuthUser("bob","Bob","unused","USER","csrf");
             Map<String,Object> selectedPolicy=runtime.inspectQuickLoadPolicy("p","arrivalRate",null,"load/load.arrivalrate.yaml","alice");
             @SuppressWarnings("unchecked") Map<String,Object> selectedPolicyBody=(Map<String,Object>)selectedPolicy.get("policy");
             @SuppressWarnings("unchecked") Map<String,Object> selectedLoad=(Map<String,Object>)selectedPolicyBody.get("load");
@@ -141,16 +145,17 @@ class ServerRuntimeQuickLoadTest {
             save.put("draftId",advancedDraftId);save.put("name","Tool scenario");save.putArray("tags").add("nightly");
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.saveLoadScenario(save,"bob"));
             Map<String,Object> saved=runtime.saveLoadScenario(save,"alice");
-            SavedLoadScenario savedRecord=runtime.store.savedLoadScenario(String.valueOf(saved.get("id")),"container:alice");
+            String aliceSubject=runtime.store.localPreferenceSubject("alice");
+            SavedLoadScenario savedRecord=runtime.store.savedLoadScenario(String.valueOf(saved.get("id")),aliceSubject);
             assertNotNull(savedRecord);assertTrue(savedRecord.authoredJson.contains("$attDebugKeepDefault"));
             assertFalse(savedRecord.authoredJson.contains("CORR-176"));assertFalse(savedRecord.authoredJson.contains("ARG-176"));
-            assertNull(runtime.store.savedLoadScenario(savedRecord.id,"container:bob"));
+            assertNull(runtime.store.savedLoadScenario(savedRecord.id,runtime.store.localPreferenceSubject("bob")));
             com.fasterxml.jackson.databind.node.ObjectNode sensitiveBody=advancedBody.deepCopy();
             ((com.fasterxml.jackson.databind.node.ObjectNode)sensitiveBody.path("scenario").path("workloads").get(0).path("inputs")).put("password","private-value");
             Map<String,Object> sensitiveDraft=runtime.createAdvancedLoadDraft(sensitiveBody,"alice");
             save.put("draftId",String.valueOf(sensitiveDraft.get("draftId")));
             assertThrows(IllegalArgumentException.class,()->runtime.saveLoadScenario(save,"alice"));
-            assertEquals(1,runtime.store.savedLoadScenarioSummaries("container:alice",10,0).size());
+            assertEquals(1,runtime.store.savedLoadScenarioSummaries(aliceSubject,10,0).size());
             assertArrayEquals(originalToolSidecar,Files.readAllBytes(toolSidecar),"Advanced Load validation must leave Tool sidecars unchanged");
             assertEquals(1,inspectorStarts.get(),"Quick and Advanced Load validation should share the bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Advanced Load draft validation must not invoke package Tools");
@@ -189,7 +194,8 @@ class ServerRuntimeQuickLoadTest {
             Map<String,Object> stale=runtime.createQuickLoadDraft(body,"alice");
             Files.writeString(templates.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\ndescription: changed\nactions:\n"
                     +"  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
-            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitQuickLoadDraft(
+            runtime.importConfiguredPackageSource("p","alice","test-import-stale-quick-load-template");
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(
                     ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+stale.get("draftId")+"\"}"),"alice"));
 
             Map<String,Object> expired=runtime.createQuickLoadDraft(body,"alice");

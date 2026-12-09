@@ -10,16 +10,20 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayOutputStream;
 import java.io.InvalidClassException;
 import java.io.ObjectOutputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.math.BigDecimal;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -411,6 +415,46 @@ class FileExpressionResolverTest {
                 () -> FileExpressionResolver.FileExpressionSnapshot.open(project,
                         missingCommit.getBytes(StandardCharsets.UTF_8)));
         assertEquals("ATT-FILE-PLAN-METADATA-INVALID", missing.code);
+    }
+
+    @Test void compilerCompatibilityDigestMatchesAcrossJarAndExplodedClassTrees() throws Exception {
+        Path classes = project.resolve("engine-classes");
+        Path nested = classes.resolve("att/template");
+        Files.createDirectories(nested);
+        Files.write(nested.resolve("Sample.class"), "class-bytes".getBytes(StandardCharsets.UTF_8));
+        Files.write(classes.resolve("att-build.properties"), "git.commit=unknown\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(classes.resolve("notes.txt"), "ignored".getBytes(StandardCharsets.UTF_8));
+        Path jar = project.resolve("engine.jar");
+        try (OutputStream file = Files.newOutputStream(jar); JarOutputStream packed = new JarOutputStream(file)) {
+            packed.putNextEntry(new JarEntry("att/template/Sample.class"));
+            packed.write("class-bytes".getBytes(StandardCharsets.UTF_8));
+            packed.closeEntry();
+            packed.putNextEntry(new JarEntry("att-build.properties"));
+            packed.write("git.commit=unknown\n".getBytes(StandardCharsets.UTF_8));
+            packed.closeEntry();
+            packed.putNextEntry(new JarEntry("notes.txt"));
+            packed.write("ignored".getBytes(StandardCharsets.UTF_8));
+            packed.closeEntry();
+        }
+        MessageDigest fromTree = MessageDigest.getInstance("SHA-256");
+        MessageDigest fromJar = MessageDigest.getInstance("SHA-256");
+        FileExpressionResolver.updateDigestFromEngineArtifact(fromTree, classes);
+        FileExpressionResolver.updateDigestFromEngineArtifact(fromJar, jar);
+        byte[] treeDigest = fromTree.digest();
+        byte[] jarDigest = fromJar.digest();
+        assertEquals(hexDigest(treeDigest), hexDigest(jarDigest));
+        Path otherJar = project.resolve("engine-other-path.jar");
+        Files.copy(jar, otherJar);
+        MessageDigest relocated = MessageDigest.getInstance("SHA-256");
+        FileExpressionResolver.updateDigestFromEngineArtifact(relocated, otherJar);
+        assertEquals(hexDigest(jarDigest), hexDigest(relocated.digest()),
+                "Absolute jar install path must not change the Engine compatibility digest");
+    }
+
+    private static String hexDigest(byte[] value) {
+        StringBuilder result = new StringBuilder(value.length * 2);
+        for (byte item : value) result.append(String.format("%02x", item & 255));
+        return result.toString();
     }
 
     @Test void approvedReferenceMergeAndEncodeAreIdempotentForDuplicateCallSiteEdges() throws Exception {
