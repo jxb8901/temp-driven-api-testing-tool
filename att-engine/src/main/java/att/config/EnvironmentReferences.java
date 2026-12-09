@@ -10,13 +10,16 @@ import java.util.regex.Pattern;
 final class EnvironmentReferences {
     private static final Pattern REFERENCE = Pattern.compile("\\$\\{ENV:([A-Za-z_][A-Za-z0-9_]*)}");
     private final boolean discovery;
+    private final boolean tolerateInvalidDescriptors;
     private final List<HelperDiscoveryFailure> helperFailures;
     private final List<EnvironmentRequirement> requirements;
     private final String helperType, helperId, descriptor;
 
-    private EnvironmentReferences(boolean discovery, List<EnvironmentRequirement> requirements,
+    private EnvironmentReferences(boolean discovery, boolean tolerateInvalidDescriptors,
+                                  List<EnvironmentRequirement> requirements,
                                   String helperType, String helperId, String descriptor, List<HelperDiscoveryFailure> helperFailures) {
         this.discovery = discovery;
+        this.tolerateInvalidDescriptors = tolerateInvalidDescriptors;
         this.helperFailures = helperFailures;
         this.requirements = requirements;
         this.helperType = helperType;
@@ -24,14 +27,17 @@ final class EnvironmentReferences {
         this.descriptor = descriptor;
     }
 
-    static EnvironmentReferences execution() { return create(false); }
-    static EnvironmentReferences discovery() { return create(true); }
-    private static EnvironmentReferences create(boolean discovery) {
-        return new EnvironmentReferences(discovery, new ArrayList<EnvironmentRequirement>(), "", "", "", new ArrayList<HelperDiscoveryFailure>());
+    static EnvironmentReferences execution() { return create(false, false); }
+    static EnvironmentReferences executionSnapshot() { return create(false, true); }
+    static EnvironmentReferences discovery() { return create(true, true); }
+    private static EnvironmentReferences create(boolean discovery, boolean tolerateInvalidDescriptors) {
+        return new EnvironmentReferences(discovery, tolerateInvalidDescriptors,
+                new ArrayList<EnvironmentRequirement>(), "", "", "", new ArrayList<HelperDiscoveryFailure>());
     }
 
     EnvironmentReferences forHelper(String type, Object id, String path) {
-        return new EnvironmentReferences(discovery, requirements, type, String.valueOf(id), path, helperFailures);
+        return new EnvironmentReferences(discovery, tolerateInvalidDescriptors, requirements,
+                type, String.valueOf(id), path, helperFailures);
     }
 
     List<EnvironmentRequirement> requirements() {
@@ -39,6 +45,7 @@ final class EnvironmentReferences {
     }
 
     boolean isDiscovery() { return discovery; }
+    boolean tolerateInvalidDescriptors() { return tolerateInvalidDescriptors; }
     int requirementCount() { return requirements.size(); }
     void discardRequirementsAfter(int count) { requirements.subList(count, requirements.size()).clear(); }
     void helperFailure(String type, String path, String state) {

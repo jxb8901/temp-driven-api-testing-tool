@@ -2559,8 +2559,24 @@ public final class PackageResourceInspector implements AutoCloseable {
     private void indexTemplates(Index index, FrameworkConfig config, Path templatesRoot, Set<String> selectedIds) {
         try {
             StageTemplateLoader loader = new StageTemplateLoader(packageRoot, templatesRoot, false);
+            Set<String> selectedPaths = null;
+            if (selectedIds != null) {
+                selectedPaths = new LinkedHashSet<String>();
+                for (String selectedId : selectedIds) {
+                    try {
+                        String canonical = loader.canonicalPath(selectedId);
+                        // Load by the caller's symbolic name/path as well, so the same public
+                        // resolution contract used by execution is checked before indexing.
+                        loader.loadSelected(selectedId);
+                        selectedPaths.add(canonical);
+                    } catch (Exception invalidSelected) {
+                        // Keep indexing other selected targets; a missing or invalid selection is
+                        // reported by the resulting incomplete/invalid resource closure.
+                    }
+                }
+            }
             for (String relative : loader.paths()) {
-                if (selectedIds != null && !selectedIds.contains(relative)) continue;
+                if (selectedPaths != null && !selectedPaths.contains(relative)) continue;
                 if (index.byId.containsKey(resourceId("template", relative))) continue;
                 if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
                 Path descriptor = templatesRoot.resolve(relative).resolve("template.yaml");
@@ -2915,7 +2931,12 @@ public final class PackageResourceInspector implements AutoCloseable {
     }
 
     static boolean configuredHelperCall(String expression, FrameworkConfig config) {
-        return configuredHelperBindingId(expression, config) != null;
+        return !configuredPackageToolAlias(expression, config)
+                && configuredHelperBindingId(expression, config) != null;
+    }
+
+    public static boolean configuredPackageToolAlias(String expression, FrameworkConfig config) {
+        return expression != null && config != null && config.tool(expression) != null;
     }
 
     public static String configuredHelperBindingId(String expression, FrameworkConfig config) {

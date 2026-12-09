@@ -43,6 +43,11 @@ public final class PackageToolRegistry {
         return load(packageRoot, true);
     }
 
+    /** Loads usable Package Tools from a pinned execution snapshot; full Package validation stays strict. */
+    public static Map<String, ToolConfig> loadExecutionSnapshot(Path packageRoot) throws IOException {
+        return load(packageRoot, true);
+    }
+
     private static Map<String, ToolConfig> load(Path packageRoot, boolean tolerateInvalidStandalone) throws IOException {
         Path root = packageRoot.toAbsolutePath().normalize();
         Path toolsRoot = root.resolve("tools");
@@ -137,11 +142,17 @@ public final class PackageToolRegistry {
                     if (++count > MAX_TOOLS)
                         throw new IOException("Package Tool count exceeds " + MAX_TOOLS);
                     Map<String, ToolConfig> memberTools = new LinkedHashMap<String, ToolConfig>();
+                    Path memberPath = folder.resolve(filename);
+                    if (tolerateInvalidStandalone && (Files.isSymbolicLink(memberPath)
+                            || !Files.isRegularFile(memberPath, LinkOption.NOFOLLOW_LINKS))) continue;
                     try {
-                        loadTool(root, toolsRoot, toolSchema, folder.resolve(filename),
+                        loadTool(root, toolsRoot, toolSchema, memberPath,
                                 groupId, script, sshHelper, sshStrategy, memberTools);
-                    } catch (att.validation.DiagnosticException invalidMember) {
-                        if (!tolerateInvalidStandalone) throw invalidMember;
+                    } catch (Exception invalidMember) {
+                        if (!tolerateInvalidStandalone) {
+                            if (invalidMember instanceof IOException) throw (IOException) invalidMember;
+                            throw invalid(manifest, "Invalid Package Tool Group member", invalidMember);
+                        }
                         continue;
                     }
                     for (Map.Entry<String, ToolConfig> tool : memberTools.entrySet()) {

@@ -366,9 +366,15 @@ public final class SourceCandidateValidator {
             String resourceType = text(resource.get("type"));
             String logicalId = text(resource.get("logicalId"));
             String helperBindingId = null;
-            if ("tool".equals(resourceType) && logicalId != null)
-                helperBindingId = PackageResourceInspector.configuredHelperBindingId(logicalId, effective);
-            if ("tool".equals(resourceType) && logicalId != null && helperBindingId == null) result.tools.add(logicalId);
+            boolean packageTool = "tool".equals(resourceType) && logicalId != null
+                    && PackageResourceInspector.configuredPackageToolAlias(logicalId, effective);
+            if ("tool".equals(resourceType) && logicalId != null) {
+                if (packageTool) result.tools.add(logicalId);
+                else {
+                    helperBindingId = PackageResourceInspector.configuredHelperBindingId(logicalId, effective);
+                    if (helperBindingId != null) result.helpers.add(helperBindingId);
+                }
+            }
             addSelectedPackagePath(packageRoot, result.paths, text(resource.get("sourcePath")));
             Object provenanceValue = resource.get("provenance");
             if (provenanceValue instanceof Map<?, ?>) {
@@ -386,7 +392,10 @@ public final class SourceCandidateValidator {
                 Map<?, ?> reference = (Map<?, ?>) rawReference;
                 String type = text(reference.get("type"));
                 String referenceId = text(reference.get("logicalId"));
+                boolean packageToolAlias = "tool".equalsIgnoreCase(type) && referenceId != null
+                        && PackageResourceInspector.configuredPackageToolAlias(referenceId, effective);
                 String helperId = "helper".equals(reference.get("targetKind")) && referenceId != null
+                        && !packageToolAlias
                         ? PackageResourceInspector.configuredHelperBindingId(referenceId, effective) : null;
                 if ("tool".equalsIgnoreCase(type) && referenceId != null && helperId == null)
                     result.tools.add(referenceId);

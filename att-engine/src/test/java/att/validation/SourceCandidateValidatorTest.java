@@ -468,6 +468,53 @@ class SourceCandidateValidatorTest {
                 "Strict effective configuration still rejects an unrelated schema-invalid Tool");
     }
 
+    @Test void selectedHelperBackedPackageToolAliasRetainsToolAndHelperDependencies() throws Exception {
+        Path helper=runtimeRoot.resolve("config/dbhelpers/orders.yaml");
+        write(helper,"schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\ndescription: Orders\n"
+                +"connection: {url: 'jdbc:att-test:unused', username: unused, password: unused, driverClass: org.postgresql.Driver, readOnly: true, isolation: readCommitted, properties: {}}\n"
+                +"statement: {timeoutSeconds: 30}\ntransaction: {scope: case, onEnd: rollback}\n"
+                +"evidence: {sql: hash, parameters: masked}\n");
+        write(configFile,"schemaVersion: att-config/v2.13\nenvironment: SIT\nenvironments:\n  SIT:\n"
+                +"    dbhelpers: [config/dbhelpers/orders.yaml]\n");
+        Path toolGroup=firstPackage.resolve("tools/orders");
+        write(toolGroup.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: orders\n"
+                +"name: Orders\ndescription: Helper-backed aliases\ntools: [read.yaml]\n");
+        write(toolGroup.resolve("read.yaml"),"schemaVersion: att-tool/v1\nid: read\n"
+                +"name: Read orders\ndescription: Helper-backed alias\ncall: \"#{db.orders.scalar(sql='select 1')}\"\narguments: {}\n");
+        Path selected=Files.createDirectories(firstPackage.resolve("templates/flows/selected"));
+        write(selected.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: selected.alias.v1\nname: Selected alias\n"
+                +"description: Flow using a helper-backed Package Tool\nactions:\n"
+                +"  query: {type: tool, call: \"#{orders.read()}\"}\n");
+
+        WorkerRequest selection=new WorkerRequest();
+        selection.target=selectionTarget("flow","selected.alias.v1");
+        EffectiveResolution resolution=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null)
+                .resolution;
+
+        assertTrue(resolution.complete,resolution.diagnostics.toString());
+        assertTrue(resolution.bindings.stream().anyMatch(binding->binding.kind==DependencyKind.TOOL
+                &&"tools/orders/read.yaml".equals(binding.canonicalPath)),resolution.bindings.toString());
+        assertTrue(resolution.bindings.stream().anyMatch(binding->binding.kind==DependencyKind.HELPER
+                &&"config/dbhelpers/orders.yaml".equals(binding.canonicalPath)),resolution.bindings.toString());
+        assertFalse(resolution.bindings.stream().anyMatch(binding->binding.kind==DependencyKind.TOOL
+                &&"db.orders.scalar".equals(binding.logicalId)),resolution.bindings.toString());
+    }
+
+    @Test void selectedSymbolicTemplateNameResolvesToItsCanonicalDirectory() throws Exception {
+        Path selected=Files.createDirectories(firstPackage.resolve("templates/payments/settle"));
+        write(selected.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: Settlement\n"
+                +"description: Folder differs from its symbolic name\nactions:\n  show: {type: log, message: ok}\n");
+        WorkerRequest selection=new WorkerRequest();
+        selection.target=selectionTarget("template","Settlement");
+
+        ExecutionSourceClosureResolver.Result result=new ExecutionSourceClosureResolver().resolve("first","SIT",
+                firstPackage,configFile,runtimeRoot,revisions("first"),Collections.singletonList(selection),null,null);
+
+        assertTrue(result.resolution.complete,result.resolution.diagnostics.toString());
+        assertTrue(result.sourcePaths.contains("templates/payments/settle/template.yaml"),result.sourcePaths.toString());
+    }
+
     @Test void selectedResourceClosureIgnoresUnrelatedWorkbookLimit() throws Exception {
         Path selected=Files.createDirectories(firstPackage.resolve("templates/Selected"));
         write(selected.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: Selected\n"

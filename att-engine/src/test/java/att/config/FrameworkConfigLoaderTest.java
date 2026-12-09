@@ -466,6 +466,26 @@ class FrameworkConfigLoaderTest {
                 "dbhelpers: [config/dbhelpers/orders.yaml, config/dbhelpers/orders.yaml]\n").getBytes("UTF-8"));
         assertThrows(IllegalArgumentException.class, () -> loadMigrated(invalid));
     }
+
+    @Test void executionSnapshotLoadsRunnableHelpersAndSkipsUnselectedMissingOrInvalidDeclarations() throws Exception {
+        Path configDirectory=Files.createDirectories(tempDir.resolve("config"));
+        Path helpers=Files.createDirectories(configDirectory.resolve("dbhelpers"));
+        Files.writeString(helpers.resolve("orders.yaml"),"schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\n"
+                +"description: Selected Helper\nconnection: {url: 'jdbc:att-test:orders'}\n");
+        Files.writeString(helpers.resolve("audit.yaml"),"[invalid: helper YAML\n");
+        Path config=configDirectory.resolve("config.yaml");
+        Files.writeString(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\n"
+                +"environments:\n  SIT:\n    dbhelpers: [config/dbhelpers/orders.yaml, config/dbhelpers/audit.yaml, config/dbhelpers/missing.yaml]\n");
+        Path packageRoot=Files.createDirectories(tempDir.resolve("snapshot-package"));
+        FrameworkConfigLoader loader=new FrameworkConfigLoader();
+
+        FrameworkConfig snapshot=loader.loadExecutionSnapshot(config,tempDir,packageRoot,"SIT");
+        assertNotNull(snapshot.dbHelper("orders"));
+        assertNull(snapshot.dbHelper("audit"));
+        assertThrows(Exception.class,()->loader.load(config,tempDir,packageRoot,"SIT"),
+                "Strict configuration loading continues rejecting missing and invalid declarations");
+    }
+
     @Test void validatesBuiltInsInReportAndToolCommandScopes() throws Exception {
         Path valid = tempDir.resolve("expressions.yaml");
         Files.write(valid, ("schemaVersion: att-config/v2.11\n" +

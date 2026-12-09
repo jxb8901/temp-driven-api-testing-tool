@@ -122,6 +122,22 @@ class PackageToolRegistryTest {
                 "Full Package validation remains strict for malformed group members");
     }
 
+    @Test void executionSnapshotSkipsMissingAndSchemaInvalidUnselectedGroupMembers() throws Exception {
+        Path pkg=temp.resolve("packages/group-execution-snapshot");
+        tool(pkg,"sample/tool-group.yaml","schemaVersion: att-tool-group/v3.0\nid: sample\n"
+                +"name: Sample\ndescription: Group\ntools: [selected.yaml, missing.yaml, invalid.yaml]\n");
+        tool(pkg,"sample/selected.yaml","schemaVersion: att-tool/v1\nid: selected\nname: Selected\n"
+                +"description: Selected member\ncall: \"#{upper('ok')}\"\narguments: {}\n");
+        tool(pkg,"sample/invalid.yaml","schemaVersion: att-tool/v1\nid: invalid\nname: Invalid\n"
+                +"description: Invalid unrelated member\ncall: \"#{upper('bad')}\"\narguments: {}\nunsupportedField: true\n");
+        att.TestSchemas.install(temp);
+
+        assertEquals(java.util.Collections.singleton("sample.selected"),
+                PackageToolRegistry.loadExecutionSnapshot(pkg).keySet());
+        assertThrows(Exception.class,()->PackageToolRegistry.load(pkg),
+                "Full Package validation still rejects an incomplete or invalid group");
+    }
+
     @Test void discoverySkipsAnUnrelatedToolWhoseScriptExceedsTheExecutionLimit() throws Exception {
         Path pkg=temp.resolve("packages/oversized-discovery");
         Path script=tool(pkg,"oversized.sh","");

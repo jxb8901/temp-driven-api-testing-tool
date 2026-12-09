@@ -233,7 +233,10 @@ public final class WorkerMain {
                     throw new IllegalArgumentException("Approved Package configuration identity is invalid");
                 Path root=Paths.get(request.packageRoot).toAbsolutePath().normalize();
                 Path config=att.config.RuntimeConfigPath.resolve(path(request.config),root);
-                att.config.FrameworkConfig current=new att.config.FrameworkConfigLoader().load(config,att.config.RuntimeConfigPath.root(config),root,request.environment);
+                att.config.FrameworkConfigLoader configLoader=new att.config.FrameworkConfigLoader();
+                att.config.FrameworkConfig current=sourceSnapshot==null
+                        ? configLoader.load(config,att.config.RuntimeConfigPath.root(config),root,request.environment)
+                        : configLoader.loadExecutionSnapshot(config,att.config.RuntimeConfigPath.root(config),root,request.environment);
                 // The Server verified this identity against the full immutable source before it
                 // captured the selected execution closure. A retained closure intentionally omits
                 // unrelated descriptors, so recomputing the whole-config identity from that
@@ -401,6 +404,10 @@ public final class WorkerMain {
                     +" stage=source-snapshot.cleanup\nworkerStackTrace:\n"+protectedTrace);
         }
     }
+    private <T extends att.api.AttRequest> T workerRequest(T request) {
+        if(sourceSnapshot!=null) request.markAcceptedExecutionSnapshot();
+        return request;
+    }
     private OperationResult dispatch(WorkerRequest r) throws Exception {
         if(r.packageRoot==null||r.packageRoot.trim().isEmpty()) throw new IllegalArgumentException("packageRoot is required");
         Path root=Paths.get(r.packageRoot).toAbsolutePath().normalize();
@@ -421,10 +428,11 @@ public final class WorkerMain {
                     :att.api.NativeSuiteRetryLineage.fromMap(r.nativeSuiteRetry);
             if(retryLineage!=null&&!r.nativeSuiteQualifiedCaseIds.equals(retryLineage.failedQualifiedCaseIds()))
                 throw new IllegalArgumentException("Native Suite retry selection does not match its frozen failed Qualified Case IDs");
-            return service.runNativeCaseSuite(new NativeCaseSuiteRunRequest(root,config,r.environment,output,r.runId,
+            NativeCaseSuiteRunRequest nativeSuiteRequest=new NativeCaseSuiteRunRequest(root,config,r.environment,output,r.runId,
                     r.registeredPackageId,r.nativeSuiteDefinitionIds,r.nativeSuiteQualifiedCaseIds,
                     Collections.<String>emptyList(),Collections.<String>emptyList(),false,false,bool(r.dryRun),bool(r.failFast),
-                    retryLineage,event -> emitRunExecution(event,r.diagnosticMode)));
+                    retryLineage,event -> emitRunExecution(event,r.diagnosticMode));
+            return service.runNativeCaseSuite(workerRequest(nativeSuiteRequest));
         }
         if("run".equals(r.command)&&r.nativeCaseDefinitionId!=null) {
             if(r.nativeResolvedCaseIds==null||r.nativeResolvedCaseIds.isEmpty()||r.nativeCaseSourcePath==null)
@@ -432,18 +440,24 @@ public final class WorkerMain {
             Map<String,Object> pinned=resolveNativeRunInput(r,root,config);
             if(!r.nativeCaseSourcePath.equals(pinned.get("sourcePath")))
                 throw new IllegalArgumentException("Native Case RUN Definition source does not match the accepted source closure");
-            return service.runNativeCases(new NativeCaseRunRequest(root,config,r.environment,output,r.runId,
+            NativeCaseRunRequest nativeCaseRequest=new NativeCaseRunRequest(root,config,r.environment,output,r.runId,
                     r.registeredPackageId,r.nativeCaseDefinitionId,r.nativeResolvedCaseIds,bool(r.dryRun),bool(r.failFast),
-                    event -> emitRunExecution(event,r.diagnosticMode)));
+                    event -> emitRunExecution(event,r.diagnosticMode));
+            return service.runNativeCases(workerRequest(nativeCaseRequest));
         }
         if("run".equals(r.command)&&r.target!=null) {
             Map<String,Object> t=requiredTarget(r);
-            return service.debug(new DebugRequest(root,config,r.environment,output,r.runId,text(t,"type"),text(t,"id"),path(r.debugInput),false,event -> emitRunExecution(event,r.diagnosticMode),r.debugId,r.overrides,false,null,r.inlineDebugInput));
+            DebugRequest targetRunRequest=new DebugRequest(root,config,r.environment,output,r.runId,text(t,"type"),text(t,"id"),path(r.debugInput),false,event -> emitRunExecution(event,r.diagnosticMode),r.debugId,r.overrides,false,null,r.inlineDebugInput);
+            return service.debug(workerRequest(targetRunRequest));
         }
-        if("run".equals(r.command)) return service.run(new RunRequest(root,config,r.environment,output,r.runId,paths(r.suites),path(r.suiteDirectory),set(r.caseIds),set(r.tags),set(r.excludeTags),bool(r.all),bool(r.rerunFailed),bool(r.dryRun),bool(r.failFast),null,"reject",false,event -> emitRunExecution(event,r.diagnosticMode)));
+        if("run".equals(r.command)) {
+            RunRequest runRequest=new RunRequest(root,config,r.environment,output,r.runId,paths(r.suites),path(r.suiteDirectory),set(r.caseIds),set(r.tags),set(r.excludeTags),bool(r.all),bool(r.rerunFailed),bool(r.dryRun),bool(r.failFast),null,"reject",false,event -> emitRunExecution(event,r.diagnosticMode));
+            return service.run(workerRequest(runRequest));
+        }
         if("debug".equals(r.command)) { Map<String,Object> t=requiredTarget(r);
             if(r.expectedExecutionRevisionDigest!=null) verifyRevision(root,config,r);
-            return service.debug(new DebugRequest(root,config,r.environment,output,r.runId,text(t,"type"),text(t,"id"),path(r.debugInput),bool(r.unsafeFailureDetails),event -> emitExecution(event),r.debugId,r.overrides,false,null,r.inlineDebugInput)); }
+            DebugRequest debugRequest=new DebugRequest(root,config,r.environment,output,r.runId,text(t,"type"),text(t,"id"),path(r.debugInput),bool(r.unsafeFailureDetails),event -> emitExecution(event),r.debugId,r.overrides,false,null,r.inlineDebugInput);
+            return service.debug(workerRequest(debugRequest)); }
         if("load".equals(r.command)) { Map<String,Object> t=r.target==null?Collections.<String,Object>emptyMap():r.target; Map<String,String> l=r.load==null?Collections.<String,String>emptyMap():r.load;
             final CheckpointProjection checkpoints = new CheckpointProjection(executionOutput, r.runId);
             loadSampler=new att.load.LoadConsoleSampler(r.runId,5000L,1000L,null,(line,progress) -> { try { checkpoints.addTo(progress); emit(WorkerEvent.Type.PROGRESS, fields("console",line,"phase","PROGRESS","loadProgress",progress)); } catch(Exception error) { throw new IllegalStateException(error); } });
@@ -477,9 +491,13 @@ public final class WorkerMain {
             if(r.inlineLoadScenario!=null) {
                 if(r.expectedExecutionRevisionDigest!=null) verifyRevision(root,config,r);
                 att.load.LoadScenario parsed=new att.load.LoadScenarioLoader(root).loadInline(r.inlineLoadScenario);
-                loadResult=service.load(new LoadRequest(root,config,r.environment,output,r.runId,null,null,null,
-                        null,null,null,null,null,null,null,null,null,r.overrides,observer,parsed,false));
-            } else loadResult=service.load(new LoadRequest(root,config,r.environment,output,r.runId,path(r.scenario),optionalText(t,"type"),optionalText(t,"id"),l.get("users"),l.get("arrivalRate"),l.get("warmup"),l.get("rampUp"),l.get("duration"),l.get("rampDown"),l.get("thinkTime"),l.get("maxConcurrent"),l.get("overloadPolicy"),r.overrides,observer));
+                LoadRequest inlineLoadRequest=new LoadRequest(root,config,r.environment,output,r.runId,null,null,null,
+                        null,null,null,null,null,null,null,null,null,r.overrides,observer,parsed,false);
+                loadResult=service.load(workerRequest(inlineLoadRequest));
+            } else {
+                LoadRequest loadRequest=new LoadRequest(root,config,r.environment,output,r.runId,path(r.scenario),optionalText(t,"type"),optionalText(t,"id"),l.get("users"),l.get("arrivalRate"),l.get("warmup"),l.get("rampUp"),l.get("duration"),l.get("rampDown"),l.get("thinkTime"),l.get("maxConcurrent"),l.get("overloadPolicy"),r.overrides,observer);
+                loadResult=service.load(workerRequest(loadRequest));
+            }
             } finally { checkpoints.close(); }
             loadSummaryLine=loadSampler.finish(loadResult.status());
             return loadResult; }

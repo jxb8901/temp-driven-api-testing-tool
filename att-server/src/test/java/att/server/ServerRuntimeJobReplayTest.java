@@ -296,12 +296,15 @@ class ServerRuntimeJobReplayTest {
         Fixture fixture=fixture();
         Path group=Files.createDirectories(fixture.root.resolve("tools/sample"));
         Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: sample\n"
-                +"name: Sample\ndescription: Selected Tool group\ntools: [selected.yaml, broken.yaml]\n");
+                +"name: Sample\ndescription: Selected Tool group\ntools: [selected.yaml, broken.yaml, missing.yaml, invalid.yaml]\n");
         Files.writeString(group.resolve("selected.yaml"),"schemaVersion: att-tool/v1\nid: selected\n"
                 +"name: Selected\ndescription: Selected member\ncall: \"#{upper(value='ok')}\"\narguments: {}\n");
         Files.writeString(group.resolve("broken.yaml"),"schemaVersion: att-tool/v1\nid: broken\n"
                 +"name: Broken\ndescription: Unselected failing member\ncommand: [./tools/unrelated-member.sh]\n"
                 +"stdoutFormat: text\n");
+        Files.writeString(group.resolve("invalid.yaml"),"schemaVersion: att-tool/v1\nid: invalid\n"
+                +"name: Invalid\ndescription: Schema-invalid unselected member\ncall: \"#{upper('bad')}\"\n"
+                +"arguments: {}\nunsupportedField: true\n");
         Files.writeString(fixture.root.resolve("tools/unrelated-member.sh"),"#!/bin/sh\nexit 9\n");
         Files.writeString(Files.createDirectories(fixture.root.resolve("load")).resolve("selected-group.yaml"),
                 "schemaVersion: att-load/v1.9\nload: {warmup: 0ms, rampUp: 0ms, duration: 1s, rampDown: 0ms}\n"
@@ -322,8 +325,97 @@ class ServerRuntimeJobReplayTest {
                 assertNotNull(archive.getEntry("package/tools/sample/selected.yaml"));
                 assertNotNull(archive.getEntry("package/tools/sample/broken.yaml"),
                         "The immutable original group manifest retains every declared member descriptor");
+                assertNotNull(archive.getEntry("package/tools/sample/invalid.yaml"),
+                        "The immutable original group manifest retains an invalid sibling descriptor");
+                assertNull(archive.getEntry("package/tools/sample/missing.yaml"),
+                        "A missing unrelated member remains absent from the immutable snapshot");
                 assertNull(archive.getEntry("package/tools/unrelated-member.sh"),
                         "The selected execution does not capture the unrelated member's script");
+            }
+        }
+    }
+
+    @Test void selectedSymbolicTemplateAndHelperBackedAliasRunFromSnapshotWithIncompleteHelperInventory() throws Exception {
+        Fixture fixture=fixture();
+        assumeSourceSnapshotIsolationAvailable();
+
+        Path config=fixture.root.getParent().resolve("unified-runtime/config/config.yaml");
+        Files.writeString(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\n"
+                +"environments:\n  SIT:\n    dbhelpers: [config/dbhelpers/orders.yaml, config/dbhelpers/audit.yaml, config/dbhelpers/missing.yaml]\n"
+                +"  UAT: {}\ntemplates: {root: templates}\ntestcase: {root: testcase}\n");
+        Path helper=Files.createDirectories(config.getParent().resolve("dbhelpers")).resolve("orders.yaml");
+        Files.writeString(helper,"schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\ndescription: H2 execution fixture\n"
+                +"connection:\n  url: 'jdbc:h2:mem:att_snapshot_orders;DB_CLOSE_DELAY=-1'\n  username: sa\n  password: ''\n"
+                +"  driverClass: org.h2.Driver\n  readOnly: false\n  isolation: readCommitted\n  properties: {}\n"
+                +"statement: {timeoutSeconds: 10}\ntransaction: {scope: case, onEnd: rollback}\n"
+                +"evidence: {sql: hash, parameters: masked}\n");
+        Files.writeString(config.getParent().resolve("dbhelpers/audit.yaml"),"[invalid: helper descriptor\n");
+
+        Path toolGroup=Files.createDirectories(fixture.root.resolve("tools/orders"));
+        Files.writeString(toolGroup.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: orders\n"
+                +"name: Orders\ndescription: Helper-backed aliases\ntools: [read.yaml]\n");
+        Files.writeString(toolGroup.resolve("read.yaml"),"schemaVersion: att-tool/v1\nid: read\n"
+                +"name: Read orders\ndescription: Helper-backed Package Tool alias\n"
+                +"call: \"#{db.orders.scalar(sql='select 1')}\"\narguments: {}\n");
+        Path symbolic=Files.createDirectories(fixture.root.resolve("templates/payments/settle"));
+        Files.writeString(symbolic.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: Settlement\n"
+                +"description: Symbolic template whose folder differs from its name\nactions:\n"
+                +"  show: {type: log, message: settlement}\n");
+        Path flow=Files.createDirectories(fixture.root.resolve("templates/flows/payments"));
+        Files.writeString(flow.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: payments.alias.v1\nname: Alias flow\n"
+                +"description: Selected Flow invoking a helper-backed alias\nactions:\n"
+                +"  query: {type: tool, call: \"#{orders.read()}\"}\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            Map<String,Object> symbolicDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                    "target",Map.of("type","template","id","Settlement"),"input",Map.of())),"alice");
+            Map<String,Object> symbolicAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",symbolicDraft.get("draftId"))),"alice","alice");
+            String symbolicId=String.valueOf(symbolicAccepted.get("jobId"));
+            await(runtime,symbolicId);
+            assertEquals("PASS",runtime.jobRecord(symbolicId).get("status"),runtime.resultRecord(symbolicId).toString());
+            JobSourceClosureStore.SourceSnapshot symbolicSnapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+symbolicId);
+            try(ZipFile archive=new ZipFile(symbolicSnapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/templates/payments/settle/template.yaml"),
+                        "A symbolic Template name resolves to its canonical folder");
+            }
+
+            Map<String,Object> aliasDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                    "target",Map.of("type","flow","id","payments.alias.v1"),"input",Map.of())),"alice");
+            Map<String,Object> aliasAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",aliasDraft.get("draftId"))),"alice","alice");
+            String aliasId=String.valueOf(aliasAccepted.get("jobId"));
+            await(runtime,aliasId);
+            assertEquals("PASS",runtime.jobRecord(aliasId).get("status"),runtime.resultRecord(aliasId).toString());
+
+            Map<String,Object> noHelperDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                    "target",Map.of("type","template","id","SIMPLE"),"input",Map.of())),"alice");
+            Map<String,Object> noHelperAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",noHelperDraft.get("draftId"))),"alice","alice");
+            String noHelperId=String.valueOf(noHelperAccepted.get("jobId"));
+            await(runtime,noHelperId);
+            assertEquals("PASS",runtime.jobRecord(noHelperId).get("status"),runtime.resultRecord(noHelperId).toString());
+
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+aliasId);
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/tools/orders/tool-group.yaml"),
+                        "The selected Tool Group metadata must be captured");
+                assertNotNull(archive.getEntry("package/tools/orders/read.yaml"),
+                        "The selected helper-backed alias descriptor must be captured");
+                assertNotNull(archive.getEntry("config/config/dbhelpers/orders.yaml"),
+                        "The selected Helper descriptor must be captured");
+                assertNull(archive.getEntry("config/config/dbhelpers/audit.yaml"),
+                        "The malformed unrelated Helper is not captured");
+                assertNull(archive.getEntry("config/config/dbhelpers/missing.yaml"),
+                        "The missing unrelated Helper is not captured");
+                assertNotNull(archive.getEntry("package/templates/payments/settle/template.yaml"),
+                        "A symbolic Template name resolves to its canonical folder");
             }
         }
     }

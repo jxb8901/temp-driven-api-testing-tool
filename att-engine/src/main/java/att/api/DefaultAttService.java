@@ -74,7 +74,10 @@ public final class DefaultAttService implements AttService {
     }
     private static FrameworkConfig config(AttRequest request) throws Exception {
         Path config = RuntimeConfigPath.resolve(request.configPath(), request.packageRoot());
-        return new FrameworkConfigLoader().load(config, RuntimeConfigPath.root(config), request.packageRoot(), request.environment());
+        FrameworkConfigLoader loader = new FrameworkConfigLoader();
+        return request.acceptedExecutionSnapshot()
+                ? loader.loadExecutionSnapshot(config, RuntimeConfigPath.root(config), request.packageRoot(), request.environment())
+                : loader.load(config, RuntimeConfigPath.root(config), request.packageRoot(), request.environment());
     }
     private static Map<String,String> paths(String... pairs) { Map<String,String> out=new LinkedHashMap<String,String>(); for(int i=0;i+1<pairs.length;i+=2) if(pairs[i+1]!=null) out.put(pairs[i],pairs[i+1]); return out; }
 
