@@ -43,6 +43,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -50,6 +51,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 
 /**
  * Resolves and evaluates the v1 one-file/one-String {@code &{...}} value
@@ -1081,9 +1084,10 @@ public final class FileExpressionResolver {
     }
 
     /**
-     * Fingerprints the full Engine {@link CodeSource} (jar or exploded classes tree) plus the
-     * approved-refs schema/product so placeholder Git commits still pin rebuild to this artifact.
-     * Fails closed when the CodeSource location cannot be resolved or hashed.
+     * Fingerprints the Engine {@link CodeSource} by sorted entry name + bytes so a packed Engine
+     * jar and an exploded classes directory with the same contents share one digest. Absolute
+     * paths are excluded so Server admission (often exploded) and Worker inspection (often jar)
+     * stay compatible when {@code att.gitCommit} is a placeholder. Fails closed when unavailable.
      */
     private static String compilerCompatibilityDigest() {
         String cached = cachedCompilerCompatibilityDigest;
@@ -1097,13 +1101,9 @@ public final class FileExpressionResolver {
                 digest.update((byte) 0);
                 digest.update(Version.PRODUCT.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
-                digest.update(artifact.toString().getBytes(StandardCharsets.UTF_8));
-                digest.update((byte) 0);
                 if (Files.isRegularFile(artifact, LinkOption.NOFOLLOW_LINKS)) {
-                    digest.update((byte) 'J');
-                    updateDigestFromFile(digest, artifact);
+                    updateDigestFromJarEntries(digest, artifact);
                 } else if (Files.isDirectory(artifact, LinkOption.NOFOLLOW_LINKS)) {
-                    digest.update((byte) 'D');
                     updateDigestFromClassTree(digest, artifact);
                 } else {
                     throw new IllegalStateException("Engine CodeSource is neither a jar nor a classes directory: " + artifact);
@@ -1135,11 +1135,54 @@ public final class FileExpressionResolver {
         return path;
     }
 
-    private static void updateDigestFromFile(MessageDigest digest, Path file) throws IOException {
+    private static boolean digestableArtifactName(String name) {
+        if (name == null || name.isEmpty() || name.endsWith("/")) return false;
+        String fileName = name.substring(name.lastIndexOf('/') + 1);
+        return fileName.endsWith(".class") || fileName.endsWith(".jar") || fileName.equals("catalog.yaml")
+                || fileName.endsWith(".schema.json") || fileName.equals("att-build.properties");
+    }
+
+    private static void updateDigestFromStream(MessageDigest digest, InputStream input) throws IOException {
         byte[] buffer = new byte[8192];
+        int read;
+        while ((read = input.read(buffer)) >= 0) digest.update(buffer, 0, read);
+    }
+
+    private static void updateDigestFromFile(MessageDigest digest, Path file) throws IOException {
         try (InputStream input = Files.newInputStream(file)) {
-            int read;
-            while ((read = input.read(buffer)) >= 0) digest.update(buffer, 0, read);
+            updateDigestFromStream(digest, input);
+        }
+    }
+
+    private static void updateDigestFromNamedEntry(MessageDigest digest, String relative, InputStream input)
+            throws IOException {
+        digest.update(relative.replace('\\', '/').getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
+        updateDigestFromStream(digest, input);
+        digest.update((byte) 0);
+    }
+
+    private static void updateDigestFromJarEntries(MessageDigest digest, Path jar) throws IOException {
+        List<String> names = new ArrayList<String>();
+        try (JarFile archive = new JarFile(jar.toFile())) {
+            Enumeration<JarEntry> entries = archive.entries();
+            while (entries.hasMoreElements()) {
+                JarEntry entry = entries.nextElement();
+                if (entry.isDirectory()) continue;
+                String name = entry.getName().replace('\\', '/');
+                if (digestableArtifactName(name)) names.add(name);
+            }
+            Collections.sort(names);
+            if (names.isEmpty())
+                throw new IllegalStateException("Engine CodeSource jar has no digestable artifacts: " + jar);
+            for (String name : names) {
+                JarEntry entry = archive.getJarEntry(name);
+                if (entry == null)
+                    throw new IOException("Engine CodeSource jar entry disappeared during digest: " + name);
+                try (InputStream input = archive.getInputStream(entry)) {
+                    updateDigestFromNamedEntry(digest, name, input);
+                }
+            }
         }
     }
 
@@ -1151,10 +1194,8 @@ public final class FileExpressionResolver {
                     throw new IOException("Engine CodeSource tree contains a symbolic link: " + file);
                 if (!attributes.isRegularFile())
                     throw new IOException("Engine CodeSource tree contains an unsupported entry: " + file);
-                String name = file.getFileName().toString();
-                if (name.endsWith(".class") || name.endsWith(".jar") || name.equals("catalog.yaml")
-                        || name.endsWith(".schema.json") || name.equals("att-build.properties"))
-                    entries.add(file);
+                String relative = root.relativize(file).toString().replace('\\', '/');
+                if (digestableArtifactName(relative)) entries.add(file);
                 return FileVisitResult.CONTINUE;
             }
         });
@@ -1168,10 +1209,9 @@ public final class FileExpressionResolver {
             throw new IllegalStateException("Engine CodeSource classes tree has no digestable artifacts: " + root);
         for (Path entry : entries) {
             String relative = root.relativize(entry).toString().replace('\\', '/');
-            digest.update(relative.getBytes(StandardCharsets.UTF_8));
-            digest.update((byte) 0);
-            updateDigestFromFile(digest, entry);
-            digest.update((byte) 0);
+            try (InputStream input = Files.newInputStream(entry)) {
+                updateDigestFromNamedEntry(digest, relative, input);
+            }
         }
     }
 
