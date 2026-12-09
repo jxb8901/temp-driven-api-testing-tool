@@ -10,6 +10,7 @@
 | Global configuration | `att-config/v2.15` |
 | Package Manifest | `att-package/v2` |
 | Testdata descriptor | `att-testdata/v1.0` |
+| Approved File Expression references | `att-approved-file-expression-refs/v1` |
 | DBHelper | `att-dbhelper/v2.6` |
 | MQHelper | `att-mqhelper/v1.3` |
 | HTTPHelper | `att-httphelper/v1.1` |
