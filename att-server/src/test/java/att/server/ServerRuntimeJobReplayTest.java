@@ -80,7 +80,7 @@ class ServerRuntimeJobReplayTest {
         Path ownerRoot=temp.resolve("owner-package");
         Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  centralConfigurationEditingEnabled: true\n  packageConfiguration: {sourceEditingEnabled: true}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n"
                 +(maxConcurrentLoad==null?"":"  maxConcurrentLoad: "+maxConcurrentLoad+"\n")
-                +"  queuedLimit: 2\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(root)+", "+ServerRuntimeTestSupport.yaml(ownerRoot)+"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(root)+"\n    owner: "+ServerRuntimeTestSupport.yaml(ownerRoot)+"\n");
+                +"  queuedLimit: 2\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(root)+", "+ServerRuntimeTestSupport.yaml(ownerRoot)+"]\n  entries:\n    p: {path: "+ServerRuntimeTestSupport.yaml(root)+", editors: [publisher]}\n    owner: "+ServerRuntimeTestSupport.yaml(ownerRoot)+"\n");
         Path libs=Files.createDirectory(temp.resolve("unified-libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
@@ -1762,11 +1762,14 @@ class ServerRuntimeJobReplayTest {
                     definition.set("target",ServerRuntime.JSON.valueToTree(Map.of("type",type,"id",target)));
                     if(!"case".equals(type))definition.putObject("input");
                 }
+                long capturesBeforeDraft=runtime.sourceClosureCaptureCount();
                 Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
+                assertEquals(capturesBeforeDraft+1,runtime.sourceClosureCaptureCount(),type+" must capture the approved closure");
                 long inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
                 String original=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));await(runtime,original);
-                assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                        "Draft submission should perform its freshness check and capture the selected source closure without re-inspecting the validated RUN input");
+                assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                        "RUN admission performs its freshness check");
+                assertEquals(capturesBeforeDraft+1,runtime.sourceClosureCaptureCount(),"RUN admission reuses the approved closure");
                 Map<String,Object> metadata=runtime.jobReplay(original,"alice");assertEquals(true,metadata.get("available"),type+": "+metadata);
                 assertFalse(metadata.toString().contains(fixture.root.toString()),"No host roots in browser replay data");
                 assertEquals(true,runtime.jobReplay(original,"bob").get("available"));
@@ -1807,18 +1810,24 @@ class ServerRuntimeJobReplayTest {
             original=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of("packageId","p","scenario","load/smoke.yaml","environment","SIT")),"alice").get("jobId"));await(runtime,original);
             JsonNode scenario=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion","att-load/v1.6","workloads",List.of(Map.of("id","inline","target",Map.of("type","template","id","SIMPLE"),"load",Map.of("users",1,"duration","1s")))));
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","p");body.put("environment","SIT");body.set("scenario",scenario);
+            long capturesBeforeDraft=runtime.sourceClosureCaptureCount();
             Map<String,Object> draft=runtime.createAdvancedLoadDraft(body,"alice");
+            assertEquals(capturesBeforeDraft+1,runtime.sourceClosureCaptureCount());
             long inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
             inlineJob=String.valueOf(runtime.submitAdvancedLoadDraft(submit(String.valueOf(draft.get("draftId"))),"alice").get("jobId"));await(runtime,inlineJob);
-            assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                    "Advanced Load submission should perform its freshness check and capture the selected source closure without validating the scenario twice");
+            assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                    "Advanced Load admission performs its freshness check");
+            assertEquals(capturesBeforeDraft+1,runtime.sourceClosureCaptureCount(),"Advanced Load admission reuses the approved closure");
             var quick=ServerRuntime.JSON.createObjectNode();quick.put("packageId","p");quick.put("environment","SIT");quick.put("model","virtualUsers");
             quick.putObject("target").put("type","template").put("id","SIMPLE");quick.putObject("input");quick.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","1s")));
+            capturesBeforeDraft=runtime.sourceClosureCaptureCount();
             Map<String,Object> quickDraft=runtime.createQuickLoadDraft(quick,"alice");
+            assertEquals(capturesBeforeDraft+1,runtime.sourceClosureCaptureCount());
             inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
             quickJob=String.valueOf(runtime.submitQuickLoadDraft(submit(String.valueOf(quickDraft.get("draftId"))),"alice").get("jobId"));await(runtime,quickJob);
-            assertEquals(inspectionsBeforeSubmit+2,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
-                    "Quick Load submission should perform its freshness check and capture the selected source closure without validating the scenario twice");
+            assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
+                    "Quick Load admission performs its freshness check");
+            assertEquals(capturesBeforeDraft+1,runtime.sourceClosureCaptureCount(),"Quick Load admission reuses the approved closure");
             Map<String,Object> unused=runtime.createAdvancedLoadDraft(body,"alice");clock.advance(Duration.ofMinutes(11));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getAdvancedLoadDraft(String.valueOf(unused.get("draftId")),"alice"));
         }
@@ -1846,6 +1855,8 @@ class ServerRuntimeJobReplayTest {
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.rerunJob(original,replayConfirmation(review,true,null),"alice"));
             runtime.store.setAuthActive("alice",true);
             Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),"# changed\n",java.nio.file.StandardOpenOption.APPEND);
+            runtime.store.createAuthUser("publisher","Publisher","unused","USER","csrf");
+            assertEquals(true,runtime.importConfiguredPackageSource("p","publisher","replay-stale-import").get("published"));
             ServerRuntime.JobConflictException mismatch=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.createJobReplayDraft(original,"alice"));
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",mismatch.code);
             ServerRuntime.JobConflictException stale=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.rerunJob(original,replayConfirmation(review,true,null),"alice"));
