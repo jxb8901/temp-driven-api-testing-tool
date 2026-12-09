@@ -46,7 +46,25 @@ public final class SourceRevisionProbe {
         switch (args[0]) {
             case "--publish-paused" -> publishPaused(args);
             case "--recover" -> recover(args);
+            case "--collect" -> collect(args);
             default -> throw new IllegalArgumentException("Unknown source revision probe mode");
+        }
+    }
+
+    private static void collect(String[] args) throws Exception {
+        Path data=Path.of(args[1]), source=Path.of(args[2]), ready=Path.of(args[3]),
+                proceed=Path.of(args[4]), result=Path.of(args[5]);
+        SourceFileTransaction transaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"owner",source);
+        JobSourceClosureStore closures=new JobSourceClosureStore(data);
+        Files.writeString(ready,"ready");
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+        while(!Files.exists(proceed)&&System.nanoTime()<deadline)Thread.sleep(10);
+        if(!Files.exists(proceed))throw new java.io.IOException("Collector timed out");
+        try(SourceRevisionStore.WriterLock ignored=transaction.lock(ChangeSetPublisher.PACKAGE_SOURCE,"owner",source)) {
+            var retained=closures.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,"owner");
+            transaction.pruneUnreferencedRevisions(ChangeSetPublisher.PACKAGE_SOURCE,"owner",source,retained);
+            Files.writeString(result,String.join(",",retained));
         }
     }
 

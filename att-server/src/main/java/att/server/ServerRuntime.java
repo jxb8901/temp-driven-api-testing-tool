@@ -1568,8 +1568,17 @@ final class ServerRuntime implements AutoCloseable {
                                 configuration.get("environment") instanceof String?(String)configuration.get("environment"):null,
                                 sourceProvenance.revisions,sourceProvenance.packageLogicalPaths,
                                 sourceProvenance.configLogicalPaths,JobSourceClosureStore.JOB_OWNER_PREFIX+id);
-                        sourceLease=jobSourceClosures.acquire(leaseRequest,selectedConfiguration.sourceWorkerConfigPath,
-                                sourceProvenance.dependencies,sourceProvenance.compiledFilePlans);
+                        // GC takes the same per-scope writer locks before reading the
+                        // durable lease index. Persist ownership before either lock is
+                        // released, including when a different Server performs GC.
+                        Path configuredPackage=registry.packages.get(packageId);
+                        if(configuredPackage==null)throw new StaleDraftException();
+                        Path configuredCentral=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
+                        var capturedProvenance=sourceProvenance;
+                        var capturedConfiguration=selectedConfiguration;
+                        sourceLease=sourceFileTransaction.withRevisionPairLocks(packageId,configuredPackage,configuredCentral,
+                                ()->jobSourceClosures.acquire(leaseRequest,capturedConfiguration.sourceWorkerConfigPath,
+                                        capturedProvenance.dependencies,capturedProvenance.compiledFilePlans));
                     }
                     workerSnapshot=jobSourceClosures.snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
                     request.sourceSnapshotArchivePath=workerSnapshot.archivePath.toString();
