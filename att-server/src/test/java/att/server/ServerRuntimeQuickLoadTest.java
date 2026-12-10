@@ -103,16 +103,27 @@ class ServerRuntimeQuickLoadTest {
             assertFalse(brokenFlowError.diagnostics.isEmpty());
             assertTrue(brokenFlowError.diagnostics.toString().contains("missing.inner.v1"),brokenFlowError.diagnostics.toString());
             assertTrue(brokenFlowError.diagnostics.toString().contains("suggestion"),brokenFlowError.diagnostics.toString());
+            String approvedPackageRevision=runtime.executionPackageRoot("p").getFileName().toString();
+            String approvedConfigRevision=runtime.executionCentralSourceRoot().getFileName().toString();
+            long beforeCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> draft=runtime.createQuickLoadDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
+            assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount());
             assertEquals(1,inspectorStarts.get(),"Quick Load inspection and draft validation should reuse one bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Draft validation must not invoke package Tools");
             assertFalse(draft.toString().contains("debugAccounts"));assertFalse(draft.toString().contains("testdata/load.yaml"));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getQuickLoadDraft(draftId,"bob"));
             assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar),"Draft validation must leave Debug sidecars unchanged");
             Map<String,Object> accepted=runtime.submitQuickLoadDraft(ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"alice");
+            assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount(),"Quick Load admission reuses its approved closure");
             String jobId=String.valueOf(accepted.get("jobId"));long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);Map<String,Object> record=runtime.jobRecord(jobId);
             while(!List.of("PASS","FAIL","ERROR","INVALID","CANCELLED").contains(record.get("status"))&&System.nanoTime()<deadline){Thread.sleep(20);record=runtime.jobRecord(jobId);}
             assertEquals("PASS",record.get("status"),String.valueOf(runtime.resultRecord(jobId)));
+            JobExecutionSpec spec=JobExecutionSpec.parse(runtime.store.executionSpec(jobId).get("spec"));
+            JsonNode revisions=spec.path("sourceProvenance").path("revisions");
+            assertEquals("p",revisions.path("packageSourceRevision").path("scopeId").asText());
+            assertEquals(approvedPackageRevision,revisions.path("packageSourceRevision").path("revision").asText());
+            assertEquals("central-runtime-config",revisions.path("configSource").path("scopeId").asText());
+            assertEquals(approvedConfigRevision,revisions.path("configSource").path("revision").asText());
             assertEquals("load",record.get("command"));assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar));
             long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
             while(((Number)runtime.counts().get("activeWorkers")).intValue()>0&&System.nanoTime()<releaseDeadline)Thread.sleep(10);
@@ -135,9 +146,11 @@ class ServerRuntimeQuickLoadTest {
             assertTrue(brokenAdvancedError.diagnostics.toString().contains("missing.inner.v1"),brokenAdvancedError.diagnostics.toString());
             assertEquals(1,inspectorStarts.get(),"Failed Advanced Load validation should stay on the existing Inspector");
             assertFalse(hasToolInvocation(jobsDirectory),"A rejected Advanced Load draft must not invoke package Tools");
+            long beforeAdvancedCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> advancedDraft;
             try { advancedDraft=runtime.createAdvancedLoadDraft(advancedBody,"alice"); }
             catch(ServerRuntime.DraftValidationException invalid) { throw new AssertionError(invalid.diagnostics.toString(),invalid); }
+            assertEquals(beforeAdvancedCapture+1,runtime.sourceClosureCaptureCount());
             String advancedDraftId=String.valueOf(advancedDraft.get("draftId"));
             assertEquals(Boolean.FALSE,advancedDraft.get("redacted"));assertTrue(advancedDraft.toString().contains("CORR-176"));assertTrue(advancedDraft.toString().contains("ARG-176"));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getAdvancedLoadDraft(advancedDraftId,"bob"));
@@ -152,7 +165,9 @@ class ServerRuntimeQuickLoadTest {
             assertNull(runtime.store.savedLoadScenario(savedRecord.id,runtime.store.localPreferenceSubject("bob")));
             com.fasterxml.jackson.databind.node.ObjectNode sensitiveBody=advancedBody.deepCopy();
             ((com.fasterxml.jackson.databind.node.ObjectNode)sensitiveBody.path("scenario").path("workloads").get(0).path("inputs")).put("password","private-value");
+            long beforeSensitiveCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> sensitiveDraft=runtime.createAdvancedLoadDraft(sensitiveBody,"alice");
+            assertEquals(beforeSensitiveCapture,runtime.sourceClosureCaptureCount(),"Sensitive inputs do not retain a closure");
             save.put("draftId",String.valueOf(sensitiveDraft.get("draftId")));
             assertThrows(IllegalArgumentException.class,()->runtime.saveLoadScenario(save,"alice"));
             assertEquals(1,runtime.store.savedLoadScenarioSummaries(aliceSubject,10,0).size());
@@ -160,6 +175,7 @@ class ServerRuntimeQuickLoadTest {
             assertEquals(1,inspectorStarts.get(),"Quick and Advanced Load validation should share the bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Advanced Load draft validation must not invoke package Tools");
             Map<String,Object> advancedAccepted=runtime.submitAdvancedLoadDraft(ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+advancedDraftId+"\"}"),"alice");
+            assertEquals(beforeSensitiveCapture,runtime.sourceClosureCaptureCount(),"Advanced Load admission reuses its approved closure");
             String advancedJobId=String.valueOf(advancedAccepted.get("jobId"));long advancedDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);Map<String,Object> advancedRecord=runtime.jobRecord(advancedJobId);
             while(!List.of("PASS","FAIL","ERROR","INVALID","CANCELLED").contains(advancedRecord.get("status"))&&System.nanoTime()<advancedDeadline){Thread.sleep(20);advancedRecord=runtime.jobRecord(advancedJobId);}
             assertEquals("PASS",advancedRecord.get("status"),"The executable Tool asserts it received both restored values: "+runtime.resultRecord(advancedJobId));
@@ -195,12 +211,50 @@ class ServerRuntimeQuickLoadTest {
             Files.writeString(templates.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\ndescription: changed\nactions:\n"
                     +"  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
             runtime.importConfiguredPackageSource("p","alice","test-import-stale-quick-load-template");
-            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(
+            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitQuickLoadDraft(
                     ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+stale.get("draftId")+"\"}"),"alice"));
 
             Map<String,Object> expired=runtime.createQuickLoadDraft(body,"alice");
             clock.advance(Duration.ofMinutes(11));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getQuickLoadDraft(String.valueOf(expired.get("draftId")),"alice"));
+            JsonNode expiredSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",expired.get("draftId")));
+            assertEquals("ATT-SERVER-DRAFT-EXPIRED",assertThrows(ServerRuntime.JobConflictException.class,
+                    ()->runtime.submitQuickLoadDraft(expiredSubmit,"alice")).code);
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(expiredSubmit,"bob"));
+            JsonNode staleSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",stale.get("draftId")));
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(staleSubmit,"bob"));
+
+            Map<String,Object> unavailable=runtime.createQuickLoadDraft(body,"alice");
+            JsonNode unavailableSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",unavailable.get("draftId")));
+            Path approvedRoot=runtime.packageRoot("p");
+            Path approvedTemplate=approvedRoot.resolve("templates/FORM/template.yaml");
+            var permissions=Files.getPosixFilePermissions(approvedTemplate);
+            var writable=new java.util.HashSet<>(permissions);
+            writable.add(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
+            byte[] approvedBytes=Files.readAllBytes(approvedTemplate);
+            try {
+                Files.setPosixFilePermissions(approvedTemplate,writable);
+                Files.writeString(approvedTemplate,"corrupt");
+                assertEquals("ATT-SOURCE-REVISION-CORRUPT",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitQuickLoadDraft(unavailableSubmit,"alice")).code);
+            } finally {
+                Files.write(approvedTemplate,approvedBytes);
+                Files.setPosixFilePermissions(approvedTemplate,permissions);
+            }
+            Path moved=approvedRoot.resolveSibling(approvedRoot.getFileName()+".missing-fixture");
+            var rootPermissions=Files.getPosixFilePermissions(approvedRoot);
+            var writableRoot=new java.util.HashSet<>(rootPermissions);
+            writableRoot.add(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
+            Files.setPosixFilePermissions(approvedRoot,writableRoot);
+            try {
+                Files.move(approvedRoot,moved);
+                assertEquals("ATT-SOURCE-REVISION-MISSING",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitQuickLoadDraft(unavailableSubmit,"alice")).code);
+                assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(unavailableSubmit,"bob"));
+            } finally {
+                if(Files.exists(moved))Files.move(moved,approvedRoot);
+                Files.setPosixFilePermissions(approvedRoot,rootPermissions);
+            }
         } finally {runtime.close();}
     }
 

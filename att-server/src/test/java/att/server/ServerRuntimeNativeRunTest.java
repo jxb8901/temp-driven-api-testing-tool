@@ -220,7 +220,7 @@ class ServerRuntimeNativeRunTest {
             Files.writeString(definition,definitionYaml(70,13));
             runtime.importConfiguredPackageSource("p","alice","test-import-stale-definition");
             // Configured-source import publishes the mutation and invalidates open Package drafts.
-            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(
+            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(
                     ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",staleDraft.get("draftId"))),"alice","alice"));
 
             Files.writeString(definition,original);
@@ -300,7 +300,7 @@ class ServerRuntimeNativeRunTest {
 
             Files.write(excelWorkbook,"changed after validation".getBytes(StandardCharsets.UTF_8));
             runtime.importConfiguredPackageSource("p","alice","test-import-stale-excel-workbook");
-            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
+            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
                     Map.of("packageId","p","draftId",excelDraft.get("draftId"))),"alice","alice"),
                     "Publishing a source workbook change after preview invalidates the accepted draft");
             Files.write(excelWorkbook,originalExcel);
@@ -598,7 +598,7 @@ class ServerRuntimeNativeRunTest {
             int jobsBeforeStaleSubmit=runtime.jobs.size();
             Files.writeString(refundDefinition,Files.readString(refundDefinition)+"\n# changed after suite draft\n");
             runtime.importConfiguredPackageSource("p","alice","test-import-stale-suite-definition");
-            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
+            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
                     Map.of("packageId","p","draftId",staleDraft.get("draftId"))),"alice","alice"));
             assertEquals(jobsBeforeStaleSubmit,runtime.jobs.size(),
                     "A changed Definition must reject the complete Suite before creating a Job");
@@ -827,9 +827,9 @@ class ServerRuntimeNativeRunTest {
             assertEquals(rerunId,runtime.rerunJob(original,replayConfirmation(review,true,"current"),"alice").get("jobId"),
                     "Confirming the same replay intent is idempotent");
             JobExecutionSpec rerunSpec=JobExecutionSpec.parse(runtime.store.executionSpec(rerunId).get("spec"));
-            assertEquals("current",rerunSpec.value.path("replay").path("sourcePolicy").asText());
-            assertEquals(originalRevision,rerunSpec.value.path("replay").path("originalRevision").asText());
-            assertEquals(review.get("currentRevision"),rerunSpec.value.path("replay").path("effectiveRevision").asText());
+            assertEquals("current",rerunSpec.view().path("replay").path("sourcePolicy").asText());
+            assertEquals(originalRevision,rerunSpec.view().path("replay").path("originalRevision").asText());
+            assertEquals(review.get("currentRevision"),rerunSpec.view().path("replay").path("effectiveRevision").asText());
             assertEquals(List.of("first"),runtime.jobs.get(rerunId).request.nativeResolvedCaseIds);
             Map<String,Object> rerunResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,rerunId);
             assertEquals("PASS",((Map<?,?>)rerunResult.get("job")).get("status"),rerunResult.toString());

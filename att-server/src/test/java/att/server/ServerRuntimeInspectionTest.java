@@ -223,7 +223,7 @@ class ServerRuntimeInspectionTest {
 
             Files.writeString(debugSidecar,"schemaVersion: att-debug/v1.2\ninputs:\n  value: changed\n");
             runtime.importConfiguredPackageSource("p","alice","test-import-stale-debug-sidecar");
-            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitDebugDraft(
+            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitDebugDraft(
                     ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"alice"));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getDebugDraft(draftId,"alice"));
             assertTrue(Files.exists(debugSidecar));

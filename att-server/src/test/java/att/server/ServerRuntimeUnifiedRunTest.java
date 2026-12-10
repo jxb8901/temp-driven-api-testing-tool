@@ -121,7 +121,7 @@ class ServerRuntimeUnifiedRunTest {
             Map<String,Object> stale=runtime.createRunDraft(selection,"alice");
             Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),"\n# package changed\n",java.nio.file.StandardOpenOption.APPEND);
             runtime.importConfiguredPackageSource("p","alice","test-import-stale-unified-template");
-            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",stale.get("draftId"))),"alice","alice"));
+            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",stale.get("draftId"))),"alice","alice"));
 
             var debugInput=ServerRuntime.JSON.createObjectNode();debugInput.put("packageId","p");
             debugInput.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","SIMPLE")));
