@@ -117,14 +117,18 @@ async function main() {
     await selectFixture(authFailureContext, fixture.origin, 'authenticated');
     await authFailurePage.setExtraHTTPHeaders({ Authorization: 'Basic Zm9vOmJhcg==' });
     await authFailurePage.goto(base);
-    await authFailurePage.getByText(/Could not load recent jobs/i).waitFor();
+    await authFailurePage.getByText(/This page is unavailable for your account/i).waitFor();
+    assert.equal(authFailureResponses.some(response => response.startsWith('401 ') && response.endsWith('/auth/capabilities')), true,
+      'an invalid session must fail the access check before any operational API request');
+    assert.equal(authFailureResponses.some(response => /\/jobs(?:\?|$)/.test(response.split(' ').slice(1).join(' '))), false,
+      'the dashboard must not request Jobs after access is denied');
     await authFailurePage.goto(`${base}#/packages`);
-    try { await authFailurePage.getByText(/Could not load packages/i).waitFor({ timeout: 10000 }); }
+    try { await authFailurePage.getByText(/This page is unavailable for your account/i).waitFor({ timeout: 10000 }); }
     catch (error) {
       console.error(JSON.stringify({ url: authFailurePage.url(), apiResponses: authFailureResponses, body: await authFailurePage.locator('body').innerText() }));
       throw error;
     }
-    assert.equal(await authFailurePage.locator('#retry-packages').isVisible(), true, 'authentication errors remain retryable');
+    assert.equal(await authFailurePage.locator('#retry-packages').count(), 0, 'a denied account must not receive operational retry controls');
     await authFailureContext.close();
 
     await selectFixture(context, fixture.origin, 'empty');
@@ -139,7 +143,9 @@ async function main() {
     await selectFixture(context, fixture.origin, 'error');
     await page.reload();
     await page.goto(base);
-    await page.getByText(/Could not load recent jobs/i).waitFor();
+    await page.locator('#jobs-state').getByText(/Could not load recent jobs/i).waitFor();
+    assert.equal(apiResponses.some(response => response.startsWith('503 ') && response.endsWith('/jobs')),
+      true, 'an authorized Jobs network failure must reach the visible Dashboard error state');
     await page.goto(`${base}#/packages`);
     await page.getByText(/Could not load packages/i).waitFor();
     assert.equal(await page.locator('#retry-packages').isVisible(), true);

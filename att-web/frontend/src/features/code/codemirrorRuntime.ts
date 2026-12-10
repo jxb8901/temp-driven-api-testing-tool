@@ -189,7 +189,11 @@ export async function createEditor(host: HTMLElement, options: EditorOptions): P
     language,
     options.readOnly ? [] : autocompletion({ override: [testdataCompletionSource(options.suggestions || [])] }),
     EditorView.theme({
-      '&': { height: '100%', fontSize: '0.875rem' },
+      '&': {
+        height: '100%', fontSize: '0.875rem',
+        backgroundColor: 'var(--att-color-surface, #fff)',
+        color: 'var(--att-color-text, #172033)',
+      },
       '.cm-scroller': { overflow: 'auto', fontFamily: 'var(--att-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)' },
       '.cm-content': { padding: '0.75rem 0', minHeight: '100%' },
       '.cm-line': { padding: '0 0.75rem' },
