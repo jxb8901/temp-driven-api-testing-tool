@@ -241,7 +241,12 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         return owner.split(":")[1];
     }
 
-    /** Only remove records wholly owned by one provably dead session; preserve all ambiguity. */
+    /**
+     * Reclaim only a quiescent draft whose session lock proves its Server stopped.
+     * The lock does not fence descendant Workers. An admission owner has no durable
+     * link to a Job row or Worker fence, so even an empty Job table cannot prove
+     * that the admission's readers stopped. Keep that owner and log the ambiguity.
+     */
     private void recoverTemporaryOwners() throws IOException {
         refreshDurableLeases();
         if(leaseIndexIncomplete)throw new IOException("The immutable source lease index is incomplete");

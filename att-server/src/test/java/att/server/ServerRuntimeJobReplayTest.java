@@ -1978,7 +1978,16 @@ class ServerRuntimeJobReplayTest {
                 LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of("name","LOAD replay","executionType","load","packageId","p","environment","SIT","draftId",scheduleReview.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
                 assertEquals(source,schedule.sourceJobId);
                 String scheduled=String.valueOf(runtime.triggerLoadSchedule(schedule.id,"alice").get("jobId"));await(runtime,scheduled);
+                String scheduleOwner="schedule:"+schedule.id+":"+schedule.snapshotVersion;
+                var scheduledOwners=new JobSourceClosureStore(data.toRealPath());
+                var scheduleSnapshot=scheduledOwners.snapshotForOwner(scheduleOwner);
+                assertEquals(scheduleSnapshot.leaseId,scheduledOwners.snapshotForOwner("job:"+scheduled).leaseId);
                 runtime.deleteLoadSchedule(schedule.id,"alice");
+                var remainingOwners=new JobSourceClosureStore(data.toRealPath());
+                assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
+                        ()->remainingOwners.snapshotForOwner(scheduleOwner));
+                assertEquals(scheduleSnapshot.leaseId,remainingOwners.snapshotForOwner("job:"+scheduled).leaseId);
+                assertTrue(Files.isRegularFile(scheduleSnapshot.archivePath));
                 assertFalse(runtime.jobReplay(scheduled,"alice").containsKey("originatingScheduleId"));
                 assertEquals(true,runtime.jobReplay(scheduled,"bob").get("available"));
                 assertNotNull(runtime.createJobReplayDraft(scheduled,"bob").get("draftId"));
@@ -1993,6 +2002,23 @@ class ServerRuntimeJobReplayTest {
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",mismatch.code);
             ServerRuntime.JobConflictException stale=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.rerunJob(original,replayConfirmation(review,true,null),"alice"));
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",stale.code);
+
+            String domain=ChangeSetPublisher.PACKAGE_SOURCE;
+            String currentRevision=runtime.executionPackageRoot("p").getFileName().toString();
+            assertNotEquals(currentRevision,protectedRevision.getFileName().toString());
+            Path historyOnly=Files.createDirectory(revisionDirectory.resolve("REEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"));
+            seedReplayHistory(runtime,0,historyOnly.getFileName().toString(),protectedRevision.getFileName().toString());
+            cleanup.invoke(runtime,domain,"p",fixture.root);
+            assertTrue(Files.isDirectory(historyOnly),"unexpired history protects its own revision");
+            int limit=ChangeSetPublisher.MAX_HISTORY_RECORDS;
+            for(int i=1;i<=limit;i++)seedReplayHistory(runtime,i,currentRevision,currentRevision);
+            assertTrue(runtime.store.sourcePublicationHistory(domain,"p",0,1).total>limit);
+            cleanup.invoke(runtime,domain,"p",fixture.root);
+            assertEquals(limit,runtime.store.sourcePublicationHistory(domain,"p",0,1).total);
+            assertFalse(Files.exists(historyOnly),"expired history alone no longer pins this revision");
+            assertTrue(Files.isDirectory(protectedRevision),"the accepted Job still protects its non-active revision");
+            assertEquals(historical.leaseId,new JobSourceClosureStore(data.toRealPath()).snapshotForOwner("job:"+original).leaseId);
+
             runtime.pinJob(original,false,"alice");
             assertEquals("MARKED",runtime.deleteJob(original,"alice").get("outcome"));
             assertTrue(runtime.store.claimRequestedDeletion(original,Long.MAX_VALUE));
@@ -2022,6 +2048,14 @@ class ServerRuntimeJobReplayTest {
                     "restart completes source release for a durably claimed deletion");
             assertTrue(restarted.reconcileDeletingJobs(),"terminal cleanup is idempotent");
         }
+    }
+
+    private static void seedReplayHistory(ServerRuntime runtime,int index,String before,String after) throws Exception {
+        Instant created=Instant.parse(index==0?"2000-01-01T00:00:00Z":"2099-01-01T00:00:00Z").plusSeconds(index);
+        runtime.store.persistSourcePublicationAudit(new SourceFileTransaction.AuditRecord(
+                "T"+String.format(java.util.Locale.ROOT,"%032X",index),"alice",ChangeSetPublisher.PACKAGE_SOURCE,
+                "p","SOURCE_PUBLISH","COMMITTED","a".repeat(64),"b".repeat(64),null,List.of(),
+                before,after,null,"NOT_APPLICABLE",created.toString()));
     }
 
     @Test void currentPackageReplayCreatesEditableBoundDraftAndKeepsPathBackedLoadIndependent() throws Exception {
