@@ -65,15 +65,23 @@ testcase:
 templates:
   root: templates
 ''')
+shared_tools = home / 'config/tools'
+shared_tools.mkdir(parents=True)
+(home / 'config/source-references.yaml').write_text("helperFile: '&{config/tools/att-helper.sh}'\n")
+(shared_tools / 'att-helper.sh').write_text(
+    '# ATT #466 synthetic safe-source fixture\necho password=ATT466_SYNTHETIC_SECRET_CANARY_ONLY\n')
 packages = state / 'packages'
 for package in ('default', 'payments'):
     pkg = packages / package
-    for relative in ['testcase', 'templates/LOCAL_SMOKE', 'tools/demo', 'load', 'testdata']:
+    for relative in ['testcase', 'templates/LOCAL_SMOKE', 'templates/READ_ONLY_LINKS', 'tools/demo', 'load', 'testdata']:
         (pkg / relative).mkdir(parents=True)
     files = {
         'package.yaml': 'schemaVersion: att-package/v1\ntestdata: {descriptors: [testdata/generated.yaml]}\n',
         'templates/LOCAL_SMOKE/template.yaml': 'schemaVersion: att-template/v3.6\nname: LOCAL_SMOKE\ndescription: Loopback log-only workload\nactions:\n  message:\n    type: log\n    message: baseline fixture\n',
         'templates/LOCAL_SMOKE/debug.yaml': 'schemaVersion: att-debug/v1.2\ninputs: {}\n',
+        'templates/READ_ONLY_LINKS/template.yaml': "schemaVersion: att-template/v3.6\nname: READ_ONLY_LINKS\ndescription: Synthetic read-only Visual and File Expression fixture\nactions:\n  inspectPayload:\n    type: log\n    message: '&{./payload.xml}'\n",
+        'templates/READ_ONLY_LINKS/debug.yaml': 'schemaVersion: att-debug/v1.2\ninputs: {}\n',
+        'templates/READ_ONLY_LINKS/payload.xml': '<fixture>ATT466_SAFE_PACKAGE_PAYLOAD</fixture>\n',
         'tools/demo/tool-group.yaml': 'schemaVersion: att-tool-group/v3.0\nid: demo\nname: Fixture group\ndescription: Read-only fixture group\ntools: [inspect.yaml]\n',
         'tools/demo/inspect.yaml': 'schemaVersion: att-tool/v1\nid: inspect\nname: Fixture Tool\ncommand: [sh, tools/demo/check.sh]\nstdoutFormat: text\narguments: {}\n',
         'tools/demo/check.sh': '#!/bin/sh\necho safe\n',
@@ -100,6 +108,9 @@ for package in ('default', 'payments'):
     queuedLimit: 8
     timeoutMs: 30000
     heapMaxMb: 256
+    safeTextSources:
+      default:
+        - config/tools/att-helper.sh
   scheduling:
     enabled: true
 workers:

@@ -1,6 +1,6 @@
 # Issue #466 packaged WAR comparison
 
-The M0 report and comparison matrix are in [Phase 1C QA](../../../docs/maintenance/phase-1c-qa.md). Run the existing `ServerWarUiIT` and its Playwright scenarios for execution, artifact and schedule coverage. This supplemental browser check records ordinary role navigation on an external Tomcat serving the packaged WAR under `/tools/att`.
+The M0 report and comparison matrix are in [Phase 1C QA](../../../docs/maintenance/phase-1c-qa.md). Run the existing `ServerWarUiIT` and its Playwright scenarios for execution, artifacts, schedules, saved scenarios, CLI diagnostics and history coverage. This supplemental browser check records ordinary role navigation on an external Tomcat serving the packaged WAR under `/tools/att`.
 
 ## Run the stock Tomcat browser check
 
@@ -22,11 +22,24 @@ tools/ui-acceptance/issue-466/run-stock.sh "$ATT_TEST_CHECKOUT" local 24667 true
 
 The auth mode and legacy flags are part of the test inputs. `false` and `true` set both flags; `central-only` and `package-only` set one at a time. For full coverage run all four values in both auth modes. The launcher refuses to reuse a mode/flag state directory. Use a new evidence directory for each rerun or comparison. The fixture provisions disposable accounts and Packages and starts Tomcat on loopback. It stops Tomcat when the check exits. Keep generated fixture state out of version control.
 
-The launcher records health and version JSON, Tomcat output, and `studio.jsonl` containing observed routes, view state, HTTP statuses and available correlation IDs. Baseline mode records the existing UI behavior. Set `ATT_466_ASSERT_CANDIDATE=1` for the integrated candidate to require ADMIN-only Configuration access, ongoing Jobs separation, safe Tool context, absence of source authoring UI and requests, and absence of uncaught page errors on the observed paths. Set `ATT_466_OPERATIONAL_SMOKE=1` to run Config, Package and Template Validate, ordinary RUN and DEBUG validate-to-admission, short LOAD, safe monitoring/history reads, and a Schedule occurrence. The matrix lists separate owner checks for legacy mutation retirement, additional resource types, registry removal, and populated upgrades.
+The launcher records health and version JSON, Tomcat output, and `studio.jsonl` containing observed routes, view state, HTTP statuses and available correlation IDs. Baseline mode records the existing UI behavior. Set `ATT_466_ASSERT_CANDIDATE=1` for the integrated candidate to require ADMIN-only Configuration access, ongoing Jobs separation, safe Tool context, absence of source authoring UI and requests, and absence of uncaught page errors on the observed paths. Set `ATT_466_OPERATIONAL_SMOKE=1` to run Config, Package and Template Validate, ordinary RUN and DEBUG validate-to-admission, short LOAD, safe monitoring/history reads, and a Schedule occurrence.
 
-The candidate run uses a dark browser theme for every role. It deep-links the ADMIN-only Shared Configuration YAML source and checks the rendered read-only editor, verifies the source capability is false, and checks ordinary Package Tool reads. It records the safe Config file catalog, activation status, Jobs authorization, monitoring, validation summary, Job results, Schedule records and Schedule occurrence history. The Workspace check treats the “Workspace is unselected” context notice as a valid route explanation; it checks main content for missing source and the full visible page for the route/workspace notice. A Workspace change must preserve the deep-linked Package Tool source.
+The candidate run uses a dark browser theme for every role. It deep-links the ADMIN-only Shared Configuration YAML source and checks the rendered read-only editor, verifies the source capability is false, and checks ordinary Package Tool reads. It records the safe Config file catalog, activation status, Jobs authorization, monitoring, validation summary, Job results, Schedule records and Schedule occurrence history. Source, Visual and Dependencies views also open synthetic File Expression references read-only. Shared Config includes a synthetic canary marker; the check verifies it is absent from the displayed YAML and redacted helper output, and does not read production secrets. The Workspace check treats the “Workspace is unselected” context notice as a valid route explanation; it checks main content for missing source and the full visible page for the route/workspace notice. A Workspace change must preserve the deep-linked Package Tool source.
+
+The operational smoke includes Quick LOAD through the supported UI and `/jobs/load` admission, PASS result, short LOAD archive and primary report, artifact status, and a Schedule description edit through the UI. It does not assert a V2 report when the disposable fixture has `loadReportV2` disabled.
 
 The candidate launcher requires a non-root Tomcat process and verifies both legacy authoring flags emit the documented deprecation warning. Run all four flag values in both auth modes to show neither flag can enable authoring alone or together.
+
+## Registry removal on disposable fixture
+
+This supplemental paired check removes the synthetic `payments` entry using the normal server config and Tomcat restart, then opens its stale Package route as an ordinary observer. Use a new evidence directory and port for each run. The M0 replay allows only 20 stale-Package API requests before aborting additional requests, so a repeated-read loop cannot grow into a large local log. This cap is test instrumentation for the M0 comparison; the integrated candidate path has no stale-Package API request.
+
+```sh
+ATT_466_ASSERT_CANDIDATE=0 tools/ui-acceptance/issue-466/run-registry-removal.sh "$ATT_M0_CHECKOUT" 24670
+ATT_466_ASSERT_CANDIDATE=1 tools/ui-acceptance/issue-466/run-registry-removal.sh "$ATT_CANDIDATE_CHECKOUT" 24671
+```
+
+The script records `registry-before.json`, `registry-after.json`, and `registry-removal.jsonl` under the fixture directory. It checks the normal read-only package catalog after restart, unavailable-route text, preserved UAT context, no default-Package fallback, no authoring request, and no browser error. Registry and route data are disposable.
 
 ## Upgrade disposable M0 data
 

@@ -23,9 +23,12 @@ async function operations(page, api, mode, report) {
                 http: response.status, code: body.error?.code || body.code,
                 requestId: body.requestId || body.error?.requestId || response.headers.get('X-Request-ID'),
                 status: body.status, overallStatus: body.overallStatus, schemaVersion: body.schemaVersion,
+                archiveStatus: body.archiveStatus, archiveItemsCount: body.archiveItemsCount,
+                primaryReports: body.primaryReports?.map(({ path, name, size, report }) => ({ path, name, size, report })),
+                loadReportV2State: body.loadReportV2?.state,
                 draftId: body.draftId, jobId: body.jobId, scheduleId: body.id,
                 reportStatus: body.job?.status,
-                items: body.items?.map(({ jobId, id, resourceId, name, logicalId }) => ({ jobId, id, resourceId, name, logicalId })),
+                items: body.items?.map(({ jobId, id, resourceId, name, logicalId, path, category, size }) => ({ jobId, id, resourceId, name, logicalId, path, category, size })),
                 jobIds: body.items?.map(item => item.jobId).filter(Boolean),
                 scheduleIds: body.items?.map(item => item.id).filter(Boolean),
                 executionJobIds: body.items?.map(item => item.jobId).filter(Boolean),
@@ -53,6 +56,21 @@ async function operations(page, api, mode, report) {
                 assert.equal(detail.status, 'PASS', id + ' Worker result');
                 const payload = await checked(id + '-RESULT', route + '/result', 200);
                 assert.equal(payload.reportStatus, 'PASS');
+                if (id === 'LOAD') {
+                    let artifacts = await exchange(route + '/artifacts?limit=100');
+                    const deadline = Date.now() + 30000;
+                    while (artifacts.http === 200 && artifacts.archiveStatus
+                        && !['READY', 'FAILED'].includes(artifacts.archiveStatus) && Date.now() < deadline) {
+                        await delay(500);
+                        artifacts = await exchange(route + '/artifacts?limit=100');
+                    }
+                    report({ id: 'LOAD-REPORT-ARTIFACTS', ...artifacts });
+                    assert.equal(artifacts.http, 200, 'Short LOAD artifacts must remain readable');
+                    assert.equal(artifacts.archiveStatus, 'READY', 'Short LOAD report/artifact archive must become ready');
+                    assert.ok((artifacts.primaryReports || []).length > 0, 'Short LOAD must retain a primary report artifact');
+                    const artifactStatus = await checked('LOAD-ARTIFACT-STATUS', route + '/artifacts/status', 200);
+                    report({ id: 'LOAD-REPORT-V2-STATUS', state: artifactStatus.loadReportV2State });
+                }
                 return { jobId: result.jobId, status: detail.status };
             }
             await delay(500);
