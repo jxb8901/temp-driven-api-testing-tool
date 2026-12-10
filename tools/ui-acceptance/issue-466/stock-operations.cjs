@@ -24,7 +24,12 @@ async function operations(page, api, mode, report) {
                 requestId: body.requestId || body.error?.requestId || response.headers.get('X-Request-ID'),
                 status: body.status, overallStatus: body.overallStatus, schemaVersion: body.schemaVersion,
                 draftId: body.draftId, jobId: body.jobId, scheduleId: body.id,
-                reportStatus: body.job?.status, jobIds: body.items?.map(item => item.jobId).filter(Boolean),
+                reportStatus: body.job?.status,
+                items: body.items?.map(({ jobId, id, resourceId, name, logicalId }) => ({ jobId, id, resourceId, name, logicalId })),
+                jobIds: body.items?.map(item => item.jobId).filter(Boolean),
+                scheduleIds: body.items?.map(item => item.id).filter(Boolean),
+                executionJobIds: body.items?.map(item => item.jobId).filter(Boolean),
+                diagnostics: body.diagnostics?.map(item => ({ code: item.code, summary: item.summary, requestId: item.requestId })),
             };
         }, { url: api + route, input: data, csrf: identity.csrf });
     }
@@ -48,7 +53,7 @@ async function operations(page, api, mode, report) {
                 assert.equal(detail.status, 'PASS', id + ' Worker result');
                 const payload = await checked(id + '-RESULT', route + '/result', 200);
                 assert.equal(payload.reportStatus, 'PASS');
-                return;
+                return { jobId: result.jobId, status: detail.status };
             }
             await delay(500);
         }
@@ -58,13 +63,45 @@ async function operations(page, api, mode, report) {
     const packageId = 'default';
     const environment = 'SIT';
     const target = { type: 'template', id: 'LOCAL_SMOKE' };
+    const templates = await checked('VALIDATE-TARGET-CATALOG', '/packages/' + packageId + '/resources?type=template&limit=100', 200);
+    const template = templates.items?.find(item => item.name === 'LOCAL_SMOKE');
+    assert.ok(template?.resourceId, 'The ordinary role must read the fixture Template resource ID');
+    await checked('HEALTH', '/health', 200);
+    await checked('MONITORING-SAFE', '/monitoring', 200);
+    await checked('VALIDATION-HISTORY', '/validations/summary', 200);
+    const scheduleHistoryBefore = await checked('SCHEDULE-HISTORY-BEFORE', '/load-schedules', 200);
     const before = await checked('VALIDATE-JOBS-BEFORE', '/jobs?limit=10', 200);
+    const requirePriorData = process.env.ATT_466_REQUIRE_PRIOR_DATA === '1';
+    let priorJobId;
+    let priorScheduleId;
+    if (requirePriorData) {
+        assert.ok(before.jobIds?.length >= 4, 'The upgraded H2 store must retain its prior Jobs');
+        assert.ok(scheduleHistoryBefore.scheduleIds?.length >= 1, 'The upgraded H2 store must retain a prior Schedule');
+        priorJobId = before.jobIds[0];
+        priorScheduleId = scheduleHistoryBefore.scheduleIds[0];
+        report({ id: 'PRIOR-DATA-PRESENT', priorJobIds: before.jobIds, priorScheduleIds: scheduleHistoryBefore.scheduleIds });
+        const priorJob = await checked('PRIOR-JOB-DETAIL', '/jobs/' + encodeURIComponent(priorJobId), 200);
+        assert.equal(priorJob.status, 'PASS');
+        const priorResult = await checked('PRIOR-JOB-RESULT', '/jobs/' + encodeURIComponent(priorJobId) + '/result', 200);
+        assert.equal(priorResult.reportStatus, 'PASS');
+        await checked('PRIOR-JOB-ARTIFACT-STATUS', '/jobs/' + encodeURIComponent(priorJobId) + '/artifacts/status', 200);
+        await checked('PRIOR-SCHEDULE-DETAIL', '/load-schedules/' + encodeURIComponent(priorScheduleId), 200);
+        const priorScheduleRuns = await checked('PRIOR-SCHEDULE-HISTORY', '/load-schedules/' + encodeURIComponent(priorScheduleId) + '/executions?limit=10', 200);
+        assert.ok(priorScheduleRuns.executionJobIds?.some(jobId => before.jobIds.includes(jobId)), 'The prior Schedule must retain its occurrence link');
+    }
     const validation = await checked('VALIDATE-CFG', '/validation', 200, { command: 'validate', targetKind: 'config' });
     assert.equal(validation.schemaVersion, 'att-validation/v1');
     assert.equal(validation.overallStatus, 'PASS');
-    const after = await checked('VALIDATE-JOBS-AFTER', '/jobs?limit=10', 200);
-    assert.deepEqual(after.jobIds, before.jobIds, 'Standalone validation must leave the Jobs list unchanged');
+    const packageValidation = await checked('VALIDATE-PACKAGE', '/validation', 200, { command: 'validate', targetKind: 'package', packageId });
+    assert.equal(packageValidation.overallStatus, 'PASS');
+    const templateValidation = await checked('VALIDATE-TEMPLATE', '/validation', 200, {
+        command: 'validate', targetKind: 'template', packageId, target: template.resourceId, environment,
+    });
+    assert.equal(templateValidation.overallStatus, 'PASS');
+    const afterValidate = await checked('VALIDATE-JOBS-AFTER', '/jobs?limit=10', 200);
+    assert.deepEqual(afterValidate.jobIds, before.jobIds, 'Standalone validation must leave the Jobs list unchanged');
 
+    const completedJobs = {};
     for (const type of ['run', 'debug']) {
         const draftInput = type === 'run' ? {
             schemaVersion: 'att-execution/v1', executionType: 'run', packageId, environment, target, input: {}, options: { debug: false },
@@ -72,17 +109,29 @@ async function operations(page, api, mode, report) {
         const draft = await checked(type.toUpperCase() + '-VALIDATE', '/drafts/' + type, 201, draftInput);
         assert.ok(draft.draftId);
         const accepted = await checked(type.toUpperCase() + '-ADMISSION', '/jobs/' + type, 202, { packageId, draftId: draft.draftId });
-        await job(type.toUpperCase(), accepted);
+        completedJobs[type] = await job(type.toUpperCase(), accepted);
     }
 
     const scenario = 'load/scenario.yaml';
-    await job('LOAD', await checked('LOAD-ADMISSION', '/jobs/load', 202, { packageId, scenario, environment }));
+    completedJobs.load = await job('LOAD', await checked('LOAD-ADMISSION', '/jobs/load', 202, { packageId, scenario, environment }));
     await checked('SCHEDULE-PREVIEW', '/load-schedules/preview', 200, { timezone: 'UTC', cron: '0 2 * * *' });
     const schedule = await checked('SCHEDULE-CREATE', '/load-schedules', 201, {
         name: 'Fixture Schedule', packageId, scenario, environment, timezone: 'UTC', cron: '0 2 * * *', maxConcurrentRuns: 1, enabled: false,
     });
     assert.ok(schedule.scheduleId);
-    await job('SCHEDULE', await checked('SCHEDULE-TRIGGER', '/load-schedules/' + encodeURIComponent(schedule.scheduleId) + '/trigger', 202, {}));
+    completedJobs.schedule = await job('SCHEDULE', await checked('SCHEDULE-TRIGGER', '/load-schedules/' + encodeURIComponent(schedule.scheduleId) + '/trigger', 202, {}));
+    const scheduleHistory = await checked('SCHEDULE-HISTORY-AFTER', '/load-schedules/' + encodeURIComponent(schedule.scheduleId) + '/executions?limit=10', 200);
+    assert.ok(scheduleHistory.executionJobIds?.includes(completedJobs.schedule.jobId), 'The schedule occurrence must remain in safe history');
+    const listedSchedules = await checked('SCHEDULE-LIST', '/load-schedules', 200);
+    assert.ok(listedSchedules.scheduleIds?.includes(schedule.scheduleId), 'The created Schedule must remain readable');
+    const jobsFinal = await checked('JOBS-HISTORY', '/jobs?limit=10', 200);
+    for (const result of Object.values(completedJobs)) assert.ok(jobsFinal.jobIds?.includes(result.jobId), result.jobId + ' must remain in safe Jobs history');
+    if (requirePriorData) {
+        for (const jobId of before.jobIds) assert.ok(jobsFinal.jobIds?.includes(jobId), jobId + ' must survive the candidate code upgrade');
+        for (const scheduleId of scheduleHistoryBefore.scheduleIds) assert.ok(listedSchedules.scheduleIds?.includes(scheduleId), scheduleId + ' must survive the candidate code upgrade');
+        report({ id: 'PRIOR-DATA-PRESERVED', priorJobIds: before.jobIds, priorScheduleIds: scheduleHistoryBefore.scheduleIds });
+    }
+    return { runJobId: completedJobs.run.jobId, jobIds: Object.values(completedJobs).map(item => item.jobId), scheduleId: schedule.scheduleId, priorJobId };
 }
 
 module.exports = { operations };

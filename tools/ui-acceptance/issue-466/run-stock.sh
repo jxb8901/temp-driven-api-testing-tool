@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 umask 077
+if [ "${ATT_466_ASSERT_CANDIDATE:-0}" = 1 ] && [ "$(id -u)" -eq 0 ]; then
+    echo "Run the candidate Tomcat check as a non-root user." >&2
+    exit 1
+fi
 scripts=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 evidence=${ATT_466_EVIDENCE_DIR:?Set ATT_466_EVIDENCE_DIR to a fresh private directory outside the checkout}
 mkdir -p "$evidence"
@@ -36,3 +40,7 @@ done
 test -s "$state/health.json" || { tail -35 "$state/tomcat.log" >&2; exit 1; }
 curl --fail --silent "$base/tools/att/api/v1/version" >"$state/version.json"
 node "$scripts/stock-studio.cjs" "$worktree" "$base" "$mode" "$state" >"$state/studio.jsonl" 2>"$state/studio.err"
+if [ "${ATT_466_ASSERT_CANDIDATE:-0}" = 1 ]; then
+    grep -Fq 'server.centralConfigurationEditingEnabled is deprecated and cannot enable online source authoring.' "$state/tomcat.log"
+    grep -Fq 'server.packageConfiguration.sourceEditingEnabled is deprecated and cannot enable online source authoring.' "$state/tomcat.log"
+fi

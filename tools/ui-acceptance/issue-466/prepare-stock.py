@@ -9,8 +9,10 @@ worktree, mode, port, editing, evidence, tomcat_home = sys.argv[1:]
 root = pathlib.Path(evidence).resolve()
 worktree = pathlib.Path(worktree).resolve()
 port = int(port)
-if mode not in ('container', 'local') or editing not in ('true', 'false') or not 1024 <= port <= 65535:
-    raise SystemExit('Use container or local mode, a nonprivileged port, and true or false legacy flags.')
+if mode not in ('container', 'local') or editing not in ('true', 'false', 'central-only', 'package-only') or not 1024 <= port <= 65535:
+    raise SystemExit('Use container or local mode, a nonprivileged port, and false, true, central-only, or package-only legacy flags.')
+central_editing = editing in ('true', 'central-only')
+package_editing = editing in ('true', 'package-only')
 state = root / ('stock-' + mode + '-' + editing)
 if root.is_relative_to(worktree):
     raise SystemExit("Keep the evidence directory outside the tested checkout.")
@@ -85,9 +87,9 @@ for package in ('default', 'payments'):
   auth:
     mode: {mode}
   authenticationRequired: true
-  centralConfigurationEditingEnabled: {editing}
+  centralConfigurationEditingEnabled: {str(central_editing).lower()}
   packageConfiguration:
-    sourceEditingEnabled: {editing}
+    sourceEditingEnabled: {str(package_editing).lower()}
   runtimeConfigPath: {json.dumps(str(home / 'config/config.yaml'))}
   dataDir: {json.dumps(str(state / 'data'))}
   inlineLoad:

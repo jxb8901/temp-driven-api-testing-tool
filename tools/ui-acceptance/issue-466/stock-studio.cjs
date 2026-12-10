@@ -41,6 +41,7 @@ async function provisionLocal() {
 async function check(browser, loginId) {
     const auth = mode === 'container' ? { httpCredentials: { username: loginId, password } } : {};
     const context = await browser.newContext({ ...auth, locale: 'en-US' });
+    await context.addInitScript(() => localStorage.setItem('att-ui-theme', 'dark'));
     if (mode === 'local') {
         const login = await context.request.post(api + '/auth/login', { headers: { Origin: base }, data: { loginId, password } });
         assert.equal(login.status(), 200);
@@ -65,17 +66,23 @@ async function check(browser, loginId) {
         await page.waitForLoadState('networkidle', { timeout: 6500 }).catch(() => {});
         const headings = await page.locator('main h1, main h2').allTextContents();
         const body = await page.locator('main').innerText({ timeout: 1500 }).catch(() => '');
+        const pageText = await page.locator('body').innerText({ timeout: 1500 }).catch(() => '');
         const observed = {
             id, http: nav?.status(), hash: new URL(page.url()).hash, headings: headings.slice(0, 8),
             configNav: await page.locator('a[data-nav="configuration"]').count(),
+            theme: await page.locator('html').getAttribute('data-theme'),
             workspaceNoSelection: /no (?:workspace )?package (?:is )?selected|select a package/i.test(body),
+            workspaceNotice: pageText.match(/Browsing Package [^;]+; Workspace is [^.]+\./)?.[0] || null,
             sourcePath: await page.locator('.att-source-path code').allTextContents(),
-            sourceEditorLabels: (await page.getByRole('button').allTextContents()).map(x => x.trim()).filter(x => /^(Edit source|Stage|Publish|History|Restore|Create draft|Discard draft)$/i.test(x)),
+            sourceText: (await page.locator('.cm-content').allTextContents()).join('\n'),
+            sourceReadOnly: (await page.locator('.cm-content').first().getAttribute('contenteditable').catch(() => null)) === 'false',
+            sourceEditorLabels: (await page.locator('button,[role="menuitem"],a').allTextContents()).map(x => x.trim()).filter(x => /^(Edit source|Stage|Publish|History|Restore|Create draft|Discard draft|Edit|Save|Commit|Rollback|Delete draft|New draft)$/i.test(x)),
             existsSelector: selector ? await page.locator(selector).count() : undefined,
             requests: [...records], authoringRequests: records.filter(item => authoringPath.test(item.path)), browserErrors: [...errors],
         };
         console.log(JSON.stringify({ mode, loginId, ...observed }));
         if (candidate) {
+            assert.equal(observed.theme, 'dark', id + ' must retain dark theme');
             assert.deepEqual(observed.authoringRequests, [], id + ' sent an authoring request');
             assert.deepEqual(observed.sourceEditorLabels, [], id + ' exposed an authoring control');
             assert.deepEqual(observed.browserErrors, [], id + ' raised an uncaught page error');
@@ -90,8 +97,12 @@ async function check(browser, loginId) {
             return {
                 status: r.status, code: body.code || body.errorCode || body.error?.code,
                 requestId: body.requestId || body.error?.requestId || r.headers.get('X-Request-ID'), state: body.state,
+                activeRevision: body.activeRevision?.revision, publishedRevision: body.publishedRevision?.revision,
+                failureCode: body.failureCode,
                 capabilities: body.capabilities,
-                ...(url.includes('resources?') ? { items: body.items?.map(({ resourceId, name }) => ({ resourceId, name })) } : {}),
+                ...(url.endsWith('/auth/capabilities') ? { sourceEditing: body.capabilities?.sourceEditing } : {}),
+                ...(url.includes('/resources?') ? { items: body.items?.map(({ resourceId, name }) => ({ resourceId, name })) } : {}),
+                ...(url.includes('/configuration/files') ? { items: body.items?.map(({ path, name, kind }) => ({ path, name, kind })) } : {}),
             };
         }, api + route);
     }
@@ -106,11 +117,25 @@ async function check(browser, loginId) {
         const shared = await read('/configuration/declared');
         const jobs = await read('/jobs?limit=1');
         const me = await read('/auth/capabilities');
-        console.log(JSON.stringify({ mode, loginId, id: 'ROLE-READ', shared, jobs, me }));
+        const activation = loginId === 'phaseadmin' ? await read('/configuration/activation-status') : undefined;
+        console.log(JSON.stringify({ mode, loginId, id: 'ROLE-READ', shared, jobs, activation, me }));
         assert.equal(me.status, 200, 'The fixture role must have an authenticated session');
+        if (candidate) assert.equal(me.sourceEditing, false, 'No ordinary role may receive source authoring capability');
         if (loginId === 'phaseadmin') {
             assert.equal(jobs.status, 403, 'An ADMIN-only account must lack operational Jobs access');
-            if (candidate) assert.equal(shared.status, 200, 'ADMIN-only safe Shared Configuration must open');
+            if (candidate) {
+                assert.equal(shared.status, 200, 'ADMIN-only safe Shared Configuration must be readable');
+                assert.equal(activation.status, 200, 'ADMIN-only activation status must be readable');
+                assert.equal(me.sourceEditing, false, 'The advertised authoring capability must remain retired');
+                const yaml = await view('CFG-YAML-DARK', '#/configuration?file=config%2Fconfig.yaml&tab=source', '.att-config-source-view .cm-content');
+                assert.equal(yaml.theme, 'dark', 'The direct Shared Config source route must render in dark theme');
+                assert.ok(yaml.sourceText.includes('environment: SIT'), 'The safe Shared Config YAML must be readable');
+                assert.equal(yaml.sourceReadOnly, true, 'The Shared Config CodeMirror source must be read-only');
+                const files = await read('/configuration/files?path=config');
+                console.log(JSON.stringify({ mode, loginId, id: 'CFG-FILES', files }));
+                assert.equal(files.status, 200, 'The ADMIN-only configuration file catalog must be readable');
+                assert.ok(files.items?.some(item => item.path === 'config/config.yaml'), 'The YAML must appear in the safe file catalog');
+            }
             return;
         }
         const pkg = loginId === 'observer' ? 'default' : 'payments';
@@ -131,13 +156,44 @@ async function check(browser, loginId) {
             for (const toolView of toolViews) {
                 assert.ok(toolView.sourcePath.includes('tools/demo/inspect.yaml'), toolView.id + ' must keep the safe Tool source');
                 assert.equal(toolView.workspaceNoSelection, false, toolView.id + ' lost Workspace Package context');
+                assert.equal(toolView.sourceReadOnly, true, toolView.id + ' must render Tool source read-only');
+                assert.equal(toolView.theme, 'dark', toolView.id + ' must retain dark theme');
             }
         }
         if (loginId === 'observer') {
-            await view('TESTDATA', '#/packages/' + pkg + '/testdata?environment=SIT&descriptor=generatedAccounts', 'main h1');
-            await view('MANIFEST', '#/configuration/' + pkg + '?environment=SIT&view=package-manifest', 'main h1');
+            const workspace = page.locator('select[aria-label="Workspace Package"]');
+            const paymentOption = await workspace.locator('option[value="payments"]').count();
+            console.log(JSON.stringify({ mode, loginId, id: 'WORKSPACE-SWITCH-AVAILABLE', paymentsOptionCount: paymentOption }));
+            if (candidate) assert.equal(paymentOption, 1, 'The ordinary role must retain the second fixture Package in its Workspace list');
+            if (paymentOption === 1) {
+                await workspace.selectOption('payments');
+                const switched = await view('TOOL-WORKSPACE-CHANGE', pageHash, '.att-source-path code');
+                if (candidate) {
+                    assert.ok(switched.sourcePath.includes('tools/demo/inspect.yaml'), 'Changing Workspace must retain the directly browsed Package Tool');
+                    assert.match(switched.workspaceNotice || '', /^Browsing Package default; Workspace is payments\.$/, 'The UI must disclose route/workspace context without losing the read-only source');
+                }
+            }
+        }
+        if (loginId === 'observer') {
+            const testdata = await view('TESTDATA', '#/packages/' + pkg + '/testdata?environment=SIT&descriptor=generatedAccounts', 'main h1');
+            const manifest = await view('MANIFEST', '#/configuration/' + pkg + '?environment=SIT&view=package-manifest', 'main h1');
+            const metrics = await read('/packages/' + pkg + '/sut-metrics/catalog');
+            const loadCatalog = await read('/packages/' + pkg + '/load-catalog');
+            console.log(JSON.stringify({ mode, loginId, id: 'SAFE-RESOURCE-CATALOGS', metrics, loadCatalog }));
+            if (candidate) {
+                assert.ok(testdata.headings.some(heading => heading === 'Testdata'), 'The ordinary role must browse fixture Testdata');
+                assert.ok(manifest.headings.some(heading => heading.startsWith('Package Configuration')), 'The ordinary role must read its Package manifest');
+                assert.equal(metrics.status, 200, 'The ordinary role must retain safe SUT Metrics catalog reads');
+                assert.equal(loadCatalog.status, 200, 'The ordinary role must retain safe LOAD catalog reads');
+            }
             if (process.env.ATT_466_OPERATIONAL_SMOKE === '1') {
-                await operations(page, api, mode, observation => console.log(JSON.stringify({ mode, loginId, ...observation })));
+                const result = await operations(page, api, mode, observation => console.log(JSON.stringify({ mode, loginId, ...observation })));
+                const jobPage = await view('JOB-DETAIL', '#/jobs/' + encodeURIComponent(result.runJobId), 'main h1');
+                if (candidate) assert.ok(jobPage.headings.some(heading => heading.includes(result.runJobId)), 'The completed RUN must remain in safe Job history');
+                if (candidate && result.priorJobId) {
+                    const priorJobPage = await view('PRIOR-JOB-DETAIL-PAGE', '#/jobs/' + encodeURIComponent(result.priorJobId), 'main h1');
+                    assert.ok(priorJobPage.headings.some(heading => heading.includes(result.priorJobId)), 'The M0 Job detail page must remain available after the upgrade');
+                }
             }
         }
     } finally {
