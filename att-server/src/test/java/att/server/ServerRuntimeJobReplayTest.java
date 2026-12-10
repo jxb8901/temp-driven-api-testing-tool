@@ -1918,9 +1918,20 @@ class ServerRuntimeJobReplayTest {
                 assertEquals("att-worker-source-snapshot/v2",ServerRuntime.JSON.readTree(
                         archive.getInputStream(archive.getEntry("manifest.json"))).path("schemaVersion").asText());
             }
+            Path revisionDirectory=runtime.executionPackageRoot("p").getParent().getParent().resolve("revisions");
+            Path protectedRevision=revisionDirectory.resolve(historical.revisions.packageSourceRevision.revision);
+            Path unleased=Files.createDirectory(revisionDirectory.resolve("RFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"));
+            Files.writeString(unleased.resolve("fixture.txt"),"unleased test revision");
+            var successesField=ServerRuntime.class.getDeclaredField("sourceHistoryCleanupSuccesses");
+            successesField.setAccessible(true);
+            var successes=(java.util.concurrent.atomic.AtomicLong)successesField.get(runtime);
+            long beforeGc=successes.get();
             var cleanup=ServerRuntime.class.getDeclaredMethod("cleanupSourceHistoryScope",String.class,String.class,Path.class);
             cleanup.setAccessible(true);
             cleanup.invoke(runtime,ChangeSetPublisher.PACKAGE_SOURCE,"p",fixture.root);
+            assertEquals(beforeGc+1,successes.get(),"the Package collector completed synchronously");
+            assertFalse(Files.exists(unleased),"GC reclaimed the unleased fixture revision");
+            assertTrue(Files.isDirectory(protectedRevision),"the replay-owned revision remains protected");
             cleanup.invoke(runtime,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
                     fixture.root.getParent().resolve("unified-runtime").toRealPath());
             assertTrue(new JobSourceClosureStore(data).hasOwner("job:"+original),"GC retains the historical archive owner");
