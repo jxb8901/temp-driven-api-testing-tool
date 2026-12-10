@@ -821,7 +821,8 @@ final class ServerRuntime implements AutoCloseable {
 
     private record ApprovedClosure(RevisionSet revisions,String fingerprint,List<Map<String,Object>> dependencies,
                                    List<String> packagePaths,List<String> configPaths,byte[] plans,
-                                   String packageDigest,String configDigest,String packageModes,String configModes) { }
+                                   String packageDigest,String configDigest,String packageModes,String configModes,
+                                   String dependencyDigest,String executionFingerprint) { }
 
     private ApprovedExecution captureApprovedClosure(String command,ApprovedExecution approved,DraftSources sources,
                                                    Map<String,Object> configuration) throws Exception {
@@ -858,14 +859,31 @@ final class ServerRuntime implements AutoCloseable {
                     ||JSON.writeValueAsBytes(List.of(provenance.dependencies,provenance.packageLogicalPaths,
                             provenance.configLogicalPaths)).length>262144)
                 return approved;
+            String dependencyDigest=ExecutionFingerprint.selectedDependencies(provenance.dependencies);
+            String executionFingerprint=ExecutionFingerprint.approved(command,approved.retainedSpec(),
+                    approved.sourceContext(),packageDigest,configDigest,dependencyDigest);
             ApprovedClosure closure=new ApprovedClosure(provenance.revisions,provenance.validationFingerprint,
                     provenance.dependencies,provenance.packageLogicalPaths,provenance.configLogicalPaths,
-                    plans.clone(),packageDigest,configDigest,packageModes,configModes);
+                    plans.clone(),packageDigest,configDigest,packageModes,configModes,dependencyDigest,executionFingerprint);
             return new ApprovedExecution(approved.input(),approved.retainedSpec(),approved.sourceContext(),closure);
         } catch(JobConflictException unavailable) {
             // Preserve admission diagnostics and retry the normal capture under the request ID.
             return approved;
         }
+    }
+
+    private boolean canReuseApprovedClosure(String command,JsonNode input,ApprovedExecution approved,
+                                            String packageDigest,Path packageRoot,Path configRoot) throws Exception {
+        if(approved==null||approved.closure()==null)return false;
+        ApprovedClosure closure=approved.closure();
+        if(!closure.packageDigest().equals(packageDigest)
+                ||!closure.configDigest().equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot))
+                ||!closure.packageModes().equals(SourceRevisionStore.executableDigest(ChangeSetPublisher.PACKAGE_SOURCE,packageRoot))
+                ||!closure.configModes().equals(SourceRevisionStore.executableDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot)))
+            return false;
+        JobExecutionSpec current=capturePrevalidatedExecutionSpec(command,input,null);
+        return closure.executionFingerprint().equals(ExecutionFingerprint.approved(command,current,
+                approved.sourceContext(),packageDigest,closure.configDigest(),closure.dependencyDigest()));
     }
 
     private ObjectNode approvedDraftInput(String packageId,String environment,String revision,Map<String,Object> configuration) {
@@ -1557,14 +1575,8 @@ final class ServerRuntime implements AutoCloseable {
                         JobSourceClosureStore.validationFingerprint(scheduledSource.sourceProvenance),
                         scheduledSnapshot.dependencies,scheduledSnapshot.packageLogicalPaths,
                         scheduledSnapshot.configLogicalPaths,null,null);
-                else if(approvedExecution!=null&&approvedExecution.closure()!=null
-                        &&approvedExecution.closure().packageDigest().equals(acceptedPackageTreeDigest)
-                        &&approvedExecution.closure().configDigest().equals(
-                                SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,selectedConfiguration.sourceRoot))
-                        &&approvedExecution.closure().packageModes().equals(
-                                SourceRevisionStore.executableDigest(ChangeSetPublisher.PACKAGE_SOURCE,sourceClosurePackageRoot))
-                        &&approvedExecution.closure().configModes().equals(
-                                SourceRevisionStore.executableDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,selectedConfiguration.sourceRoot))) {
+                else if(canReuseApprovedClosure(command,input,approvedExecution,acceptedPackageTreeDigest,
+                        sourceClosurePackageRoot,selectedConfiguration.sourceRoot)) {
                     ApprovedClosure cached=approvedExecution.closure();
                     jobSourceClosures.registerSnapshot(cached.revisions().businessSource,ChangeSetPublisher.PACKAGE_SOURCE,sourceClosurePackageRoot);
                     jobSourceClosures.registerSnapshot(cached.revisions().configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,selectedConfiguration.sourceRoot);
