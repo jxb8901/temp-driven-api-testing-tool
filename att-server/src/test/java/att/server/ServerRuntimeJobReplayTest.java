@@ -1889,6 +1889,7 @@ class ServerRuntimeJobReplayTest {
                 +"    maxTotalSizeMb: 3\n    cleanupTargetSizeMb: 2\n    minRetentionHours: 0\n"));
         String original;String inlineJob;String quickJob;
         Path originalLeaseMetadata;
+        String failedScheduleOwner=null, acceptedScheduledJob=null, newerScheduleOwner=null, acceptedArchiveDigest=null;
         Path data=ServerConfig.load(fixture.server).dataDir;
         var clock=new ServerRuntimeTestSupport.MutableClock();
         try(ServerRuntime runtime=fixture.open(clock)) {
@@ -1982,6 +1983,47 @@ class ServerRuntimeJobReplayTest {
                 var scheduledOwners=new JobSourceClosureStore(data.toRealPath());
                 var scheduleSnapshot=scheduledOwners.snapshotForOwner(scheduleOwner);
                 assertEquals(scheduleSnapshot.leaseId,scheduledOwners.snapshotForOwner("job:"+scheduled).leaseId);
+                if(source.equals(quickJob)) {
+                    Path metadata=data.resolve("job-source-closures/leases").resolve(scheduleSnapshot.leaseId+".json");
+                    Path backup=metadata.resolveSibling(scheduleSnapshot.leaseId+".fixture-backup");
+                    synchronized(runtime.store) {
+                        Files.move(metadata,backup);
+                        Files.createDirectory(metadata);
+                        Files.writeString(metadata.resolve("block-release"),"fixture");
+                        try {
+                            runtime.deleteLoadSchedule(schedule.id,"alice");
+                            assertNull(runtime.store.schedule(schedule.id));
+                            assertTrue(runtime.store.pendingScheduleReleases().stream()
+                                    .anyMatch(intent->intent.scheduleId().equals(schedule.id)));
+                        } finally {
+                            Files.delete(metadata.resolve("block-release"));
+                            Files.delete(metadata);
+                            Files.move(backup,metadata);
+                        }
+                        runtime.store.saveSchedule(schedule);
+                        assertNotNull(runtime.store.schedule(schedule.id),"the reauthorized row is durable");
+                        assertTrue(runtime.store.pendingScheduleReleases().stream()
+                                .anyMatch(intent->intent.scheduleId().equals(schedule.id)),
+                                "the release intent must still exist before the explicit retry");
+                        var reconcile=ServerRuntime.class.getDeclaredMethod("reconcileScheduleSourceReleases");
+                        reconcile.setAccessible(true);
+                        reconcile.invoke(runtime);
+                        assertTrue(runtime.store.pendingScheduleReleases().stream()
+                                .anyMatch(intent->intent.scheduleId().equals(schedule.id)),
+                                "reauthorization must keep the pending intent");
+                        assertTrue(new JobSourceClosureStore(data.toRealPath()).hasOwner(scheduleOwner),
+                                "the reauthorized identity must keep its owner");
+                        LoadSchedule newer=schedule.copy();
+                        newer.snapshotVersion++;
+                        newerScheduleOwner="schedule:"+newer.id+":"+newer.snapshotVersion;
+                        new JobSourceClosureStore(data.toRealPath()).retainOwner(scheduleOwner,newerScheduleOwner);
+                        runtime.store.saveSchedule(newer);
+                    }
+                    failedScheduleOwner=scheduleOwner;
+                    acceptedScheduledJob=scheduled;
+                    acceptedArchiveDigest=scheduleSnapshot.archiveSha256;
+                    continue;
+                }
                 runtime.deleteLoadSchedule(schedule.id,"alice");
                 var remainingOwners=new JobSourceClosureStore(data.toRealPath());
                 assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
@@ -2041,6 +2083,13 @@ class ServerRuntimeJobReplayTest {
             }
         }
         try(ServerRuntime restarted=fixture.open()) {
+            assertNotNull(failedScheduleOwner);assertNotNull(acceptedScheduledJob);
+            var recoveredOwners=new JobSourceClosureStore(data.toRealPath());
+            assertFalse(recoveredOwners.hasOwner(failedScheduleOwner));
+            assertEquals(acceptedArchiveDigest,recoveredOwners.snapshotForOwner("job:"+acceptedScheduledJob).archiveSha256);
+            assertEquals(acceptedArchiveDigest,recoveredOwners.snapshotForOwner(newerScheduleOwner).archiveSha256,
+                    "the newer active owner keeps the shared archive");
+            assertTrue(restarted.store.pendingScheduleReleases().isEmpty(),"successful release clears its durable retry");
             assertNull(restarted.store.get(original));
             assertFalse(restarted.store.deletingJobIds().contains(original));
             assertFalse(Files.exists(originalLeaseMetadata),"the durable source record was removed");

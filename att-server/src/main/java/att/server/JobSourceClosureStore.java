@@ -456,6 +456,15 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         }
     }
 
+    synchronized void releaseExactScheduleOwner(String leaseId,String owner) throws IOException {
+        if(leaseId==null||!leaseId.matches("L[A-F0-9]{32}")||owner==null
+                ||!owner.matches("schedule:S[A-F0-9]{32}:[1-9][0-9]*"))
+            throw new IOException("Schedule release intent is invalid");
+        refreshDurableLeases();
+        if(leaseIndexIncomplete)throw new IOException("The immutable source lease index is incomplete");
+        release(leaseId,owner);
+    }
+
     /** Releases a durable Job or Schedule owner without requiring the caller to retain a handle. */
     synchronized void releaseOwner(String ownerReference) throws IOException {
         if (ownerReference == null || ownerReference.isBlank()) return;

@@ -680,6 +680,7 @@ final class ServerRuntime implements AutoCloseable {
         store.interruptActiveValidationRecords(clock.instant());
         recover();reconcileDeletingJobsSafely();cleanupExpiredJobsSafely();recoverArtifactArchivesSafely();recoverLoadReportV2Safely();
         jobSourceClosures.startTemporarySession();
+        reconcileScheduleSourceReleases();
         cleanupSourceHistorySafely();retention.scheduleWithFixedDelay(this::cleanupExpiredJobsSafely,1,1,TimeUnit.HOURS);
         retention.scheduleWithFixedDelay(this::cleanupSourceHistorySafely,1,1,TimeUnit.HOURS);
         if(config.jobStorage.enabled){if(!skipInitialStorageSweep)cleanupJobStorageSafely();retention.scheduleWithFixedDelay(this::cleanupJobStorageSafely,config.jobStorage.cleanupIntervalMinutes,config.jobStorage.cleanupIntervalMinutes,TimeUnit.MINUTES);}
@@ -687,6 +688,7 @@ final class ServerRuntime implements AutoCloseable {
         artifactMaintenance.scheduleWithFixedDelay(this::recoverLoadReportV2Safely,5,5,TimeUnit.MINUTES);
         artifactMaintenance.scheduleWithFixedDelay(this::reconcileWorkerReleases,1,1,TimeUnit.SECONDS);
         retention.scheduleWithFixedDelay(this::expireDraftsSafely,1,1,TimeUnit.MINUTES);
+        retention.scheduleWithFixedDelay(this::reconcileScheduleSourceReleases,1,1,TimeUnit.MINUTES);
         retention.scheduleWithFixedDelay(this::cleanupValidationRecordsSafely,1,1,TimeUnit.HOURS);
         retention.scheduleWithFixedDelay(this::cleanupRequestedDeletionsSafely,5,5,TimeUnit.SECONDS);
         targetIndexMaintenance.scheduleWithFixedDelay(()->{
@@ -7890,7 +7892,37 @@ final class ServerRuntime implements AutoCloseable {
         return schedule;
         } finally { sourcePublicationBarrier.readLock().unlock(); }
     }
-    void deleteLoadSchedule(String id,String principal) throws Exception {requireSchedulingEnabled();requireLocalOperator(principal);LoadSchedule schedule=store.schedule(id);if(schedule==null)throw new NotFoundException();store.deleteSchedule(id);releaseScheduleSource(schedule);store.audit(principal,"SCHEDULE_DELETE",null,schedule.packageId,"DELETED");}
+    private void reconcileScheduleSourceReleases() {
+        try {
+            for(var intent:store.pendingScheduleReleases()) {
+                try {
+                    if(!intent.owner().equals(scheduleSourceOwner(intent.scheduleId(),intent.snapshotVersion())))
+                        throw new java.io.IOException("Schedule release intent identity is inconsistent");
+                    synchronized(store) {
+                        // The same or an older version could have reauthorized the pending owner.
+                        LoadSchedule active=store.schedule(intent.scheduleId());
+                        if(active!=null&&(active.snapshotVersion<=intent.snapshotVersion()
+                                ||active.sourceLeaseId==null||!active.sourceLeaseId.matches("L[A-F0-9]{32}")))
+                            throw new java.io.IOException("Schedule release cannot exclude active ownership");
+                        jobSourceClosures.releaseExactScheduleOwner(intent.leaseId(),intent.owner());
+                        store.completeScheduleRelease(intent);
+                    }
+                } catch(Exception failure) {
+                    jobSourceClosures.logOwnerFailure(intent.owner(),"schedule.source-lease.retry",failure);
+                }
+            }
+        } catch(Exception failure) {
+            java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,
+                    "Schedule source release reconciliation deferred",failure);
+        }
+    }
+    void deleteLoadSchedule(String id,String principal) throws Exception {
+        requireSchedulingEnabled();requireLocalOperator(principal);
+        LoadSchedule schedule=store.deleteScheduleWithSourceIntent(id);
+        if(schedule==null)throw new NotFoundException();
+        reconcileScheduleSourceReleases();
+        store.audit(principal,"SCHEDULE_DELETE",null,schedule.packageId,"DELETED");
+    }
     Map<String,Object> triggerLoadSchedule(String id,String principal) throws Exception {
         // Never acquire the publication read fence before taking the Scheduler monitor.
         // Automatic occurrences take the Scheduler monitor before their admission fence;
