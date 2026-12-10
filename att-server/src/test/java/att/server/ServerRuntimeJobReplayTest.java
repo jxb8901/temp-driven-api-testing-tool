@@ -676,7 +676,7 @@ class ServerRuntimeJobReplayTest {
             Map<String,Object> stale=runtime.createRunDraft(definition,"alice");
             Files.writeString(dynamicFile,"changed");
             assertEquals(true,runtime.importConfiguredPackageSource("p","alice","dynamic-file-publish").get("published"));
-            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(
+            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(
                     submit(String.valueOf(stale.get("draftId"))),"alice","alice"));
         }
     }

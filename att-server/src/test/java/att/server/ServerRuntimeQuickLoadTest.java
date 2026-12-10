@@ -211,12 +211,50 @@ class ServerRuntimeQuickLoadTest {
             Files.writeString(templates.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\ndescription: changed\nactions:\n"
                     +"  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
             runtime.importConfiguredPackageSource("p","alice","test-import-stale-quick-load-template");
-            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(
+            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitQuickLoadDraft(
                     ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+stale.get("draftId")+"\"}"),"alice"));
 
             Map<String,Object> expired=runtime.createQuickLoadDraft(body,"alice");
             clock.advance(Duration.ofMinutes(11));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getQuickLoadDraft(String.valueOf(expired.get("draftId")),"alice"));
+            JsonNode expiredSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",expired.get("draftId")));
+            assertEquals("ATT-SERVER-DRAFT-EXPIRED",assertThrows(ServerRuntime.JobConflictException.class,
+                    ()->runtime.submitQuickLoadDraft(expiredSubmit,"alice")).code);
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(expiredSubmit,"bob"));
+            JsonNode staleSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",stale.get("draftId")));
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(staleSubmit,"bob"));
+
+            Map<String,Object> unavailable=runtime.createQuickLoadDraft(body,"alice");
+            JsonNode unavailableSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",unavailable.get("draftId")));
+            Path approvedRoot=runtime.packageRoot("p");
+            Path approvedTemplate=approvedRoot.resolve("templates/FORM/template.yaml");
+            var permissions=Files.getPosixFilePermissions(approvedTemplate);
+            var writable=new java.util.HashSet<>(permissions);
+            writable.add(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
+            byte[] approvedBytes=Files.readAllBytes(approvedTemplate);
+            try {
+                Files.setPosixFilePermissions(approvedTemplate,writable);
+                Files.writeString(approvedTemplate,"corrupt");
+                assertEquals("ATT-SOURCE-REVISION-CORRUPT",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitQuickLoadDraft(unavailableSubmit,"alice")).code);
+            } finally {
+                Files.write(approvedTemplate,approvedBytes);
+                Files.setPosixFilePermissions(approvedTemplate,permissions);
+            }
+            Path moved=approvedRoot.resolveSibling(approvedRoot.getFileName()+".missing-fixture");
+            var rootPermissions=Files.getPosixFilePermissions(approvedRoot);
+            var writableRoot=new java.util.HashSet<>(rootPermissions);
+            writableRoot.add(java.nio.file.attribute.PosixFilePermission.OWNER_WRITE);
+            Files.setPosixFilePermissions(approvedRoot,writableRoot);
+            try {
+                Files.move(approvedRoot,moved);
+                assertEquals("ATT-SOURCE-REVISION-MISSING",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitQuickLoadDraft(unavailableSubmit,"alice")).code);
+                assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(unavailableSubmit,"bob"));
+            } finally {
+                if(Files.exists(moved))Files.move(moved,approvedRoot);
+                Files.setPosixFilePermissions(approvedRoot,rootPermissions);
+            }
         } finally {runtime.close();}
     }
 

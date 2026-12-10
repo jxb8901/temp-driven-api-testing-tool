@@ -949,6 +949,30 @@ final class ServerRuntime implements AutoCloseable {
     private final Object replayLock=new Object();
     private final Map<String,ReplayReview> replayReviews=new java.util.concurrent.ConcurrentHashMap<>();
     private record InvalidatedReplayIntent(String source,String principal,String sourcePolicy,String code,Instant expiresAt) {}
+    private record RetiredExecutionDraft(String principal,String packageId,Instant retainUntil,boolean expired) { }
+    // Guarded by draftLock. Retain only enough identity to diagnose a rejected submission.
+    private final Map<String,RetiredExecutionDraft> retiredExecutionDrafts=new LinkedHashMap<>();
+
+    private boolean retireExecutionDraft(String id,String principal,String packageId,boolean expired) {
+        retiredExecutionDrafts.put(id,new RetiredExecutionDraft(principal,packageId,
+                clock.instant().plusMillis(DRAFT_TTL_MILLIS),expired));
+        if(retiredExecutionDrafts.size()>MAX_ACTIVE_DRAFTS)
+            retiredExecutionDrafts.remove(retiredExecutionDrafts.keySet().iterator().next());
+        return true;
+    }
+
+    private RuntimeException missingExecutionDraft(String id,String principal,String packageId) {
+        RetiredExecutionDraft retired=retiredExecutionDrafts.get(id);
+        if(retired==null||!retired.retainUntil().isAfter(clock.instant())
+                ||!retired.principal().equals(principal)||!retired.packageId().equals(packageId))
+            return new NotFoundException();
+        return retired.expired()?expiredExecutionDraft():new StaleDraftException();
+    }
+
+    private static JobConflictException expiredExecutionDraft() {
+        return new JobConflictException("ATT-SERVER-DRAFT-EXPIRED","The validated execution draft expired. Validate the execution again.");
+    }
+
     private final Map<String,InvalidatedReplayIntent> invalidatedReplayIntents=new java.util.concurrent.ConcurrentHashMap<>();
     private record ReplayReview(String source,String principal,String draftId,String packageId,String executionType,String sourcePolicy,
                                 String originalRevision,String selectedRevision,String configurationDigest,
@@ -1722,6 +1746,22 @@ final class ServerRuntime implements AutoCloseable {
             }
             throw failure;
         }
+        } catch(Exception failure) {
+            if(approvedSources!=null) {
+                for(Throwable cause=failure;cause!=null;cause=cause.getCause()) {
+                    if(cause instanceof SourceRevisionStore.RevisionIntegrityException) {
+                        logSubmissionFailure(requestId,"source-revision.integrity",failure);
+                        throw new JobConflictException("ATT-SOURCE-REVISION-CORRUPT",
+                                "The approved source failed its integrity check.",failure);
+                    }
+                    if(cause instanceof SourceRevisionStore.RevisionMissingException) {
+                        logSubmissionFailure(requestId,"source-revision.missing",failure);
+                        throw new JobConflictException("ATT-SOURCE-REVISION-MISSING",
+                                "A file required by the approved source revision is missing.",failure);
+                    }
+                }
+            }
+            throw failure;
         } finally {
             if(sourceProvenance!=null)sourceProvenance.close();
             sourcePublicationBarrier.readLock().unlock();admissionLifecycle.readLock().unlock();
@@ -3300,10 +3340,10 @@ final class ServerRuntime implements AutoCloseable {
         Set<String> removed=new java.util.HashSet<>();
         synchronized(draftLock) {
             runDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,
-                    entry.getValue().workerInput.path("environment").asText(null));if(match)removed.add(entry.getKey());return match;});
-            debugDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
-            quickLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
-            advancedLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
+                    entry.getValue().workerInput.path("environment").asText(null));if(match){removed.add(entry.getKey());retireExecutionDraft(entry.getKey(),entry.getValue().principal,entry.getValue().packageId,false);}return match;});
+            debugDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match){removed.add(entry.getKey());retireExecutionDraft(entry.getKey(),entry.getValue().principal,entry.getValue().packageId,false);}return match;});
+            quickLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match){removed.add(entry.getKey());retireExecutionDraft(entry.getKey(),entry.getValue().principal,entry.getValue().packageId,false);}return match;});
+            advancedLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match){removed.add(entry.getKey());retireExecutionDraft(entry.getKey(),entry.getValue().principal,entry.getValue().packageId,false);}return match;});
             catalogLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
             scheduleExecutionReviews.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId(),null);if(match)removed.add(entry.getValue().draftId());return match;});
             replayReviews.entrySet().removeIf(entry->{
@@ -4489,10 +4529,17 @@ final class ServerRuntime implements AutoCloseable {
     Map<String,Object> submitRunDraft(JsonNode body,String principal,String persistedPrincipal,String requestId) throws Exception {
         requireOnlyFields(body,"packageId","draftId","principal");
         String draftId=required(body,"draftId");requireReplayConfirmation(draftId,principal);
-        RunDraft draft=runDraft(draftId,principal,required(body,"packageId"));
+        String packageId=required(body,"packageId");
+        RunDraft draft;
+        synchronized(draftLock) {
+            expireDrafts();
+            draft=runDrafts.get(draftId);
+            if(draft==null)throw missingExecutionDraft(draftId,principal,packageId);
+            if(!draft.principal.equals(principal)||!draft.packageId.equals(packageId))throw new NotFoundException();
+        }
         synchronized(draft) {
             if(runDrafts.get(draft.id)!=draft)throw new NotFoundException();
-            requireLiveDraft(draft.expiresAt);
+            if(!draft.expiresAt.isAfter(clock.instant()))throw expiredExecutionDraft();
             ApprovedExecution approved=draft.approvedExecution;
             ObjectNode internal=approved.input();
             bindRegistryDraftForAdmission(internal,draft.id);
@@ -4529,12 +4576,13 @@ final class ServerRuntime implements AutoCloseable {
         DebugDraft draft;
         synchronized(draftLock) {
             expireDrafts();draft=debugDrafts.get(draftId);
-            if(draft==null||!draft.principal.equals(principal)||!draft.packageId.equals(packageId))throw new NotFoundException();
+            if(draft==null)throw missingExecutionDraft(draftId,principal,packageId);
+            if(!draft.principal.equals(principal)||!draft.packageId.equals(packageId))throw new NotFoundException();
             synchronized(draft){if(draft.submitting)throw new IllegalArgumentException("Draft submission is already in progress");draft.submitting=true;}
         }
         boolean submitted=false;
         try {
-            requireLiveDraft(draft);
+            if(!draft.expiresAt.isAfter(clock.instant()))throw expiredExecutionDraft();
             ApprovedExecution approved=draft.approvedExecution;
             ObjectNode internal=approved.input();
             bindRegistryDraftForAdmission(internal,draft.id);
@@ -4563,12 +4611,13 @@ final class ServerRuntime implements AutoCloseable {
         QuickLoadDraft draft;
         synchronized(draftLock) {
             expireDrafts();draft=quickLoadDrafts.get(draftId);
-            if(draft==null||!draft.principal.equals(principal)||!draft.packageId.equals(packageId))throw new NotFoundException();
+            if(draft==null)throw missingExecutionDraft(draftId,principal,packageId);
+            if(!draft.principal.equals(principal)||!draft.packageId.equals(packageId))throw new NotFoundException();
             synchronized(draft){if(draft.submitting)throw new IllegalArgumentException("Quick Load draft submission is already in progress");draft.submitting=true;}
         }
         boolean submitted=false;
         try {
-            requireLiveDraft(draft.expiresAt);
+            if(!draft.expiresAt.isAfter(clock.instant()))throw expiredExecutionDraft();
             ApprovedExecution approved=draft.approvedExecution;
             ObjectNode internal=approved.input();
             bindRegistryDraftForAdmission(internal,draft.id);
@@ -4597,12 +4646,13 @@ final class ServerRuntime implements AutoCloseable {
         AdvancedLoadDraftState draft;
         synchronized(draftLock) {
             expireDrafts();draft=advancedLoadDrafts.get(draftId);
-            if(draft==null||!draft.principal.equals(principal)||!draft.packageId.equals(packageId))throw new NotFoundException();
+            if(draft==null)throw missingExecutionDraft(draftId,principal,packageId);
+            if(!draft.principal.equals(principal)||!draft.packageId.equals(packageId))throw new NotFoundException();
             synchronized(draft){if(draft.submitting)throw new IllegalArgumentException("Draft submission is already in progress");draft.submitting=true;}
         }
         boolean submitted=false;
         try {
-            requireLiveDraft(draft.expiresAt);
+            if(!draft.expiresAt.isAfter(clock.instant()))throw expiredExecutionDraft();
             ApprovedExecution approved=draft.approvedExecution;
             ObjectNode internal=approved.input();
             bindRegistryDraftForAdmission(internal,draft.id);
@@ -4613,7 +4663,7 @@ final class ServerRuntime implements AutoCloseable {
                 requireLocalOperator(principal);
                 if(!draft.savedScenarioOwner.equals(savedScenarioOwner(principal)))throw new NotFoundException();
                 accepted=store.withSavedRevision(draft.savedScenarioId,draft.savedScenarioOwner,draft.savedScenarioRevision,draft.packageId,()->{
-                    requireLiveDraft(draft.expiresAt);
+                    if(!draft.expiresAt.isAfter(clock.instant()))throw expiredExecutionDraft();
                     return submit("load",internal,persistedPrincipal,true,null,false,null,null,approved.retainedSpec(),false,null,requestId,approved);
                 });
             }
@@ -4902,9 +4952,6 @@ final class ServerRuntime implements AutoCloseable {
         return List.copyOf(subjects);
     }
 
-    private void requireLiveDraft(DebugDraft draft) {
-        if(!draft.expiresAt.isAfter(clock.instant()))throw new StaleDraftException();
-    }
     private void requireLiveDraft(Instant expiresAt) {
         if(!expiresAt.isAfter(clock.instant()))throw new StaleDraftException();
     }
@@ -5502,10 +5549,16 @@ final class ServerRuntime implements AutoCloseable {
         if(total>=MAX_ACTIVE_DRAFTS||owned>=MAX_DRAFTS_PER_PRINCIPAL)throw new DraftCapacityException();
     }
     private void expireDrafts() {
-        Instant now=clock.instant();runDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now));
-        debugDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now));
-        quickLoadDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now));
-        advancedLoadDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now));
+        Instant now=clock.instant();
+        retiredExecutionDrafts.values().removeIf(draft->!draft.retainUntil().isAfter(now));
+        runDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now)
+                &&retireExecutionDraft(entry.getKey(),entry.getValue().principal,entry.getValue().packageId,true));
+        debugDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now)
+                &&retireExecutionDraft(entry.getKey(),entry.getValue().principal,entry.getValue().packageId,true));
+        quickLoadDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now)
+                &&retireExecutionDraft(entry.getKey(),entry.getValue().principal,entry.getValue().packageId,true));
+        advancedLoadDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now)
+                &&retireExecutionDraft(entry.getKey(),entry.getValue().principal,entry.getValue().packageId,true));
         catalogLoadDrafts.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now));
         scheduleExecutionReviews.entrySet().removeIf(entry->!entry.getValue().expiresAt().isAfter(now));
         replayReviews.entrySet().removeIf(entry->!entry.getValue().expiresAt.isAfter(now));
