@@ -8,7 +8,6 @@ import att.server.api.LoadPolicyForm;
 import att.server.api.QuickLoadForm;
 import att.server.api.ResourceInspection;
 import att.server.api.ServerApi;
-import att.server.api.source.SourceManagementContracts.ImpactAcknowledgement;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.AsyncContext;
@@ -33,9 +32,17 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @WebServlet(urlPatterns="/api/v1/*",asyncSupported=true)
 public final class ApiServlet extends HttpServlet {
+    private static final Pattern RETIRED_CENTRAL_AUTHORING = Pattern.compile(
+            "/configuration/(?:authoring-source|change-sets|source-history)(?:/.*)?");
+    private static final Pattern RETIRED_PACKAGE_AUTHORING = Pattern.compile(
+            "/packages/[^/]+/(authoring-source|native-testcase-preview|change-sets|source-history"
+                    + "|package-configuration/(?:drafts|history|rollback)|sut-metrics/(?:resource|drafts))(?:/.*)?");
+    private static final Pattern RETIRED_SUT_METRICS_DEFINITIONS = Pattern.compile(
+            "/admin/sut-metrics/(?:sources|profiles|metric-sources|groups)(?:/[^/]+)?/?");
     private ServerRuntime runtime;
     @Override public void init() throws ServletException {Object r=getServletContext().getAttribute(ServerBootstrap.RUNTIME);if(!(r instanceof ServerRuntime))throw new ServletException("ATT Server runtime did not initialize");runtime=(ServerRuntime)r;}
     @Override protected void service(HttpServletRequest req,HttpServletResponse res) throws ServletException,IOException {
@@ -50,7 +57,17 @@ public final class ApiServlet extends HttpServlet {
         }
     }
     private void serviceRequest(HttpServletRequest req,HttpServletResponse res) throws ServletException,IOException {
-        if(path(req).startsWith("/auth/")){super.service(req,res);return;}
+        String path=path(req);
+        if(path.startsWith("/auth/")){super.service(req,res);return;}
+        var packageAuthoring=RETIRED_PACKAGE_AUTHORING.matcher(path);
+        if(packageAuthoring.matches()){
+            retiredSourceAuthoring(req,res,path,packageAuthoring.group(1));return;
+        }
+        if(RETIRED_CENTRAL_AUTHORING.matcher(path).matches()
+                ||(RETIRED_SUT_METRICS_DEFINITIONS.matcher(path).matches()
+                    &&!("/admin/sut-metrics/profiles/preview".equals(path)&&"POST".equals(req.getMethod())))){
+            retiredSourceAuthoring(req,res,path,null);return;
+        }
         if("PATCH".equalsIgnoreCase(req.getMethod())){
             if(savedLoadScenarioPath(path(req)))savedLoadScenarioAction(req,res,path(req),requestId(req,res),principal(req));
             else schedulePatch(req,res);
@@ -58,17 +75,40 @@ public final class ApiServlet extends HttpServlet {
         }
         super.service(req,res);
     }
+    private void retiredSourceAuthoring(HttpServletRequest req,HttpServletResponse res,String path,String packageAction)
+            throws IOException {
+        String requestId=requestId(req,res);
+        res.setHeader("Cache-Control","private, no-store");
+        res.setHeader("X-Content-Type-Options","nosniff");
+        String actor=principalExact(req);
+        if(actor==null||RequestIdentity.ANONYMOUS.equals(actor)){
+            error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","Authentication is required",requestId);return;
+        }
+        if(packageAction==null){
+            boolean allowed=path.startsWith("/admin/")?requireSystemAdmin(req,res,requestId)
+                    :requireSystemSettingsWrite(req,res,requestId);
+            if(!allowed)return;
+        } else {
+            if(!requireOperator(req,res,requestId))return;
+            // Package history and diff formerly provided a summary to ordinary viewers.
+            boolean historyRead=packageAction.equals("source-history")
+                    &&!path.matches(".*/restore/?$")&&Set.of("GET","HEAD").contains(req.getMethod());
+            if(!historyRead&&!runtime.isFormerPackageEditor(segment(path,2),actor)){
+                error(res,403,"ATT-PACKAGE-SOURCE-DENIED","Package source editing is not authorized",requestId);return;
+            }
+        }
+        if(!Set.of("GET","HEAD","OPTIONS").contains(req.getMethod())&&!checkOrigin(req,res,requestId,false))return;
+        error(res,410,"ATT-SOURCE-AUTHORING-RETIRED","Online source authoring is no longer available",requestId);
+    }
+
     @Override protected void doGet(HttpServletRequest req,HttpServletResponse res) throws IOException {
         String path=path(req);String requestId=requestId(req,res);
         if(path.equals("/sut-metrics/sources")||path.equals("/sut-metrics/profiles")
                 ||path.equals("/sut-metrics/metric-sources")||path.equals("/sut-metrics/groups")
-                ||path.matches("/packages/[^/]+/sut-metrics/(?:catalog|resource|drafts(?:/.*)?)")
+                ||path.matches("/packages/[^/]+/sut-metrics/catalog")
                 ||path.matches("/jobs/[^/]+/sut-metrics(?:/.*)?")
                 ||path.matches("/jobs/[^/]+/load-report/v2/.*"))
             res.setHeader("Cache-Control","private, no-store");
-        if("/configuration/authoring-source".equals(path)||path.matches("/packages/[^/]+/authoring-source")) {
-            res.setHeader("Cache-Control","private, no-store");res.setHeader("X-Content-Type-Options","nosniff");
-        }
         try {
             if(path.startsWith("/auth/")){authGet(req,res,path,requestId);return;}
             if("/health".equals(path)){json(res,200,Map.of("status","UP","version",ServerBuildInfo.PRODUCT,"apiVersion",ServerApi.VERSION,"requestId",requestId));return;}
@@ -136,55 +176,18 @@ public final class ApiServlet extends HttpServlet {
                 try {admin=systemAdminCapability(req,principal);}
                 catch(Exception unavailable){error(res,500,"ATT-SERVER-REQUEST-FAILED","The authorization request could not be completed",requestId);return;}
                 if(!requireSutMetricsReadAccess(req,res,requestId,principal))return;
-                String actor=principalExact(req);
-                runtime.withPackageSourceAuthority(actor,
-                        login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),()->{
-                            Map<String,Object> response=runtime.packageSutMetricsCatalog(segment(path,2),req.getParameter("environment"),actor,admin);
-                            response.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,200,response);return null;
-                        });return;
-            }
-            if(path.matches("/packages/[^/]+/sut-metrics/resource")) {
-                if(!requireSutMetricsReadAccess(req,res,requestId,principal))return;
-                packageSutMetricsResourceGet(req,res,path,requestId,principal);return;
-            }
-            if(centralImpactPath(path)) {
-                if(!requireSystemSettingsWrite(req,res,requestId))return;
-                try {
-                    var report=runtime.configurationImpactReport(principalExact(req),segment(path,3),
-                            req.getParameter("cursor"));
-                    res.setHeader("Cache-Control","private, no-store");json(res,200,report);return;
-                } catch(ChangeSetPublisher.Denied denied) {
-                    error(res,403,"ATT-SERVER-FORBIDDEN","SYSTEM_SETTINGS_WRITE is required",requestId);return;
-                } catch(ChangeSetPublisher.Missing missing) {
-                    error(res,404,"ATT-SERVER-NOT-FOUND","Change Set was not found",requestId);return;
-                } catch(ChangeSetPublisher.Conflict stale) {
-                    error(res,409,stale.code,"Source or impact revisions changed; validate and request a fresh impact report",requestId);return;
-                } catch(ChangeSetPublisher.ValidationRejected invalid) {
-                    error(res,422,invalid.code,"Validate the central Config draft before requesting its impact report",requestId);return;
-                } catch(IllegalArgumentException invalid) {
-                    error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);return;
-                } catch(Exception failure) {
-                    error(res,500,"ATT-CONFIG-IMPACT-FAILED","The Config impact report could not be completed",requestId);return;
-                }
-            }
-            if(centralSourceHistoryPath(path)) {
-                if(!requireSystemSettingsWrite(req,res,requestId))return;
-                sourceHistoryGet(req,res,path,requestId,principalExact(req),true);return;
+                Map<String,Object> response=runtime.packageSutMetricsCatalog(segment(path,2),req.getParameter("environment"),principalExact(req),admin);
+                response.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,200,response);return;
             }
             if("/configuration/activation-status".equals(path)) {
                 if(!requireSystemSettingsWrite(req,res,requestId))return;
                 res.setHeader("Cache-Control","private, no-store");
                 json(res,200,runtime.configurationActivationStatus());return;
             }
-            if("/configuration/authoring-source".equals(path)) {centralAuthoringSourceGet(req,res,requestId);return;}
             if(path.startsWith("/configuration/")||"/configuration".equals(path)) {
                 if(!requireSharedConfigurationRead(req,res,requestId))return;
             } else if(!requireOperator(req,res,requestId))return;
-            if(packageSourceHistoryPath(path)) {
-                sourceHistoryGet(req,res,path,requestId,principalExact(req),false);return;
-            }
             if(savedLoadScenarioPath(path)){savedLoadScenarioAction(req,res,path,requestId,principal);return;}
-            if(path.matches("/packages/[^/]+/authoring-source")) {packageAuthoringSourceGet(req,res,path,requestId);return;}
             if(path.matches("/packages/[^/]+/load-templates")) {
                 Map<String,Object> response=runtime.inspectLoadTemplates(segment(path,2),req.getParameter("query"),
                         parseOffset(req.getParameter("offset")),parseLimit(req.getParameter("limit")),principal);
@@ -192,7 +195,7 @@ public final class ApiServlet extends HttpServlet {
             }
             if(resourceRequest){resourceGet(req,res,path,requestId,principal);return;}
             if(loadCatalogRequest){loadCatalogGet(req,res,path,requestId,principal);return;}
-            if(path.matches("/packages/[^/]+/package-configuration(?:/(?:declared|effective|compare|source|history|drafts/[^/]+/source))?")) {
+            if(path.matches("/packages/[^/]+/package-configuration(?:/(?:declared|effective|compare|source))?")) {
                 manifestGet(req,res,path,requestId,principalExact(req));return;
             }
             if("/registry".equals(path)) {
@@ -369,15 +372,11 @@ public final class ApiServlet extends HttpServlet {
     }
     @Override protected void doPost(HttpServletRequest req,HttpServletResponse res) throws IOException {
         String requestId=requestId(req,res),path=path(req);String authorizationPrincipal=principal(req);
-        if(path.startsWith("/admin/sut-metrics/")||"/sut-metrics/preview".equals(path)
-                ||path.matches("/packages/[^/]+/sut-metrics/drafts(?:/.*)?"))
+        if(path.startsWith("/admin/sut-metrics/")||"/sut-metrics/preview".equals(path))
             res.setHeader("Cache-Control","private, no-store");
         if(path.startsWith("/auth/")){authPost(req,res,path,requestId);return;}
         if(authorizationPrincipal==null){error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","An authenticated Servlet Principal is required",requestId);return;}
-        if(path.matches("/packages/[^/]+/native-testcase-preview")) {
-            packageNativeTestCasePreviewPost(req,res,path,requestId);return;
-        }
-        if(path.matches("/admin/sut-metrics/(?:sources|profiles|metric-sources|groups|sources/[^/]+/test|profiles/preview)")) {
+        if(path.matches("/admin/sut-metrics/(?:sources/[^/]+/test|profiles/preview)")) {
             if(!requireSystemAdmin(req,res,requestId))return;
             if(!checkOrigin(req,res,requestId,false))return;
             try {
@@ -385,21 +384,10 @@ public final class ApiServlet extends HttpServlet {
                     Map<String,Object> tested=runtime.testSutMetricSource(segment(path,4));tested.put("requestId",requestId);json(res,200,tested);return;
                 }
                 JsonNode input=readSutMetricsBody(req);
-                if(path.endsWith("/profiles/preview")) {
-                    if(!input.path("observability").isObject())throw new IllegalArgumentException("observability must be an object.");
-                    Map<String,Object> preview=runtime.previewSutMetrics(ServerRuntime.JSON.convertValue(input.path("observability"),Map.class),authorizationPrincipal,true);
-                    preview.put("requestId",requestId);res.setHeader("Cache-Control","no-store");json(res,200,preview);return;
-                }
-                Map<String,Object> value=ServerRuntime.JSON.convertValue(input,Map.class);
-                Map<String,Object> saved=switch(path) {
-                    case "/admin/sut-metrics/sources" -> runtime.saveSutMetricSource(value);
-                    case "/admin/sut-metrics/profiles" -> runtime.saveSutMetricProfile(value);
-                    case "/admin/sut-metrics/metric-sources" -> runtime.saveSutMetricSourceV2(value);
-                    case "/admin/sut-metrics/groups" -> runtime.saveSutMetricGroup(value);
-                    default -> throw new IllegalArgumentException("Unsupported SUT Metrics administration route.");
-                };
-                saved.put("requestId",requestId);json(res,201,saved);return;
-            } catch(SutMetricsService.ReadOnlyCatalogException readOnly){error(res,409,"ATT-SUT-METRICS-CONFIG-READ-ONLY","SUT Metrics definitions are read-only here; update the selected Runtime Config source through the approved configuration change process",requestId);}
+                if(!input.path("observability").isObject())throw new IllegalArgumentException("observability must be an object.");
+                Map<String,Object> preview=runtime.previewSutMetrics(ServerRuntime.JSON.convertValue(input.path("observability"),Map.class),authorizationPrincipal,true);
+                preview.put("requestId",requestId);res.setHeader("Cache-Control","no-store");json(res,200,preview);return;
+            }
               catch(SutMetricsService.CapacityException full){error(res,503,"ATT-SUT-METRICS-CAPACITY","SUT Metrics capacity is full; retry shortly",requestId);}
               catch(SutMetricsService.SutMetricsTimeoutException timeout){error(res,504,"ATT-SUT-METRICS-TIMEOUT","SUT Metrics source query timed out",requestId);}
               catch(SutMetricsRequestTooLargeException oversized){error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","SUT Metrics request exceeds the configured size limit",requestId);}
@@ -432,35 +420,8 @@ public final class ApiServlet extends HttpServlet {
         if("/validation".equals(path)){validationPost(req,res,requestId,authorizationPrincipal);return;}
         if("/validations".equals(path)){validationAsyncPost(req,res,requestId,authorizationPrincipal);return;}
         if(path.matches("/validations/V[0-9A-F]{32}/cancel")) {validationCancelPost(req,res,path,requestId,authorizationPrincipal);return;}
-        if(centralSourceHistoryRestorePath(path)) {
-            if(!requireSystemSettingsWrite(req,res,requestId))return;
-            sourceHistoryPost(req,res,path,requestId,principalExact(req),true);return;
-        }
-        if(centralChangeSetPath(path)) {
-            if(!requireSystemSettingsWrite(req,res,requestId))return;
-            changeSetPost(req,res,path,requestId,principalExact(req),true);return;
-        }
         if(!requireOperator(req,res,requestId))return;
-        if(packageSourceHistoryRestorePath(path)) {
-            sourceHistoryPost(req,res,path,requestId,principalExact(req),false);return;
-        }
         if(savedLoadScenarioPath(path)){savedLoadScenarioAction(req,res,path,requestId,authorizationPrincipal);return;}
-        if(packageChangeSetPath(path)) {changeSetPost(req,res,path,requestId,principalExact(req),false);return;}
-        if(path.matches("/packages/[^/]+/package-configuration/(?:drafts(?:/[^/]+/(?:validate|review|publish|discard))?|rollback)")) {
-            manifestPost(req,res,path,requestId,principalExact(req));return;
-        }
-        if(path.matches("/packages/[^/]+/sut-metrics/drafts(?:/[^/]+/(?:validate|review|publish|discard))?")) {
-            try {
-                runtime.withPackageSourceAuthority(authorizationPrincipal,
-                        login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),()->{
-                            packageSutMetricsResourcePost(req,res,path,requestId,authorizationPrincipal);return null;
-                        });
-            } catch(Exception failure) {
-                error(res,500,"ATT-PACKAGE-SUT-METRICS-FAILED","Package SUT Metrics draft could not be completed",requestId);
-                getServletContext().log("ATT Package SUT Metrics draft failed id="+requestId,failure);
-            }
-            return;
-        }
         if(path.matches("/jobs/[^/]+/artifacts/retry")){if(!checkOrigin(req,res,requestId,false))return;try{String id=segment(path,2);runtime.requireJobOwner(id,authorizationPrincipal);runtime.retryArtifactArchive(id);json(res,202,Map.of("archiveStatus","PENDING","requestId",requestId));return;}catch(ServerRuntime.NotFoundException missing){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);return;}catch(IllegalArgumentException invalid){error(res,409,"ATT-SERVER-ARCHIVE-NOT-READY",safeDetail(invalid),requestId);return;}catch(Exception failure){error(res,500,"ATT-SERVER-REQUEST-FAILED","The archive retry could not be scheduled",requestId);return;}}
         if("/jobs/delete".equals(path)||"/jobs/pin".equals(path)||path.matches("/jobs/[^/]+/(pin|delete)")) {
             if(!checkOrigin(req,res,requestId,false))return;
@@ -618,24 +579,8 @@ public final class ApiServlet extends HttpServlet {
     }
     @Override protected void doDelete(HttpServletRequest req,HttpServletResponse res) throws IOException {
         String requestId=requestId(req,res),path=path(req),principal=principal(req);
-        if(path.startsWith("/admin/sut-metrics/"))res.setHeader("Cache-Control","private, no-store");
         if(path.startsWith("/auth/")){authDelete(req,res,path,requestId);return;}
         if(principal==null){error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","An authenticated Servlet Principal is required",requestId);return;}
-        if(path.matches("/admin/sut-metrics/(?:sources|profiles|metric-sources|groups)/[^/]+")) {
-            if(!requireSystemAdmin(req,res,requestId))return;
-            if(!checkOrigin(req,res,requestId,false))return;
-            try {
-                String id=segment(path,4);
-                Map<String,Object> deleted=path.startsWith("/admin/sut-metrics/sources/")
-                        ?runtime.deleteSutMetricSource(id):path.startsWith("/admin/sut-metrics/metric-sources/")
-                        ?runtime.deleteSutMetricSourceV2(id):path.startsWith("/admin/sut-metrics/groups/")
-                        ?runtime.deleteSutMetricGroup(id):runtime.deleteSutMetricProfile(id);
-                deleted.put("requestId",requestId);json(res,200,deleted);
-            } catch(SutMetricsService.ReadOnlyCatalogException readOnly){error(res,409,"ATT-SUT-METRICS-CONFIG-READ-ONLY","SUT Metrics definitions are read-only here; update the selected Runtime Config source through the approved configuration change process",requestId);}
-              catch(IllegalArgumentException invalid){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);}
-              catch(Exception failure){error(res,500,"ATT-SERVER-REQUEST-FAILED","SUT Metrics administration could not be completed",requestId);getServletContext().log("SUT Metrics deletion failed id="+requestId,failure);}
-            return;
-        }
         if(loadSchedulePath(path)){scheduleDelete(req,res,path,requestId,principal);return;}
         if(!requireOperator(req,res,requestId))return;
         if(savedLoadScenarioPath(path)){savedLoadScenarioAction(req,res,path,requestId,principal);return;}
@@ -671,6 +616,7 @@ public final class ApiServlet extends HttpServlet {
                 String sessionKey=session==null?(req.getSession(false)==null?"container":req.getSession(false).getId()):session.getOrDefault("tokenHash","");
                 String cacheContext=runtime.inspectionCacheToken(java.util.Arrays.asList(login,configurationAdmin,operate,accountManage,sessionKey,runtime.config.inspection));
                 Map<String,Object> capabilities=new LinkedHashMap<>();capabilities.put("operate",operate);capabilities.put("accountManage",accountManage);capabilities.put("systemSettingsWrite",configurationAdmin);capabilities.put("configurationAdmin",configurationAdmin);
+                capabilities.put("sourceEditing",false);
                 json(res,200,Map.of("capabilities",capabilities,"configurationAdmin",configurationAdmin,"inspectionCacheContext",cacheContext,"requestId",requestId));return;
             }
             if(!runtime.auth.local(runtime.config)){error(res,404,"ATT-SERVER-NOT-FOUND","Authentication resource was not found",requestId);return;}
@@ -1074,18 +1020,10 @@ public final class ApiServlet extends HttpServlet {
             if(cacheRevision instanceof String)res.setHeader("X-ATT-Inspection-Revision",(String)cacheRevision);
             res.setHeader("Cache-Control","no-store");
             if("file-index".equals(action)) {
-                runtime.withPackageSourceAuthority(principal,
-                        login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),()->{
-                            boolean canEdit;
-                            try {runtime.changeSetPublisher.requirePackageSourceEditor(packageId,principal);canEdit=true;}
-                            catch(Exception deniedOrUnavailable) {canEdit=false;}
-                            result.put("canEdit",Boolean.valueOf(canEdit));
-                            ResourceInspection.FilePage response=ServerRuntime.JSON.convertValue(result,ResourceInspection.FilePage.class);
-                            response.requestId=requestId;json(res,200,response);return null;
-                        });
-                return;
-            }
-            if("list".equals(action)) {
+                result.put("canEdit",false);
+                ResourceInspection.FilePage response=ServerRuntime.JSON.convertValue(result,ResourceInspection.FilePage.class);
+                response.requestId=requestId;json(res,200,response);
+            } else if("list".equals(action)) {
                 ResourceInspection.Page response=ServerRuntime.JSON.convertValue(result,ResourceInspection.Page.class);
                 response.requestId=requestId;json(res,200,response);
             } else if("detail".equals(action)) {
@@ -1197,113 +1135,6 @@ public final class ApiServlet extends HttpServlet {
           catch(IllegalArgumentException e){throw e;}
           catch(Exception e){throw new IOException(e);}
     }
-    private void packageAuthoringSourceGet(HttpServletRequest req,HttpServletResponse res,String path,String requestId)throws IOException {
-        res.setHeader("Cache-Control","private, no-store");res.setHeader("X-Content-Type-Options","nosniff");
-        String login=principalExact(req);
-        if(login==null){error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","Authentication is required",requestId);return;}
-        if(req.getParameter("redacted")!=null){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);return;}
-        String packageId=segment(path,2),kind=req.getParameter("type"),resourceType=req.getParameter("resourceType");
-        String resourceId=req.getParameter("resourceId"),sourcePath=req.getParameter("path"),origin=req.getParameter("origin"),referenceId=req.getParameter("referenceId");
-        String sourceSelector=req.getParameter("selector");
-        if("testcase".equals(kind)&&(resourceType!=null||sourcePath!=null||origin!=null||referenceId!=null
-                ||req.getParameter("environment")!=null)) {
-            error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);return;
-        }
-        if("native-testcase".equals(kind)&&(resourceType!=null||resourceId!=null||origin!=null||referenceId!=null
-                ||req.getParameter("environment")!=null)) {
-            error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);return;
-        }
-        try {
-            // Resolve registration first so unknown IDs stay 404; content access itself remains editor-only.
-            runtime.packageView(packageId,principal(req));
-            runtime.withPackageSourceAuthority(login,
-                    id -> id.equals(principalExact(req))&&operatorCapability(req,id),() -> {
-                        if(!runtime.canEditPackageContent(packageId,login))throw new ServerRuntime.AuthoringSourceDeniedException();
-                        PackageRegistry.Snapshot admittedRegistry=runtime.packageRegistry.snapshot();
-                        java.nio.file.Path admittedRoot=admittedRegistry.packages.get(packageId);
-                        if(admittedRoot==null)throw new ServerRuntime.NotFoundException();
-                        Map<String,Object> result=switch(kind==null?"":kind) {
-                        case "manifest" -> runtime.inspectAuthoringPackageSource(packageId,"manifest",null,null,null,null,null,null,login,null);
-                        case "resource" -> runtime.inspectAuthoringPackageSource(packageId,"resource",resourceType,resourceId,null,null,null,null,login,null);
-                        case "file" -> runtime.inspectAuthoringPackageSource(packageId,"file",resourceType,resourceId,null,origin,referenceId,null,login,null);
-                        case "load" -> runtime.inspectAuthoringPackageSource(packageId,"load",null,null,sourcePath,null,null,null,login,null);
-                        case "testdata" -> runtime.inspectAuthoringPackageSource(packageId,"testdata",null,resourceId,null,null,null,req.getParameter("environment"),login,null);
-                        case "testcase" -> runtime.inspectAuthoringPackageSource(packageId,"testcase",null,resourceId,null,null,null,null,login,sourceSelector);
-                        case "native-testcase" -> runtime.inspectAuthoringPackageSource(packageId,"native-testcase",null,null,sourcePath,null,null,null,login,null);
-                        default -> throw new ServerRuntime.NotFoundException();
-                    };
-                        PackageRegistry.Snapshot responseRegistry=runtime.packageRegistry.snapshot();
-                        if(!admittedRegistry.revision.equals(responseRegistry.revision)
-                                ||!admittedRoot.equals(responseRegistry.packages.get(packageId))
-                                ||!admittedRegistry.revision.equals(result.get("registryRevision")))
-                            throw new ServerRuntime.StaleDraftException();
-                        Object etag=result.get("sourceEtag");if(etag instanceof String)res.setHeader("ETag",(String)etag);
-                        result.put("requestId",requestId);json(res,200,result);return null;
-                    });
-            return;
-        } catch(ServerRuntime.AuthoringSourceDeniedException e){error(res,403,"ATT-PACKAGE-SOURCE-DENIED","Package source editing is not authorized",requestId);}
-          catch(ServerRuntime.NotFoundException e){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);}
-          catch(ServerRuntime.StaleDraftException e){error(res,409,"ATT-PACKAGE-SOURCE-CONFLICT","Package source changed while it was being read",requestId);}
-          catch(ServerRuntime.InspectionCapacityException e){error(res,503,"ATT-SERVER-INSPECTION-CAPACITY","Package inspection capacity is full; retry shortly",requestId);}
-          catch(ServerRuntime.InspectionTimeoutException e){error(res,504,"ATT-SERVER-INSPECTION-TIMEOUT","Package inspection exceeded its time limit",requestId);}
-          catch(ServerRuntime.InspectionResponseTooLargeException e){error(res,413,"ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE","Package source exceeds the configured size limit",requestId);}
-          catch(IllegalArgumentException e){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);}
-          catch(Exception e){error(res,500,"ATT-SERVER-REQUEST-FAILED","The package source request could not be completed",requestId);}
-    }
-    private void packageNativeTestCasePreviewPost(HttpServletRequest req,HttpServletResponse res,String path,String requestId)throws IOException {
-        res.setHeader("Cache-Control","private, no-store");res.setHeader("X-Content-Type-Options","nosniff");
-        String login=principalExact(req);
-        if(login==null){error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","Authentication is required",requestId);return;}
-        if(!isJson(req.getContentType())){error(res,415,"ATT-SERVER-UNSUPPORTED-MEDIA-TYPE","Content-Type must be application/json",requestId);return;}
-        if(!checkOrigin(req,res,requestId,false))return;
-        try {
-            int limit=Math.min(runtime.config.maxRequestBytes,att.testcase.TestCaseDefinitionResolver.MAX_SOURCE_BYTES+8192);
-            byte[] bytes=readBoundedBody(req.getInputStream(),limit);
-            if(bytes.length>limit){error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","Native Test Case preview request exceeds its size limit",requestId);return;}
-            JsonNode input;
-            try{input=ServerRuntime.JSON.readTree(bytes);}catch(JsonProcessingException malformed){throw new IllegalArgumentException("Request body is not valid JSON");}
-            if(input==null||!input.isObject())throw new IllegalArgumentException("A JSON object is required");
-            java.util.Iterator<String> fields=input.fieldNames();while(fields.hasNext())
-                if(!Set.of("path","source").contains(fields.next()))throw new IllegalArgumentException("Native Test Case preview accepts only path and source");
-            String relativePath=text(input,"path"),source=text(input,"source");
-            String packageId=segment(path,2);
-            runtime.packageView(packageId,principal(req));
-            Map<String,Object> result=runtime.withPackageSourceAuthority(login,
-                    id->id.equals(principalExact(req))&&operatorCapability(req,id),
-                    ()->{
-                        if(!runtime.canEditPackageContent(packageId,login))throw new ServerRuntime.AuthoringSourceDeniedException();
-                        return runtime.previewNativeTestCase(packageId,relativePath,source,login);
-                    });
-            result.put("requestId",requestId);json(res,200,result);
-        } catch(ServerRuntime.AuthoringSourceDeniedException denied){error(res,403,"ATT-PACKAGE-SOURCE-DENIED","Package source editing is not authorized",requestId);}
-          catch(ServerRuntime.NotFoundException missing){error(res,404,"ATT-SERVER-NOT-FOUND","Package Test Case preview was not found",requestId);}
-          catch(ServerRuntime.StaleDraftException stale){error(res,409,"ATT-PACKAGE-SOURCE-CONFLICT","Package source changed while the preview was being resolved",requestId);}
-          catch(ServerRuntime.InspectionCapacityException full){error(res,503,"ATT-SERVER-INSPECTION-CAPACITY","Package inspection capacity is full; retry shortly",requestId);}
-          catch(ServerRuntime.InspectionTimeoutException timeout){error(res,504,"ATT-SERVER-INSPECTION-TIMEOUT","Package inspection exceeded its time limit",requestId);}
-          catch(ServerRuntime.InspectionResponseTooLargeException oversized){error(res,413,"ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE","Native Test Case preview exceeded the configured response limit",requestId);}
-          catch(ServerRuntime.DraftValidationException invalid){error(res,422,"ATT-TESTCASE-INVALID","Native Test Case preview failed validation",requestId,invalid.diagnostics);}
-          catch(IllegalArgumentException invalid){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);}
-          catch(Exception failure){error(res,500,"ATT-NATIVE-TESTCASE-PREVIEW-FAILED","Native Test Case preview could not be completed",requestId);getServletContext().log("ATT Native Test Case preview failed id="+requestId,failure);}
-    }
-    private void centralAuthoringSourceGet(HttpServletRequest req,HttpServletResponse res,String requestId)throws IOException {
-        res.setHeader("Cache-Control","private, no-store");res.setHeader("X-Content-Type-Options","nosniff");
-        if(!requireSystemSettingsWrite(req,res,requestId))return;
-        if(req.getParameter("redacted")!=null){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);return;}
-        String logicalPath=req.getParameter("path");
-        if(logicalPath==null||logicalPath.length()>1024){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);return;}
-        try {
-            Map<String,Object> result=runtime.inspectAuthoringCentralSource(logicalPath,principalExact(req));
-            if(!requireSystemSettingsWrite(req,res,requestId))return;
-            Object etag=result.get("sourceEtag");if(etag instanceof String)res.setHeader("ETag",(String)etag);
-            result.put("requestId",requestId);json(res,200,result);
-        } catch(ServerRuntime.NotFoundException e){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);}
-          catch(ServerRuntime.StaleDraftException e){error(res,409,"ATT-CFG-SOURCE-CONFLICT","Central Configuration changed while it was being read",requestId);}
-          catch(ServerRuntime.InspectionCapacityException e){error(res,503,"ATT-SERVER-INSPECTION-CAPACITY","Package inspection capacity is full; retry shortly",requestId);}
-          catch(ServerRuntime.InspectionTimeoutException e){error(res,504,"ATT-SERVER-INSPECTION-TIMEOUT","Package inspection exceeded its time limit",requestId);}
-          catch(ServerRuntime.InspectionResponseTooLargeException e){error(res,413,"ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE","Configuration source exceeds the configured size limit",requestId);}
-          catch(IllegalArgumentException e){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);}
-          catch(Exception e){error(res,500,"ATT-SERVER-REQUEST-FAILED","The configuration source request could not be completed",requestId);}
-    }
     private boolean configurationAdmin(HttpServletRequest req,HttpServletResponse res,String requestId)throws IOException {
         String login=principal(req);
         if(login==null){error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","Authentication is required",requestId);return false;}
@@ -1346,368 +1177,12 @@ public final class ApiServlet extends HttpServlet {
     private static boolean parseOptionalBoolean(String raw,String name){if(raw==null||raw.isEmpty())return false;if("true".equalsIgnoreCase(raw))return true;if("false".equalsIgnoreCase(raw))return false;throw new IllegalArgumentException(name+" must be true or false");}
     private static String principalSearch(HttpServletRequest req){String value=req.getParameter("principal");if(value==null)return null;value=value.strip();if(value.codePointCount(0,value.length())>120)throw new IllegalArgumentException("principal search must be at most 120 characters");for(int i=0;i<value.length();i++)if(Character.isISOControl(value.charAt(i)))throw new IllegalArgumentException("principal search contains an invalid character");return value.isEmpty()?null:value;}
     private static boolean resourcePath(String path){return path.matches("/packages/[^/]+/resources(?:/.*)?");}
-    private void packageSutMetricsResourceGet(HttpServletRequest req,HttpServletResponse res,String path,String requestId,String actor) throws IOException {
-        try {
-            runtime.withPackageSourceAuthority(actor,
-                    login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),
-                    ()->{
-                        Map<String,Object> result=runtime.packageSutMetricsResource(segment(path,2),req.getParameter("kind"),req.getParameter("id"),actor);
-                        result.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,200,result);return null;
-                    });
-        } catch(ServerRuntime.StaleCursorException stale){error(res,409,"ATT-PACKAGE-SUT-METRICS-STALE","Package SUT Metrics changed; refresh the inventory",requestId);}
-          catch(ServerRuntime.NotFoundException missing){error(res,404,"ATT-SERVER-NOT-FOUND","Package SUT Metrics resource was not found",requestId);}
-          catch(IllegalArgumentException invalid){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);}
-          catch(Exception failure){error(res,500,"ATT-PACKAGE-SUT-METRICS-FAILED","Package SUT Metrics resource could not be read",requestId);getServletContext().log("ATT Package SUT Metrics resource read failed id="+requestId,failure);}
-    }
-    private void packageSutMetricsResourcePost(HttpServletRequest req,HttpServletResponse res,String path,String requestId,String actor) throws IOException {
-        res.setHeader("Cache-Control","private, no-store");
-        if(!isJson(req.getContentType())){error(res,415,"ATT-SERVER-UNSUPPORTED-MEDIA-TYPE","Content-Type must be application/json",requestId);return;}
-        if(!checkOrigin(req,res,requestId,false))return;
-        try {
-            JsonNode input=readSutMetricsBody(req);
-            if(input==null||!input.isObject())throw new IllegalArgumentException("A JSON object is required");
-            String packageId=segment(path,2);String[] parts=path.split("/");Map<String,Object> result;
-            if(parts.length==5) {
-                java.util.Iterator<String> fields=input.fieldNames();
-                while(fields.hasNext())if(!Set.of("resourcePath","environment","source","expectedResourceDigest",
-                        "candidateManifestSource","expectedManifestDigest").contains(fields.next()))
-                    throw new IllegalArgumentException("Unsupported Package SUT Metrics resource draft field");
-                if(!input.path("resourcePath").isTextual()||!input.path("source").isTextual()
-                        ||!input.path("expectedResourceDigest").isTextual())
-                    throw new IllegalArgumentException("resourcePath, source, and expectedResourceDigest are required");
-                boolean hasCandidateManifest=input.has("candidateManifestSource");
-                boolean hasExpectedManifestDigest=input.has("expectedManifestDigest");
-                if(hasCandidateManifest!=hasExpectedManifestDigest
-                        ||(hasCandidateManifest&&(!input.path("candidateManifestSource").isTextual()
-                        ||!input.path("expectedManifestDigest").isTextual())))
-                    throw new IllegalArgumentException("candidateManifestSource and expectedManifestDigest must be supplied together as strings");
-                String environment=null;
-                if(input.has("environment")&&!input.path("environment").isNull()) {
-                    if(!input.path("environment").isTextual())throw new IllegalArgumentException("environment must be a string");
-                    environment=input.path("environment").asText();
-                }
-                result=runtime.manifestPublisher.stageResource(packageId,actor,input.path("resourcePath").asText(),environment,
-                        input.path("source").asText(),input.path("expectedResourceDigest").asText(),
-                        hasCandidateManifest?input.path("candidateManifestSource").asText():null,
-                        hasExpectedManifestDigest?input.path("expectedManifestDigest").asText():null);
-            } else {
-                if(input.size()!=0)throw new IllegalArgumentException("Package SUT Metrics draft actions accept an empty object");
-                String id=parts[5];
-                result=switch(parts[6]) {
-                    case "validate" -> runtime.manifestPublisher.validateResource(packageId,actor,id);
-                    case "review" -> runtime.manifestPublisher.reviewResource(packageId,actor,id);
-                    case "publish" -> runtime.manifestPublisher.publishResource(packageId,actor,id);
-                    case "discard" -> {runtime.manifestPublisher.discardResource(packageId,actor,id);yield new LinkedHashMap<>(Map.of("discarded",true));}
-                    default -> throw new IllegalArgumentException("Unsupported Package SUT Metrics draft action");
-                };
-            }
-            result.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,parts.length==5?201:200,result);
-        } catch(SutMetricsRequestTooLargeException oversized){error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","Package SUT Metrics resource draft exceeds the request size limit",requestId);}
-          catch(PackageManifestPublisher.Denied denied){error(res,403,"ATT-PACKAGE-SOURCE-DENIED","Package source editing is not authorized",requestId);}
-          catch(PackageManifestPublisher.Missing missing){error(res,404,"ATT-SERVER-NOT-FOUND","Package SUT Metrics draft was not found",requestId);}
-          catch(PackageManifestPublisher.Conflict conflict){error(res,409,"ATT-PACKAGE-SOURCE-CONFLICT","Package or configuration sources changed; validate a new draft",requestId);}
-          catch(PackageManifestPublisher.Capacity full){error(res,429,"ATT-PACKAGE-SOURCE-CAPACITY","Package draft capacity is full",requestId);}
-          catch(IllegalArgumentException invalid){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);}
-          catch(Exception failure){error(res,500,"ATT-PACKAGE-SUT-METRICS-FAILED","Package SUT Metrics draft could not be completed",requestId);getServletContext().log("ATT Package SUT Metrics draft failed id="+requestId,failure);}
-    }
-    private void changeSetPost(HttpServletRequest req,HttpServletResponse res,String path,String requestId,
-                               String actor,boolean systemSettingsWrite) throws IOException {
-        if(actor==null||RequestIdentity.ANONYMOUS.equals(actor)) {
-            error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","Authentication is required",requestId);return;
-        }
-        if(packageChangeSetPath(path)) {
-            try {
-                runtime.withPackageSourceAuthority(actor,
-                        login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),()->{
-                            changeSetPostAuthorized(req,res,path,requestId,actor,false);return null;
-                        });
-            } catch(IOException failure){throw failure;}
-              catch(Exception failure){error(res,500,"ATT-CHANGESET-FAILED","Change Set action could not be completed",requestId);}
-        } else changeSetPostAuthorized(req,res,path,requestId,actor,systemSettingsWrite);
-    }
-
-    private void changeSetPostAuthorized(HttpServletRequest req,HttpServletResponse res,String path,String requestId,
-                                         String actor,boolean systemSettingsWrite) throws IOException {
-        if(packageSourceImportPath(path)) {
-            packageSourceImportAuthorized(req,res,path,requestId,actor);
-            return;
-        }
-        if(!isJson(req.getContentType())) {
-            error(res,415,"ATT-SERVER-UNSUPPORTED-MEDIA-TYPE","Content-Type must be application/json",requestId);return;
-        }
-        if(!checkOrigin(req,res,requestId,false))return;
-        try {
-            int limit=Math.min(runtime.config.maxRequestBytes,ChangeSetPublisher.MAX_CHANGE_BYTES*2+65536);
-            byte[] bytes=readBoundedBody(req.getInputStream(),limit);
-            if(bytes.length>limit){error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","Change Set request exceeds its size limit",requestId);return;}
-            JsonNode input=ServerRuntime.JSON.readTree(bytes);
-            if(input==null||!input.isObject())throw new IllegalArgumentException("A JSON object is required");
-            boolean central=centralChangeSetPath(path);
-            String domain=central?ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG:ChangeSetPublisher.PACKAGE_SOURCE;
-            String scopeId=central?ChangeSetPublisher.CENTRAL_SCOPE_ID:segment(path,2);
-            String[] parts=path.split("/");
-            Map<String,Object> result;
-            int status=200;
-            if((central&&parts.length==3)||(!central&&parts.length==4)) {
-                Set<String> fields=new java.util.HashSet<>(java.util.Arrays.asList("baseSourceRevision","registryRevision","operations"));
-                java.util.Iterator<String> names=input.fieldNames();
-                while(names.hasNext())if(!fields.contains(names.next()))throw new IllegalArgumentException("Unsupported Change Set field");
-                String baseRevision=requiredChangeText(input,"baseSourceRevision");
-                String registryRevision=central?optionalChangeText(input,"registryRevision"):
-                        requiredChangeText(input,"registryRevision");
-                JsonNode raw=input.get("operations");
-                if(raw==null||!raw.isArray()||raw.size()<1||raw.size()>ChangeSetPublisher.MAX_OPERATIONS)
-                    throw new IllegalArgumentException("A Change Set must contain between 1 and 32 file operations");
-                List<ChangeSetPublisher.OperationInput> operations=new ArrayList<>();
-                for(JsonNode item:raw)operations.add(parseChangeOperation(item));
-                result=runtime.changeSetPublisher.stage(domain,scopeId,actor,systemSettingsWrite,baseRevision,registryRevision,operations,requestId);
-                status=201;
-            } else {
-                String id=central?parts[3]:parts[4];
-                String action=central?parts[4]:parts[5];
-                ImpactAcknowledgement impactAcknowledgement=null;
-                if("publish".equals(action)) {
-                    java.util.Iterator<String> names=input.fieldNames();
-                    while(names.hasNext())if(!"impactAcknowledgement".equals(names.next()))
-                        throw new IllegalArgumentException("Unsupported Publish field");
-                    if(!central&&input.has("impactAcknowledgement"))
-                        throw new IllegalArgumentException("Impact acknowledgement is only valid for central Config publication");
-                    impactAcknowledgement=parseImpactAcknowledgement(input.get("impactAcknowledgement"));
-                } else if(!"generate-snapshot".equals(action)&&input.size()!=0) {
-                    throw new IllegalArgumentException("Change Set actions accept an empty object");
-                }
-                if("validate".equals(action))result=runtime.changeSetPublisher.validate(domain,scopeId,actor,systemSettingsWrite,id,requestId);
-                else if("review".equals(action))result=runtime.changeSetPublisher.review(domain,scopeId,actor,systemSettingsWrite,id,requestId);
-                else if("publish".equals(action)) {
-                    result=central
-                            ?runtime.publishConfigurationChangeSet(actor,id,requestId,impactAcknowledgement)
-                            :runtime.changeSetPublisher.publish(domain,scopeId,actor,systemSettingsWrite,id,requestId,impactAcknowledgement);
-                    runtime.notifySourcePublished(domain,scopeId,result,requestId);
-                    if(central&&Boolean.TRUE.equals(result.get("published")))
-                        addActivationResultFields(result,runtime.configurationActivationStatus());
-                }
-                else if("discard".equals(action))result=runtime.changeSetPublisher.discard(domain,scopeId,actor,systemSettingsWrite,id,requestId);
-                else if("generate-snapshot".equals(action)) {
-                    if(central)throw new IllegalArgumentException("Testcase snapshots are Package-scoped");
-                    Set<String> fields=new java.util.HashSet<>(java.util.Arrays.asList(
-                            "expectedSourceRevision","workbookPath","expectedWorkbookHash","expectedSidecarHash"));
-                    java.util.Iterator<String> names=input.fieldNames();
-                    while(names.hasNext())if(!fields.contains(names.next()))throw new IllegalArgumentException("Unsupported snapshot generation field");
-                    result=runtime.changeSetPublisher.generateSnapshot(domain,scopeId,actor,systemSettingsWrite,id,
-                            requiredChangeText(input,"expectedSourceRevision"),requiredChangeText(input,"workbookPath"),
-                            requiredChangeText(input,"expectedWorkbookHash"),requiredChangeText(input,"expectedSidecarHash"),requestId);
-                }
-                else throw new IllegalArgumentException("Unsupported Change Set action");
-            }
-            result.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,status,result);
-        } catch(ChangeSetPublisher.Denied e){error(res,403,centralChangeSetPath(path)?"ATT-SERVER-FORBIDDEN":"ATT-PACKAGE-SOURCE-DENIED",
-                centralChangeSetPath(path)?"SYSTEM_SETTINGS_WRITE is required":"Package source editing is not authorized",requestId);}
-          catch(ChangeSetPublisher.Missing e){error(res,404,"ATT-SERVER-NOT-FOUND","Change Set was not found",requestId);}
-          catch(ChangeSetPublisher.Conflict e){error(res,409,e.code,"Source, registry or impact revisions changed; refresh, revalidate and request a fresh impact report",requestId);}
-          catch(ChangeSetPublisher.Capacity e){error(res,429,"ATT-CHANGESET-CAPACITY","Change Set capacity is full",requestId);}
-          catch(ChangeSetPublisher.Busy e){res.setHeader("Retry-After","2");error(res,503,"ATT-CHANGESET-PUBLISH-BUSY","A Worker is using the published source; retry after it releases the revision",requestId);}
-          catch(ChangeSetPublisher.ValidationRejected e){error(res,422,e.code,"Candidate source validation or publication gate rejected the Change Set",requestId);}
-          catch(IllegalArgumentException e){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(e),requestId);}
-          catch(Exception e){error(res,500,"ATT-CHANGESET-FAILED","Change Set action could not be completed",requestId);getServletContext().log("ATT Change Set failed id="+requestId,e);}
-    }
-
-    static void addActivationResultFields(Map<String,Object> publication,
-            att.server.api.source.SourceManagementContracts.ActivationStatus status) {
-        Object revision=publication.get("revision");
-        publication.put("publishedRevision",revision instanceof String?revision:
-                status!=null&&status.publishedRevision!=null?status.publishedRevision.revision:null);
-        publication.put("activeRevision",status==null||status.activeRevision==null?null:status.activeRevision.revision);
-        publication.put("activationState",status==null?"UNAVAILABLE":status.state.name());
-        publication.put("activationFailureCode",status==null?"ATT-CONFIG-ACTIVATION-STATUS-UNAVAILABLE":status.failureCode);
-    }
-
-    private void packageSourceImportAuthorized(HttpServletRequest req,HttpServletResponse res,String path,
-                                               String requestId,String actor) throws IOException {
-        if(!isPackageZip(req.getContentType())) {
-            error(res,415,"ATT-SERVER-UNSUPPORTED-MEDIA-TYPE","Content-Type must be application/zip",requestId);return;
-        }
-        if(!checkOrigin(req,res,requestId,false))return;
-        try {
-            runtime.changeSetPublisher.requirePackageSourceEditor(segment(path,2),actor);
-            int limit=Math.min(runtime.config.maxRequestBytes,PackageSourceArchiveImport.MAX_ARCHIVE_BYTES);
-            byte[] archive=readBoundedBody(req.getInputStream(),limit);
-            if(archive.length>limit) {
-                error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","Package ZIP exceeds the configured request size limit",requestId);return;
-            }
-            Map<String,Object> result=runtime.changeSetPublisher.stagePackageArchive(segment(path,2),actor,archive,requestId);
-            result.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,201,result);
-        } catch(ChangeSetPublisher.Denied denied) {
-            error(res,403,"ATT-PACKAGE-SOURCE-DENIED","Package source editing is not authorized",requestId);
-        } catch(ChangeSetPublisher.Conflict conflict) {
-            error(res,409,conflict.code,"Package or registry source changed; retry the import against the current revision",requestId);
-        } catch(ChangeSetPublisher.Capacity full) {
-            error(res,429,"ATT-CHANGESET-CAPACITY","Change Set capacity is full",requestId);
-        } catch(IllegalArgumentException invalid) {
-            error(res,400,"ATT-PACKAGE-ZIP-INVALID",safeDetail(invalid),requestId);
-        } catch(Exception failure) {
-            error(res,500,"ATT-CHANGESET-FAILED","Package ZIP could not be staged",requestId);
-            getServletContext().log("ATT Package ZIP import failed id="+requestId,failure);
-        }
-    }
-
-    private static ChangeSetPublisher.OperationInput parseChangeOperation(JsonNode value) {
-        if(value==null||!value.isObject())throw new IllegalArgumentException("Each file operation must be an object");
-        Set<String> fields=new java.util.HashSet<>(java.util.Arrays.asList("operation","path","targetPath","content","contentBase64"));
-        java.util.Iterator<String> names=value.fieldNames();
-        while(names.hasNext())if(!fields.contains(names.next()))throw new IllegalArgumentException("Unsupported file operation field");
-        String operation=requiredChangeText(value,"operation");
-        String path=requiredChangeText(value,"path");
-        String target=optionalChangeText(value,"targetPath");
-        JsonNode content=value.get("content"),base64=value.get("contentBase64");
-        if(content!=null&&base64!=null)throw new IllegalArgumentException("Use only one file content encoding");
-        byte[] bytes=null;
-        if(content!=null) {
-            if(!content.isTextual())throw new IllegalArgumentException("content must be text");
-            bytes=content.asText().getBytes(StandardCharsets.UTF_8);
-        } else if(base64!=null) {
-            if(!base64.isTextual())throw new IllegalArgumentException("contentBase64 must be text");
-            try { bytes=java.util.Base64.getDecoder().decode(base64.asText()); }
-            catch(IllegalArgumentException invalid){throw new IllegalArgumentException("contentBase64 is invalid");}
-        }
-        return new ChangeSetPublisher.OperationInput(operation,path,target,bytes);
-    }
-
-    private static String requiredChangeText(JsonNode value,String field) {
-        JsonNode item=value.get(field);
-        if(item==null||!item.isTextual()||item.asText().isEmpty())throw new IllegalArgumentException(field+" is required");
-        return item.asText();
-    }
-
-    private static String optionalChangeText(JsonNode value,String field) {
-        JsonNode item=value.get(field);
-        if(item==null||item.isNull())return null;
-        if(!item.isTextual()||item.asText().isEmpty())throw new IllegalArgumentException(field+" must be a non-empty string");
-        return item.asText();
-    }
-
-    private static ImpactAcknowledgement parseImpactAcknowledgement(JsonNode input) {
-        if(input==null||input.isNull())return null;
-        if(!input.isObject())throw new IllegalArgumentException("impactAcknowledgement must be an object");
-        Set<String> allowed=Set.of("freshnessFingerprint","actor","acknowledgementDigest");
-        java.util.Iterator<String> fields=input.fieldNames();
-        while(fields.hasNext())if(!allowed.contains(fields.next()))
-            throw new IllegalArgumentException("Unsupported impact acknowledgement field");
-        String freshnessFingerprint=requiredChangeText(input,"freshnessFingerprint");
-        String actor=optionalChangeText(input,"actor");
-        String acknowledgementDigest=optionalChangeText(input,"acknowledgementDigest");
-        return new ImpactAcknowledgement(freshnessFingerprint,actor,acknowledgementDigest);
-    }
-
-    private void sourceHistoryGet(HttpServletRequest req,HttpServletResponse res,String path,String requestId,
-                                  String actor,boolean central) throws IOException {
-        try {
-            int offset=parseOffset(req.getParameter("offset")),limit=parseConfigurationLimit(req.getParameter("limit"));
-            String domain=central?ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG:ChangeSetPublisher.PACKAGE_SOURCE;
-            String scopeId=central?ChangeSetPublisher.CENTRAL_SCOPE_ID:segment(path,2);
-            boolean diff=path.endsWith("/diff");
-            if(central) {
-                Map<String,Object> result=diff?runtime.changeSetPublisher.sourceHistoryDiff(domain,scopeId,actor,true,
-                        req.getParameter("beforeSnapshotId"),req.getParameter("afterSnapshotId"),req.getParameter("path"),offset,limit)
-                        :runtime.changeSetPublisher.sourceHistory(domain,scopeId,actor,true,offset,limit);
-                result.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,200,result);
-            } else {
-                runtime.withPackageSourceAuthority(actor,
-                        login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),()->{
-                            Map<String,Object> result;
-                            if(diff)try {
-                                result=runtime.changeSetPublisher.sourceHistoryDiff(domain,scopeId,actor,false,
-                                        req.getParameter("beforeSnapshotId"),req.getParameter("afterSnapshotId"),
-                                        req.getParameter("path"),offset,limit);
-                            } catch(ChangeSetPublisher.Denied notOwner) {
-                                runtime.packageView(scopeId,actor);
-                                result=runtime.changeSetPublisher.sourceHistoryDiffSummary(scopeId,
-                                        req.getParameter("beforeSnapshotId"),req.getParameter("afterSnapshotId"));
-                            }
-                            else try {result=runtime.changeSetPublisher.sourceHistory(domain,scopeId,actor,false,offset,limit);}
-                            catch(ChangeSetPublisher.Denied notOwner) {
-                                runtime.packageView(scopeId,actor); // Do not expose summaries for unregistered IDs.
-                                result=runtime.changeSetPublisher.sourceHistorySummary(scopeId,offset,limit);
-                            }
-                            result.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,200,result);return null;
-                        });
-            }
-        } catch(ChangeSetPublisher.Denied denied){error(res,403,central?"ATT-SERVER-FORBIDDEN":"ATT-PACKAGE-SOURCE-DENIED",
-                central?"SYSTEM_SETTINGS_WRITE is required":"Package source editing is not authorized",requestId);}
-          catch(ChangeSetPublisher.Missing|ServerRuntime.NotFoundException missing){error(res,404,"ATT-SERVER-NOT-FOUND","Source history was not found",requestId);}
-          catch(ChangeSetPublisher.Conflict conflict){error(res,409,conflict.code,"Source history changed or is unavailable; refresh and retry",requestId);}
-          catch(IllegalArgumentException invalid){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);}
-          catch(Exception failure){error(res,500,"ATT-SOURCE-HISTORY-FAILED","Source history could not be read",requestId);getServletContext().log("ATT Source history failed id="+requestId,failure);}
-    }
-
-    private void sourceHistoryPost(HttpServletRequest req,HttpServletResponse res,String path,String requestId,
-                                   String actor,boolean central) throws IOException {
-        if(actor==null||RequestIdentity.ANONYMOUS.equals(actor)) {
-            error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","Authentication is required",requestId);return;
-        }
-        if(!isJson(req.getContentType())) {
-            error(res,415,"ATT-SERVER-UNSUPPORTED-MEDIA-TYPE","Content-Type must be application/json",requestId);return;
-        }
-        if(!checkOrigin(req,res,requestId,false))return;
-        try {
-            int limit=Math.min(runtime.config.maxRequestBytes,16384);
-            byte[] bytes=readBoundedBody(req.getInputStream(),limit);
-            if(bytes.length>limit){error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","Restore request exceeds the configured size limit",requestId);return;}
-            JsonNode input=ServerRuntime.JSON.readTree(bytes);
-            if(input==null||!input.isObject())throw new IllegalArgumentException("A JSON object is required");
-            Set<String> fields=central?Set.of("snapshotId","expectedSourceRevision"):Set.of("snapshotId","expectedSourceRevision","registryRevision");
-            java.util.Iterator<String> names=input.fieldNames();while(names.hasNext())if(!fields.contains(names.next()))
-                throw new IllegalArgumentException("Unsupported source Restore field");
-            String domain=central?ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG:ChangeSetPublisher.PACKAGE_SOURCE;
-            String scopeId=central?ChangeSetPublisher.CENTRAL_SCOPE_ID:segment(path,2);
-            String expectedRegistry=central?null:requiredChangeText(input,"registryRevision");
-            Map<String,Object> result;
-            if(central)result=runtime.changeSetPublisher.stageRestore(domain,scopeId,actor,true,
-                    requiredChangeText(input,"snapshotId"),requiredChangeText(input,"expectedSourceRevision"),expectedRegistry,requestId);
-            else result=runtime.withPackageSourceAuthority(actor,
-                    login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),
-                    ()->runtime.changeSetPublisher.stageRestore(domain,scopeId,actor,false,
-                            requiredChangeText(input,"snapshotId"),requiredChangeText(input,"expectedSourceRevision"),expectedRegistry,requestId));
-            result.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,201,result);
-        } catch(ChangeSetPublisher.Denied denied){error(res,403,central?"ATT-SERVER-FORBIDDEN":"ATT-PACKAGE-SOURCE-DENIED",
-                central?"SYSTEM_SETTINGS_WRITE is required":"Package source editing is not authorized",requestId);}
-          catch(ChangeSetPublisher.Missing|ServerRuntime.NotFoundException missing){error(res,404,"ATT-SERVER-NOT-FOUND","Source history or Package was not found",requestId);}
-          catch(ChangeSetPublisher.Conflict conflict){error(res,409,conflict.code,"Source or registry revision changed; refresh and retry",requestId);}
-          catch(ChangeSetPublisher.ValidationRejected rejected){error(res,422,rejected.code,"The historical revision cannot be staged as a current Change Set",requestId);}
-          catch(ChangeSetPublisher.Capacity full){error(res,429,"ATT-CHANGESET-CAPACITY","Change Set capacity is full",requestId);}
-          catch(IllegalArgumentException invalid){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);}
-          catch(Exception failure){error(res,500,"ATT-CHANGESET-FAILED","Source Restore could not be staged",requestId);getServletContext().log("ATT Source Restore failed id="+requestId,failure);}
-    }
-
-    private static byte[] readBoundedBody(java.io.InputStream input,int limit) throws IOException {
-        java.io.ByteArrayOutputStream output=new java.io.ByteArrayOutputStream(Math.min(limit,8192));
-        byte[] buffer=new byte[8192];int count,total=0;
-        while((count=input.read(buffer))!=-1) {
-            int remaining=limit+1-total;
-            int copied=Math.min(count,Math.max(0,remaining));
-            if(copied>0)output.write(buffer,0,copied);
-            total+=count;
-            if(total>limit)return output.toByteArray();
-        }
-        return output.toByteArray();
-    }
-
     private void manifestGet(HttpServletRequest req,HttpServletResponse res,String path,String requestId,String actor) throws IOException {
         String[] parts=path.split("/");String action=parts.length==4?"effective":parts[4];
-        boolean privateDraftSource=parts.length==7&&"drafts".equals(parts[4])&&"source".equals(parts[6]);
         try {
-            runtime.withPackageSourceAuthority(actor,
-                    login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),()->{
-                        Map<String,Object> result;
-                        if(privateDraftSource) {
-                            result=new java.util.LinkedHashMap<>(runtime.manifestPublisher.previewDraftSource(segment(path,2),actor,parts[5]));
-                        } else if("history".equals(action))result=new java.util.LinkedHashMap<>(Map.of("items",
-                                runtime.manifestPublisher.history(segment(path,2),actor)));
-                        else result=runtime.inspectPackageConfiguration(segment(path,2),action,
-                                req.getParameter("environment"),actor);
-                        result.put("requestId",requestId);res.setHeader("Cache-Control",privateDraftSource?"private, no-store":"no-store");json(res,200,result);return null;
-                    });
-        } catch(PackageManifestPublisher.Denied e){error(res,403,"ATT-PACKAGE-SOURCE-DENIED","Package source editing is not authorized",requestId);}
-          catch(PackageManifestPublisher.Missing|ServerRuntime.NotFoundException e){error(res,404,"ATT-SERVER-NOT-FOUND","Package source was not found",requestId);}
+            Map<String,Object> result=runtime.inspectPackageConfiguration(segment(path,2),action,req.getParameter("environment"),actor);
+            result.put("requestId",requestId);res.setHeader("Cache-Control","no-store");json(res,200,result);
+        } catch(ServerRuntime.NotFoundException e){error(res,404,"ATT-SERVER-NOT-FOUND","Package source was not found",requestId);}
           catch(ServerRuntime.InspectionCapacityException e){error(res,503,"ATT-SERVER-INSPECTION-CAPACITY","Package inspection capacity is full",requestId);}
           catch(ServerRuntime.InspectionTimeoutException e){error(res,504,"ATT-SERVER-INSPECTION-TIMEOUT","Package inspection exceeded its time limit",requestId);}
           catch(ServerRuntime.InspectionConfigurationException e){error(res,422,"ATT-CFG-001",e.summary(),requestId,e.diagnostics);}
@@ -1715,73 +1190,9 @@ public final class ApiServlet extends HttpServlet {
           catch(IllegalArgumentException e){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(e),requestId);}
           catch(Exception e){error(res,500,"ATT-PACKAGE-SOURCE-FAILED","Package configuration could not be read",requestId);getServletContext().log("ATT Package Configuration failed id="+requestId,e);}
     }
-    private void manifestPost(HttpServletRequest req,HttpServletResponse res,String path,String requestId,String actor) throws IOException {
-        if(actor==null){error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","Authentication is required",requestId);return;}
-        try {
-            runtime.withPackageSourceAuthority(actor,login -> login.equals(principalExact(req))&&operatorCapability(req,login),() -> {
-                manifestPostAuthorized(req,res,path,requestId,actor);return null;
-            });
-        } catch(IOException failure){throw failure;}
-          catch(Exception failure){error(res,500,"ATT-PACKAGE-SOURCE-FAILED","Manifest action could not be completed",requestId);}
-    }
-    private void manifestPostAuthorized(HttpServletRequest req,HttpServletResponse res,String path,String requestId,String actor) throws IOException {
-        if(!isJson(req.getContentType())){error(res,415,"ATT-SERVER-UNSUPPORTED-MEDIA-TYPE","Content-Type must be application/json",requestId);return;}
-        if(!checkOrigin(req,res,requestId,false))return;
-        try {
-            int limit=Math.min(runtime.config.maxRequestBytes,PackageManifestPublisher.MAX_SOURCE_BYTES*6+4096);
-            byte[] bytes=req.getInputStream().readNBytes(limit+1);
-            if(bytes.length>limit){error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","Manifest request exceeds its size limit",requestId);return;}
-            JsonNode input=ServerRuntime.JSON.readTree(bytes);
-            if(input==null||!input.isObject())throw new IllegalArgumentException("A JSON object is required");
-            String packageId=segment(path,2);String[] parts=path.split("/");Map<String,Object> result;
-            if(parts.length==5) {
-                String sourceField="rollback".equals(parts[4])?"revision":"source";
-                java.util.Iterator<String> fields=input.fieldNames();
-                while(fields.hasNext())if(!java.util.Set.of(sourceField,"expectedManifestDigest").contains(fields.next()))throw new IllegalArgumentException("Unsupported Manifest request field");
-                if(!input.path(sourceField).isTextual()||!input.path("expectedManifestDigest").isTextual())throw new IllegalArgumentException("Manifest source or revision and expectedManifestDigest are required");
-                result="rollback".equals(parts[4])?runtime.manifestPublisher.rollbackDraft(packageId,actor,input.get("revision").asText(),input.get("expectedManifestDigest").asText()):
-                        runtime.manifestPublisher.stage(packageId,actor,input.get("source").asText(),input.get("expectedManifestDigest").asText());
-            } else {
-                if(input.size()!=0)throw new IllegalArgumentException("Manifest draft actions accept an empty object");
-                String id=parts[5];
-                result=switch(parts[6]) {
-                    case "validate" -> runtime.manifestPublisher.validate(packageId,actor,id);
-                    case "review" -> runtime.manifestPublisher.review(packageId,actor,id);
-                    case "publish" -> {
-                        Map<String,Object> published=runtime.manifestPublisher.publish(packageId,actor,id,requestId);
-                        runtime.notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,packageId,published,requestId);
-                        yield published;
-                    }
-                    case "discard" -> {runtime.manifestPublisher.discard(packageId,actor,id);yield new java.util.LinkedHashMap<>(Map.of("discarded",true));}
-                    default -> throw new IllegalArgumentException("Unsupported Manifest action");
-                };
-            }
-            result.put("requestId",requestId);res.setHeader("Cache-Control","no-store");json(res,200,result);
-        } catch(PackageManifestPublisher.Denied e){error(res,403,"ATT-PACKAGE-SOURCE-DENIED","Package source editing is not authorized",requestId);}
-          catch(PackageManifestPublisher.Missing e){error(res,404,"ATT-SERVER-NOT-FOUND","Manifest draft or revision was not found",requestId);}
-          catch(PackageManifestPublisher.Conflict e){error(res,409,"ATT-PACKAGE-SOURCE-CONFLICT","Package or configuration sources changed; validate a new draft",requestId);}
-          catch(PackageManifestPublisher.Capacity e){error(res,429,"ATT-PACKAGE-SOURCE-CAPACITY","Manifest draft capacity is full",requestId);}
-          catch(SourceFileTransaction.Busy e){res.setHeader("Retry-After","2");error(res,503,"ATT-PACKAGE-SOURCE-PUBLISH-BUSY","A Worker is using the published source; retry after it releases the revision",requestId);}
-          catch(ServerRuntime.DraftValidationException e){error(res,400,"ATT-PACKAGE-SOURCE-INVALID",e.getMessage(),requestId,e.diagnostics);}
-          catch(ServerRuntime.InspectionConfigurationException e){error(res,422,"ATT-CFG-001",e.summary(),requestId,e.diagnostics);}
-          catch(ServerRuntime.InspectionCapacityException e){error(res,503,"ATT-SERVER-INSPECTION-CAPACITY","Package inspection capacity is full",requestId);}
-          catch(ServerRuntime.InspectionTimeoutException e){error(res,504,"ATT-SERVER-INSPECTION-TIMEOUT","Package inspection exceeded its time limit",requestId);}
-          catch(PackageConfigurationPolicy.EnvironmentDeniedException e){error(res,403,"ATT-PACKAGE-ENVIRONMENT-DENIED",safeDetail(e),requestId);}
-          catch(IllegalArgumentException e){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(e),requestId);}
-          catch(Exception e){error(res,500,"ATT-PACKAGE-SOURCE-FAILED","Manifest action could not be completed",requestId);getServletContext().log("ATT Manifest action failed id="+requestId,e);}
-    }
-    private static boolean packageChangeSetPath(String path){return path.matches("/packages/[^/]+/change-sets(?:/import|/[^/]+/(?:validate|review|publish|discard|generate-snapshot))?");}
-    private static boolean packageSourceImportPath(String path){return path.matches("/packages/[^/]+/change-sets/import");}
-    private static boolean packageSourceHistoryPath(String path){return path.matches("/packages/[^/]+/source-history(?:/diff)?");}
-    private static boolean packageSourceHistoryRestorePath(String path){return path.matches("/packages/[^/]+/source-history/restore");}
-    private static boolean centralSourceHistoryPath(String path){return path.matches("/configuration/source-history(?:/diff)?");}
-    private static boolean centralSourceHistoryRestorePath(String path){return path.matches("/configuration/source-history/restore");}
-    private static boolean centralChangeSetPath(String path){return path.matches("/configuration/change-sets(?:/[^/]+/(?:validate|review|publish|discard))?");}
-    private static boolean centralImpactPath(String path){return path.matches("/configuration/change-sets/[^/]+/impact");}
     private static boolean configurationPath(String path){return path.matches("/packages/[^/]+/package-configuration(?:/.*)?")||path.matches("/packages/[^/]+/configuration(?:/.*)?")||path.matches("/configuration(?:/.*)?");}
     private static boolean loadPolicyPath(String path){return path.matches("/packages/[^/]+/load-policy");}
     private static boolean isJson(String value){if(value==null)return false;String[] parts=value.split(";",2);return "application/json".equalsIgnoreCase(parts[0].trim());}
-    private static boolean isPackageZip(String value){if(value==null)return false;String[] parts=value.split(";",2);String media=parts[0].trim();return "application/zip".equalsIgnoreCase(media)||"application/x-zip-compressed".equalsIgnoreCase(media);}
     private boolean checkOrigin(HttpServletRequest req,HttpServletResponse res,String requestId,boolean force)throws IOException {
         if(!force&&!runtime.config.security.checkCrossOrigin)return true;
         if(runtime.config.security.originPolicy.allows(req))return true;

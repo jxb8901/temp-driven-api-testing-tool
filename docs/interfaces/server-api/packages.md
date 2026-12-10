@@ -56,26 +56,6 @@ The detail response contains `resource`, `definition`, `diagnostics`, and `reque
 
 Invalid list parameters return `400`; unknown packages/resources return the same `404` shape. Stale cursors return `409`, oversized responses `413`, a full inspection queue `503`, and an inspector timeout `504`. Error responses use the existing `error.code`, `error.summary`, and `requestId` envelope; they do not include physical paths or parser exception messages.
 
-## Lossless authoring-source reads
-
-Safe source inspection above remains available to authorized USER operators and returns the existing redacted projection. It is not writable input. Package authoring reads use a separate endpoint and require an authenticated active USER whose canonical login ID either exactly equals the registered Package ID or is listed in that Package's trusted registry `editors` assignment; `default` is never editable. Local login IDs are NFKC-normalized and lowercased with `Locale.ROOT`, then restricted to lowercase ASCII letters, digits, dots, underscores, and hyphens. Trusted container/SSO principals and registry editor assignments must already use that same canonical form; the source API does not fold case or Unicode and does not merge identities. The trusted deployment switch `server.packageConfiguration.sourceEditingEnabled` must also be `true`. Registry grant changes advance the Package registry revision, so outstanding drafts cannot publish against a stale assignment. ADMIN does not receive Package USER operations or source editing, even when its login matches a Package ID or appears in `editors`; Package editing does not grant central configuration privileges.
-
-```http
-GET /api/v1/packages/{packageId}/authoring-source?type=manifest
-GET /api/v1/packages/{packageId}/authoring-source?type=resource&resourceType=template&resourceId={resourceId}
-GET /api/v1/packages/{packageId}/authoring-source?type=file&resourceType=template&resourceId={resourceId}&referenceId={opaque}
-GET /api/v1/packages/{packageId}/authoring-source?type=load&path=load%2Fscenario.yaml
-GET /api/v1/packages/{packageId}/authoring-source?type=testdata&resourceId={descriptorId}&environment=SIT
-GET /api/v1/packages/{packageId}/authoring-source?type=testcase&resourceId={readyCaseResourceId}&selector=sidecar
-GET /api/v1/configuration/authoring-source?path=config%2Fconfig.yaml
-```
-
-Package sources are limited to fixed `package.yaml`, ready Template/Flow YAML, allowed `load/*.yaml` and `load/*.yml` sources, configured Package Testdata descriptors, eligible UTF-8 text files statically reached through an authorized Template/Flow `&{path}` reference, and the YAML sidecar of a ready indexed Testcase. The Testcase request requires its inspected Case `resourceId` and the fixed `selector=sidecar`; it does not accept a package path. The `file` request must reuse the opaque reference and origin issued by safe source inspection. Central source is restricted to the selected `config/config.yaml` Runtime Config file and YAML Helper/Tool descriptors declared by that central config; `att-server.yaml` and sensitive credential/key paths are excluded. It requires active `SYSTEM_SETTINGS_WRITE` (ADMIN) and the independent deployment switch `server.centralConfigurationEditingEnabled: true`, which defaults to `false`.
-
-Successful authoring responses contain exact UTF-8 `text`, `logicalPath`, `present`, a SHA-256 `revision`, and a quoted `sourceEtag`; the same content ETag is returned in the HTTP `ETag` header. Responses use `Cache-Control: private, no-store`. The Server repeats identity/role, canonical root, registry, path allowlist, symlink, size, UTF-8, and protected-secret checks for each read. Protected credentials and keys fail closed even when ordinary masking is disabled. A `redacted` query parameter is not accepted. Unauthorized callers receive `401`/`403`; unavailable or unapproved paths return `404`; a source/root race returns `409`; and an over-limit file returns `413`.
-
-Package inspection treats absent optional `templates/`, `testcase/`, and `load/` roots as empty inventories. A present root that is not a readable directory or that escapes the canonical Package returns HTTP `422 ATT-RESOURCE-ROOT-INVALID` with a safe `field` identifying the affected root. Other Worker validation errors return `422 ATT-RESOURCE-VALIDATION-FAILED`; neither response includes an absolute path or parser detail.
-
 ## Package configuration inspection
 
 Configuration inspection uses the same bounded inspection Worker as package resources. These read-only endpoints use the resolved authenticated or anonymous identity:
@@ -112,55 +92,30 @@ The `source` endpoint resolves eligible package-local text references against th
 
 Configuration responses include `view`, `state`, `schemaVersion` when available, and `diagnostics`. Paged responses also include `section`, `offset`, `limit`, `total`, and `nextOffset`. An invalid configuration returns HTTP 200 with `state: "invalid"` and a stable diagnostic; malformed profile parameters return `400`. Unknown packages return `404`, oversized responses return `413`, a full inspection queue returns `503`, and an inspector timeout returns `504`. The same response-size, queue, and timeout limits used by resource inspection apply.
 
-## Source history, diff, and restore
+## Retired source authoring routes
 
-Package source history is separate from Job artifacts. Package owners and assigned editors can read complete permitted source history; another authenticated Package operator receives only a safe summary. Central Runtime Config history is a separate namespace and requires active `SYSTEM_SETTINGS_WRITE` (ADMIN). Revoked Package editors cannot use these routes to read old source. All successful responses use `Cache-Control: private, no-store`.
+Phase 1 of [#463](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/463) retires online authoring under the existing `/api/v1` namespace. For recognized retired routes, the Server checks authentication, role and applicable request verification before returning HTTP `410 Gone` with error code `ATT-SOURCE-AUTHORING-RETIRED`, a request ID, and `Cache-Control: private, no-store`. Missing identity and denied roles continue through the normal authentication and authorization handling. A recognized retired route stays retired for every HTTP method. Clients should stop calling it when they receive `410`.
 
-```http
-GET /api/v1/packages/{packageId}/source-history?offset=0&limit=50
-GET /api/v1/packages/{packageId}/source-history/diff?beforeSnapshotId={snapshotId}&afterSnapshotId={snapshotId}&offset=0&limit=50
-GET /api/v1/packages/{packageId}/source-history/diff?beforeSnapshotId={snapshotId}&afterSnapshotId={snapshotId}&path=load%2Fscenario.yaml
-POST /api/v1/packages/{packageId}/source-history/restore
+| Former method and route, relative to `/api/v1` | Previous access | Retained interface or workflow |
+| --- | --- | --- |
+| GET `/packages/{id}/authoring-source` (Manifest, Case, Template, Flow, Tool/Group, File expressions, LOAD and Testdata, including native Testcase content) | Authenticated Package owner or assigned USER editor. Individual source kinds also had allowlists. | Resource list, detail, Source, Dependencies and bounded source-file projections. Use the LOAD catalog and configured Testdata record preview. |
+| POST `/packages/{id}/native-testcase-preview` | Authenticated Package owner or assigned USER editor | Canonical read-only validation via `POST /validation`. |
+| POST `/packages/{id}/change-sets`, `/{draftId}/{validate,review,publish,discard,generate-snapshot}` and `/import` beneath it | Authenticated Package owner or assigned USER editor | Edit in the external Git/IDE/CI/CD workflow. ZIP import staged a browser Change Set. Use the CLI `snapshot` command for canonical Testcase XML normalization. |
+| GET `/packages/{id}/source-history` and `/diff`, POST `/restore` beneath it | Package owner or assigned USER editor. Other authenticated Package operators could read summaries. | Use external version control and protected backups. |
+| GET `/packages/{id}/package-configuration/history` and `/drafts/{draftId}/source`, POST `/drafts`, `/drafts/{draftId}/{validate,review,publish,discard}` and `/rollback` beneath `/package-configuration` | Authenticated Package owner or assigned USER editor | GET `/packages/{id}/package-configuration` with optional `/declared`, `/effective`, `/compare`, or `/source` for safe Manifest inspection. |
+| GET `/packages/{id}/sut-metrics/resource`, POST `/packages/{id}/sut-metrics/drafts` and `/drafts/{draftId}/{validate,review,publish,discard}` beneath `/sut-metrics` | Authenticated Package owner or assigned USER editor | GET `/packages/{id}/sut-metrics/catalog` for policy-filtered metadata. |
+| POST `/admin/sut-metrics/{sources,profiles,metric-sources,groups}` and DELETE `/admin/sut-metrics/{collection}/{id}` | ADMIN. These compatibility write routes already rejected changes to the Runtime Config-backed catalog. | Existing SUT Metrics listings, configured-source connection test, and profile preview. |
+| GET `/configuration/authoring-source`, `/configuration/source-history` and `/configuration/source-history/diff` | `SYSTEM_SETTINGS_WRITE` | Safe Shared Configuration inspection. |
+| POST `/configuration/change-sets`, `/configuration/change-sets/{draftId}/{validate,review,publish,discard}` and `/configuration/source-history/restore`, GET `/configuration/change-sets/{draftId}/impact` | `SYSTEM_SETTINGS_WRITE` | Safe Shared Configuration inspection and existing protected `GET /configuration/activation-status`. |
 
-GET /api/v1/configuration/source-history?offset=0&limit=50
-GET /api/v1/configuration/source-history/diff?beforeSnapshotId={snapshotId}&afterSnapshotId={snapshotId}&path=config%2Fconfig.yaml
-POST /api/v1/configuration/source-history/restore
-```
+`GET /auth/capabilities` adds `capabilities.sourceEditing: false`. Package metadata continues to include `canEditPackageContent: false`, and file inventory, Manifest and Package SUT Metrics catalog responses include `canEdit: false`. The existing `operate`, `accountManage`, `systemSettingsWrite`, and `configurationAdmin` fields retain their operational meanings. These fields and the `410` response let clients detect retirement independently of the product version.
 
-History pages are ordered newest first. `offset` is zero-based; `limit` defaults to 50 and accepts 1–100. Owner/editor history includes transaction and revision metadata, action, author, snapshot IDs, permitted changed logical paths, validation revision, and activation status. Other Package summaries omit paths, authors, snapshot IDs, and revision digests. The diff endpoint without `path` returns a paged list of changed permitted paths and byte counts. Add one logical `path` to request its text diff. The Server returns content only for bounded UTF-8 text that passes protected-value checks; binary, oversized, protected, or unparseable content returns metadata without source bytes. File references remain literal source text.
+The legacy boolean settings `server.centralConfigurationEditingEnabled` and `server.packageConfiguration.sourceEditingEnabled` still parse during upgrade and produce a startup warning when present. Either value leaves online authoring unavailable. Keep the existing Package setting and trusted editor assignments if the installation uses authorized Job source-workbook artifacts. Their existing permission checks still apply.
 
-Each source scope retains at most the newest 500 committed transactions. History responses include a `retention` object with `transactionLimit`, `retainedTransactions`, and a `state` of `within_limit` or `cleanup_pending`. Scheduled cleanup removes older audit rows and revision copies no longer referenced by retained history, the active source pointer, or a durable Job/Schedule source lease. Old snapshots outside that window may no longer be available for Diff or Restore. Expired private Change Set drafts are reclaimed at least once per minute; crash recovery reconciles transaction journals, and the periodic source-history sweep removes abandoned `.copy-*` revision directories.
+## External deployment during Phase 1
 
-Restore creates a new Change Set from an immutable snapshot against the current source revision. It never rewrites the selected history entry or changes an accepted Job's pinned source. Send the current revision returned by the owner/editor history response; Package restores also require the current Package registry revision:
+Trusted registry edits still register Package roots under the configured allowed roots. Phase 1 still uses persistent runtime revisions and Job source capture. A Package whose active revision has no publication transaction can pick up configured-directory changes through the existing source refresh. A previously transaction-backed Package continues to use its published revision. Central Runtime Config can report drift and pause new admission after a configured-file change. An out-of-band copy or restart does not activate changed Central Config. There is no general supported external update path for those two cases during Phase 1. This blocks production release until the live-source and capture transition in Phase 2/3.
 
-```json
-{
-  "snapshotId": "R0123456789ABCDEF0123456789ABCDEF",
-  "expectedSourceRevision": "<current source revision>",
-  "registryRevision": "<current Package registry revision>"
-}
-```
+Online Change Sets and Manifest drafts were held in Server memory and had a bounded lifetime. Preserve candidate edits separately in the operator's controlled Git working tree before upgrade if they are still needed. The new responses do not access existing draft state. Keep protected backups of configured sources, the Server data directory (including the DB, `package-source-history`, `source-transactions` and `job-source-closures`) and the revision stores adjacent to configured sources. Compare the configured copies with the active published revisions during migration planning. Keep existing active Job and historical artifact data with their authorization and retention rules.
 
-Omit `registryRevision` for Central Runtime Config. A successful request returns a new `changeSetId` and `restoredFromSnapshotId`; continue through the existing Change Set `validate`, `review`, and `publish` actions. Package restore uses the Package source-editor permission boundary. Central Config restore remains subject to the current Config impact and publication gate, including rejection when that gate cannot approve the candidate. A stale source or Package registry revision returns `409`; invalid, unavailable, or over-limit restores return a safe error without publishing.
-
-History and diff ignore query parameters that have no documented meaning. Restore accepts only `snapshotId`, `expectedSourceRevision`, and `registryRevision` for Package sources; Central Runtime Config restore accepts the first two fields. The API does not expose physical revision-store paths or provide unrestricted Central Config export.
-
-## Package ZIP import
-
-Package owners and assigned editors can import a ZIP as a private Change Set. The import does not write published Package files or Runtime Config. It uses the existing Change Set validation, review, and publication gates, which recheck current Package source permission and registry revision.
-
-```http
-POST /api/v1/packages/{packageId}/change-sets/import
-Content-Type: application/zip
-X-ATT-CSRF: {token}
-
-<raw ZIP request body>
-```
-
-The Server parses the complete archive before staging any files. Each entry becomes a `create` or `replace` operation against the current Package revision. The `201` response contains the new `changeSetId` and a path-sorted `changedFiles` preview. Check that preview, then call the normal Change Set `validate`, `review`, and `publish` endpoints. A stale source or registry revision returns `409`; an invalid archive or disallowed Package path returns `400`. Rejected archives create no draft and publish no partial entries.
-
-The importer accepts at most 16 MiB of compressed data, 32 entries, 8 MiB of expanded file data, 4 MiB per file, and a 200:1 expansion ratio. Directory entries must be empty. It rejects traversal, absolute and drive-prefixed paths, backslashes, duplicate or case-colliding paths, file/directory conflicts, symlinks and special files, unsupported ZIP metadata, and inconsistent or malformed central directories. Nested archives are never recursively extracted. Imported paths and content still pass the Package Change Set allowlist and file validators, including workbook archive checks.
-
-Online and ZIP Change Sets use the same optimistic concurrency rule. For example, Alice and Bob can stage against shared Package revision R1; after Alice publishes R2, Bob's publish against R1 returns `409`. Bob should discard the stale draft, load the current source and history, reconcile the intended change onto R2, then stage, validate, review, and publish a new Change Set.
-
-This request imports Package source into the Package's own Change Set. It does not import or export Job Artifact ZIPs, write another Package, or change global Runtime Config. The API does not provide Package source ZIP export.
+The retired handlers called `ChangeSetPublisher` or `PackageManifestPublisher`, or requested editor-only content through the Worker. The Server still initializes the legacy publishers where runtime services share lifecycle, validation, history, or authorization code. `SourceRevisionStore`, `JobSourceClosureStore`, accepted Job and Schedule pins, runtime validators and Worker execution retain their current responsibilities. Execution drafts, saved scenarios, Schedules, Job operations, protected non-source settings and standalone validation continue through their existing endpoints.

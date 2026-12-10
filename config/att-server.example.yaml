@@ -9,11 +9,6 @@ server:
     mode: container
   # Legacy container-mode setting. false enables shared anonymous access; never use with local mode.
   authenticationRequired: true
-  # Central Runtime Config owner authoring is disabled unless explicitly enabled.
-  centralConfigurationEditingEnabled: false
-  packageConfiguration:
-    # Source editing requires an active USER who owns the Package ID or is listed in its registry editors.
-    sourceEditingEnabled: false
   # Operations require a trusted Servlet Principal in userRole. adminRole is reserved for account and system administration.
   authorization:
     adminRole: ATT_ADMIN
@@ -146,5 +141,5 @@ packages:
     default: /opt/att/packages/default
     fpp-common:
       path: /opt/att/packages/fpp-common
-      # Trusted deployment-controlled active USER login IDs; these are not Package IDs or roles.
+      # Legacy USER assignments retained for authorized Job source-workbook access.
       editors: [alice, bob]
