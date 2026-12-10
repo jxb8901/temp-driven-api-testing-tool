@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -223,12 +225,54 @@ class ServerRuntimeQuickLoadTest {
             composedBody.withObject("/templateComposition").put("revision","0".repeat(64));
             assertThrows(ServerRuntime.StaleCursorException.class,()->runtime.createAdvancedLoadDraft(composedBody,"alice"));
 
+            Set<String> ownersBeforeStaleDraft=sourceOwners(dataDir);
             Map<String,Object> stale=runtime.createQuickLoadDraft(body,"alice");
+            JsonNode staleSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",stale.get("draftId")));
+            Set<String> liveDraftOwners=new HashSet<>(sourceOwners(dataDir));
+            liveDraftOwners.removeAll(ownersBeforeStaleDraft);
+            assertEquals(1,liveDraftOwners.size());
+            assertTrue(liveDraftOwners.iterator().next().startsWith("draft:"));
+            int jobsBeforeStaleSubmit=runtime.store.list(100).size();
             Files.writeString(templates.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\ndescription: changed\nactions:\n"
                     +"  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
-            runtime.importConfiguredPackageSource("p","alice","test-import-stale-quick-load-template");
-            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitQuickLoadDraft(
-                    ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+stale.get("draftId")+"\"}"),"alice"));
+
+            // Gate admission before its freshness check, leaving the real publisher free to inspect its candidate.
+            var lifecycleField=ServerRuntime.class.getDeclaredField("admissionLifecycle");
+            lifecycleField.setAccessible(true);
+            var lifecycle=(java.util.concurrent.locks.ReentrantReadWriteLock)lifecycleField.get(runtime);
+            FutureTask<Map<String,Object>> admission=new FutureTask<>(()->runtime.submitQuickLoadDraft(staleSubmit,"alice"));
+            Thread submitter=new Thread(admission,"quick-load-stale-admission");
+            submitter.setDaemon(true);
+            try {
+                lifecycle.writeLock().lock();
+                try {
+                    submitter.start();
+                    long queuedDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                    while(!lifecycle.hasQueuedThread(submitter)&&!admission.isDone()&&System.nanoTime()<queuedDeadline)
+                        java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+                    assertTrue(lifecycle.hasQueuedThread(submitter),"admission has retained its reference and is queued at the fence");
+                    assertTrue(sourceOwners(dataDir).stream().anyMatch(owner->owner.startsWith("admission:")));
+                    assertEquals(Boolean.TRUE,runtime.importConfiguredPackageSource(
+                            "p","alice","test-import-stale-quick-load-template").get("published"));
+                    assertNotEquals(approvedPackageRevision,runtime.executionPackageRoot("p").getFileName().toString());
+                } finally {lifecycle.writeLock().unlock();}
+                var rejected=assertThrows(java.util.concurrent.ExecutionException.class,()->admission.get(10,TimeUnit.SECONDS));
+                assertInstanceOf(ServerRuntime.StaleDraftException.class,rejected.getCause());
+            } finally {
+                admission.cancel(true);
+                submitter.join(TimeUnit.SECONDS.toMillis(10));
+                assertFalse(submitter.isAlive(),"the admission thread must exit before runtime cleanup");
+            }
+            assertEquals(jobsBeforeStaleSubmit,runtime.store.list(100).size());
+            assertTrue(Collections.disjoint(liveDraftOwners,sourceOwners(dataDir)));
+            assertFalse(sourceOwners(dataDir).stream().anyMatch(owner->owner.startsWith("admission:")));
+
+            cleanup.invoke(runtime,ChangeSetPublisher.PACKAGE_SOURCE,"p",packageRoot.toRealPath());
+            cleanup.invoke(runtime,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                    runtimeConfig.getParent().getParent().toRealPath());
+            var retainedAfterPublication=new JobSourceClosureStore(dataDir).snapshotForOwner("job:"+jobId);
+            assertEquals(approvedPackageRevision,retainedAfterPublication.revisions.packageSourceRevision.revision);
+            assertEquals(approvedConfigRevision,retainedAfterPublication.revisions.configSource.revision);
 
             Map<String,Object> expired=runtime.createQuickLoadDraft(body,"alice");
             clock.advance(Duration.ofMinutes(11));
@@ -258,7 +302,6 @@ class ServerRuntimeQuickLoadTest {
             assertEquals("ATT-SERVER-DRAFT-EXPIRED",assertThrows(ServerRuntime.JobConflictException.class,
                     ()->runtime.submitQuickLoadDraft(expiredSubmit,"alice")).code);
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(expiredSubmit,"bob"));
-            JsonNode staleSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",stale.get("draftId")));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(staleSubmit,"bob"));
 
             Map<String,Object> unavailable=runtime.createQuickLoadDraft(body,"alice");
@@ -293,6 +336,15 @@ class ServerRuntimeQuickLoadTest {
                 Files.setPosixFilePermissions(approvedRoot,rootPermissions);
             }
         } finally {runtime.close();}
+    }
+
+    private static Set<String> sourceOwners(Path dataDir) throws Exception {
+        Set<String> owners=new HashSet<>();
+        try(var files=Files.list(dataDir.resolve("job-source-closures/leases"))) {
+            for(Path path:files.filter(file->file.getFileName().toString().endsWith(".json")).toList())
+                for(JsonNode owner:ServerRuntime.JSON.readTree(path.toFile()).path("owners"))owners.add(owner.asText());
+        }
+        return owners;
     }
 
     private static boolean hasToolInvocation(Path root) {
