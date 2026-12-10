@@ -659,6 +659,52 @@ class ServerRuntimeJobReplayTest {
     }
 
 
+    @Test void approvedDynamicFileExpressionUsesRunInputAndRejectsPublishedChange() throws Exception {
+        Fixture fixture=fixture();
+        assumeSourceSnapshotIsolationAvailable();
+        Path dynamicFile=fixture.root.resolve("files/dynamic.txt");
+        Files.writeString(dynamicFile,"id=${EXEC.INPUT.id}|name=#{upper(value=${EXEC.INPUT.name})}");
+        Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Dynamic File Expression\nactions:\n"
+                        +"  show: {type: log, message: '&{../../files/dynamic.txt}'}\n");
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            var definition=ServerRuntime.JSON.createObjectNode();
+            definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");
+            definition.put("packageId","p");definition.put("environment","SIT");
+            definition.putObject("target").put("type","template").put("id","SIMPLE");
+            var inputs=definition.putObject("input").putObject("inputs");
+            inputs.put("id","A");inputs.put("name","alice");
+            long before=runtime.sourceClosureCaptureCount();
+            Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
+            assertEquals(before+1,runtime.sourceClosureCaptureCount());
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(
+                    submit(String.valueOf(draft.get("draftId"))),"bob","bob"));
+            String jobId=String.valueOf(runtime.submitRunDraft(
+                    submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
+            assertEquals(before+1,runtime.sourceClosureCaptureCount(),"Admission must reuse the approved closure");
+            await(runtime,jobId);
+            assertEquals("PASS",runtime.jobRecord(jobId).get("status"),runtime.resultRecord(jobId).toString());
+            String firstLog=awaitCaseLogText(runtime,jobId);
+            assertTrue(firstLog.contains("id=A|name=ALICE"),firstLog);
+
+            inputs.put("id","B");inputs.put("name","bob");
+            Map<String,Object> second=runtime.createRunDraft(definition,"alice");
+            String secondId=String.valueOf(runtime.submitRunDraft(
+                    submit(String.valueOf(second.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,secondId);
+            assertEquals("PASS",runtime.jobRecord(secondId).get("status"),runtime.resultRecord(secondId).toString());
+            String secondLog=awaitCaseLogText(runtime,secondId);
+            assertTrue(secondLog.contains("id=B|name=BOB"),secondLog);
+
+            Map<String,Object> stale=runtime.createRunDraft(definition,"alice");
+            Files.writeString(dynamicFile,"changed");
+            assertEquals(true,runtime.importConfiguredPackageSource("p","alice","dynamic-file-publish").get("published"));
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(
+                    submit(String.valueOf(stale.get("draftId"))),"alice","alice"));
+        }
+    }
+
     @Test void numericFileExpressionSnapshotExecutesInDebugRunScheduledRunAndLoadWorkers() throws Exception {
         Fixture fixture=fixture();
         assumeSourceSnapshotIsolationAvailable();
@@ -1866,6 +1912,18 @@ class ServerRuntimeJobReplayTest {
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getAdvancedLoadDraft(String.valueOf(unused.get("draftId")),"alice"));
         }
         try(ServerRuntime runtime=fixture.open()) {
+            Path data=ServerConfig.load(fixture.server).dataDir.toRealPath();
+            JobSourceClosureStore.SourceSnapshot historical=new JobSourceClosureStore(data).snapshotForOwner("job:"+original);
+            try(ZipFile archive=new ZipFile(historical.archivePath.toFile())) {
+                assertEquals("att-worker-source-snapshot/v2",ServerRuntime.JSON.readTree(
+                        archive.getInputStream(archive.getEntry("manifest.json"))).path("schemaVersion").asText());
+            }
+            var cleanup=ServerRuntime.class.getDeclaredMethod("cleanupSourceHistoryScope",String.class,String.class,Path.class);
+            cleanup.setAccessible(true);
+            cleanup.invoke(runtime,ChangeSetPublisher.PACKAGE_SOURCE,"p",fixture.root);
+            cleanup.invoke(runtime,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                    fixture.root.getParent().resolve("unified-runtime").toRealPath());
+            assertTrue(new JobSourceClosureStore(data).hasOwner("job:"+original),"GC retains the historical archive owner");
             for(String source:List.of(original,inlineJob,quickJob)) {
                 assertEquals(true,runtime.jobReplay(source,"bob").get("available"));
                 assertEquals(200,apiRequest(runtime,"GET","/jobs/"+source+"/replay","bob",Map.of()).get("status"));
@@ -1873,6 +1931,7 @@ class ServerRuntimeJobReplayTest {
                 assertNotNull(runtime.getJobReplayEditorDraft(source,String.valueOf(review.get("draftRef")),"bob"));
                 assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getJobReplayEditorDraft(source,String.valueOf(review.get("draftRef")),"alice"));
             String id=String.valueOf(runtime.rerunJob(source,replayConfirmation(review,true,null),"bob").get("jobId"));await(runtime,id);
+                assertEquals("PASS",runtime.jobRecord(id).get("status"),"archive-backed replay must complete successfully after GC");
                 assertEquals("bob",runtime.jobRecord(id).get("executionPrincipal"));assertEquals(source,runtime.jobRecord(id).get("rerunOfJobId"));
                 assertEquals("load",runtime.jobRecord(id).get("executionType"));
                 Map<String,Object> scheduleReview=runtime.createJobReplayDraft(source,"alice");
