@@ -635,6 +635,52 @@ class ServerRuntimeJobReplayTest {
     }
 
 
+    @Test void approvedDynamicFileExpressionUsesRunInputAndRejectsPublishedChange() throws Exception {
+        Fixture fixture=fixture();
+        assumeSourceSnapshotIsolationAvailable();
+        Path dynamicFile=fixture.root.resolve("files/dynamic.txt");
+        Files.writeString(dynamicFile,"id=${EXEC.INPUT.id}|name=#{upper(value=${EXEC.INPUT.name})}");
+        Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Dynamic File Expression\nactions:\n"
+                        +"  show: {type: log, message: '&{../../files/dynamic.txt}'}\n");
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            var definition=ServerRuntime.JSON.createObjectNode();
+            definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");
+            definition.put("packageId","p");definition.put("environment","SIT");
+            definition.putObject("target").put("type","template").put("id","SIMPLE");
+            var inputs=definition.putObject("input").putObject("inputs");
+            inputs.put("id","A");inputs.put("name","alice");
+            long before=runtime.sourceClosureCaptureCount();
+            Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
+            assertEquals(before+1,runtime.sourceClosureCaptureCount());
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(
+                    submit(String.valueOf(draft.get("draftId"))),"bob","bob"));
+            String jobId=String.valueOf(runtime.submitRunDraft(
+                    submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
+            assertEquals(before+1,runtime.sourceClosureCaptureCount(),"Admission must reuse the approved closure");
+            await(runtime,jobId);
+            assertEquals("PASS",runtime.jobRecord(jobId).get("status"),runtime.resultRecord(jobId).toString());
+            String firstLog=awaitCaseLogText(runtime,jobId);
+            assertTrue(firstLog.contains("id=A|name=ALICE"),firstLog);
+
+            inputs.put("id","B");inputs.put("name","bob");
+            Map<String,Object> second=runtime.createRunDraft(definition,"alice");
+            String secondId=String.valueOf(runtime.submitRunDraft(
+                    submit(String.valueOf(second.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,secondId);
+            assertEquals("PASS",runtime.jobRecord(secondId).get("status"),runtime.resultRecord(secondId).toString());
+            String secondLog=awaitCaseLogText(runtime,secondId);
+            assertTrue(secondLog.contains("id=B|name=BOB"),secondLog);
+
+            Map<String,Object> stale=runtime.createRunDraft(definition,"alice");
+            Files.writeString(dynamicFile,"changed");
+            assertEquals(true,runtime.importConfiguredPackageSource("p","alice","dynamic-file-publish").get("published"));
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitRunDraft(
+                    submit(String.valueOf(stale.get("draftId"))),"alice","alice"));
+        }
+    }
+
     @Test void numericFileExpressionSnapshotExecutesInDebugRunScheduledRunAndLoadWorkers() throws Exception {
         Fixture fixture=fixture();
         assumeSourceSnapshotIsolationAvailable();
