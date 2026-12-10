@@ -187,14 +187,14 @@ final class SourceRevisionStore {
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                 if (Files.isSymbolicLink(target) || !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)
                         || !active.treeDigest.equals(treeDigest(domain, target)))
-                    throw new IOException("Execution source snapshot failed its integrity check");
+                    throw new RevisionIntegrityException("Execution source snapshot failed its integrity check");
                 return target;
             }
             Path temporary = registration.executions.resolve(".copy-" + UUID.randomUUID());
             try {
                 copyTree(domain, active.root, temporary);
                 if (!active.treeDigest.equals(treeDigest(domain, temporary)))
-                    throw new IOException("Execution source snapshot failed its integrity check");
+                    throw new RevisionIntegrityException("Execution source snapshot failed its integrity check");
                 Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
                 restoreTreePermissions(target, active.root);
                 forceDirectory(registration.executions);
@@ -430,6 +430,7 @@ final class SourceRevisionStore {
     Path revisionRoot(String domain,String scopeId,Path root,String id) throws Exception {
         Registration registration=lookup(domain,scopeId,root);
         Path revision=checkedRevision(registration,id);
+        if(Files.notExists(revision,LinkOption.NOFOLLOW_LINKS))throw new RevisionMissingException();
         if(!Files.isDirectory(revision,LinkOption.NOFOLLOW_LINKS)||Files.isSymbolicLink(revision))
             throw new IOException("Source revision is unavailable");
         return revision;
@@ -555,6 +556,14 @@ final class SourceRevisionStore {
         return JVM_WRITER_LOCKS.computeIfAbsent(key,ignored->new ReentrantLock(true));
     }
 
+    static final class RevisionMissingException extends IOException {
+        RevisionMissingException() { super("Source revision tree is missing"); }
+    }
+
+    static final class RevisionIntegrityException extends IOException {
+        RevisionIntegrityException(String message) { super(message); }
+    }
+
     private Revision readActivePointer(Registration registration) throws Exception {
         verifyNoLink(registration.active);
         if (!Files.isRegularFile(registration.active, LinkOption.NOFOLLOW_LINKS))
@@ -570,6 +579,7 @@ final class SourceRevisionStore {
         String transactionId = "-".equals(fields[3]) ? null : fields[3];
         if (transactionId != null && !transactionId.matches("T[A-F0-9]{32}")) throw new IOException("Active source revision pointer is invalid");
         Path root = checkedRevision(registration, fields[1]);
+        if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) throw new RevisionMissingException();
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root))
             throw new IOException("Active source revision tree is unavailable");
         String recordedDigest = sealed ? fields[4] : null;
@@ -582,7 +592,7 @@ final class SourceRevisionStore {
         Revision pointer = readActivePointer(registration);
         String actualDigest = treeDigest(registration.domain, pointer.root);
         if (pointer.sealed && !actualDigest.equals(pointer.treeDigest))
-            throw new IOException("Active source revision failed its integrity check");
+            throw new RevisionIntegrityException("Active source revision failed its integrity check");
         return new Revision(pointer.id, pointer.sourceRevision, pointer.transactionId, actualDigest, pointer.sealed, pointer.root);
     }
 

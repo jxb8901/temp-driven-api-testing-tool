@@ -19,6 +19,16 @@ aliases and archive provenance. Host roots are transport details. Explicit
 external file inputs and live external systems remain subject to existing
 policy and are outside source revision retention.
 
+Eligible drafts also keep a private execution fingerprint for admission reuse.
+It combines the canonical normalized selection and inputs with the logical
+Package and Config content digests, environment, Engine and schema identities,
+and a digest of the selected dependency records. Dependency record order and
+JSON object key order do not affect it. Authored paths and ordered selections
+remain part of the logical inputs. The fingerprint stays in the owner-bound
+draft and does not enter persisted specs, public aliases, or archive metadata.
+Sensitive drafts use the existing admission capture path. Reuse also requires
+the exact scoped revisions, current authorization, and integrity checks.
+
 ## Handoff to #450
 
 Acquire active or exact scoped revisions as a pair. Return the exact roots and
