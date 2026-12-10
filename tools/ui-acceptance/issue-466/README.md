@@ -2,12 +2,14 @@
 
 The M0 report and comparison matrix are in [Phase 1C QA](../../../docs/maintenance/phase-1c-qa.md). Run the existing `ServerWarUiIT` and its Playwright scenarios for execution, artifacts, schedules, saved scenarios, CLI diagnostics and history coverage. This supplemental browser check records ordinary role navigation on an external Tomcat serving the packaged WAR under `/tools/att`.
 
+Command examples use caller-supplied `ATT_466_EVIDENCE_ROOT`, `ATT_466_M0_CHECKOUT`, `ATT_466_CANDIDATE_CHECKOUT`, `ATT_466_TOMCAT_HOME`, `JAVA_17_HOME` and `JAVA_26_HOME` variables. Define them to local paths; evidence belongs outside the checkouts.
+
 ## Run the stock Tomcat browser check
 
 1. Build the WAR and matching Local archive from the same exact revision. Keep Java, Tomcat, Playwright and the fixture flags the same for M0 and candidate. Use a disposable checkout for each.
 2. From the tested checkout, run `npm ci --no-audit --no-fund` in `tools/ui-acceptance`. Install Chromium with `npx playwright install chromium` in that directory, or set `ATT_UI_CHROME_PATH` to a local Chrome binary.
 3. Set `JAVA_HOME` to the Java 17 installation, `ATT_466_TOMCAT_HOME` to an unpacked stock Tomcat 10.1.24, and `ATT_466_EVIDENCE_DIR` to a fresh private directory outside the checkout. Use the same Tomcat version as the project's default Maven integration profile. Verify the upstream archive checksum when installing the test dependency.
-4. Run each line from the checkout containing this harness. Pass the absolute path of the revision's packaged checkout as the first argument. Choose free loopback ports.
+4. Run each line from the checkout containing this harness. Pass `$ATT_TEST_CHECKOUT` (the absolute path of the revision's packaged checkout) as the first argument. Choose free loopback ports.
 
 ```sh
 tools/ui-acceptance/issue-466/run-stock.sh "$ATT_TEST_CHECKOUT" container 24660 false
@@ -43,16 +45,18 @@ The script records `registry-before.json`, `registry-after.json`, and `registry-
 
 ## Upgrade disposable M0 data
 
-Use a dedicated M0 stock fixture that completed the operational smoke. Keep its package and data paths in place while replacing the WAR and matching Local runtime jar, so its on-disk Package and Central Runtime Config SourceRevisionStore identities remain valid. Before swapping artifacts, the script snapshots the complete fixture under `m0-before-upgrade/`, records the H2 checksum, and verifies both revision-store identities against their original absolute paths. It changes only this disposable fixture, never the separate M0 comparison evidence or either checkout.
+Use a dedicated M0 stock fixture that completed the operational smoke. Keep its package and data paths in place while replacing the WAR and matching Local runtime jar, so its on-disk Package and Central Runtime Config SourceRevisionStore identities remain valid. Before swapping artifacts, the script snapshots the complete fixture under `m0-before-upgrade/`, records the H2 checksum, and verifies both revision-store identities against their original paths. It changes only this disposable fixture, never the separate M0 comparison evidence or either checkout.
+
+Set the path variables to the local disposable checkouts and test installations. Evidence must be outside the checkouts. Then run from the repository root:
 
 ```sh
-export ATT_466_EVIDENCE_DIR=/absolute/path/to/fresh-candidate-upgrade-evidence
-export ATT_466_TOMCAT_HOME=/absolute/path/to/apache-tomcat-10.1.24
-export JAVA_HOME=/path/to/java-17
-export ATT_M0_CHECKOUT=/absolute/path/to/att-466-m0
+export ATT_466_EVIDENCE_DIR="$ATT_466_EVIDENCE_ROOT/fresh-candidate-upgrade"
+export ATT_466_TOMCAT_HOME
+export JAVA_HOME="$JAVA_17_HOME"
+export ATT_M0_CHECKOUT="$ATT_466_M0_CHECKOUT"
 ATT_466_OPERATIONAL_SMOKE=1 tools/ui-acceptance/issue-466/run-stock.sh "$ATT_M0_CHECKOUT" container 24800 false
 tools/ui-acceptance/issue-466/run-existing-upgrade.sh \
-  /absolute/path/to/att-466-integrated \
+  "$ATT_466_CANDIDATE_CHECKOUT" \
   "$ATT_466_EVIDENCE_DIR/stock-container-false" \
   24801
 ```
