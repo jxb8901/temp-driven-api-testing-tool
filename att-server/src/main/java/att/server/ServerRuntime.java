@@ -204,6 +204,7 @@ final class ServerRuntime implements AutoCloseable {
     private final ConcurrentHashMap<Process,Boolean> inspectionProcesses=new ConcurrentHashMap<>();
     private final Set<Path> activeSourceCandidateRoots=ConcurrentHashMap.newKeySet();
     private final Object draftLock=new Object();
+    private final Map<String,att.server.api.source.SourceManagementContracts.SourceLease> draftSourceReferences=new java.util.HashMap<>();
     private final ConcurrentHashMap<String,DebugDraft> debugDrafts=new ConcurrentHashMap<>();
     private record RunDraft(String id,String principal,String packageId,String revision,JsonNode workerInput,
                             Map<String,Object> preview,Instant expiresAt,DebugDraft resourceDebugDraft,ApprovedExecution approvedExecution) { }
@@ -678,6 +679,8 @@ final class ServerRuntime implements AutoCloseable {
         try {
         store.interruptActiveValidationRecords(clock.instant());
         recover();reconcileDeletingJobsSafely();cleanupExpiredJobsSafely();recoverArtifactArchivesSafely();recoverLoadReportV2Safely();
+        jobSourceClosures.startTemporarySession();
+        reconcileScheduleSourceReleases();
         cleanupSourceHistorySafely();retention.scheduleWithFixedDelay(this::cleanupExpiredJobsSafely,1,1,TimeUnit.HOURS);
         retention.scheduleWithFixedDelay(this::cleanupSourceHistorySafely,1,1,TimeUnit.HOURS);
         if(config.jobStorage.enabled){if(!skipInitialStorageSweep)cleanupJobStorageSafely();retention.scheduleWithFixedDelay(this::cleanupJobStorageSafely,config.jobStorage.cleanupIntervalMinutes,config.jobStorage.cleanupIntervalMinutes,TimeUnit.MINUTES);}
@@ -685,6 +688,7 @@ final class ServerRuntime implements AutoCloseable {
         artifactMaintenance.scheduleWithFixedDelay(this::recoverLoadReportV2Safely,5,5,TimeUnit.MINUTES);
         artifactMaintenance.scheduleWithFixedDelay(this::reconcileWorkerReleases,1,1,TimeUnit.SECONDS);
         retention.scheduleWithFixedDelay(this::expireDraftsSafely,1,1,TimeUnit.MINUTES);
+        retention.scheduleWithFixedDelay(this::reconcileScheduleSourceReleases,1,1,TimeUnit.MINUTES);
         retention.scheduleWithFixedDelay(this::cleanupValidationRecordsSafely,1,1,TimeUnit.HOURS);
         retention.scheduleWithFixedDelay(this::cleanupRequestedDeletionsSafely,5,5,TimeUnit.SECONDS);
         targetIndexMaintenance.scheduleWithFixedDelay(()->{
@@ -1667,8 +1671,17 @@ final class ServerRuntime implements AutoCloseable {
                                 configuration.get("environment") instanceof String?(String)configuration.get("environment"):null,
                                 sourceProvenance.revisions,sourceProvenance.packageLogicalPaths,
                                 sourceProvenance.configLogicalPaths,JobSourceClosureStore.JOB_OWNER_PREFIX+id);
-                        sourceLease=jobSourceClosures.acquire(leaseRequest,selectedConfiguration.sourceWorkerConfigPath,
-                                sourceProvenance.dependencies,sourceProvenance.compiledFilePlans);
+                        // GC takes the same per-scope writer locks before reading the
+                        // durable lease index. Persist ownership before either lock is
+                        // released, including when a different Server performs GC.
+                        Path configuredPackage=registry.packages.get(packageId);
+                        if(configuredPackage==null)throw new StaleDraftException();
+                        Path configuredCentral=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
+                        var capturedProvenance=sourceProvenance;
+                        var capturedConfiguration=selectedConfiguration;
+                        sourceLease=sourceFileTransaction.withRevisionPairLocks(packageId,configuredPackage,configuredCentral,
+                                ()->jobSourceClosures.acquire(leaseRequest,capturedConfiguration.sourceWorkerConfigPath,
+                                        capturedProvenance.dependencies,capturedProvenance.compiledFilePlans));
                     }
                     workerSnapshot=jobSourceClosures.snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
                     request.sourceSnapshotArchivePath=workerSnapshot.archivePath.toString();
@@ -1743,14 +1756,16 @@ final class ServerRuntime implements AutoCloseable {
             return acceptedView;
         } catch(Exception failure) {
             if(!handedOff){
+                boolean jobRemoved=!persisted;
                 if(id!=null){
                     FutureTask<Void> task=tasks.remove(id);
                     if(task!=null)task.cancel(false);
                     jobs.remove(id);leases.remove(id);
-                    if(persisted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                    if(persisted)try{store.deleteJob(id);jobRemoved=true;}catch(Exception cleanup){failure.addSuppressed(cleanup);}
                     if(jobPath!=null)try{deleteTree(jobPath);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
                 }
-                if(sourceLease!=null)sourceLease.close();
+                // An uncertain durable Job row may still need its exact source after restart.
+                if(sourceLease!=null&&jobRemoved)sourceLease.close();
                 lease.release();
                 if(failure instanceof QueueFullException)try{store.audit(principal,"SUBMIT",id,packageId,"REJECTED_QUEUE_FULL");}
                 catch(Exception auditFailure){failure.addSuppressed(auditFailure);}
@@ -3703,48 +3718,75 @@ final class ServerRuntime implements AutoCloseable {
         return executeInspection(root,request);
     }
     Map<String,Object> createDebugDraft(JsonNode input,String principal) throws Exception {
-        DebugDraft draft=buildDebugDraft(input,principal);
-        publishRegistryBoundDraft(draft.id,draft.registryRevision,()->{
-            expireDrafts();
-            checkDraftCapacity(principal);
-            debugDrafts.put(draft.id,draft);
-        });
-        return debugDraftView(draft);
+        requireObject(input,"A JSON object is required");
+        try (DraftSources sources=captureDraftSources(required(input,"packageId"))) {
+            DebugDraft draft=buildDebugDraft(input,principal,sources,true);
+            sources.markQuiescent();
+            publishRegistryBoundDraft(draft.id,draft.registryRevision,()->{
+                expireDrafts(); checkDraftCapacity(principal);
+                sources.claim(draft.id); debugDrafts.put(draft.id,draft);
+            });
+            return debugDraftView(draft);
+        }
     }
-    private record DraftSources(String packageId,String registryRevision,Path packageRoot,
-                                Path centralRoot,Path workerConfig) {
+    private final class DraftSources implements AutoCloseable {
+        private final String packageId,registryRevision;
+        private final Path packageRoot,centralRoot,workerConfig;
+        private att.server.api.source.SourceManagementContracts.SourceLease reference;
+        DraftSources(String packageId,String registryRevision,Path packageRoot,Path centralRoot,Path workerConfig,
+                     att.server.api.source.SourceManagementContracts.SourceLease reference) {
+            this.packageId=packageId;this.registryRevision=registryRevision;this.packageRoot=packageRoot;
+            this.centralRoot=centralRoot;this.workerConfig=workerConfig;this.reference=reference;
+        }
+        String packageId(){return packageId;}
+        String registryRevision(){return registryRevision;}
+        Path packageRoot(){return packageRoot;}
+        Path centralRoot(){return centralRoot;}
+        Path workerConfig(){return workerConfig;}
         SourceContext context(String environment,Map<String,Object> configuration) {
             return new SourceContext(packageId,registryRevision,packageRoot.getFileName().toString(),
                     centralRoot.getFileName().toString(),environment,(String)configuration.get("schemaRegistryDigest"),
                     (String)configuration.get("engineVersion"),(String)configuration.get("engineRevision"));
         }
+        void markQuiescent() throws java.io.IOException {jobSourceClosures.markDraftQuiescent(reference.leaseId());}
+        void claim(String id) { draftSourceReferences.put(id,reference);reference=null; }
+        public void close(){if(reference!=null)reference.close();}
     }
 
     private DraftSources captureDraftSources(String packageId) throws Exception {
         sourcePublicationBarrier.readLock().lock();
         try {
             PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-            Path root=pinPackageRoot(registry,packageId);
-            if(root==null)throw new NotFoundException();
-            validatePackageRoot(root);
-            Path central=executionCentralSourceRoot();
-            return new DraftSources(packageId,registry.revision,root,central,workerConfigPath(central));
-        } finally {
-            sourcePublicationBarrier.readLock().unlock();
-        }
+            Path configured=registry.packages.get(packageId);
+            if(configured==null)throw new NotFoundException();
+            Path centralConfigured=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
+            return sourceFileTransaction.withRevisionPairLocks(packageId,configured,centralConfigured,()->{
+                Path root=pinPackageRoot(registry,packageId);
+                validatePackageRoot(root);
+                Path central=executionCentralSourceRoot();
+                RevisionIdentity packageRef=RevisionIdentity.of(RevisionKind.PACKAGE_SOURCE,packageId,root.getFileName().toString());
+                RevisionIdentity configRef=RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,ChangeSetPublisher.CENTRAL_SCOPE_ID,central.getFileName().toString());
+                var reference=jobSourceClosures.acquireRevisionPair(packageRef,root,configRef,central,jobSourceClosures.temporaryOwner("draft"));
+                try {return new DraftSources(packageId,registry.revision,root,central,workerConfigPath(central),reference);}
+                catch(Exception failure){reference.close();throw failure;}
+            });
+        } finally {sourcePublicationBarrier.readLock().unlock();}
     }
 
     private DebugDraft buildDebugDraft(JsonNode input,String principal) throws Exception {
-        return buildDebugDraft(input,principal,null);
+        requireObject(input,"A JSON object is required");
+        try(DraftSources sources=captureDraftSources(required(input,"packageId"))) {
+            return buildDebugDraft(input,principal,sources,true);
+        }
     }
 
-    private DebugDraft buildDebugDraft(JsonNode input,String principal,DraftSources capturedSources) throws Exception {
+    private DebugDraft buildDebugDraft(JsonNode input,String principal,DraftSources capturedSources,boolean captureClosure) throws Exception {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(!config.inspection.enabled)throw new NotFoundException();
         requireObject(input,"A JSON object is required");
         requireOnlyFields(input,"packageId","environment","target","input");
         String packageId=required(input,"packageId");
-        DraftSources sources=capturedSources==null?captureDraftSources(packageId):capturedSources;
+        DraftSources sources=java.util.Objects.requireNonNull(capturedSources);
         Path root=sources.packageRoot();
         Map<String,Object> configuration=resolveExecutionConfiguration(packageId,root,
                 optionalText(input,"environment"),sources.workerConfig());
@@ -3779,7 +3821,7 @@ final class ServerRuntime implements AutoCloseable {
         approvedInput.set("inlineDebugInput",JSON.valueToTree(normalized));
         approvedInput.put("draftResourceId",resourceId);
         ApprovedExecution approved=approveExecution("debug",approvedInput,(Boolean)rawSensitive,sources.context(environment,configuration));
-        if(capturedSources==null)approved=captureApprovedClosure("debug",approved,sources,configurationRevision(configuration,(String)rawDigest));
+        if(captureClosure)approved=captureApprovedClosure("debug",approved,sources,configurationRevision(configuration,(String)rawDigest));
         DebugDraft draft=new DebugDraft("D"+UUID.randomUUID().toString().replace("-","").toUpperCase(),principal,packageId,
                 environment,resolvedType,resolvedId,resourceId,(String)rawDigest,normalized,submitted,((Boolean)rawSensitive).booleanValue(),inspected,
                 clock.instant().plusMillis(DRAFT_TTL_MILLIS),approved);
@@ -3792,7 +3834,7 @@ final class ServerRuntime implements AutoCloseable {
         requireObject(input,"A JSON object is required");
         requireOnlyFields(input,"packageId","environment","target","model","input","load","execution","testdata");
         String packageId=required(input,"packageId");
-        DraftSources sources=captureDraftSources(packageId);
+        try (DraftSources sources=captureDraftSources(packageId)) {
         Path root=sources.packageRoot();
         Map<String,Object> configuration=resolveExecutionConfiguration(packageId,root,
                 optionalText(input,"environment"),sources.workerConfig());
@@ -3837,12 +3879,15 @@ final class ServerRuntime implements AutoCloseable {
         QuickLoadDraft draft=new QuickLoadDraft("L"+UUID.randomUUID().toString().replace("-","").toUpperCase(),
                 principal,packageId,environment,resolvedType,resolvedId,resourceId,model,(String)rawDigest,
                 scenario,((Boolean)rawSensitive).booleanValue(),inspected,clock.instant().plusMillis(DRAFT_TTL_MILLIS),approved);
+        sources.markQuiescent();
         publishRegistryBoundDraft(draft.id,draft.approvedExecution.sourceContext().registryRevision(),()->{
             expireDrafts();
             checkDraftCapacity(principal);
+            sources.claim(draft.id);
             quickLoadDrafts.put(draft.id,draft);
         });
         return quickLoadDraftView(draft);
+        }
     }
     Map<String,Object> createAdvancedLoadDraft(JsonNode input,String principal) throws Exception {
         return createAdvancedLoadDraft(input,principal,null,false);
@@ -3863,7 +3908,7 @@ final class ServerRuntime implements AutoCloseable {
         requireInlineLoadEnabled();
         requireObject(input,"A JSON object is required");requireOnlyFields(input,"packageId","environment","scenario","templateComposition");
         String packageId=required(input,"packageId");
-        DraftSources sources=captureDraftSources(packageId);
+        try (DraftSources sources=captureDraftSources(packageId)) {
         Path root=sources.packageRoot();
         Map<String,Object> configuration=resolveExecutionConfiguration(packageId,root,
                 optionalText(input,"environment"),sources.workerConfig());
@@ -3909,12 +3954,15 @@ final class ServerRuntime implements AutoCloseable {
         AdvancedLoadDraftState draft=new AdvancedLoadDraftState("A"+UUID.randomUUID().toString().replace("-","").toUpperCase(),
                 principal,packageId,environment,(String)rawModel,(String)rawDigest,scenario,((Boolean)rawSensitive).booleanValue(),inspected,
                 sutSnapshot,clock.instant().plusMillis(DRAFT_TTL_MILLIS), scenarioInput, input.has("templateComposition"), ((Boolean)rawAuthoredSensitive).booleanValue(),approved);
+        sources.markQuiescent();
         publishRegistryBoundDraft(draft.id,draft.approvedExecution.sourceContext().registryRevision(),()->{
             expireDrafts();
             checkDraftCapacity(principal);
+            sources.claim(draft.id);
             advancedLoadDrafts.put(draft.id,draft);
         });
         return advancedLoadDraftView(draft);
+        }
     }
     /** Saves only the server-captured authored input of a fresh, validated draft. */
     Map<String,Object> saveLoadScenario(JsonNode body,String principal) throws Exception {
@@ -4106,7 +4154,7 @@ final class ServerRuntime implements AutoCloseable {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(!config.inspection.enabled)throw new NotFoundException();
         String packageId=run.workerInput.path("packageId").asText();
-        DraftSources sources=captureDraftSources(packageId);
+        try (DraftSources sources=captureDraftSources(packageId)) {
         Path root=sources.packageRoot();
         ObjectNode input=run.workerInput.deepCopy();
         Map<String,Object> configuration=resolveExecutionConfiguration(packageId,root,optionalText(input,"environment"),sources.workerConfig());
@@ -4122,7 +4170,7 @@ final class ServerRuntime implements AutoCloseable {
             ObjectNode debug=JSON.createObjectNode();debug.put("packageId",packageId);
             debug.set("environment",input.get("environment"));
             debug.set("target",body.get("target"));debug.set("input",body.get("input"));
-            resourceDebugDraft=buildDebugDraft(debug,principal,sources);
+            resourceDebugDraft=buildDebugDraft(debug,principal,sources,false);
             preview=debugDraftView(resourceDebugDraft);preview.remove("draftId");
             input.set("inlineDebugInput",JSON.valueToTree(resourceDebugDraft.input));
             input.put("draftResourceId",resourceDebugDraft.resourceId);revision=resourceDebugDraft.revisionDigest;
@@ -4225,12 +4273,15 @@ final class ServerRuntime implements AutoCloseable {
         approved=captureApprovedClosure("run",approved,sources,configuration);
         RunDraft draft=new RunDraft("R"+UUID.randomUUID().toString().replace("-","").toUpperCase(),principal,packageId,revision,input.deepCopy(),
                 new LinkedHashMap<>(preview),clock.instant().plusMillis(DRAFT_TTL_MILLIS),resourceDebugDraft,approved);
+        sources.markQuiescent();
         publishRegistryBoundDraft(draft.id,sources.registryRevision(),()->{
             expireDrafts();
             checkDraftCapacity(principal);
+            sources.claim(draft.id);
             runDrafts.put(draft.id,draft);
         });
         return runDraftView(draft);
+        }
     }
     private void resolveFailedCases(ObjectNode input,String principal,String packageId) throws Exception {
         byte[] selectedManifest=null;
@@ -4542,6 +4593,7 @@ final class ServerRuntime implements AutoCloseable {
         requireOnlyFields(body,"packageId","draftId","principal");
         String draftId=required(body,"draftId");requireReplayConfirmation(draftId,principal);
         String packageId=required(body,"packageId");
+        try(var admissionReference=holdDraftReference(draftId,principal,packageId)) {
         RunDraft draft;
         synchronized(draftLock) {
             expireDrafts();
@@ -4566,6 +4618,7 @@ final class ServerRuntime implements AutoCloseable {
                 runDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);throw new StaleDraftException();
             }
         }
+        } finally { synchronized(draftLock){expireDrafts();} }
     }
     Map<String,Object> getDraft(String id,String principal) {
         if(id!=null&&id.matches("R[0-9A-F]{32}"))return getRunDraft(id,principal);
@@ -4585,6 +4638,7 @@ final class ServerRuntime implements AutoCloseable {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         requireObject(body,"A JSON object is required");requireOnlyFields(body,"packageId","draftId","principal");
         String packageId=required(body,"packageId"),draftId=required(body,"draftId");
+        try(var admissionReference=holdDraftReference(draftId,principal,packageId)) {
         DebugDraft draft;
         synchronized(draftLock) {
             expireDrafts();draft=debugDrafts.get(draftId);
@@ -4608,6 +4662,7 @@ final class ServerRuntime implements AutoCloseable {
         } finally {
             if(!submitted)synchronized(draft){draft.submitting=false;}
         }
+        } finally { synchronized(draftLock){expireDrafts();} }
     }
     Map<String,Object> submitQuickLoadDraft(JsonNode body,String principal) throws Exception {
         return submitQuickLoadDraft(body,principal,principal,null);
@@ -4620,6 +4675,7 @@ final class ServerRuntime implements AutoCloseable {
         requireInlineLoadEnabled();
         requireObject(body,"A JSON object is required");requireOnlyFields(body,"packageId","draftId","principal");
         String packageId=required(body,"packageId"),draftId=required(body,"draftId");
+        try(var admissionReference=holdDraftReference(draftId,principal,packageId)) {
         QuickLoadDraft draft;
         synchronized(draftLock) {
             expireDrafts();draft=quickLoadDrafts.get(draftId);
@@ -4643,6 +4699,7 @@ final class ServerRuntime implements AutoCloseable {
         } finally {
             if(!submitted)synchronized(draft){draft.submitting=false;}
         }
+        } finally { synchronized(draftLock){expireDrafts();} }
     }
     Map<String,Object> submitAdvancedLoadDraft(JsonNode body,String principal) throws Exception {
         return submitAdvancedLoadDraft(body,principal,principal,null);
@@ -4655,6 +4712,7 @@ final class ServerRuntime implements AutoCloseable {
         requireInlineLoadEnabled();
         requireObject(body,"A JSON object is required");requireOnlyFields(body,"packageId","draftId","principal");
         String packageId=required(body,"packageId"),draftId=required(body,"draftId");
+        try(var admissionReference=holdDraftReference(draftId,principal,packageId)) {
         AdvancedLoadDraftState draft;
         synchronized(draftLock) {
             expireDrafts();draft=advancedLoadDrafts.get(draftId);
@@ -4687,6 +4745,7 @@ final class ServerRuntime implements AutoCloseable {
         } finally {
             if(!submitted)synchronized(draft){draft.submitting=false;}
         }
+        } finally { synchronized(draftLock){expireDrafts();} }
     }
     Map<String,Object> submitLoadDraft(JsonNode body,String principal) throws Exception {
         return submitLoadDraft(body,principal,principal,null);
@@ -5560,6 +5619,20 @@ final class ServerRuntime implements AutoCloseable {
                 +runDrafts.values().stream().filter(d->d.principal.equals(principal)).count();
         if(total>=MAX_ACTIVE_DRAFTS||owned>=MAX_DRAFTS_PER_PRINCIPAL)throw new DraftCapacityException();
     }
+    private att.server.api.source.SourceManagementContracts.SourceLease holdDraftReference(String id,String principal,String packageId) throws java.io.IOException {
+        synchronized(draftLock) {
+            expireDrafts();
+            var run=runDrafts.get(id); var debug=debugDrafts.get(id);
+            var quick=quickLoadDrafts.get(id); var advanced=advancedLoadDrafts.get(id);
+            if(run==null&&debug==null&&quick==null&&advanced==null)throw missingExecutionDraft(id,principal,packageId);
+            if (!((run!=null&&run.principal.equals(principal)&&run.packageId.equals(packageId)) || (debug!=null&&debug.principal.equals(principal)&&debug.packageId.equals(packageId))
+                    || (quick!=null&&quick.principal.equals(principal)&&quick.packageId.equals(packageId)) || (advanced!=null&&advanced.principal.equals(principal)&&advanced.packageId.equals(packageId))))
+                throw new NotFoundException();
+            var reference=draftSourceReferences.get(id);
+            if(reference==null)throw new NotFoundException();
+            return reference.retain(jobSourceClosures.temporaryOwner("admission"));
+        }
+    }
     private void expireDrafts() {
         Instant now=clock.instant();
         retiredExecutionDrafts.values().removeIf(draft->!draft.retainUntil().isAfter(now));
@@ -5578,6 +5651,8 @@ final class ServerRuntime implements AutoCloseable {
         Set<String> active=new java.util.HashSet<>();active.addAll(runDrafts.keySet());active.addAll(debugDrafts.keySet());
         active.addAll(quickLoadDrafts.keySet());active.addAll(advancedLoadDrafts.keySet());active.addAll(catalogLoadDrafts.keySet());
         active.addAll(scheduleExecutionReviews.keySet());active.addAll(replayReviews.keySet());registryBoundDrafts.keySet().retainAll(active);
+        var references=draftSourceReferences.entrySet().iterator();
+        while(references.hasNext()){var entry=references.next();if(!active.contains(entry.getKey())){entry.getValue().close();references.remove();}}
     }
     private void expireDraftsSafely() {
         synchronized(draftLock){expireDrafts();}
@@ -7817,7 +7892,37 @@ final class ServerRuntime implements AutoCloseable {
         return schedule;
         } finally { sourcePublicationBarrier.readLock().unlock(); }
     }
-    void deleteLoadSchedule(String id,String principal) throws Exception {requireSchedulingEnabled();requireLocalOperator(principal);LoadSchedule schedule=store.schedule(id);if(schedule==null)throw new NotFoundException();store.deleteSchedule(id);releaseScheduleSource(schedule);store.audit(principal,"SCHEDULE_DELETE",null,schedule.packageId,"DELETED");}
+    private void reconcileScheduleSourceReleases() {
+        try {
+            for(var intent:store.pendingScheduleReleases()) {
+                try {
+                    if(!intent.owner().equals(scheduleSourceOwner(intent.scheduleId(),intent.snapshotVersion())))
+                        throw new java.io.IOException("Schedule release intent identity is inconsistent");
+                    synchronized(store) {
+                        // The same or an older version could have reauthorized the pending owner.
+                        LoadSchedule active=store.schedule(intent.scheduleId());
+                        if(active!=null&&(active.snapshotVersion<=intent.snapshotVersion()
+                                ||active.sourceLeaseId==null||!active.sourceLeaseId.matches("L[A-F0-9]{32}")))
+                            throw new java.io.IOException("Schedule release cannot exclude active ownership");
+                        jobSourceClosures.releaseExactScheduleOwner(intent.leaseId(),intent.owner());
+                        store.completeScheduleRelease(intent);
+                    }
+                } catch(Exception failure) {
+                    jobSourceClosures.logOwnerFailure(intent.owner(),"schedule.source-lease.retry",failure);
+                }
+            }
+        } catch(Exception failure) {
+            java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,
+                    "Schedule source release reconciliation deferred",failure);
+        }
+    }
+    void deleteLoadSchedule(String id,String principal) throws Exception {
+        requireSchedulingEnabled();requireLocalOperator(principal);
+        LoadSchedule schedule=store.deleteScheduleWithSourceIntent(id);
+        if(schedule==null)throw new NotFoundException();
+        reconcileScheduleSourceReleases();
+        store.audit(principal,"SCHEDULE_DELETE",null,schedule.packageId,"DELETED");
+    }
     Map<String,Object> triggerLoadSchedule(String id,String principal) throws Exception {
         // Never acquire the publication read fence before taking the Scheduler monitor.
         // Automatic occurrences take the Scheduler monitor before their admission fence;
@@ -9952,7 +10057,10 @@ final class ServerRuntime implements AutoCloseable {
         if(!artifactLifecycle.writeLock().tryLock())return;
         try {
             for(String id:store.expiredJobIds(cutoff))if(!jobs.containsKey(id)&&!pendingArtifactJobs.contains(id)&&!store.workerMayBeAlive(id))try{
-                if(store.markDeleting(id,cutoff)){deleteTree(config.dataDir.resolve("jobs").resolve(id));store.deleteJob(id);jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);}
+                if(store.markDeleting(id,cutoff)&&JobDirectoryUsage.deleteJobDirectory(config.dataDir.resolve("jobs").resolve(id))) {
+                    jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                    store.deleteJob(id);
+                }
             }catch(Exception failure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to remove expired ATT Server job "+id);}
         } finally {artifactLifecycle.writeLock().unlock();}
     }
@@ -10005,8 +10113,9 @@ final class ServerRuntime implements AutoCloseable {
                     long bytes=measured!=null?measured:JobDirectoryUsage.directoryBytes(directory);
                     if(!store.markDeleting(id, cutoff, bytes<0?null:bytes)) { protectedJobs++; eligible--; continue; }
                     if(bytes<0 || !JobDirectoryUsage.deleteJobDirectory(directory)) { java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Job "+id+" was marked for storage deletion and will be reconciled"); continue; }
-                    store.deleteJobWithAudit(id,"system:job-retention","JOB_STORAGE_EVICT",deletedOutcome(bytes));
+                    // Keep the durable DELETING row until source release has succeeded.
                     jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                    store.deleteJobWithAudit(id,"system:job-retention","JOB_STORAGE_EVICT",deletedOutcome(bytes));
                     deleted++; reclaimed=saturatedAdd(reclaimed, Math.max(0L, bytes)); remaining=Math.max(0L, remaining-Math.max(0L, bytes));
                 } finally { artifactLifecycle.writeLock().unlock(); }
             }
@@ -10107,9 +10216,10 @@ final class ServerRuntime implements AutoCloseable {
                 long bytes=recorded!=null?recorded:JobDirectoryUsage.directoryBytes(directory);
                 if(!JobDirectoryUsage.deleteJobDirectory(directory)) {complete=false;continue;}
                 String actor=store.deletionActor(id);
+                // Replay excludes DELETING rows. Release is idempotent if we crash before row removal.
+                jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
                 if(actor==null)store.deleteJobWithAudit(id,"system:job-retention","JOB_STORAGE_EVICT",deletedOutcome(bytes));
                 else store.deleteJobWithAudit(id,actor,"JOB_DELETE","DELETED_AFTER_RECOVERY");
-                jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
             } catch(Exception failure) {
                 complete=false;
                 java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to reconcile deleting ATT Server job "+id+": "+safeMessage(failure));
@@ -10210,7 +10320,7 @@ final class ServerRuntime implements AutoCloseable {
         if(executionWorkers!=null)executionWorkers.close();
         if(loadScheduleScheduler!=null)loadScheduleScheduler.close();
         retention.shutdownNow();artifactMaintenance.shutdownNow();targetIndexMaintenance.shutdownNow();inspectionWatchdogs.shutdownNow();
-        synchronized(draftLock){runDrafts.clear();debugDrafts.clear();quickLoadDrafts.clear();advancedLoadDrafts.clear();catalogLoadDrafts.clear();scheduleExecutionReviews.clear();replayReviews.clear();}
+        synchronized(draftLock){runDrafts.clear();debugDrafts.clear();quickLoadDrafts.clear();advancedLoadDrafts.clear();catalogLoadDrafts.clear();scheduleExecutionReviews.clear();replayReviews.clear();expireDrafts();}
         validationExecutor.shutdownNow();inspectors.shutdownNow();workers.shutdownNow();streams.shutdownNow();
         for(InspectionWorker worker:inspectionWorkerPool)worker.close();
         for(Job j:jobs.values())if(j.process!=null) {

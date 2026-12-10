@@ -46,7 +46,52 @@ public final class SourceRevisionProbe {
         switch (args[0]) {
             case "--publish-paused" -> publishPaused(args);
             case "--recover" -> recover(args);
+            case "--collect" -> collect(args);
+            case "--temporary-owner" -> temporaryOwner(args);
             default -> throw new IllegalArgumentException("Unknown source revision probe mode");
+        }
+    }
+
+    private static void temporaryOwner(String[] args) throws Exception {
+        Path data=Path.of(args[1]), packageRoot=Path.of(args[2]), configRoot=Path.of(args[3]), ready=Path.of(args[4]);
+        var pkg=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
+                att.server.api.source.SourceManagementContracts.RevisionKind.PACKAGE_SOURCE,"p",packageRoot.getFileName().toString());
+        var config=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
+                att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,"central-runtime-config",configRoot.getFileName().toString());
+        var revisions=new att.server.api.source.SourceManagementContracts.RevisionSet(null,null,null,null,config,null,null,null,null,pkg,null);
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        store.startTemporarySession();
+        var draft=store.acquireRevisionPair(pkg,packageRoot,config,configRoot,store.temporaryOwner("draft"));
+        store.markDraftQuiescent(draft.leaseId());
+        Path busyRoot=Path.of(args[5]);
+        var busyPackage=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
+                att.server.api.source.SourceManagementContracts.RevisionKind.PACKAGE_SOURCE,"p",busyRoot.getFileName().toString());
+        var busy=store.acquireRevisionPair(busyPackage,busyRoot,config,configRoot,store.temporaryOwner("draft"));
+        store.markDraftQuiescent(busy.leaseId());
+        busy.retain(store.temporaryOwner("admission"));
+        store.registerSnapshot(pkg,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(config,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        var job=store.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest("p","SIT",revisions,
+                java.util.List.of("templates/use.yaml","config.yaml"),"job:J0000000000000099"));
+        store.bindWorkerConfiguration(job.leaseId(),configRoot.resolve("config.yaml"));
+        Files.writeString(ready,draft.leaseId()+"\n"+busy.leaseId());
+        Thread.sleep(TimeUnit.MINUTES.toMillis(2));
+    }
+
+    private static void collect(String[] args) throws Exception {
+        Path data=Path.of(args[1]), source=Path.of(args[2]), ready=Path.of(args[3]),
+                proceed=Path.of(args[4]), result=Path.of(args[5]);
+        SourceFileTransaction transaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
+        transaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"owner",source);
+        JobSourceClosureStore closures=new JobSourceClosureStore(data);
+        Files.writeString(ready,"ready");
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+        while(!Files.exists(proceed)&&System.nanoTime()<deadline)Thread.sleep(10);
+        if(!Files.exists(proceed))throw new java.io.IOException("Collector timed out");
+        try(SourceRevisionStore.WriterLock ignored=transaction.lock(ChangeSetPublisher.PACKAGE_SOURCE,"owner",source)) {
+            var retained=closures.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,"owner");
+            transaction.pruneUnreferencedRevisions(ChangeSetPublisher.PACKAGE_SOURCE,"owner",source,retained);
+            Files.writeString(result,String.join(",",retained));
         }
     }
 

@@ -265,6 +265,79 @@ class JobSourceClosureStoreTest {
         assertNotNull(schedule.leaseId());
     }
 
+    @Test void incompleteLeaseWriteBlocksRevisionCollectionAcrossRestart() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("interrupted-lease-data"));
+        new JobSourceClosureStore(data);
+        Path pending=data.resolve("job-source-closures/leases/L00000000000000000000000000000001.json.tmp-interrupted");
+        Files.writeString(pending,"{\"owners\":[\"job:J0000000000000001\"]}");
+        JobSourceClosureStore restarted=new JobSourceClosureStore(data);
+        assertThrows(java.io.IOException.class,()->restarted.retainedSourceRevisionIds(
+                ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID));
+        Files.delete(pending);
+        assertEquals(Set.of(),restarted.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID));
+    }
+
+    @Test void failedReferenceReleaseKeepsRevisionOwnershipForRecovery() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("failed-reference-release"));
+        Path packageRoot=sourceTree("R12000000000000000000000000000001","Package",true);
+        Path configRoot=sourceTree("R12000000000000000000000000000002","Config",false);
+        RevisionSet revisions=revisions(packageRoot,configRoot);
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        var lease=store.acquireRevisionPair(revisions.packageSourceRevision,packageRoot,revisions.configSource,configRoot,"draft:test");
+        Path metadata=data.resolve("job-source-closures/leases").resolve(lease.leaseId()+".json");
+        Path backup=metadata.resolveSibling("backup");
+        Files.move(metadata,backup);
+        Files.createDirectory(metadata);
+        Files.writeString(metadata.resolve("block"),"x");
+        assertThrows(java.io.IOException.class,()->store.release(lease.leaseId(),"draft:test"));
+        Files.delete(metadata.resolve("block"));Files.delete(metadata);Files.move(backup,metadata);
+        assertTrue(store.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID)
+                .contains(packageRoot.getFileName().toString()));
+        store.releaseOwner("draft:test");
+        assertTrue(store.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID).isEmpty());
+    }
+
+    @Test void crashedProcessTemporaryOwnersRecoverWithoutReleasingJobOrLiveOwners() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("process-recovery")).toRealPath();
+        Path pkg=sourceTree("R13000000000000000000000000000001","Package",true);
+        Path config=sourceTree("R13000000000000000000000000000002","Config",false);
+        Path busyPackage=sourceTree("R13000000000000000000000000000003","In-flight Package",true);
+        Path ready=temp.resolve("child-ready");
+        String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+        Process child=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-cp",cp,
+                "att.server.SourceRevisionProbe","--temporary-owner",data.toString(),pkg.toString(),config.toString(),ready.toString(),busyPackage.toString())
+                .redirectErrorStream(true).start();
+        try {
+            long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+            while(!Files.exists(ready)&&child.isAlive()&&System.nanoTime()<deadline)Thread.sleep(10);
+            assertTrue(Files.exists(ready),"child failed to persist references");
+            List<String> ids=Files.readAllLines(ready);String leaseId=ids.get(0);
+            Path leasePath=data.resolve("job-source-closures/leases").resolve(leaseId+".json");
+            Path busyPath=data.resolve("job-source-closures/leases").resolve(ids.get(1)+".json");
+            JobSourceClosureStore liveObserver=new JobSourceClosureStore(data);
+            liveObserver.startTemporarySession();
+            assertTrue(Files.exists(leasePath),"a held session lock protects live owners");
+            RevisionSet legacyRevisions=revisions(pkg,config);
+            var legacy=liveObserver.acquireRevisionPair(legacyRevisions.packageSourceRevision,pkg,
+                    legacyRevisions.configSource,config,"draft:legacy");
+            Path legacyPath=data.resolve("job-source-closures/leases").resolve(legacy.leaseId()+".json");
+            child.destroyForcibly();assertTrue(child.waitFor(10,java.util.concurrent.TimeUnit.SECONDS));
+            JobSourceClosureStore restarted=new JobSourceClosureStore(data);
+            restarted.startTemporarySession();
+            assertFalse(Files.exists(leasePath),"only the dead session's temporary record is eligible");
+            assertTrue(Files.exists(busyPath),"an interrupted admission may have surviving Workers");
+            assertTrue(restarted.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID)
+                    .contains(busyPackage.getFileName().toString()),"the ambiguous admission is the only owner of this revision");
+            assertTrue(Files.exists(legacyPath),"an unverifiable legacy owner must be retained");
+            assertTrue(restarted.hasOwner("job:J0000000000000099"),"the retained Job archive remains readable after recovery");
+            assertTrue(restarted.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID)
+                    .contains(pkg.getFileName().toString()),"durable Job owner continues to protect its revision");
+            JobSourceClosureStore again=new JobSourceClosureStore(data);again.startTemporarySession();
+            assertTrue(again.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID)
+                    .contains(pkg.getFileName().toString()),"recovery is idempotent");
+        } finally {child.destroyForcibly();}
+    }
+
     @Test void leaseReadsStayInsideTheApprovedLogicalPathClosure() throws Exception {
         Path data=Files.createDirectories(temp.resolve("data"));
         Path packageRoot=sourceTree("R20000000000000000000000000000001","Pinned Package",true);

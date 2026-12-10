@@ -464,6 +464,55 @@ class SourceFileTransactionTest {
         assertFalse(Files.exists(interruptedCopy));
     }
 
+    @Test void durableAdmissionHoldsBothScopeLocksUntilCollectorCanSeeLeaseAcrossProcesses() throws Exception {
+        pairReferenceBlocksCollector(false);
+    }
+
+    @Test void directDraftReferenceBlocksCollectorAcrossProcesses() throws Exception {
+        pairReferenceBlocksCollector(true);
+    }
+
+    private void pairReferenceBlocksCollector(boolean direct) throws Exception {
+        Path root=initialTree(), data=Files.createDirectories(temp.resolve("pair-lock-data"));
+        Path central=Files.createDirectories(temp.resolve("central")).toRealPath();
+        Files.createDirectories(central.resolve("config"));
+        Files.writeString(central.resolve("config/config.yaml"),"schemaVersion: att-config/v2.12\nenvironment: SIT\n");
+        SourceFileTransaction tx=new SourceFileTransaction(data,new SourcePublicationBarrier());
+        registerPackage(tx,root);
+        registerCentral(tx,ChangeSetPublisher.CENTRAL_SCOPE_ID,central);
+        Path old=tx.pin(PACKAGE,SCOPE,root), config=tx.pin(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                ChangeSetPublisher.CENTRAL_SCOPE_ID,central);
+        tx.commit(PACKAGE,SCOPE,old,"owner",BEFORE_REVISION,AFTER_REVISION,
+                writes("old-a","old-b","new-a","new-b"),()->{});
+        var kind=att.server.api.source.SourceManagementContracts.RevisionKind.PACKAGE_SOURCE;
+        var packageId=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(kind,SCOPE,old.getFileName().toString());
+        var configId=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
+                att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,
+                ChangeSetPublisher.CENTRAL_SCOPE_ID,config.getFileName().toString());
+        var revisions=new att.server.api.source.SourceManagementContracts.RevisionSet(null,null,null,null,configId,
+                null,null,null,null,packageId,null);
+        JobSourceClosureStore closures=new JobSourceClosureStore(data);
+        closures.registerSnapshot(packageId,PACKAGE,old);
+        closures.registerSnapshot(configId,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,config);
+        Path ready=temp.resolve("collector.ready"), go=temp.resolve("collector.go"), result=temp.resolve("collector.result");
+        Process collector=startProbe("--collect",data.toString(),root.toString(),ready.toString(),go.toString(),result.toString());
+        try {
+            awaitFile(ready,"collector did not start");
+            tx.withRevisionPairLocks(SCOPE,root,central,()->{
+                Files.writeString(go,"go");
+                Thread.sleep(300);
+                assertFalse(Files.exists(result),"collector must wait until ownership is durable");
+                if(direct) closures.acquireRevisionPair(revisions.packageSourceRevision,old,revisions.configSource,config,"draft:test");
+                else closures.acquire(new att.server.api.source.SourceManagementContracts.SourceLeaseRequest(
+                        SCOPE,"SIT",revisions,List.of("templates/a.yaml","config/config.yaml"),"job:J0000000000000001"));
+                return null;
+            });
+            assertProcessSuccess(collector,"collector failed");
+            assertEquals(old.getFileName().toString(),Files.readString(result));
+            assertTrue(Files.isDirectory(old));
+        } finally { collector.destroyForcibly(); }
+    }
+
     @Test void pinnedRevisionsAreReadOnlyAndDelayedReadersKeepTheirOriginalTree() throws Exception {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));

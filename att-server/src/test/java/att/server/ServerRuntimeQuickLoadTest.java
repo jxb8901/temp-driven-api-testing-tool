@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -107,6 +109,21 @@ class ServerRuntimeQuickLoadTest {
             String approvedConfigRevision=runtime.executionCentralSourceRoot().getFileName().toString();
             long beforeCapture=runtime.sourceClosureCaptureCount();
             Map<String,Object> draft=runtime.createQuickLoadDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
+            Path dataDir=temp.resolve("quick-load-data").toRealPath();
+            JobSourceClosureStore recoveredReferences=new JobSourceClosureStore(dataDir);
+            assertTrue(recoveredReferences.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,"p").contains(approvedPackageRevision));
+            assertTrue(recoveredReferences.retainedSourceRevisionIds(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
+                    ChangeSetPublisher.CENTRAL_SCOPE_ID).contains(approvedConfigRevision));
+            var cleanup=ServerRuntime.class.getDeclaredMethod("cleanupSourceHistoryScope",String.class,String.class,Path.class);
+            cleanup.setAccessible(true);
+            cleanup.invoke(runtime,ChangeSetPublisher.PACKAGE_SOURCE,"p",packageRoot.toRealPath());
+            cleanup.invoke(runtime,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                    runtimeConfig.getParent().getParent().toRealPath());
+            assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(
+                    ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"bob"));
+            assertTrue(new JobSourceClosureStore(dataDir).retainedSourceRevisionIds(
+                    ChangeSetPublisher.PACKAGE_SOURCE,"p").contains(approvedPackageRevision),
+                    "a rejected admission must preserve the owner's live draft");
             assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount());
             assertEquals(1,inspectorStarts.get(),"Quick Load inspection and draft validation should reuse one bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Draft validation must not invoke package Tools");
@@ -116,6 +133,7 @@ class ServerRuntimeQuickLoadTest {
             Map<String,Object> accepted=runtime.submitQuickLoadDraft(ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"alice");
             assertEquals(beforeCapture+1,runtime.sourceClosureCaptureCount(),"Quick Load admission reuses its approved closure");
             String jobId=String.valueOf(accepted.get("jobId"));long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);Map<String,Object> record=runtime.jobRecord(jobId);
+            assertTrue(new JobSourceClosureStore(dataDir).hasOwner("job:"+jobId),"accepted Job ownership is durable");
             while(!List.of("PASS","FAIL","ERROR","INVALID","CANCELLED").contains(record.get("status"))&&System.nanoTime()<deadline){Thread.sleep(20);record=runtime.jobRecord(jobId);}
             assertEquals("PASS",record.get("status"),String.valueOf(runtime.resultRecord(jobId)));
             JobExecutionSpec spec=JobExecutionSpec.parse(runtime.store.executionSpec(jobId).get("spec"));
@@ -207,21 +225,83 @@ class ServerRuntimeQuickLoadTest {
             composedBody.withObject("/templateComposition").put("revision","0".repeat(64));
             assertThrows(ServerRuntime.StaleCursorException.class,()->runtime.createAdvancedLoadDraft(composedBody,"alice"));
 
+            Set<String> ownersBeforeStaleDraft=sourceOwners(dataDir);
             Map<String,Object> stale=runtime.createQuickLoadDraft(body,"alice");
+            JsonNode staleSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",stale.get("draftId")));
+            Set<String> liveDraftOwners=new HashSet<>(sourceOwners(dataDir));
+            liveDraftOwners.removeAll(ownersBeforeStaleDraft);
+            assertEquals(1,liveDraftOwners.size());
+            assertTrue(liveDraftOwners.iterator().next().startsWith("draft:"));
+            int jobsBeforeStaleSubmit=runtime.store.list(100).size();
             Files.writeString(templates.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\ndescription: changed\nactions:\n"
                     +"  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
-            runtime.importConfiguredPackageSource("p","alice","test-import-stale-quick-load-template");
-            assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitQuickLoadDraft(
-                    ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+stale.get("draftId")+"\"}"),"alice"));
+
+            // Gate admission before its freshness check, leaving the real publisher free to inspect its candidate.
+            var lifecycleField=ServerRuntime.class.getDeclaredField("admissionLifecycle");
+            lifecycleField.setAccessible(true);
+            var lifecycle=(java.util.concurrent.locks.ReentrantReadWriteLock)lifecycleField.get(runtime);
+            FutureTask<Map<String,Object>> admission=new FutureTask<>(()->runtime.submitQuickLoadDraft(staleSubmit,"alice"));
+            Thread submitter=new Thread(admission,"quick-load-stale-admission");
+            submitter.setDaemon(true);
+            try {
+                lifecycle.writeLock().lock();
+                try {
+                    submitter.start();
+                    long queuedDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                    while(!lifecycle.hasQueuedThread(submitter)&&!admission.isDone()&&System.nanoTime()<queuedDeadline)
+                        java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+                    assertTrue(lifecycle.hasQueuedThread(submitter),"admission has retained its reference and is queued at the fence");
+                    assertTrue(sourceOwners(dataDir).stream().anyMatch(owner->owner.startsWith("admission:")));
+                    assertEquals(Boolean.TRUE,runtime.importConfiguredPackageSource(
+                            "p","alice","test-import-stale-quick-load-template").get("published"));
+                    assertNotEquals(approvedPackageRevision,runtime.executionPackageRoot("p").getFileName().toString());
+                } finally {lifecycle.writeLock().unlock();}
+                var rejected=assertThrows(java.util.concurrent.ExecutionException.class,()->admission.get(10,TimeUnit.SECONDS));
+                assertInstanceOf(ServerRuntime.StaleDraftException.class,rejected.getCause());
+            } finally {
+                admission.cancel(true);
+                submitter.join(TimeUnit.SECONDS.toMillis(10));
+                assertFalse(submitter.isAlive(),"the admission thread must exit before runtime cleanup");
+            }
+            assertEquals(jobsBeforeStaleSubmit,runtime.store.list(100).size());
+            assertTrue(Collections.disjoint(liveDraftOwners,sourceOwners(dataDir)));
+            assertFalse(sourceOwners(dataDir).stream().anyMatch(owner->owner.startsWith("admission:")));
+
+            cleanup.invoke(runtime,ChangeSetPublisher.PACKAGE_SOURCE,"p",packageRoot.toRealPath());
+            cleanup.invoke(runtime,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                    runtimeConfig.getParent().getParent().toRealPath());
+            var retainedAfterPublication=new JobSourceClosureStore(dataDir).snapshotForOwner("job:"+jobId);
+            assertEquals(approvedPackageRevision,retainedAfterPublication.revisions.packageSourceRevision.revision);
+            assertEquals(approvedConfigRevision,retainedAfterPublication.revisions.configSource.revision);
 
             Map<String,Object> expired=runtime.createQuickLoadDraft(body,"alice");
             clock.advance(Duration.ofMinutes(11));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getQuickLoadDraft(String.valueOf(expired.get("draftId")),"alice"));
+            try(var files=Files.list(temp.resolve("quick-load-data/job-source-closures/leases"))) {
+                for(Path file:files.toList()) {
+                    JsonNode owners=ServerRuntime.JSON.readTree(file.toFile()).path("owners");
+                    for(JsonNode owner:owners) assertFalse(owner.asText().startsWith("draft:"),"expired drafts release their references");
+                }
+            }
+            assertTrue(new JobSourceClosureStore(dataDir).hasOwner("job:"+jobId),"draft expiry must not release the retained Job");
+            Map<String,Object> cancellationDraft=runtime.createQuickLoadDraft(body,"alice");
+            var workersField=ServerRuntime.class.getDeclaredField("workers");workersField.setAccessible(true);
+            java.util.concurrent.ThreadPoolExecutor workers=(java.util.concurrent.ThreadPoolExecutor)workersField.get(runtime);
+            CountDownLatch workerOccupied=new CountDownLatch(1),releaseWorker=new CountDownLatch(1);
+            workers.execute(()->{workerOccupied.countDown();try {releaseWorker.await();}catch(InterruptedException e){Thread.currentThread().interrupt();}});
+            assertTrue(workerOccupied.await(5,TimeUnit.SECONDS));
+            try {
+                String queued=String.valueOf(runtime.submitQuickLoadDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                        "packageId","p","draftId",cancellationDraft.get("draftId"))),"alice").get("jobId"));
+                assertEquals("QUEUED",runtime.jobRecord(queued).get("status"));
+                assertEquals("CANCELLED",runtime.cancel(queued,"alice"));
+                assertTrue(new JobSourceClosureStore(dataDir).hasOwner("job:"+queued),
+                        "a cancelled retained Job must keep its source owner");
+            } finally {releaseWorker.countDown();}
             JsonNode expiredSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",expired.get("draftId")));
             assertEquals("ATT-SERVER-DRAFT-EXPIRED",assertThrows(ServerRuntime.JobConflictException.class,
                     ()->runtime.submitQuickLoadDraft(expiredSubmit,"alice")).code);
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(expiredSubmit,"bob"));
-            JsonNode staleSubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",stale.get("draftId")));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.submitQuickLoadDraft(staleSubmit,"bob"));
 
             Map<String,Object> unavailable=runtime.createQuickLoadDraft(body,"alice");
@@ -256,6 +336,15 @@ class ServerRuntimeQuickLoadTest {
                 Files.setPosixFilePermissions(approvedRoot,rootPermissions);
             }
         } finally {runtime.close();}
+    }
+
+    private static Set<String> sourceOwners(Path dataDir) throws Exception {
+        Set<String> owners=new HashSet<>();
+        try(var files=Files.list(dataDir.resolve("job-source-closures/leases"))) {
+            for(Path path:files.filter(file->file.getFileName().toString().endsWith(".json")).toList())
+                for(JsonNode owner:ServerRuntime.JSON.readTree(path.toFile()).path("owners"))owners.add(owner.asText());
+        }
+        return owners;
     }
 
     private static boolean hasToolInvocation(Path root) {

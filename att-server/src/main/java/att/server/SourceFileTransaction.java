@@ -189,6 +189,21 @@ final class SourceFileTransaction {
 
     Lock readLock() { return barrier.readLock(); }
 
+    /**
+     * Serialize durable ownership creation with both per-scope collectors and publishers.
+     * The Package-before-Central order matches central publication's ordered Package locks.
+     * Do not call while holding a closure-store monitor or from expensive validation.
+     */
+    <T> T withRevisionPairLocks(String packageId, Path packageRoot, Path centralRoot,
+                                Callable<T> operation) throws Exception {
+        try (SourceRevisionStore.WriterLock packageLock = revisions.lock(
+                ChangeSetPublisher.PACKAGE_SOURCE, packageId, packageRoot);
+             SourceRevisionStore.WriterLock centralLock = revisions.lock(
+                     ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG, ChangeSetPublisher.CENTRAL_SCOPE_ID, centralRoot)) {
+            return operation.call();
+        }
+    }
+
     /** Hold every registered Package source writer lock in stable order while a central Config is committed. */
     <T> T withPackageWriterLocks(Map<String, Path> packageRoots, Callable<T> operation) throws Exception {
         List<Map.Entry<String, Path>> ordered = new ArrayList<>(packageRoots.entrySet());

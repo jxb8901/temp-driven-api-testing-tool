@@ -146,6 +146,7 @@ final class JobStore implements AutoCloseable {
             s.execute("CREATE INDEX IF NOT EXISTS saved_load_scenarios_owner_updated_idx ON saved_load_scenarios(owner_subject,updated_at,scenario_id)");
             s.execute("CREATE TABLE IF NOT EXISTS load_schedules (schedule_id VARCHAR(40) PRIMARY KEY, schedule_json CLOB NOT NULL, enabled BOOLEAN NOT NULL, next_run_at VARCHAR(40), updated_at VARCHAR(40) NOT NULL)");
             s.execute("CREATE INDEX IF NOT EXISTS load_schedules_due_idx ON load_schedules(enabled,next_run_at)");
+            s.execute("CREATE TABLE IF NOT EXISTS schedule_source_release_intents (schedule_id VARCHAR(40) NOT NULL, snapshot_version BIGINT NOT NULL, lease_id VARCHAR(33) NOT NULL, owner_ref VARCHAR(160) NOT NULL, PRIMARY KEY(schedule_id,snapshot_version,lease_id))");
             s.execute("CREATE TABLE IF NOT EXISTS load_schedule_executions (occurrence_id VARCHAR(160) PRIMARY KEY, schedule_id VARCHAR(40) NOT NULL, scheduled_for VARCHAR(40) NOT NULL, status VARCHAR(32) NOT NULL, reason VARCHAR(240), job_id VARCHAR(80), trigger_type VARCHAR(16) NOT NULL, created_at VARCHAR(40) NOT NULL)");
             s.execute("ALTER TABLE load_schedule_executions ADD COLUMN IF NOT EXISTS triggered_by VARCHAR(256)");
             s.execute("CREATE TABLE IF NOT EXISTS auth_users (login_id VARCHAR(120) PRIMARY KEY, display_name VARCHAR(120) NOT NULL, password_hash VARCHAR(512) NOT NULL, role VARCHAR(16) NOT NULL, active BOOLEAN NOT NULL, updated_at VARCHAR(40) NOT NULL)");
@@ -789,6 +790,44 @@ final class JobStore implements AutoCloseable {
         Map<String,Object> metrics=new LinkedHashMap<>();metrics.put("nextDueAt",nextDue);metrics.put("occurrences",counts);return metrics;
     }
     synchronized void deleteSchedule(String id) throws Exception {try(Connection c=connect();PreparedStatement p=c.prepareStatement("DELETE FROM load_schedules WHERE schedule_id=?")){p.setString(1,id);p.executeUpdate();}}
+    record ScheduleReleaseIntent(String scheduleId,long snapshotVersion,String leaseId,String owner) { }
+
+    synchronized LoadSchedule deleteScheduleWithSourceIntent(String id) throws Exception {
+        try(Connection c=connect()) {
+            c.setAutoCommit(false);
+            try {
+                LoadSchedule schedule;
+                try(PreparedStatement p=c.prepareStatement("SELECT schedule_json FROM load_schedules WHERE schedule_id=? FOR UPDATE")) {
+                    p.setString(1,id);
+                    try(ResultSet r=p.executeQuery()) { if(!r.next()){c.rollback();return null;} schedule=ServerRuntime.JSON.readValue(r.getString(1),LoadSchedule.class); }
+                }
+                if(schedule.sourceLeaseId!=null) {
+                    if(!schedule.sourceLeaseId.matches("L[A-F0-9]{32}")||schedule.snapshotVersion<1||!id.matches("S[A-F0-9]{32}"))
+                        throw new java.io.IOException("Schedule source ownership metadata is invalid");
+                    String owner="schedule:"+id+":"+schedule.snapshotVersion;
+                    try(PreparedStatement p=c.prepareStatement("INSERT INTO schedule_source_release_intents(schedule_id,snapshot_version,lease_id,owner_ref) VALUES(?,?,?,?)")) {
+                        p.setString(1,id);p.setLong(2,schedule.snapshotVersion);p.setString(3,schedule.sourceLeaseId);p.setString(4,owner);p.executeUpdate();
+                    }
+                } else if(schedule.sourceProvenance!=null) {
+                    throw new java.io.IOException("Schedule source ownership metadata is incomplete");
+                }
+                try(PreparedStatement p=c.prepareStatement("DELETE FROM load_schedules WHERE schedule_id=?")){p.setString(1,id);p.executeUpdate();}
+                c.commit();return schedule;
+            } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
+        }
+    }
+    synchronized List<ScheduleReleaseIntent> pendingScheduleReleases() throws Exception {
+        List<ScheduleReleaseIntent> result=new ArrayList<>();
+        try(Connection c=connect();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT schedule_id,snapshot_version,lease_id,owner_ref FROM schedule_source_release_intents ORDER BY schedule_id,snapshot_version,lease_id")) {
+            while(r.next())result.add(new ScheduleReleaseIntent(r.getString(1),r.getLong(2),r.getString(3),r.getString(4)));
+        }
+        return result;
+    }
+    synchronized void completeScheduleRelease(ScheduleReleaseIntent intent) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("DELETE FROM schedule_source_release_intents WHERE schedule_id=? AND snapshot_version=? AND lease_id=? AND owner_ref=?")) {
+            p.setString(1,intent.scheduleId());p.setLong(2,intent.snapshotVersion());p.setString(3,intent.leaseId());p.setString(4,intent.owner());p.executeUpdate();
+        }
+    }
     synchronized void recoverScheduleExecutions() throws Exception {
         List<String> pending=new ArrayList<>();
         try(Connection c=connect();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT occurrence_id FROM load_schedule_executions WHERE status='scheduled'")){while(r.next())pending.add(r.getString(1));}
