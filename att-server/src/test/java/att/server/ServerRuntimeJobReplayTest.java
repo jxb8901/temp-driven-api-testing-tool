@@ -1883,11 +1883,36 @@ class ServerRuntimeJobReplayTest {
         }
     }
     @Test void loadSnapshotsSurviveDraftExpiryAndRestartAndRejectChanges() throws Exception {
-        Fixture fixture=fixture();String original;String inlineJob;String quickJob;
+        Fixture fixture=fixture();
+        String yaml=Files.readString(fixture.server);
+        Files.writeString(fixture.server,yaml.replace("server:\n","server:\n  jobStorage:\n    enabled: true\n"
+                +"    maxTotalSizeMb: 3\n    cleanupTargetSizeMb: 2\n    minRetentionHours: 0\n"));
+        String original;String inlineJob;String quickJob;
+        Path originalLeaseMetadata;
+        Path data=ServerConfig.load(fixture.server).dataDir;
         var clock=new ServerRuntimeTestSupport.MutableClock();
         try(ServerRuntime runtime=fixture.open(clock)) {
             users(runtime);
+            String older=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","scenario","load/smoke.yaml","environment","SIT")),"alice").get("jobId"));
+            await(runtime,older);
             original=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of("packageId","p","scenario","load/smoke.yaml","environment","SIT")),"alice").get("jobId"));await(runtime,original);
+            clock.advance(Duration.ofMinutes(1));
+            runtime.pinJob(original,true,"alice");
+            Path olderDirectory=data.resolve("jobs").resolve(older);
+            Files.write(olderDirectory.resolve("quota-fixture.bin"),new byte[4*1024*1024]);
+            assertTrue(new JobSourceClosureStore(data.toRealPath()).hasOwner("job:"+older));
+            Instant cleanupDeadline=Instant.now().plusSeconds(10);
+            do {
+                runtime.cleanupJobStorage();
+                if(!Files.exists(olderDirectory))break;
+                Thread.sleep(25);
+            } while(Instant.now().isBefore(cleanupDeadline));
+            assertFalse(Files.exists(olderDirectory),"the quota sweep must evict the older Job");
+            assertNull(runtime.store.get(older));
+            var retained=new JobSourceClosureStore(data.toRealPath());
+            assertFalse(retained.hasOwner("job:"+older));
+            assertTrue(retained.hasOwner("job:"+original),"quota eviction must preserve the pinned Job's owner");
             JsonNode scenario=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion","att-load/v1.6","workloads",List.of(Map.of("id","inline","target",Map.of("type","template","id","SIMPLE"),"load",Map.of("users",1,"duration","1s")))));
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","p");body.put("environment","SIT");body.set("scenario",scenario);
             long capturesBeforeDraft=runtime.sourceClosureCaptureCount();
@@ -1910,10 +1935,11 @@ class ServerRuntimeJobReplayTest {
             assertEquals(capturesBeforeDraft+1,runtime.sourceClosureCaptureCount(),"Quick Load admission reuses the approved closure");
             Map<String,Object> unused=runtime.createAdvancedLoadDraft(body,"alice");clock.advance(Duration.ofMinutes(11));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getAdvancedLoadDraft(String.valueOf(unused.get("draftId")),"alice"));
+
         }
         try(ServerRuntime runtime=fixture.open()) {
-            Path data=ServerConfig.load(fixture.server).dataDir.toRealPath();
-            JobSourceClosureStore.SourceSnapshot historical=new JobSourceClosureStore(data).snapshotForOwner("job:"+original);
+
+            JobSourceClosureStore.SourceSnapshot historical=new JobSourceClosureStore(data.toRealPath()).snapshotForOwner("job:"+original);
             try(ZipFile archive=new ZipFile(historical.archivePath.toFile())) {
                 assertEquals("att-worker-source-snapshot/v2",ServerRuntime.JSON.readTree(
                         archive.getInputStream(archive.getEntry("manifest.json"))).path("schemaVersion").asText());
@@ -1934,15 +1960,18 @@ class ServerRuntimeJobReplayTest {
             assertTrue(Files.isDirectory(protectedRevision),"the replay-owned revision remains protected");
             cleanup.invoke(runtime,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,
                     fixture.root.getParent().resolve("unified-runtime").toRealPath());
-            assertTrue(new JobSourceClosureStore(data).hasOwner("job:"+original),"GC retains the historical archive owner");
+            assertTrue(new JobSourceClosureStore(data.toRealPath()).hasOwner("job:"+original),"GC retains the historical archive owner");
             for(String source:List.of(original,inlineJob,quickJob)) {
                 assertEquals(true,runtime.jobReplay(source,"bob").get("available"));
                 assertEquals(200,apiRequest(runtime,"GET","/jobs/"+source+"/replay","bob",Map.of()).get("status"));
                 Map<String,Object> review=runtime.createJobReplayDraft(source,"bob");
                 assertNotNull(runtime.getJobReplayEditorDraft(source,String.valueOf(review.get("draftRef")),"bob"));
                 assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getJobReplayEditorDraft(source,String.valueOf(review.get("draftRef")),"alice"));
-            String id=String.valueOf(runtime.rerunJob(source,replayConfirmation(review,true,null),"bob").get("jobId"));await(runtime,id);
+                String id=String.valueOf(runtime.rerunJob(source,replayConfirmation(review,true,null),"bob").get("jobId"));await(runtime,id);
                 assertEquals("PASS",runtime.jobRecord(id).get("status"),"archive-backed replay must complete successfully after GC");
+                var rerunSnapshot=new JobSourceClosureStore(data.toRealPath()).snapshotForOwner("job:"+id);
+                assertEquals(historical.revisions.packageSourceRevision.revision,rerunSnapshot.revisions.packageSourceRevision.revision);
+                assertEquals(historical.revisions.configSource.revision,rerunSnapshot.revisions.configSource.revision);
                 assertEquals("bob",runtime.jobRecord(id).get("executionPrincipal"));assertEquals(source,runtime.jobRecord(id).get("rerunOfJobId"));
                 assertEquals("load",runtime.jobRecord(id).get("executionType"));
                 Map<String,Object> scheduleReview=runtime.createJobReplayDraft(source,"alice");
@@ -1964,6 +1993,34 @@ class ServerRuntimeJobReplayTest {
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",mismatch.code);
             ServerRuntime.JobConflictException stale=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.rerunJob(original,replayConfirmation(review,true,null),"alice"));
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",stale.code);
+            runtime.pinJob(original,false,"alice");
+            assertEquals("MARKED",runtime.deleteJob(original,"alice").get("outcome"));
+            assertTrue(runtime.store.claimRequestedDeletion(original,Long.MAX_VALUE));
+            // Model interruption after evidence deletion but before lease release and row removal.
+            assertTrue(JobDirectoryUsage.deleteJobDirectory(data.resolve("jobs").resolve(original)));
+            assertTrue(new JobSourceClosureStore(data.toRealPath()).hasOwner("job:"+original));
+            originalLeaseMetadata=data.resolve("job-source-closures/leases").resolve(historical.leaseId+".json");
+            Path metadata=originalLeaseMetadata;
+            Path backup=metadata.resolveSibling(historical.leaseId+".fixture-backup");
+            Files.move(metadata,backup);
+            Files.createDirectory(metadata);
+            Files.writeString(metadata.resolve("block-release"),"fixture");
+            try {
+                assertFalse(runtime.reconcileDeletingJobs(),"failed lease release must leave cleanup pending");
+                assertTrue(runtime.store.deletingJobIds().contains(original),"keep the durable retry record");
+            } finally {
+                Files.delete(metadata.resolve("block-release"));
+                Files.delete(metadata);
+                Files.move(backup,metadata);
+            }
+        }
+        try(ServerRuntime restarted=fixture.open()) {
+            assertNull(restarted.store.get(original));
+            assertFalse(restarted.store.deletingJobIds().contains(original));
+            assertFalse(Files.exists(originalLeaseMetadata),"the durable source record was removed");
+            assertFalse(new JobSourceClosureStore(data.toRealPath()).hasOwner("job:"+original),
+                    "restart completes source release for a durably claimed deletion");
+            assertTrue(restarted.reconcileDeletingJobs(),"terminal cleanup is idempotent");
         }
     }
 

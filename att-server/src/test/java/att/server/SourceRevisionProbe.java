@@ -63,7 +63,10 @@ public final class SourceRevisionProbe {
         store.startTemporarySession();
         var draft=store.acquireRevisionPair(pkg,packageRoot,config,configRoot,store.temporaryOwner("draft"));
         store.markDraftQuiescent(draft.leaseId());
-        var busy=store.acquireRevisionPair(pkg,packageRoot,config,configRoot,store.temporaryOwner("draft"));
+        Path busyRoot=Path.of(args[5]);
+        var busyPackage=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
+                att.server.api.source.SourceManagementContracts.RevisionKind.PACKAGE_SOURCE,"p",busyRoot.getFileName().toString());
+        var busy=store.acquireRevisionPair(busyPackage,busyRoot,config,configRoot,store.temporaryOwner("draft"));
         store.markDraftQuiescent(busy.leaseId());
         busy.retain(store.temporaryOwner("admission"));
         store.registerSnapshot(pkg,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);

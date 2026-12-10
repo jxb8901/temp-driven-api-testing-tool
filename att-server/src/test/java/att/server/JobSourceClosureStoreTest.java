@@ -301,10 +301,11 @@ class JobSourceClosureStoreTest {
         Path data=Files.createDirectories(temp.resolve("process-recovery")).toRealPath();
         Path pkg=sourceTree("R13000000000000000000000000000001","Package",true);
         Path config=sourceTree("R13000000000000000000000000000002","Config",false);
+        Path busyPackage=sourceTree("R13000000000000000000000000000003","In-flight Package",true);
         Path ready=temp.resolve("child-ready");
         String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
         Process child=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-cp",cp,
-                "att.server.SourceRevisionProbe","--temporary-owner",data.toString(),pkg.toString(),config.toString(),ready.toString())
+                "att.server.SourceRevisionProbe","--temporary-owner",data.toString(),pkg.toString(),config.toString(),ready.toString(),busyPackage.toString())
                 .redirectErrorStream(true).start();
         try {
             long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
@@ -325,6 +326,8 @@ class JobSourceClosureStoreTest {
             restarted.startTemporarySession();
             assertFalse(Files.exists(leasePath),"only the dead session's temporary record is eligible");
             assertTrue(Files.exists(busyPath),"an interrupted admission may have surviving Workers");
+            assertTrue(restarted.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID)
+                    .contains(busyPackage.getFileName().toString()),"the ambiguous admission is the only owner of this revision");
             assertTrue(Files.exists(legacyPath),"an unverifiable legacy owner must be retained");
             assertTrue(restarted.hasOwner("job:J0000000000000099"),"the retained Job archive remains readable after recovery");
             assertTrue(restarted.retainedSourceRevisionIds(ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID)

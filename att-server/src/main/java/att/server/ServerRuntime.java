@@ -9959,7 +9959,10 @@ final class ServerRuntime implements AutoCloseable {
         if(!artifactLifecycle.writeLock().tryLock())return;
         try {
             for(String id:store.expiredJobIds(cutoff))if(!jobs.containsKey(id)&&!pendingArtifactJobs.contains(id)&&!store.workerMayBeAlive(id))try{
-                if(store.markDeleting(id,cutoff)){deleteTree(config.dataDir.resolve("jobs").resolve(id));store.deleteJob(id);jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);}
+                if(store.markDeleting(id,cutoff)&&JobDirectoryUsage.deleteJobDirectory(config.dataDir.resolve("jobs").resolve(id))) {
+                    jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                    store.deleteJob(id);
+                }
             }catch(Exception failure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to remove expired ATT Server job "+id);}
         } finally {artifactLifecycle.writeLock().unlock();}
     }
@@ -10012,8 +10015,9 @@ final class ServerRuntime implements AutoCloseable {
                     long bytes=measured!=null?measured:JobDirectoryUsage.directoryBytes(directory);
                     if(!store.markDeleting(id, cutoff, bytes<0?null:bytes)) { protectedJobs++; eligible--; continue; }
                     if(bytes<0 || !JobDirectoryUsage.deleteJobDirectory(directory)) { java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Job "+id+" was marked for storage deletion and will be reconciled"); continue; }
-                    store.deleteJobWithAudit(id,"system:job-retention","JOB_STORAGE_EVICT",deletedOutcome(bytes));
+                    // Keep the durable DELETING row until source release has succeeded.
                     jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                    store.deleteJobWithAudit(id,"system:job-retention","JOB_STORAGE_EVICT",deletedOutcome(bytes));
                     deleted++; reclaimed=saturatedAdd(reclaimed, Math.max(0L, bytes)); remaining=Math.max(0L, remaining-Math.max(0L, bytes));
                 } finally { artifactLifecycle.writeLock().unlock(); }
             }
@@ -10114,9 +10118,10 @@ final class ServerRuntime implements AutoCloseable {
                 long bytes=recorded!=null?recorded:JobDirectoryUsage.directoryBytes(directory);
                 if(!JobDirectoryUsage.deleteJobDirectory(directory)) {complete=false;continue;}
                 String actor=store.deletionActor(id);
+                // Replay excludes DELETING rows. Release is idempotent if we crash before row removal.
+                jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
                 if(actor==null)store.deleteJobWithAudit(id,"system:job-retention","JOB_STORAGE_EVICT",deletedOutcome(bytes));
                 else store.deleteJobWithAudit(id,actor,"JOB_DELETE","DELETED_AFTER_RECOVERY");
-                jobSourceClosures.releaseOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
             } catch(Exception failure) {
                 complete=false;
                 java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to reconcile deleting ATT Server job "+id+": "+safeMessage(failure));
