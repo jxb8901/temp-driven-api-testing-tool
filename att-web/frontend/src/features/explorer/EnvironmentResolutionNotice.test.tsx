@@ -10,7 +10,7 @@ vi.mock('../../api', () => ({ api: { getPackageManifest: vi.fn() } }));
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { vi.resetAllMocks();host = document.createElement('div');document.body.append(host);root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount());host.remove(); });
-const projection = (environment: string, environmentOrigin: string): ManifestProjection => ({ packageId: 'p', present: true, canEdit: false, manifestDigest: 'a'.repeat(64), environment, environmentOrigin });
+const projection = (environment: string, environmentOrigin: string): ManifestProjection => ({ packageId: 'p', present: true, manifestDigest: 'a'.repeat(64), environment, environmentOrigin });
 async function render(packageId: string, environment = '') { await act(async () => { root.render(<EnvironmentResolutionNotice packageId={packageId} environment={environment} />); }); }
 
 it('shows the resolved Package default and distinguishes an explicit request', async () => {

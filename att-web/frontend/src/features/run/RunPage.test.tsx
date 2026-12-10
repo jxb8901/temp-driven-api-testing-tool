@@ -22,7 +22,7 @@ beforeEach(async () => {
   vi.mocked(api.createJobReplayDraft).mockReset();
   vi.mocked(api.rerunJob).mockReset();
   vi.mocked(api.getDeclaredConfiguration).mockResolvedValue({ environments: [{ name: 'SIT', state: 'active' }, { name: 'UAT', state: 'active' }] });
-  vi.mocked(api.getPackageManifest).mockResolvedValue({packageId:'payments',present:true,canEdit:false,manifestDigest:'a'.repeat(64),environment:'SIT',environmentOrigin:'package'});
+  vi.mocked(api.getPackageManifest).mockResolvedValue({packageId:'payments',present:true,manifestDigest:'a'.repeat(64),environment:'SIT',environmentOrigin:'package'});
   vi.mocked(api.getDebugForm).mockImplementation(async identity => ({
     target: { type: identity.type as 'template' | 'flow' | 'tool', id: identity.resourceId }, input: {},
   }));

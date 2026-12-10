@@ -72,7 +72,7 @@ export class InspectionQueryCache {
     this.flights.get(key)?.controller.abort();
     this.flights.delete(key);
   }
-  invalidatePackage(packageId: string, exceptPath?: string) {
+  invalidatePackage(packageId: string, exceptPath?: string, notify = true) {
     const marker = 'packages/' + encodeURIComponent(packageId) + '/';
     for (const key of this.entries.keys()) if (String(JSON.parse(key)[2]).startsWith(marker)) this.remove(key);
     for (const [key, flight] of this.flights) {
@@ -80,7 +80,7 @@ export class InspectionQueryCache {
       if (path.startsWith(marker) && path !== exceptPath) { flight.controller.abort(); this.flights.delete(key); }
     }
     this.views.clear(); this.revisions.delete(packageId);
-    this.notify();
+    if (notify) this.notify();
   }
   revision(packageId: string, revision: string, path?: string) {
     const previous = this.revisions.get(packageId);

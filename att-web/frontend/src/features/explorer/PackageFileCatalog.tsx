@@ -25,12 +25,11 @@ function useLabel(use: PackageFileIndexUse): string {
   return `${use.label} (${use.type})${calls.length ? ` · ${calls.join(', ')}` : ''}`;
 }
 
-export function PackageFileCatalog({ api, packageId, onOpenFile, onOpenResource, onOpenNativeTestCase, active = true, locale = 'en' }: {
+export function PackageFileCatalog({ api, packageId, onOpenFile, onOpenResource, active = true, locale = 'en' }: {
   api: ExplorerApi;
   packageId: string;
   onOpenFile(path: string, origin: string | undefined, reference: ResourceSourceReference): void;
   onOpenResource?(identity: Omit<ResourceIdentity, 'packageId'>, actionId?: string): void;
-  onOpenNativeTestCase?(path: string): void;
   active?: boolean;
   locale?: 'en' | 'zh-Hant';
 }) {
@@ -40,7 +39,6 @@ export function PackageFileCatalog({ api, packageId, onOpenFile, onOpenResource,
   const [total, setTotal] = useState(0);
   const [coverage, setCoverage] = useState<PackageFileIndexPage['coverage'] | null>(null);
   const [packageRevision, setPackageRevision] = useState('');
-  const [canEdit, setCanEdit] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
@@ -67,7 +65,6 @@ export function PackageFileCatalog({ api, packageId, onOpenFile, onOpenResource,
       setTotal(page.total || 0);
       setCoverage(page.coverage || null);
       setPackageRevision(page.packageRevision || '');
-      setCanEdit(page.canEdit === true);
     } catch (reason) {
       if (!controller.signal.aborted && generation === generationRef.current) setError(errorMessage(reason));
     } finally {
@@ -80,7 +77,7 @@ export function PackageFileCatalog({ api, packageId, onOpenFile, onOpenResource,
     controllerRef.current?.abort();
     controllerRef.current = null;
     if (!active) { setLoading(false); return; }
-    setFiles([]); setCursor(null); setTotal(0); setCoverage(null); setPackageRevision(''); setCanEdit(false);
+    setFiles([]); setCursor(null); setTotal(0); setCoverage(null); setPackageRevision('');
     setError(''); setLoading(true);
     const controller = new AbortController();
     controllerRef.current = controller;
@@ -101,8 +98,8 @@ export function PackageFileCatalog({ api, packageId, onOpenFile, onOpenResource,
       <label>Filter files<input type="search" value={query} onChange={event => setQuery(event.currentTarget.value)} placeholder="Path, resource, or action" /></label>
     </header>
     <p role="status" aria-live="polite">{loading ? 'Loading Package file index…' : locale === 'zh-Hant'
-      ? `${files.length}／${total} 個索引檔案 · ${canEdit ? '可編輯來源' : '唯讀存取'}`
-      : `${files.length} of ${total} indexed files · ${canEdit ? 'source editing available' : 'read-only access'}`}</p>
+      ? `${files.length}／${total} 個索引檔案 · 唯讀存取`
+      : `${files.length} of ${total} indexed files · read-only access`}</p>
     {coverage && <p className="att-file-catalog-coverage" role={coverage.complete ? 'status' : 'alert'}>
       {locale === 'zh-Hant'
         ? `涵蓋範圍：${coverage.state === 'COMPLETE' ? '完整' : coverage.state === 'PARTIAL' ? '部分' : coverage.state}。已索引 ${coverage.resourcesScanned} 個 Template／Flow 來源。`
@@ -120,7 +117,6 @@ export function PackageFileCatalog({ api, packageId, onOpenFile, onOpenResource,
       : locale === 'zh-Hant' ? '找不到被參照的 Package 檔案。' : 'No referenced Package files were found.'}</p>}
     {files.length > 0 && <ul className="att-package-file-list">{files.map(file => {
       const firstAvailable = file.uses.find(use => use.available && use.referenceId);
-      const nativeTestCase = /(?:^|\/)testcase\.ya?ml$/i.test(file.path);
       return <li key={file.path}><div><code>{file.path}</code><small>{file.uses.length} referencing resource{file.uses.length === 1 ? '' : 's'}</small>
         <ul>{file.uses.map(use => <li key={`${use.type}:${use.resourceId}`}>
           {onOpenResource ? <button type="button" className="att-file-catalog-reference" onClick={() => {
@@ -129,12 +125,9 @@ export function PackageFileCatalog({ api, packageId, onOpenFile, onOpenResource,
           }}>{useLabel(use)}</button> : <span>{useLabel(use)}</span>}
           {!use.available && <span> · {use.reason || 'file content unavailable'}</span>}
         </li>)}</ul></div>
-        {nativeTestCase && onOpenNativeTestCase && <button type="button" onClick={() => onOpenNativeTestCase(file.path)}>
-          {locale === 'zh-Hant' ? '開啟 Native Test Case' : 'Open Native Test Case'}
-        </button>}
         {firstAvailable ? <button type="button" onClick={() => onOpenFile(file.path, firstAvailable.originPath,
           { type: firstAvailable.type, resourceId: firstAvailable.resourceId, referenceId: firstAvailable.referenceId! })}>Open file</button>
-          : !(nativeTestCase && onOpenNativeTestCase) && <span role="status">{file.reason || 'Unavailable'}</span>}
+          : <span role="status">{file.reason || 'Unavailable'}</span>}
       </li>;
     })}</ul>}
     {cursor && <button type="button" onClick={loadMore} disabled={loading}>{loading ? 'Loading…' : 'Load more files'}</button>}

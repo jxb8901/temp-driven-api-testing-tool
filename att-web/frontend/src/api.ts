@@ -1,13 +1,11 @@
 export interface SavedLoadScenario { id: string; packageId: string; name: string; description: string; tags: string[]; model: string; revision: number; updatedAt: string; workloadCount?: number }
-import type { ManifestView, ManifestProjection, ManifestDraft, ManifestDraftSource, ManifestHistory, AuthoringSourceProjection } from './features/explorer/packageManifest';
+import type { ManifestView, ManifestProjection } from './features/explorer/packageManifest';
 import type { JobReplay, JobReplayEditorDraft } from "./features/load/types";
 import { ApiError, type ApiEnvelope, type ApiErrorBody, type JobSummary, type LocalAuthUser, type MonitoringJobJournal, type MonitoringSnapshot, type PackageSummary, type ServerVersion } from './types';
 import type {
   AcceptedJob, ConfigurationComparisonQuery, ConfigurationFilePage, ConfigurationResponse, DebugDraftRequest, DraftResponse,
-  DebugFormResponse, EffectiveConfigurationQuery, PackageSutMetricsCatalog, PackageSutMetricsDraft,
-  PackageFileIndexPage, PackageSutMetricsDraftAction, PackageSutMetricsResource, PackageSutMetricsResourceDraftInput,
-  PackageSutMetricsResourceKind, ResourceDetail, ResourceIdentity, SourceProjection, TestdataRecordsResponse,
-  NativeTestCasePreviewResponse,
+  DebugFormResponse, EffectiveConfigurationQuery, PackageSutMetricsCatalog, ConfigurationActivationStatus,
+  PackageFileIndexPage, ResourceDetail, ResourceIdentity, SourceProjection, TestdataRecordsResponse,
   ResourcePage, ResourceQuery,
 } from './features/explorer/types';
 import type {
@@ -30,12 +28,6 @@ interface SutMetricCatalogResponse {
   items: Array<Record<string, unknown>>;
   configuration?: Record<string, unknown>;
 }
-import type {
-  ManagedAuthoringSource, PackageAuthoringSourceQuery, SourceChangeAction, SourceChangeSet,
-  SourceDomain, SourceImpactReport, SourceImpactAcknowledgement, SourceOperation, SourcePublishResult, SourceSnapshotRequest,
-  SourceHistoryDiffResponse, SourceHistoryResponse,
-} from './features/explorer/sourceManagement';
-
 export interface ServerJobStorageMetrics {
   enabled?: boolean;
   maxTotalBytes?: number | null;
@@ -194,7 +186,7 @@ async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {
     // replaces the useful 401 with an AbortError during the resulting rerender.
     if (isInspectionQuery(path, init) && [403, 404, 409].includes(response.status)) {
       const packageMatch = /^packages\/([^/]+)\//.exec(path);
-      if (packageMatch) inspectionCache.invalidatePackage(decodeURIComponent(packageMatch[1]));
+      if (packageMatch) inspectionCache.invalidatePackage(decodeURIComponent(packageMatch[1]), path, false);
     }
     if (localAuthMode && detail?.code === 'ATT-SERVER-AUTHENTICATION-REQUIRED' && path !== 'auth/me') {
       const returnTo = contextRelativeReturnTo(location.pathname, location.search, location.hash);
@@ -322,19 +314,6 @@ export const api = {
   },
   getPackageSutMetricsCatalog(packageId: string, environment?: string, signal?: AbortSignal): Promise<PackageSutMetricsCatalog> {
     return request('packages/' + encodeURIComponent(packageId) + '/sut-metrics/catalog' + queryString({ environment }), { signal });
-  },
-  getPackageSutMetricsResource(packageId: string, kind: PackageSutMetricsResourceKind, id: string, signal?: AbortSignal): Promise<PackageSutMetricsResource> {
-    return request('packages/' + encodeURIComponent(packageId) + '/sut-metrics/resource' + queryString({ kind, id }), { signal });
-  },
-  createPackageSutMetricsDraft(packageId: string, input: PackageSutMetricsResourceDraftInput, signal?: AbortSignal): Promise<PackageSutMetricsDraft> {
-    return postJson('packages/' + encodeURIComponent(packageId) + '/sut-metrics/drafts', input, signal);
-  },
-  async packageSutMetricsDraftAction(packageId: string, draftId: string, action: PackageSutMetricsDraftAction, signal?: AbortSignal): Promise<PackageSutMetricsDraft> {
-    const result = await postJson<PackageSutMetricsDraft>(
-      'packages/' + encodeURIComponent(packageId) + '/sut-metrics/drafts/' + encodeURIComponent(draftId) + '/' + action,
-      {}, signal);
-    if (action === 'publish' && result.published) inspectionCache.invalidatePackage(packageId);
-    return result;
   },
   saveSutMetricSource(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     return postJson('admin/sut-metrics/sources', input);
@@ -583,108 +562,8 @@ export const api = {
   getPackageManifest(packageId: string, view: ManifestView, environment?: string, signal?: AbortSignal): Promise<ManifestProjection> {
     return request('packages/' + encodeURIComponent(packageId) + '/package-configuration/' + view + queryString({ environment }), { signal });
   },
-  getPackageAuthoringSource(packageId: string, signal?: AbortSignal): Promise<AuthoringSourceProjection> {
-    return request('packages/' + encodeURIComponent(packageId) + '/authoring-source' + queryString({ type: 'manifest' }), { signal });
-  },
-  getPackageManifestDraftSource(packageId: string, draftId: string, signal?: AbortSignal): Promise<ManifestDraftSource> {
-    return request('packages/' + encodeURIComponent(packageId) + '/package-configuration/drafts/'
-      + encodeURIComponent(draftId) + '/source', { signal, cache: 'no-store' });
-  },
-  getManagedPackageAuthoringSource(packageId: string, query: PackageAuthoringSourceQuery, signal?: AbortSignal): Promise<ManagedAuthoringSource> {
-    return request('packages/' + encodeURIComponent(packageId) + '/authoring-source' + queryString({
-      type: query.kind,
-      resourceType: query.resourceType,
-      resourceId: query.resourceId,
-      path: query.path,
-      origin: query.origin,
-      referenceId: query.referenceId,
-      environment: query.environment,
-    }), { signal, cache: 'no-store' });
-  },
-  previewNativeTestCase(packageId: string, input: { path: string; source: string }, signal?: AbortSignal): Promise<NativeTestCasePreviewResponse> {
-    return postJson<NativeTestCasePreviewResponse>('packages/' + encodeURIComponent(packageId) + '/native-testcase-preview', input, signal);
-  },
-  getCentralAuthoringSource(path: string, signal?: AbortSignal): Promise<ManagedAuthoringSource> {
-    return request('configuration/authoring-source' + queryString({ path }), { signal, cache: 'no-store' });
-  },
-  stageSourceChangeSet(domain: SourceDomain, scopeId: string, baseSourceRevision: string,
-    registryRevision: string | undefined, operations: SourceOperation[], signal?: AbortSignal): Promise<SourceChangeSet> {
-    const path = domain === 'PACKAGE_SOURCE'
-      ? 'packages/' + encodeURIComponent(scopeId) + '/change-sets'
-      : 'configuration/change-sets';
-    return postJson<SourceChangeSet>(path, {
-      baseSourceRevision,
-      ...(domain === 'PACKAGE_SOURCE' ? { registryRevision } : {}),
-      operations,
-    }, signal);
-  },
-  stagePackageSourceArchive(packageId: string, archive: File, signal?: AbortSignal): Promise<SourceChangeSet> {
-    return request<SourceChangeSet>('packages/' + encodeURIComponent(packageId) + '/change-sets/import', {
-      method: 'POST', body: archive, headers: { 'Content-Type': 'application/zip' }, signal,
-    });
-  },
-  async sourceChangeSetAction(domain: SourceDomain, scopeId: string, changeSetId: string,
-    action: SourceChangeAction, signal?: AbortSignal, impactAcknowledgement?: SourceImpactAcknowledgement): Promise<SourceChangeSet | SourcePublishResult | { discarded: boolean; changeSetId: string }> {
-    const base = domain === 'PACKAGE_SOURCE'
-      ? 'packages/' + encodeURIComponent(scopeId) + '/change-sets'
-      : 'configuration/change-sets';
-    const result = await postJson<SourceChangeSet | SourcePublishResult | { discarded: boolean; changeSetId: string }>(
-      base + '/' + encodeURIComponent(changeSetId) + '/' + action,
-      action === 'publish' && domain === 'CENTRAL_RUNTIME_CONFIG' && impactAcknowledgement ? { impactAcknowledgement } : {}, signal);
-    if (action === 'publish' && 'published' in result && result.published) {
-      if (domain === 'PACKAGE_SOURCE') inspectionCache.invalidatePackage(scopeId);
-      else inspectionCache.clear();
-    }
-    return result;
-  },
-  getSourceHistory(domain: SourceDomain, scopeId: string, offset = 0, limit = 20, signal?: AbortSignal): Promise<SourceHistoryResponse> {
-    const base = domain === 'PACKAGE_SOURCE'
-      ? 'packages/' + encodeURIComponent(scopeId) + '/source-history'
-      : 'configuration/source-history';
-    return request<SourceHistoryResponse>(base + queryString({ offset, limit }), { signal, cache: 'no-store' });
-  },
-  getSourceHistoryDiff(domain: SourceDomain, scopeId: string, beforeSnapshotId: string, afterSnapshotId: string,
-    path?: string, signal?: AbortSignal, offset = 0, limit = 20): Promise<SourceHistoryDiffResponse> {
-    const base = domain === 'PACKAGE_SOURCE'
-      ? 'packages/' + encodeURIComponent(scopeId) + '/source-history/diff'
-      : 'configuration/source-history/diff';
-    return request<SourceHistoryDiffResponse>(base + queryString({ beforeSnapshotId, afterSnapshotId, path, offset, limit }), { signal, cache: 'no-store' });
-  },
-  stageSourceRestore(domain: SourceDomain, scopeId: string, snapshotId: string, expectedSourceRevision: string,
-    registryRevision?: string, signal?: AbortSignal): Promise<SourceChangeSet> {
-    const path = domain === 'PACKAGE_SOURCE'
-      ? 'packages/' + encodeURIComponent(scopeId) + '/source-history/restore'
-      : 'configuration/source-history/restore';
-    return postJson<SourceChangeSet>(path, {
-      snapshotId, expectedSourceRevision,
-      ...(domain === 'PACKAGE_SOURCE' && registryRevision ? { registryRevision } : {}),
-    }, signal);
-  },
-  generateTestcaseSnapshot(packageId: string, changeSetId: string, input: SourceSnapshotRequest,
-    signal?: AbortSignal): Promise<SourceChangeSet> {
-    return postJson('packages/' + encodeURIComponent(packageId) + '/change-sets/'
-      + encodeURIComponent(changeSetId) + '/generate-snapshot', input, signal);
-  },
-  getCentralConfigImpact(changeSetId: string, cursor?: string, signal?: AbortSignal): Promise<SourceImpactReport> {
-    return request<SourceImpactReport>('configuration/change-sets/'
-      + encodeURIComponent(changeSetId) + '/impact' + queryString({ cursor }), { signal, cache: 'no-store' });
-  },
-  stagePackageManifest(packageId: string, source: string, expectedManifestDigest: string, signal?: AbortSignal): Promise<ManifestDraft> {
-    return postJson('packages/' + encodeURIComponent(packageId) + '/package-configuration/drafts', { source, expectedManifestDigest }, signal);
-  },
-  manifestDraftAction(packageId: string, draftId: string, action: 'validate' | 'review' | 'discard', signal?: AbortSignal): Promise<ManifestDraft> {
-    return postJson('packages/' + encodeURIComponent(packageId) + '/package-configuration/drafts/' + encodeURIComponent(draftId) + '/' + action, {}, signal);
-  },
-  async publishPackageManifest(packageId: string, draftId: string, signal?: AbortSignal): Promise<{ published: boolean; manifestDigest: string; auditConfirmed?: boolean }> {
-    const result = await postJson<{ published: boolean; manifestDigest: string; auditConfirmed?: boolean }>('packages/' + encodeURIComponent(packageId) + '/package-configuration/drafts/' + encodeURIComponent(draftId) + '/publish', {}, signal);
-    if (result.published) inspectionCache.invalidatePackage(packageId);
-    return result;
-  },
-  getPackageManifestHistory(packageId: string, signal?: AbortSignal): Promise<{ items: ManifestHistory[] }> {
-    return request('packages/' + encodeURIComponent(packageId) + '/package-configuration/history', { signal });
-  },
-  rollbackPackageManifest(packageId: string, revision: string, expectedManifestDigest: string, signal?: AbortSignal): Promise<ManifestDraft> {
-    return postJson('packages/' + encodeURIComponent(packageId) + '/package-configuration/rollback', { revision, expectedManifestDigest }, signal);
+  getConfigurationActivationStatus(signal?: AbortSignal): Promise<ConfigurationActivationStatus> {
+    return request('configuration/activation-status', { signal });
   },
   getDeclaredConfiguration(packageId: string, signal?: AbortSignal): Promise<ConfigurationResponse> {
     return request<ConfigurationResponse>((packageId ? 'packages/' + encodeURIComponent(packageId) + '/configuration' : 'configuration') + queryString({ view: 'declared' }), { signal });
