@@ -928,6 +928,28 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
+    @Test void adminSutMetricsSourceConnectionRouteStillDispatchesAndRequiresAdmin() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("sut-metrics-connection-packages"));
+        createPackage(packages.resolve("p"));
+        Path runtimeConfig=sharedRuntimeConfig("sut-metrics-connection-config");
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"sut-metrics-connection-data",
+                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("sut-metrics-connection-libs"),true)) {
+            ApiServlet servlet=servlet(runtime);
+            String route="/admin/sut-metrics/sources/missing/test";
+            Captured denied=invokeAs(servlet,"POST",route,Collections.emptyMap(),new byte[0],"alice",
+                    Set.of(runtime.config.authorization.userRole));
+            assertEquals(403,denied.status,denied.bodyText());
+
+            // A missing fixture ID fails before any connection attempt, while proving the retained
+            // administrator connection-test route reaches its handler instead of the retirement boundary.
+            Captured tested=invokeAs(servlet,"POST",route,Collections.emptyMap(),new byte[0],"admin",
+                    Set.of(runtime.config.authorization.adminRole));
+            assertEquals(400,tested.status,tested.bodyText());
+            assertEquals("ATT-SERVER-INVALID-REQUEST",
+                    ServerRuntime.JSON.readTree(tested.body()).path("error").path("code").asText());
+        }
+    }
+
     @Test void sutMetricsJobRouteRequiresJobOwnershipAndAuthorizedSourceReaders() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("sut-metrics-job-packages"));
         createPackage(packages.resolve("p"));
