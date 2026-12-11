@@ -1069,7 +1069,7 @@ class ServerWarUiIT {
 
 
     @Test
-    void packagedWarKeepsCentralConfigPinnedAcrossUnpublishedHelperMirrorEdits() throws Exception {
+    void packagedWarReadsLiveConfigAcrossUnpublishedHelperMirrorEditsAndKeepsLegacyPointers() throws Exception {
         Path war = Path.of(System.getProperty("att.server.war"));
         assertTrue(Files.isRegularFile(war), "Packaged server WAR must exist: " + war);
         Path localHome = createScheduledLocalRuntime();
@@ -1117,9 +1117,51 @@ class ServerWarUiIT {
             String approvedConfig = approvedSource.path("text").asText();
             JsonNode approvedEffective = getJson(port,
                     api + "/packages/payments/configuration/effective?environment=SIT&section=dbhelpers&limit=50", auth);
+            String packageRevisionState = sourceRevisionState(packageRoot);
+            String globalConfigRevisionState = sourceRevisionState(localHome);
 
-            assertCentralConfigRemainsPinnedAcrossUnpublishedHelperMirrorEdits(
-                    port, api, auth, packageRoot, localHome, baselineRevision, approvedConfig, approvedEffective);
+            assertLiveConfigAppearsAcrossUnpublishedHelperMirrorEdits(
+                    port, api, auth, packageRoot, localHome, baselineRevision, approvedConfig, approvedEffective,
+                    packageRevisionState, globalConfigRevisionState);
+            assertEquals(packageRevisionState, sourceRevisionState(packageRoot),
+                    "Live Package inspection must not persist a Package revision");
+            assertEquals(globalConfigRevisionState, sourceRevisionState(localHome),
+                    "Live Global Config inspection must not persist a Config revision");
+
+            String packagePointerBeforeRestart = sourceRevisionPointer(packageRoot);
+            String globalConfigPointerBeforeRestart = sourceRevisionPointer(localHome);
+            tomcat.stop();
+            tomcat.destroy();
+            tomcat = null;
+            tomcat = startScheduledWar(war, users);
+            int restartedPort = tomcat.getConnector().getLocalPort();
+            assertEquals(packagePointerBeforeRestart, sourceRevisionPointer(packageRoot),
+                    "Restart must not import the externally edited Package into a new revision");
+            assertEquals(globalConfigPointerBeforeRestart, sourceRevisionPointer(localHome),
+                    "Restart must not switch the legacy Global Config pointer");
+
+            String packageRevisionStateAfterRestart = sourceRevisionState(packageRoot);
+            String globalConfigRevisionStateAfterRestart = sourceRevisionState(localHome);
+            JsonNode restartedResources = getJson(restartedPort, resourceRoute, auth);
+            assertEquals(1, restartedResources.path("items").size(), restartedResources.toString());
+            assertTrue(restartedResources.toString().contains("ATT-RESOURCE-HELPER-UNAVAILABLE"),
+                    restartedResources.toString());
+            assertTrue(restartedResources.toString().contains("ATT-RESOURCE-HELPER-INVALID"),
+                    restartedResources.toString());
+            JsonNode restartedConfig = getJson(restartedPort,
+                    api + "/configuration/source?path=config/config.yaml", auth);
+            assertTrue(restartedConfig.path("text").asText().contains("config/db-discovery.yaml"),
+                    restartedConfig.toString());
+            JsonNode restartedEffective = getJson(restartedPort,
+                    api + "/packages/payments/configuration/effective?environment=SIT&section=dbhelpers&limit=50", auth);
+            assertTrue(restartedEffective.toString().contains("ATT-RESOURCE-HELPER-UNAVAILABLE"),
+                    restartedEffective.toString());
+            assertTrue(restartedEffective.toString().contains("ATT-RESOURCE-HELPER-INVALID"),
+                    restartedEffective.toString());
+            assertEquals(packageRevisionStateAfterRestart, sourceRevisionState(packageRoot),
+                    "Post-restart live Package reads must not persist a Package revision");
+            assertEquals(globalConfigRevisionStateAfterRestart, sourceRevisionState(localHome),
+                    "Post-restart live Global Config reads must not persist a Config revision");
         } finally {
             if (tomcat != null) {
                 try { tomcat.stop(); } finally { tomcat.destroy(); }
@@ -2041,9 +2083,10 @@ class ServerWarUiIT {
         return asset.attr(attribute);
     }
 
-    private static void assertCentralConfigRemainsPinnedAcrossUnpublishedHelperMirrorEdits(
+    private static void assertLiveConfigAppearsAcrossUnpublishedHelperMirrorEdits(
             int port, String api, String auth, Path packageRoot, Path localHome, String baselineRevision,
-            String approvedConfig, JsonNode approvedEffective) throws Exception {
+            String approvedConfig, JsonNode approvedEffective, String packageRevisionState,
+            String globalConfigRevisionState) throws Exception {
         String variable = "ATT_244_WAR_ABSENT_71F29BE6";
         assertNull(System.getenv(variable), "The fixture Environment variable must be absent from the process.");
         Files.writeString(localHome.resolve("config/db-discovery.yaml"),
@@ -2081,23 +2124,34 @@ class ServerWarUiIT {
         JsonNode item = resources.path("items").get(0);
         assertEquals("available", item.path("metadataState").asText(), item.toString());
         assertEquals("dependency-unresolved", item.path("executionReadiness").path("state").asText(), item.toString());
-        assertFalse(resources.path("diagnostics").toString().contains("ATT-RESOURCE-HELPER-UNAVAILABLE"), resources.toString());
-        assertFalse(resources.path("diagnostics").toString().contains("ATT-RESOURCE-HELPER-INVALID"), resources.toString());
+        assertTrue(resources.path("diagnostics").toString().contains("ATT-RESOURCE-HELPER-UNAVAILABLE"), resources.toString());
+        assertTrue(resources.path("diagnostics").toString().contains("ATT-RESOURCE-HELPER-INVALID"), resources.toString());
+        assertTrue(resources.toString().contains("ATT-RESOURCE-ENV-REQUIRED"), resources.toString());
         assertNotEquals(baselineRevision, refreshedRevision,
                 "The Package resource catalog must refresh after the Package template is created.");
         assertFalse(resources.toString().contains("PRIVATE_HELPER_SOURCE_CANARY"));
-        assertFalse(resources.toString().contains(variable));
+        assertTrue(resources.toString().contains(variable),
+                "The live diagnostic may identify the missing Environment variable without exposing its value");
         assertFalse(resources.toString().contains(localHome.toString()));
         assertFalse(resources.toString().contains(packageRoot.toString()));
         assertEquals(401, get(port, resourceRoute, null), "The refreshed Resource Catalog remains authenticated.");
+        assertEquals(packageRevisionState, sourceRevisionState(packageRoot),
+                "A live Package resource inspection must not persist the Package mirror edit");
+        assertEquals(globalConfigRevisionState, sourceRevisionState(localHome),
+                "A live Package resource inspection must not persist the Global Config mirror edit");
 
         JsonNode currentSource = getJson(port, api + "/configuration/source?path=config/config.yaml", auth);
         assertTrue(currentSource.path("available").asBoolean(), currentSource.toString());
-        assertEquals(approvedConfig, currentSource.path("text").asText(),
-                "Direct edits to the deployment mirror remain unpublished and cannot replace the active central Config revision.");
-        assertFalse(currentSource.toString().contains(variable));
+        assertNotEquals(approvedConfig, currentSource.path("text").asText(),
+                "The configured Global Config source view must read current mirror content");
+        assertTrue(currentSource.path("text").asText().contains("config/db-discovery.yaml"), currentSource.toString());
+        assertTrue(currentSource.path("text").asText().contains("config/db-absent.yaml"), currentSource.toString());
         assertFalse(currentSource.toString().contains("PRIVATE_HELPER_SOURCE_CANARY"));
         assertFalse(currentSource.toString().contains(localHome.toString()));
+        assertEquals(packageRevisionState, sourceRevisionState(packageRoot),
+                "A live Global Config source read must not persist a Package revision");
+        assertEquals(globalConfigRevisionState, sourceRevisionState(localHome),
+                "A live Global Config source read must not persist the Global Config mirror edit");
 
         String effectiveRoute = api + "/packages/payments/configuration/effective?environment=SIT&section=dbhelpers&limit=50";
         JsonNode effective = getJson(port, effectiveRoute, auth);
@@ -2105,15 +2159,43 @@ class ServerWarUiIT {
         ((ObjectNode) approvedEffectiveWithoutRequestId).remove("requestId");
         JsonNode effectiveWithoutRequestId = effective.deepCopy();
         ((ObjectNode) effectiveWithoutRequestId).remove("requestId");
-        assertEquals(approvedEffectiveWithoutRequestId, effectiveWithoutRequestId,
-                "Package effective Config remains based on the approved central revision until the mirror edits are published.");
-        assertFalse(effective.toString().contains(variable));
-        assertFalse(effective.toString().contains("ATT-RESOURCE-HELPER-UNAVAILABLE"));
-        assertFalse(effective.toString().contains("ATT-RESOURCE-HELPER-INVALID"));
+        assertNotEquals(approvedEffectiveWithoutRequestId, effectiveWithoutRequestId,
+                "Package effective Config must reflect the current configured Global Config source");
+        assertTrue(effective.toString().contains(variable), effective.toString());
+        assertTrue(effective.toString().contains("ATT-RESOURCE-HELPER-UNAVAILABLE"), effective.toString());
+        assertTrue(effective.toString().contains("ATT-RESOURCE-HELPER-INVALID"), effective.toString());
         assertFalse(effective.toString().contains("PRIVATE_HELPER_SOURCE_CANARY"));
         assertFalse(effective.toString().contains(localHome.toString()));
         assertFalse(effective.toString().contains(packageRoot.toString()));
         assertEquals(401, get(port, effectiveRoute, null), "The effective Configuration API remains authenticated.");
+        assertEquals(packageRevisionState, sourceRevisionState(packageRoot),
+                "A live effective Config read must not persist a Package revision");
+        assertEquals(globalConfigRevisionState, sourceRevisionState(localHome),
+                "A live effective Config read must not persist a Global Config revision");
+    }
+
+    private static Path sourceRevisionStore(Path sourceRoot) throws Exception {
+        Path canonical = sourceRoot.toRealPath();
+        String prefix = "." + canonical.getFileName() + ".att-source-revisions-";
+        List<Path> stores;
+        try (var entries = Files.list(canonical.getParent())) {
+            stores = entries.filter(path -> path.getFileName().toString().startsWith(prefix)).toList();
+        }
+        assertEquals(1, stores.size(), "Expected one SourceRevisionStore for " + canonical.getFileName());
+        return stores.get(0);
+    }
+
+    private static String sourceRevisionPointer(Path sourceRoot) throws Exception {
+        return Files.readString(sourceRevisionStore(sourceRoot).resolve("active"));
+    }
+
+    private static String sourceRevisionState(Path sourceRoot) throws Exception {
+        Path store = sourceRevisionStore(sourceRoot);
+        List<String> revisionIds;
+        try (var revisions = Files.list(store.resolve("revisions"))) {
+            revisionIds = revisions.map(path -> path.getFileName().toString()).sorted().toList();
+        }
+        return Files.readString(store.resolve("active")) + "\n" + String.join("\n", revisionIds);
     }
 
     private static void assertSharedConfiguration(int port,String api,String ordinary) throws Exception {

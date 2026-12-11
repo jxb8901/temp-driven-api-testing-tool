@@ -311,8 +311,17 @@ async function main() {
     await page.getByText(/Some file references could not be verified/).waitFor();
     await page.getByRole('button', { name: 'Switch to light theme' }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    // The source projection warning is rendered before CodeMirror finishes
+    // applying its safe-reference decorations. Wait for the actual authored
+    // Source DOM state that the assertions below depend on.
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('#att-explorer-panel-source');
+      const content = panel?.querySelector('.att-explorer-source .cm-content');
+      return panel && !panel.hidden && content?.isConnected
+        && content.querySelectorAll('[data-att-reference]').length === 2;
+    }, null, { timeout: 15000 });
     const sourceFileLinks = page.locator('.att-explorer-source [data-att-reference]');
-    await sourceFileLinks.first().waitFor();
+    await sourceFileLinks.first().waitFor({ state: 'visible' });
     assert.equal(await sourceFileLinks.count(), 2, 'Both referring Actions remain linked in the authored Source');
     const referenceIds = await sourceFileLinks.evaluateAll(elements => elements.map(element => element.getAttribute('data-att-reference')));
     assert.equal(new Set(referenceIds).size, 1, 'Repeated authored file references resolve to one canonical safe file');
