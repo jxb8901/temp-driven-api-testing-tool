@@ -96,7 +96,9 @@ Compare 預設比較 profile-sourced values；`includeInherited=true` 會一併�
 
 Package 資源、相依資訊與經過遮罩的來源投影仍可讀取。請使用 `package-configuration` 查看 Manifest、使用 `sut-metrics/catalog` 查看可見的指標資料，以及使用現有的 Shared Configuration 檢視與受保護的 `configuration/activation-status`。正規化 Testcase XML 請使用 CLI 的 `snapshot` 指令。執行草稿、儲存的情境、排程、Job 操作及獨立驗證仍使用原有端點。
 
-`/auth/capabilities` 新增 `capabilities.sourceEditing: false`。Package 的 `canEditPackageContent` 與各檢視的 `canEdit` 仍為布林欄位，並固定回傳 `false`。既有設定檔中的 `server.centralConfigurationEditingEnabled` 和 `server.packageConfiguration.sourceEditingEnabled` 仍可讀取，伺服器啟動時會產生棄用訊息。如果部署使用經授權的 Job 來源活頁簿，請保留現有的 Package 設定及受信任編輯者指派。
+`/auth/capabilities` 新增 `capabilities.sourceEditing: false`。Package 的 `canEditPackageContent` 與各檢視的 `canEdit` 仍為布林欄位，並固定回傳 `false`。既有設定檔中的 `server.centralConfigurationEditingEnabled` 和 `server.packageConfiguration.sourceEditingEnabled` 仍可讀取，伺服器啟動時會產生棄用訊息。此訊息表示線上來源編輯 API 已停用，不代表這些設定已無用途，也不表示可在第四階段前安全移除。任何設定值都不能重新啟用已停用的端點或瀏覽器來源編輯。
+
+保留的歷史 Job replay 依照一般操作性 Job API 授權。已登入且有效的 USER operator 可讀取及 replay 安全保留的 Job，不受提交者、`sourceEditingEnabled` 或 Package 編輯者指派影響；沒有操作權限的呼叫者會遭拒。建立 replay draft 時仍會套用指定的來源 policy 和目前驗證；每個 draft 仍綁定建立它的 principal。Replay 權限不會授予私人來源活頁簿讀取權。對符合條件的歷史手動 RUN Job，`server.packageConfiguration.sourceEditingEnabled` 仍控制來源活頁簿是否會被納入及讀取：納入時設定必須為 `true`，而 Job 的原始 principal 仍須是有效的已登入 USER，並且是 Package 擁有者或列於受信任的 `editors` 清單。讀取私人活頁簿時，Server 會重新檢查目前設定、讀取者帳戶及編輯者授權。設定停用或授權遭撤銷時，私人來源活頁簿會被省略或拒絕讀取；一般 Job artifacts 仍依原有存取規則處理。若仍使用這些舊設定或編輯者指派，請予以保留；不要只因棄用訊息而移除。
 
 第一階段仍依賴既有的持久化來源版本。曾透過交易發佈的 Package 繼續使用其發佈版本。外部修改中央設定可能造成來源漂移，暫停接收新工作。直接複製檔案或重新啟動伺服器不會啟用修改後的中央設定。這兩種情況須在第二及第三階段完成來源與快照切換後才能解除正式發行阻礙。
 

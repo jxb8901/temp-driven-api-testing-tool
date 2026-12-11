@@ -43,8 +43,9 @@ class ServerRuntimeJobReplayTest {
                     ServerRuntimeTestSupport.resolvingConfiguration(ProcessBuilder::start,errorFile));
         }
     }
-    private Fixture fixture() throws Exception { return fixture(null); }
-    private Fixture fixture(Integer maxConcurrentLoad) throws Exception {
+    private Fixture fixture() throws Exception { return fixture(null,true); }
+    private Fixture fixture(Integer maxConcurrentLoad) throws Exception { return fixture(maxConcurrentLoad,true); }
+    private Fixture fixture(Integer maxConcurrentLoad,boolean sourceEditingEnabled) throws Exception {
         Path root=Files.createDirectories(temp.resolve("unified-package")).toRealPath();
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));Files.createDirectories(root.resolve("templates/SNAPSHOT"));
@@ -78,7 +79,7 @@ class ServerRuntimeJobReplayTest {
         new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",List.of(workbook),null,java.util.Set.of(),false));
         Path server=temp.resolve("unified-server.yaml");
         Path ownerRoot=temp.resolve("owner-package");
-        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  centralConfigurationEditingEnabled: true\n  packageConfiguration: {sourceEditingEnabled: true}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n"
+        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  centralConfigurationEditingEnabled: true\n  packageConfiguration: {sourceEditingEnabled: "+sourceEditingEnabled+"}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n"
                 +(maxConcurrentLoad==null?"":"  maxConcurrentLoad: "+maxConcurrentLoad+"\n")
                 +"  queuedLimit: 2\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(root)+", "+ServerRuntimeTestSupport.yaml(ownerRoot)+"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(root)+"\n    owner: "+ServerRuntimeTestSupport.yaml(ownerRoot)+"\n");
         Path libs=Files.createDirectory(temp.resolve("unified-libs"));
@@ -1906,6 +1907,73 @@ class ServerRuntimeJobReplayTest {
             assertEquals(jobsBeforeStaleSubmit,jobCount(runtime,"alice"),"A stale validated replay must not create a Job");
             assertEquals(originalResult,runtime.store.get(original).get("resultJson"));
         }
+    }
+
+    @Test void historicalJobReplayRemainsOperationalWhenLegacySourceEditingFlagIsTrue() throws Exception {
+        Fixture fixture=fixture();
+        Files.writeString(fixture.root.resolve("load/smoke.yaml"),replayScenarioYaml());
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            runtime.store.createAuthUser("admin","Admin","unused","ADMIN","csrf");
+            String original=seedHistoricalReplayJob(runtime,"J0000000000000794");
+            assertTrue(runtime.config.packageConfiguration.sourceEditingEnabled);
+            assertFalse(runtime.canEditPackageContent("p","alice"),"Job replay access does not grant Package source editing");
+            assertHistoricalReplayOperatorRoutes(runtime,original);
+        }
+    }
+
+    @Test void historicalJobReplayRemainsOperationalWhenLegacySourceEditingFlagIsFalse() throws Exception {
+        Fixture fixture=fixture(null,false);
+        Files.writeString(fixture.root.resolve("load/smoke.yaml"),replayScenarioYaml());
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            runtime.store.createAuthUser("admin","Admin","unused","ADMIN","csrf");
+            String original=seedHistoricalReplayJob(runtime,"J0000000000000795");
+            assertFalse(runtime.config.packageConfiguration.sourceEditingEnabled);
+            assertFalse(runtime.canEditPackageContent("p","alice"));
+            assertHistoricalReplayOperatorRoutes(runtime,original);
+        }
+    }
+
+    private String seedHistoricalReplayJob(ServerRuntime runtime,String id) throws Exception {
+        var definition=ServerRuntime.JSON.createObjectNode();definition.put("executionType","load");
+        definition.put("packageId","p");definition.put("environment","SIT");
+        definition.set("scenario",ServerRuntime.JSON.readTree(replayScenarioJson()));
+        Job job=new Job(id,"load","p","alice",new WorkerRequest(),new JobEvents(temp.resolve(id+".jsonl"),100));
+        job.executionSpec=new JobExecutionSpec(definition,"a".repeat(64),"load/smoke.yaml").json();
+        job.submittedBy="alice";job.executionPrincipal="alice";job.status="PASS";job.finishedAt=Instant.now();
+        job.resultJson=ServerRuntime.JSON.writeValueAsString(Map.of("status","PASS","exitCode",0));
+        runtime.store.insert(job,"{}");runtime.store.update(job);
+        return id;
+    }
+
+    private static void assertHistoricalReplayOperatorRoutes(ServerRuntime runtime,String original) throws Exception {
+        Map<String,Object> ownerReplay=apiRequest(runtime,"GET","/jobs/"+original+"/replay","alice",Map.of());
+        assertEquals(200,ownerReplay.get("status"));
+        assertTrue(ServerRuntime.JSON.valueToTree(ownerReplay.get("body")).path("available").asBoolean());
+        Map<String,Object> otherOperatorReplay=apiRequest(runtime,"GET","/jobs/"+original+"/replay","bob",Map.of());
+        assertEquals(200,otherOperatorReplay.get("status"),"Any active operational USER can use retained Job replay");
+        assertTrue(ServerRuntime.JSON.valueToTree(otherOperatorReplay.get("body")).path("available").asBoolean());
+        assertApiError(apiRequest(runtime,"GET","/jobs/"+original+"/replay","admin",Map.of()),403,"ATT-SERVER-OPERATIONS-REQUIRED");
+        Map<String,Object> ownerDraft=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","current"));
+        assertEquals(201,ownerDraft.get("status"),ownerDraft.toString());
+        assertEquals(original,ServerRuntime.JSON.valueToTree(ownerDraft.get("body")).path("sourceJobId").asText());
+        String draftRef=ServerRuntime.JSON.valueToTree(ownerDraft.get("body")).path("draftRef").asText();
+        assertEquals(200,apiRequest(runtime,"GET","/jobs/"+original+"/replay-draft/"+draftRef,"alice",Map.of()).get("status"));
+        assertApiError(apiRequest(runtime,"GET","/jobs/"+original+"/replay-draft/"+draftRef,"bob",Map.of()),404,"ATT-SERVER-NOT-FOUND");
+        assertApiError(apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","admin",Map.of("sourcePolicy","current")),403,"ATT-SERVER-OPERATIONS-REQUIRED");
+    }
+
+    private static String replayScenarioYaml() {
+        return "schemaVersion: att-load/v1.9\nload: {warmup: 0ms, rampUp: 0ms, duration: 1s, rampDown: 0ms}\n"
+                +"workloads:\n  - id: smoke-a\n    target: {type: template, id: SIMPLE}\n    load: {users: 1}\n"
+                +"thresholds: {minThroughput: '>= 0/s'}\nevidence: {mode: metrics, maxSamples: 10}\n";
+    }
+
+    private static String replayScenarioJson() throws Exception {
+        return "{\"schemaVersion\":\"att-load/v1.9\",\"load\":{\"warmup\":\"0ms\",\"rampUp\":\"0ms\",\"duration\":\"1s\",\"rampDown\":\"0ms\"},"
+                +"\"workloads\":[{\"id\":\"smoke-a\",\"target\":{\"type\":\"template\",\"id\":\"SIMPLE\"},\"load\":{\"users\":1}}],"
+                +"\"thresholds\":{\"minThroughput\":\">= 0/s\"},\"evidence\":{\"mode\":\"metrics\",\"maxSamples\":10}}";
     }
 
     @Test void packageBackedReplayEnforcesScheduledLimits() throws Exception {

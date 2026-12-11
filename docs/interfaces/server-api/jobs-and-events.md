@@ -33,7 +33,7 @@ Public Artifact paths are logical paths inside the verified Job ZIP. Loose Worke
 
 ## Job replay and editable drafts
 
-Replay is available only when the caller is authorized for the source Job and it has a safely retained `att-job-execution/v1` or `/v2` definition. Replay never reconstructs secrets, Worker transport data, host paths or unsafe source paths from logs/artifacts.
+Replay is available to an authenticated active operational USER when the source Job has a safely retained `att-job-execution/v1` or `/v2` definition. This follows the ordinary operational Job API access policy and is independent of the Package source-editing flag and editor ACL. Replay never reconstructs secrets, Worker transport data, host paths or unsafe source paths from logs/artifacts. Access to a private native source-workbook artifact follows its separate Package flag and current owner/editor authorization.
 
 The v2 retained-spec contract is [att-job-execution/v2](../../../schemas/api/att-job-execution-v2.schema.json). The response envelope for the short-lived editor draft is [att-job-replay-draft/v1](../../../schemas/api/att-job-replay-draft-v1.schema.json).
 

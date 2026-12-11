@@ -195,6 +195,47 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
+    @Test void nativeSourceWorkbookArchiveIsOmittedWhenLegacyFlagIsFalse() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("native-source-disabled-packages"));
+        Path packageRoot=createPackage(packages.resolve("alice"));
+        Path runtimeConfig=sharedRuntimeConfig("native-source-disabled-runtime");
+        Path data=temp.resolve("native-source-disabled-data");
+        Path serverFile=temp.resolve("native-source-disabled-server.yaml");
+        Path libs=workerLibraries("native-source-disabled-libs");
+        String server="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n"
+                +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
+                +"  authenticationRequired: true\n  auth: {mode: local}\n"
+                +"  packageConfiguration: {sourceEditingEnabled: false}\n  inspection: {enabled: true}\nworkers: {}\npackages:\n"
+                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(packages)+"]\n  entries:\n"
+                +"    alice:\n      path: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n";
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(Files.writeString(serverFile,server)),libs.toString())) {
+            runtime.auth.createUser("alice","Alice","unused Alice password","USER");
+            runtime.auth.createUser("bob","Bob","unused Bob password","USER");
+            String id="J0000000000000793",runId="native-source-disabled";
+            byte[] sourceWorkbookBytes=workbookBytes("Source",true);
+            byte[] resultWorkbookBytes=workbookBytes("Cases",false);
+            createScheduledNativeSourceWorkbookFixture(runtime,id,runId,"alice",sourceWorkbookBytes,resultWorkbookBytes);
+
+            ApiServlet servlet=servlet(runtime);
+            String sourcePath=runId+"/"+ArtifactArchive.NATIVE_SOURCE_WORKBOOK_XLSX;
+            assertFalse(runtime.config.packageConfiguration.sourceEditingEnabled);
+            Captured ownerZip=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,ownerZip.status,"The owner retains ordinary historical artifacts");
+            Captured ownerIndex=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts",Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,ownerIndex.status);
+            assertFalse(new String(ownerIndex.body(),StandardCharsets.UTF_8).contains(sourcePath),
+                    "The legacy flag prevents the private source workbook from appearing in the archive index");
+            for(String requester:List.of("alice","bob")) {
+                Captured sourceWorkbook=invokeAs(servlet,requester,"GET","/jobs/"+id+"/artifacts/view/"+sourcePath,
+                        Collections.emptyMap(),new byte[0],false);
+                assertEquals(403,sourceWorkbook.status,requester+" cannot read the private workbook while the legacy flag is false");
+            }
+            Captured ownerStandardReport=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/view/case.log",
+                    Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,ownerStandardReport.status,"The flag does not disable ordinary historical artifacts");
+        }
+    }
+
     private static void createScheduledNativeSourceWorkbookFixture(ServerRuntime runtime,String id,String runId,
             String principal,byte[] sourceWorkbookBytes,byte[] resultWorkbookBytes) throws Exception {
         Path output=Files.createDirectories(runtime.outputDirectoryForJob(id));
