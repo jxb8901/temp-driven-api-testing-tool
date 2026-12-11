@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -29,6 +30,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -146,6 +148,20 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             LinkedHashSet<String> allPaths=new LinkedHashSet<>(this.packageLogicalPaths);allPaths.addAll(this.configLogicalPaths);
             this.logicalPaths=List.copyOf(allPaths);
         }
+    }
+
+    static final class StagedSourceTrees implements AutoCloseable {
+        final Path directory;
+        final Path packageRoot;
+        final Path configRoot;
+
+        StagedSourceTrees(Path directory) {
+            this.directory=directory;
+            this.packageRoot=directory.resolve("package");
+            this.configRoot=directory.resolve("config");
+        }
+
+        @Override public void close() throws IOException { deleteTreeStrict(directory); }
     }
 
     private static final class Registration {
@@ -504,6 +520,39 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                     record.dependencies,record.packageLogicalPaths,record.configLogicalPaths);
         }
         throw new StaleSourceException();
+    }
+
+    /** Disposable, unowned candidate capture. This is intentionally not called by admission or dispatch. */
+    static StagedSourceTrees stageApprovedSourceForVerification(
+            LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
+            Path stagingParent, Instant now) throws IOException {
+        LiveSourceIdentity.requireNotExpired(approval,now);
+        LiveSourceIdentity.verifyContextBinding(approval,context);
+        List<String> packagePaths=LiveSourceIdentity.validateLogicalPaths(approval.packageLogicalPaths(),false);
+        List<String> configPaths=LiveSourceIdentity.validateLogicalPaths(approval.configLogicalPaths(),false);
+        if(packagePaths.size()+configPaths.size()>LiveSourceIdentity.MAX_FILES)
+            throw new IOException("Selected source closure exceeds its file limit");
+        Path packageSource=LiveSourceIdentity.canonicalDirectory(context.packageRoot(),"Registered Package root");
+        Path configSource=LiveSourceIdentity.canonicalDirectory(context.globalConfigRoot(),"Configured Global Config root");
+        Path parent=LiveSourceIdentity.canonicalDirectory(stagingParent,"Private staging parent");
+        Path staged=null;
+        try {
+            staged=Files.createTempDirectory(parent,".att-live-source-");
+            createPrivateStagingDirectory(staged);
+            Path packageRoot=staged.resolve("package"),configRoot=staged.resolve("config");
+            createPrivateStagingDirectory(packageRoot);
+            createPrivateStagingDirectory(configRoot);
+            long[] totalBytes={0L};
+            copySelectedFilesToStaging(packageSource,packageRoot,packagePaths,totalBytes);
+            copySelectedFilesToStaging(configSource,configRoot,configPaths,totalBytes);
+            LiveSourceIdentity.verifyCaptured(approval,packageRoot,configRoot,now);
+            return new StagedSourceTrees(staged);
+        } catch(IOException|RuntimeException failure) {
+            if(staged!=null)try { deleteTreeStrict(staged); }
+            catch(IOException cleanup) { failure.addSuppressed(cleanup); }
+            if(failure instanceof IOException io)throw io;
+            throw new IOException("Unable to stage the approved source closure",failure);
+        }
     }
 
     static RevisionSet revisionsFromProvenance(Map<String,Object> provenance) {
@@ -875,6 +924,18 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         }
     }
 
+    private static final class CapturedFileRead {
+        final String fingerprint;
+        final boolean executable;
+        final long modeFingerprint;
+
+        CapturedFileRead(String fingerprint,boolean executable,long modeFingerprint) {
+            this.fingerprint=fingerprint;
+            this.executable=executable;
+            this.modeFingerprint=modeFingerprint;
+        }
+    }
+
     private static String digestEntry(ZipFile archive,ZipEntry entry) throws IOException {
         MessageDigest digest=sha256();
         try(InputStream input=archive.getInputStream(entry)) {
@@ -1007,22 +1068,91 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                 symlinks.put(relative,targetText);captured.add(new CapturedEntry(relative,"L",targetText,false));
                 continue;
             }
-            boolean executable=Files.isExecutable(file);
-            long declared=Files.size(file);total[0]+=declared;
-            if(declared>MAX_SNAPSHOT_BYTES||total[0]>MAX_SNAPSHOT_BYTES)throw new IOException("The immutable source snapshot exceeds the size limit");
-            MessageDigest content=sha256();long copied=0;
             ZipEntry entry=new ZipEntry(prefix+"/"+relative);entry.setTime(0L);zip.putNextEntry(entry);
-            try(InputStream input=Files.newInputStream(file)) {
-                byte[] buffer=new byte[8192];int count;
-                while((count=input.read(buffer))>=0) {
-                    copied+=count;if(copied>MAX_SNAPSHOT_BYTES||total[0]-declared+copied>MAX_SNAPSHOT_BYTES)throw new IOException("The immutable source snapshot exceeds the size limit");
-                    content.update(buffer,0,count);zip.write(buffer,0,count);
-                }
-            }
+            CapturedFileRead read=streamSelectedFile(file,zip,total,MAX_SNAPSHOT_BYTES,
+                    MAX_SNAPSHOT_BYTES,false);
             zip.closeEntry();
-            if(copied!=declared||executable!=Files.isExecutable(file))throw new StaleSourceException();
-            total[0]=total[0]-declared+copied;
-            captured.add(new CapturedEntry(relative,"F",java.util.HexFormat.of().formatHex(content.digest()),executable));
+            captured.add(new CapturedEntry(relative,"F",read.fingerprint,read.executable));
+        }
+    }
+
+    private static CapturedFileRead streamSelectedFile(Path file,OutputStream destination,
+            long[] total,long maxFileBytes,long maxTotalBytes,boolean verifyFullMode) throws IOException {
+        BasicFileAttributes before=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+        if(before.isSymbolicLink()||!before.isRegularFile()||Files.isSymbolicLink(file))
+            throw new IOException("A selected source dependency is not a regular file");
+        long declared=before.size();
+        if(declared>maxFileBytes||declared>maxTotalBytes-total[0])
+            throw new IOException("The immutable source snapshot exceeds the size limit");
+        total[0]+=declared;
+        boolean executable=Files.isExecutable(file);
+        long mode=verifyFullMode?LiveSourceIdentity.modeFingerprint(file):-1L;
+        MessageDigest content=sha256();
+        long copied=0;
+        OpenOption[] options=verifyFullMode?new OpenOption[]{LinkOption.NOFOLLOW_LINKS}:new OpenOption[0];
+        try(InputStream input=Files.newInputStream(file,options)) {
+            byte[] buffer=new byte[8192];int count;
+            while((count=input.read(buffer))>=0) {
+                copied+=count;
+                if(copied>maxFileBytes||total[0]-declared+copied>maxTotalBytes)
+                    throw new IOException("The immutable source snapshot exceeds the size limit");
+                content.update(buffer,0,count);
+                destination.write(buffer,0,count);
+            }
+        }
+        if(copied!=declared||executable!=Files.isExecutable(file))throw new StaleSourceException();
+        if(verifyFullMode) {
+            BasicFileAttributes after=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+            if(after.isSymbolicLink()||!after.isRegularFile()||Files.isSymbolicLink(file)
+                    ||after.size()!=before.size()||!after.lastModifiedTime().equals(before.lastModifiedTime())
+                    ||before.fileKey()!=null&&after.fileKey()!=null&&!before.fileKey().equals(after.fileKey())
+                    ||mode!=LiveSourceIdentity.modeFingerprint(file))
+                throw new LiveSourceIdentity.StaleLiveSourceException("Selected source changed while staging");
+        }
+        total[0]=total[0]-declared+copied;
+        return new CapturedFileRead(java.util.HexFormat.of().formatHex(content.digest()),executable,mode);
+    }
+
+    private static void copySelectedFilesToStaging(Path sourceRoot,Path destinationRoot,List<String> paths,
+                                                   long[] totalBytes) throws IOException {
+        for(String relative:paths) {
+            Path source=LiveSourceIdentity.resolveSelectedFile(sourceRoot,relative);
+            Path target=destinationRoot.resolve(relative).normalize();
+            if(!target.startsWith(destinationRoot)||Files.exists(target,LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("The staged source path is unsafe or duplicated");
+            createPrivateStagingParents(destinationRoot,target.getParent());
+            CapturedFileRead read;
+            try(OutputStream output=Files.newOutputStream(target,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {
+                read=streamSelectedFile(source,output,totalBytes,LiveSourceIdentity.MAX_FILE_BYTES,
+                        LiveSourceIdentity.MAX_TOTAL_BYTES,true);
+            }
+            LiveSourceIdentity.copyMode(source,target,read.modeFingerprint);
+        }
+    }
+
+    private static void createPrivateStagingParents(Path root,Path parent) throws IOException {
+        if(parent==null||!parent.normalize().startsWith(root.normalize()))
+            throw new IOException("The staged source parent escapes its private root");
+        Path current=root;
+        for(Path segment:root.relativize(parent)) {
+            current=current.resolve(segment);
+            createPrivateStagingDirectory(current);
+        }
+    }
+
+    private static void createPrivateStagingDirectory(Path path) throws IOException {
+        if(Files.exists(path,LinkOption.NOFOLLOW_LINKS)) {
+            if(Files.isSymbolicLink(path)||!Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("The private source staging directory is unsafe");
+        } else Files.createDirectory(path);
+        Set<PosixFilePermission> expected=EnumSet.of(PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE,PosixFilePermission.OWNER_EXECUTE);
+        try {
+            Files.setPosixFilePermissions(path,expected);
+            if(!Files.getPosixFilePermissions(path,LinkOption.NOFOLLOW_LINKS).equals(expected))
+                throw new IOException("Private source staging permissions could not be enforced");
+        } catch(UnsupportedOperationException unsupported) {
+            throw new IOException("Private source staging permissions are unavailable",unsupported);
         }
     }
 
