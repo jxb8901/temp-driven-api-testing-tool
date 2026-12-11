@@ -18,15 +18,15 @@ Phase 1 acceptance; baseline acceptance remains pending.
 | #449 current draft | PR [#475](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/475), head `05f535f833e8073bc1b6a30f1d3f3a7eb8e5f89e`, stacked on #472 head `046959fa5dd79def170088e957b1ba269a9cf157`. Workflow run `48776060967` failed at Server unit/auth tests; do not treat its other green jobs as a complete gate. Rebase and recheck after #448 merges. | Draft; pending review and acceptance |
 | #449 earlier draft | PR [#460](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/460) remains open at head `13c8d668635cf2254291e15f3cf5f630fa4a2588` on the older #448/#457 stack (`669e4f8dcf0830ff26ed9dc6b458c090521dcacd`). | Older draft; not the current comparison head |
 | #467 current review state | PR [#477](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/477), head `b1f81a102e08267bf797527a787be0eea22474ec`, is a draft stacked on #475 head `05f535f833e8073bc1b6a30f1d3f3a7eb8e5f89e`. Its draft-only refresh/status projection and actual live-source digest/current-state behavior are not verified through the packaged API/UI. The refresh contract is that browser invalidation follows a successful scoped Server acknowledgement; denial or failed refresh must not invalidate the browser cache. Workflow run `48780466161` failed in Server/full-distribution and Java 8 dependency jobs, cancelled the frontend job, and skipped UI browser acceptance. A prior Quick LOAD fixture reported `ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH`; classify/retest that exact older fixture separately. | Draft; review and integrated verification pending |
-| #468 QA review state | PR [#476](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/476), published head `99b69cb8acd23e7d3afaea37a99490937aa4c793`, is the review-only matrix and synthetic fixture guide on `4.7.0`. Workflow run `48768124195` completed all eight jobs successfully. The local follow-up documented in [the isolated runtime checkpoint](phase-2d-candidate-smoke-2026-12-11.md) is not published and is not product acceptance evidence. | Draft; review-only |
+| #468 QA review state | PR [#476](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/476) is the review-only matrix and synthetic fixture guide targeting `4.7.0`. The documented local follow-up was prepared from published head `99b69cb8acd23e7d3afaea37a99490937aa4c793`; workflow run `48768124195` completed all eight jobs successfully on that prior head. The runtime observations in [the isolated checkpoint](phase-2d-candidate-smoke-2026-12-11.md) remain preliminary, not product acceptance evidence. | Draft; review-only |
 | #449 approval route and identity wiring | Draft #475 computes a live-source identity for draft responses and sets `dispatchable=false`; it is not a final accepted approval route. Static inspection found no use of that handoff by the existing `submit`/Worker/Schedule dispatch path. The existing `JobSourceClosureStore.verifyCapturedTree` check is legacy behavior, not the #449 live-source verifier. Neither #475 nor #477 proves positive approval/status behavior or runtime isolation. | PENDING review and integrated verification |
 | Phase 3 execution capture/cutover | Owned by #447. | DEFERRED; do not run new live-source execution. |
 
 GitHub PR state and workflow summaries in this table were checked on
-2026-12-11 UTC. The latest published #476 checkpoint is
-`99b69cb8acd23e7d3afaea37a99490937aa4c793`; the local documentation follow-up
-is not pushed. Re-fetch branch and PR heads before selecting the final paired
-comparison commits.
+2026-12-11 UTC, before the local docs-only follow-up was published. At that
+check, #476 targeted `4.7.0` and its remote head was
+`99b69cb8acd23e7d3afaea37a99490937aa4c793`. Re-fetch branch and PR heads
+before selecting the final paired comparison commits.
 
 The Phase 2 comparison must use the exact Phase 1 integration commit accepted
 for this gate. Reuse #466's M0 evidence, comparison fixtures, and
@@ -176,8 +176,8 @@ accepted #448/#449/#467 PR heads, #462/#443/#445 dispositions, #457 reuse
 decision, WAR hashes, JDK/Maven/Node/Playwright/Tomcat versions, fixture
 checksum, role/environment setup, matrix results, request IDs, sanitized logs,
 store-path observations, and owners/retest milestones for every non-PASS case.
-Hosted CI has completed for the review PR heads listed above, with #472 and
-#476 green and #475/#477 failing or incomplete. The candidate WAR was
+Hosted CI has completed for the review PR heads: #472 and #476 are green;
+#475 and #477 are failed or incomplete. The candidate WAR was
 assembled and deployed locally, but the browser was unauthenticated and no
 product API test ran. Full acceptance build evidence, paired WAR behavior,
 transaction-backed updates, exact baseline regressions, Debug refresh/status,

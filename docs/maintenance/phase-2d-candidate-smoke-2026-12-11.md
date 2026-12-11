@@ -49,13 +49,26 @@ verify SUT catalog, Preview, or Test behavior.
 
 ## Observed requests and result
 
-The final UI request to `GET /tools/att/ui/` returned HTTP `401`; the browser
-reported `ERR_INVALID_AUTH_CREDENTIALS`. The access log is deliberately
-configured without a principal field, so no identity value is retained here.
-Earlier requests for the UI root and favicon returned `404` before the final
-application startup. The access log contains no `/api`, `/jobs`, or
-`/schedules` request. It contains no authenticated request and no evidence of
-a Job or Schedule dispatch.
+The earlier final UI request to `GET /tools/att/ui/` returned HTTP `401`; the
+browser reported `ERR_INVALID_AUTH_CREDENTIALS`. Record this as blocked UI
+authentication, not proof of invalid fixture credentials or a product test
+result. The access log is deliberately configured without a principal field,
+so no identity value is retained here. Earlier requests for the UI root and
+favicon returned `404` before the final application startup. The access log
+contains no `/api`, `/jobs`, or `/schedules` request. It contains no
+authenticated request and no evidence of a Job or Schedule dispatch.
+
+A later read-only auth preflight confirmed `auth.mode=container`,
+`authenticationRequired=true`, and one locally configured synthetic
+`ATT_USER` principal. Its stored value matched the previously supplied local
+fixture value; no credential value was printed or sent. The normal shell HTTP
+client could not connect to `127.0.0.1:18080` (curl exit 7) even while the
+loopback listener was visible, so no authenticated API request was possible.
+The 401 cause remains unmeasured; the principal's presence does not prove the
+browser authenticated successfully. No response latency, refresh duration,
+epoch behavior, API result, SUT query, or bounded-workload measurement was
+captured. The manual unlock/sign-in handoff had already been sent, so no
+duplicate prompt was sent in this preflight.
 
 The Mac was locked at the computer-use boundary and automatic unlock failed.
 Manual unlock and local synthetic-account sign-in were requested. Until that
@@ -70,14 +83,17 @@ non-dispatchable Debug draft and capture redacted request/response evidence.
 The existing #476 fixture-preparation record documents six successful
 `att.sh validate --package` invocations against disposable copies: default and
 payments in live and legacy selected-default modes, plus two payments SUT
-binding sides. All used SIT. The CLI reports ATT `4.6.2`; the evidence records
-fixture source commit `17888c51031c5aa30e63267c2de9f86a796faa8a`. Each safe
-validation reported one Template and one Tool, with zero cases, suites,
-warnings, and errors. The zero test/job counters are by construction:
-`VALIDATE` inspects definitions and references and does not execute Tools,
-Jobs, or suites. The fixture descriptor hashes differ by side, both URLs are
-`.example.invalid`, and measured endpoint requests were zero. The script
-deleted its temporary data on exit.
+binding sides. All used SIT. These are six validation invocations, not six
+Testcase executions. The CLI reports ATT `4.6.2`; the evidence records fixture
+source commit `17888c51031c5aa30e63267c2de9f86a796faa8a`. Each safe validation
+reported one Template and one Tool, with `cases=0`, `suites=0`, zero warnings,
+and zero errors. The fixture tree also contains a `case.yaml` definition, but
+that file was not counted in the CLI `cases` summary; do not label the fixture
+as having no case-definition files. These six validations are not six
+Testcase executions: their summaries report zero cases and suites, and the
+smoke ran no Testcase, Tool, or Job. The fixture descriptor hashes differ by
+side, both URLs are `.example.invalid`, and measured endpoint requests were
+zero. The script deleted its temporary data on exit.
 
 Covered by that smoke: fixture-pair shape, selected-default file/hash
 differences, executable-mode metadata, same-ID descriptor input differences,
@@ -122,8 +138,8 @@ Before this documentation-only follow-up, the #476 worktree was clean at
 published head `99b69cb8acd23e7d3afaea37a99490937aa4c793`. The candidate source
 worktree remains clean at detached head `b1f81a102e08267bf797527a787be0eea22474ec`;
 generated build outputs are ignored. The isolated evidence directory is
-outside both worktrees. This local follow-up changes only QA documentation;
-it has not been pushed, and no CI rerun was requested. The paired Phase 1 /
+outside both worktrees. This follow-up changes only QA documentation; no CI
+rerun was requested. The paired Phase 1 /
 Phase 2 comparison remains gated on explicit Phase 1 acceptance and the final
 integrated Phase 2 candidate.
 
