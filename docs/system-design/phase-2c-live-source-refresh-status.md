@@ -1,6 +1,6 @@
 # Phase 2C live-source refresh and status
 
-This note describes the local #467 refresh and status slice. It builds on the provisional #448/#449 contracts in [the Phase 2B identity checkpoint](phase-2b-live-source-identity.md). The accepted `4.7.0` upstream base is still pending, so this branch is not ready to publish.
+This note describes the #467 refresh and status slice, stacked on #449 PR #475 and #448 PR #472. Both are review drafts; integration and acceptance remain pending.
 
 ## Refresh behavior
 
@@ -22,15 +22,15 @@ Package refresh invalidates only that Package's browser inspection projection. S
 
 ## Identity status
 
-The current source identity is **Unknown** until a current live-source digest is available from a wired verifier route. Validation status uses only explicit 64-character SHA-256 fields named `currentSourceDigest` and `validatedSourceDigest`:
+The current source identity is **Unknown** on inspection and configuration views because those read routes do not return a comparable live-source digest. Validation status uses only explicit 64-character SHA-256 fields named `currentSourceDigest` and `validatedSourceDigest` when a route supplies them:
 
 - **Current**: both fields are present and match.
 - **Stale**: both fields are present and differ.
 - **Unknown**: either field is unavailable or invalid.
 
-Legacy `revisionDigest`, `sourceRevision`, package-manifest revision, and activation-status fields do not supply the current live-source identity. The admin-only legacy activation panel remains separate and labels its data as legacy. Prior validation records remain available as history.
+Legacy `revisionDigest`, `sourceRevision`, package-manifest revision, and activation-status fields do not supply the current live-source identity. Prior validation records remain available as history.
 
-The #449 selected-path verifier remains a read-only handoff with `dispatchable=false`; it is not wired to an approval route. This slice does not invent a digest from older state, add approval dispatch, or change unrelated legacy consumers.
+RUN, DEBUG, and LOAD draft responses carry #449's selected-closure `liveSourceApproval`. Studio displays only its validated logical digest and dispatchability flag. The digest is the identity verified at that validation; the current identity outside that check remains **Unknown** until another validation. Revalidate after external edits. The handoff has `dispatchable=false` and does not enable or change legacy Job admission. This slice does not infer a digest from older state or add dispatch.
 
 ## Restart limits
 
@@ -40,4 +40,4 @@ The Package Registry polls the loaded Server Config every 250 ms and debounces c
 
 ## Verification
 
-Focused UI tests exercise the Studio refresh controls and ensure they request the scoped refresh routes. `InspectionRefreshIdentityTest` checks that ordinary requests keep their prior identity and explicit epochs create a distinct Worker cache identity. `ServerRuntimeInspectionTest` exercises the authenticated, Package-scoped refresh contract with disposable fixtures.
+Focused UI tests exercise the Studio refresh controls, ensure they request the scoped refresh routes, and verify that only a comparable validated digest is displayed. The UI build and 60 frontend test files passed (572 tests). `InspectionRefreshIdentityTest` checks that ordinary requests keep their prior identity and explicit epochs create a distinct Worker cache identity. Selected `ServerRuntimeInspectionTest`, `ServerRuntimeQuickLoadTest`, `ApiServletIntegratedLimitsTest`, and `LiveSourceIdentityTest` cases passed with disposable fixtures; the Quick Load case verified a selected-template byte change changes the digest with no Job or Schedule created, and the Debug case verified a changed sidecar invalidates the prior draft without creating a Job. A broader legacy test selection also exposed a schema-identity mismatch in an older Quick Load fixture, and Worker execution tests were blocked by the Mac's OS-enforced sandbox probe. End-to-end UI refresh-to-approval comparison and integrated #448/#449 acceptance remain pending.

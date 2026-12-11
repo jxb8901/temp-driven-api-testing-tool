@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import './load.css';
 import { api as serverApi } from '../../api';
 import { TypedSidecarForm, type SidecarGroup } from '../explorer/TypedSidecarForm';
+import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
 import { ThresholdEvidenceEditor } from './ThresholdEvidenceEditor';
 import { LoadDialog } from './LoadDialog';
 import { CodeEditor } from '../code/CodeEditor';
@@ -1136,6 +1137,7 @@ export function LoadPage(props: LoadFeatureProps): React.JSX.Element {
         {requestErrorCode === 'ATT-SERVER-REPLAY-DRAFT-STALE' && <button type="button" onClick={() => void validateScenario()}>Validate again</button>}
         {draft && <p className="att-draft-expiry">Draft expires {new Date(draft.expiresAt).toLocaleString()}.</p>}
         {preview && <CodeEditor value={preview} language="yaml" label="Server-validated scenario preview" readOnly />}
+        {draft && <LiveSourceApprovalStatus approval={draft.liveSourceApproval} />}
         <div className="att-review-actions">
           <button type="button" onClick={() => void validateScenario()} disabled={replayDraftLoading || !policy || (!inlineLoadEnabled&&!replaySourceJobId) || draftState === 'validating' || draftState === 'submitting' || requiredPackageProfileIssues.length > 0}>Validate scenario</button>
           {savedScenario&&<button type="button" onClick={() => setSaveOpen(true)} disabled={!hasLiveDraft || draftState !== 'valid'}>Save Scenario…</button>}

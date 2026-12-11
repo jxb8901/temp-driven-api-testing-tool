@@ -269,6 +269,15 @@ export interface DraftResponse {
   redacted?: boolean;
   expiresAt?: string;
   diagnostics?: Diagnostic[];
+  liveSourceApproval?: LiveSourceApproval;
+}
+
+export interface LiveSourceApproval {
+  schemaVersion?: string;
+  status?: string;
+  dispatchable?: boolean;
+  identity?: { sourceDigest?: string; [key: string]: unknown };
+  diagnostic?: { code?: string; summary?: string; [key: string]: unknown };
 }
 
 export interface AcceptedJob {

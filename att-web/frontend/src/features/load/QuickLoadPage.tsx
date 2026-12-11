@@ -1,6 +1,7 @@
 import { EnvironmentResolutionNotice } from '../explorer/EnvironmentResolutionNotice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { TypedSidecarForm } from '../explorer/TypedSidecarForm';
+import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
 import type { JsonObject as SidecarObject, JsonValue } from '../explorer/types';
 import { CodeEditor } from '../code/CodeEditor';
 import type { LoadDraftResponse, LoadJobsApi, LoadModel, LoadPolicyTemplate, LoadServerLimits, LoadTargetType, ServerDiagnostic } from './types';
@@ -451,6 +452,7 @@ export function QuickLoadPage({ api, packageId, target, initialTemplateId = '', 
         </li>)}</ul>}
       </div>
       {draft?.previewYaml && <CodeEditor value={draft.previewYaml} language="yaml" label="Server validated Quick Load preview" readOnly />}
+      {draft && <LiveSourceApprovalStatus approval={draft.liveSourceApproval} />}
       {draft?.expiresAt && <p className="att-help">Validated draft expires {new Date(draft.expiresAt).toLocaleString()}.</p>}
     </section>
     {draftState === 'valid' && draft?.draftId && <p className="att-help">Scheduling creates a recurring job from this validated immutable scenario snapshot.</p>}

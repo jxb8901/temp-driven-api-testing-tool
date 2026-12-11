@@ -1,4 +1,5 @@
 import type { ValidatedScheduleIntent } from "../schedules/types";
+import type { LiveSourceApproval } from '../explorer/types';
 export type LoadModel = 'virtualUsers' | 'arrivalRate';
 export type LoadTargetType = 'template' | 'flow' | 'tool';
 export type JobStatus =
@@ -133,6 +134,7 @@ export interface LoadDraftResponse {
   redacted?: boolean;
   diagnostics?: ServerDiagnostic[];
   expiresAt: string;
+  liveSourceApproval?: LiveSourceApproval;
 }
 
 export interface SubmitLoadDraftInput {

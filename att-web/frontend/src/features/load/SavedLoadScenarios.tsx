@@ -6,6 +6,7 @@ import { LoadTemplateBuilder } from './LoadTemplateBuilder';
 import { LoadPage } from './LoadPage';
 import { LoadDialog } from './LoadDialog';
 import { CodeEditor } from '../code/CodeEditor';
+import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
 
 /** Private saved definitions are always validated again before they can be submitted. */
 export function SavedLoadScenarios({ onJobAccepted, onSchedule, enabled, editorApi, packages }: {
@@ -78,6 +79,7 @@ export function SavedLoadScenarios({ onJobAccepted, onSchedule, enabled, editorA
       {message && <p role="alert">{message}</p>}
       <p>Revision {selected.revision} · {draft.packageId} · {draft.environment || 'default environment'}</p>
       <CodeEditor language="yaml" value={draft.previewYaml || ''} readOnly label="Validated scenario preview" />
+      <LiveSourceApprovalStatus approval={draft.liveSourceApproval} />
       <button className="button button-quiet" type="button" disabled={!draft.previewYaml || draft.redacted !== false} onClick={exportYaml}>Export YAML</button>
       <button className="button button-primary" type="button" disabled={busy || Date.parse(draft.expiresAt) <= Date.now()} onClick={() => { if (window.confirm(`Start LOAD for ${selected.name}?`)) void action(async () => { const result = await api.submitLoadDraft({ packageId: draft.packageId, draftId: draft.draftId }); onJobAccepted(result.jobId); }); }}>Run</button>
       {onSchedule && <button className="button button-quiet" type="button" disabled={busy || Date.parse(draft.expiresAt) <= Date.now()} onClick={() => onSchedule({ packageId: draft.packageId, environment: draft.environment, draftId: draft.draftId, previewYaml: draft.previewYaml, expiresAt: draft.expiresAt })}>Schedule</button>}

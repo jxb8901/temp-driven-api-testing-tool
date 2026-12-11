@@ -5,6 +5,7 @@ import { api } from '../../api';
 import { useNavigationGuard } from '../../router';
 import type { ResourceRoute } from '../../router';
 import { CodeEditor } from '../code/CodeEditor';
+import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
 import { TypedSidecarForm } from '../explorer/TypedSidecarForm';
 import type { DebugFormResponse, DebugResourceType, DraftResponse, JsonObject, ResourceIdentity } from '../explorer/types';
 import type { ValidatedScheduleIntent } from '../schedules/types';
@@ -310,6 +311,7 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
         <p>Configuration provenance: original environment {String(replayReview.originalConfiguration?.environment||replaySourceDefinition.environment||'Package default recorded for the Job')}; current environment {String(replayReview.configuration?.environment||definition.environment||'Package default resolved now')}.</p>
         <details><summary>Review changes from the source Job</summary><p>Before → after</p><pre>{JSON.stringify({before:replaySourceDefinition,after:replayReview.definition||definition},null,2)}</pre></details></>}
       <CodeEditor label="Validated RUN preview" language={draft.previewYaml ? 'yaml' : 'json'} value={draft.previewYaml || JSON.stringify(draft.preview || draft, null, 2)} readOnly />
+      <LiveSourceApprovalStatus approval={draft.liveSourceApproval} />
       <button className="button button-primary" type="button" disabled={busy||Boolean(replaySourceJobId&&(!replayReview?.intentId||replayReview.missingFields?.length))} onClick={() => void submit()}>{replaySourceJobId?'Run new Job':'Run Now'}</button>
       {schedulingEnabled&&!replaySourceJobId && definition.target?.type !== 'nativeCase' && <button className="button button-primary" type="button" disabled={busy} onClick={() => {
         releaseNavigationGuard.current();

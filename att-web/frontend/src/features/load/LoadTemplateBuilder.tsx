@@ -4,6 +4,7 @@ import { api, type SavedLoadScenario } from '../../api';
 import { useNavigationGuard } from '../../router';
 import { LoadDialog } from './LoadDialog';
 import { CodeEditor } from '../code/CodeEditor';
+import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
 import { DurationField, initialTiming, JsonArrayField, JsonObjectField, makeScenario, newTarget, newWorkload, TargetEditor, ThinkTimeField,
   type TargetDraft, type TimingDraft, type WorkloadDraft } from './LoadPage';
 import type { LoadDraftResponse, LoadFeatureProps, LoadModel } from './types';
@@ -227,7 +228,7 @@ export function LoadTemplateBuilder(props: LoadFeatureProps & { templateId: stri
       <footer className="att-load-actions"><button className="button button-quiet" type="button" onClick={() => void validate()} disabled={busy || !props.inlineLoadEnabled}>✓ Validate</button><button className="button button-quiet" type="button" disabled={!valid} onClick={() => setEdit({ kind: 'review' })}>▤ Review YAML</button><button className="button button-quiet" type="button" disabled={!valid || busy} onClick={() => setSaveOpen(true)}>Save Scenario…</button><button className="button button-quiet" type="button" disabled={!valid || busy || Boolean(savedId)} onClick={() => void run()}>▶ Run Now</button><button className="button button-quiet" type="button" disabled={!valid || !props.schedulingEnabled || !props.onSchedule || busy || Boolean(savedId)} onClick={schedule}>◷ Schedule…</button></footer>
     </>}
     {edit && <LoadDialog title={edit.kind === 'review' ? 'Review Scenario' : edit.kind === 'settings' ? 'Common Settings' : edit.kind === 'mix' ? 'Edit Mix' : edit.kind === 'target' ? 'Configure Target' : 'Configure Workload'} onCancel={close} onSave={edit.kind === 'review' ? undefined : save}>
-      {edit.kind === 'review' && <CodeEditor label="Validated scenario YAML" language="yaml" value={draft?.previewYaml || ''} readOnly />}
+      {edit.kind === 'review' && <><LiveSourceApprovalStatus approval={draft?.liveSourceApproval} /><CodeEditor label="Validated scenario YAML" language="yaml" value={draft?.previewYaml || ''} readOnly /></>}
       {edit.kind === 'target' && <TargetEditor api={props.api} target={edit.value} packageId={packageId} environment={environment} model={model} inlineLoadEnabled={props.inlineLoadEnabled} onChange={value => setEdit({ ...edit, value })} />}
       {edit.kind === 'workload' && <>
         {model === 'virtualUsers' ? <><label>Users <input type="number" min="1" value={edit.value.users} onChange={event => setEdit({ ...edit, value: { ...edit.value, users: event.target.value } })} /></label><ThinkTimeField value={edit.value.thinkTime} disabled={false} onChange={thinkTime => setEdit({ ...edit, value: { ...edit.value, thinkTime } })} /></> : <><label>Target arrivals/sec or /m <input value={edit.value.arrivalRate} onChange={event => setEdit({ ...edit, value: { ...edit.value, arrivalRate: event.target.value } })} /></label><label>Max Concurrent <input type="number" min="1" value={edit.value.maxConcurrent} onChange={event => setEdit({ ...edit, value: { ...edit.value, maxConcurrent: event.target.value } })} /></label><p>Configured arrivals are targets; actual throughput and generator drops are reported separately.</p></>}

@@ -1,6 +1,6 @@
 # Phase 2C 即時來源重新整理與狀態
 
-本文件說明本地 #467 重新整理與狀態切片。此工作樹採用暫定的 #448/#449 合約，並位於隔離工作目錄。已接受的 `4.7.0` 上游基底仍待確認，因此此分支目前不可發布。
+本文件說明 #467 重新整理與狀態切片，並堆疊於 #449 PR #475 和 #448 PR #472。兩者目前都是供審查的草稿，整合與驗收仍待完成。
 
 ## 重新整理行為
 
@@ -22,15 +22,15 @@ Package 重新整理只會使該 Package 的瀏覽器檢查投影失效。共用
 
 ## 身分狀態
 
-在已接通的驗證器路由提供目前即時來源摘要之前，目前來源身分為 **未知**。驗證狀態只使用明確提供的 64 字元 SHA-256 欄位 `currentSourceDigest` 和 `validatedSourceDigest`：
+檢查及設定檢視路由不會回傳可比較的即時來源摘要，因此目前來源身分為 **未知**。只有在路由明確提供 64 字元 SHA-256 欄位 `currentSourceDigest` 和 `validatedSourceDigest` 時，驗證狀態才會使用這些欄位：
 
 - **目前**：兩個欄位都存在且相同。
 - **過期**：兩個欄位都存在但不同。
 - **未知**：任一欄位不可用或格式無效。
 
-舊版 `revisionDigest`、`sourceRevision`、Package Manifest 修訂版和啟用狀態欄位，都不能代表目前即時來源身分。系統管理員專用的舊版啟用面板仍獨立保留，並明確標示為舊版資料。過去的驗證記錄仍可從歷史資料查看。
+舊版 `revisionDigest`、`sourceRevision`、Package Manifest 修訂版和啟用狀態欄位，都不能代表目前即時來源身分。過去的驗證記錄仍可從歷史資料查看。
 
-#449 選取路徑驗證器仍是唯讀交接，且 `dispatchable=false`；尚未接通核准路由。本切片不會從舊狀態推測摘要、不會新增核准派送，也不會要求無關的舊版使用者改用新合約。
+RUN、DEBUG 和 LOAD 草稿回應會攜帶 #449 的選取閉包 `liveSourceApproval`。Studio 只顯示其已驗證邏輯摘要和派送狀態。摘要代表該次驗證已確認的身分；驗證以外的目前身分仍為 **未知**，直到再次驗證。外部檔案變更後請重新驗證。交接的 `dispatchable=false`，不會啟用或變更舊版 Job 准入。本切片不會從舊狀態推測摘要，也不會新增派送。
 
 ## 重新啟動限制
 
@@ -40,4 +40,4 @@ Package Registry 每 250 毫秒輪詢已載入的 Server Config，並以 750 毫
 
 ## 驗證
 
-聚焦的 UI 測試會操作 Studio 重新整理控制項，並確認請求使用具範圍的重新整理路由。`InspectionRefreshIdentityTest` 驗證一般請求維持原有身分，明確世代值則產生不同的 Worker 快取身分。`ServerRuntimeInspectionTest` 使用一次性測試資料驗證經身份驗證的 Package 範圍重新整理合約。
+聚焦的 UI 測試會操作 Studio 重新整理控制項、確認請求使用具範圍的重新整理路由，並驗證只有可比較的已驗證摘要才會顯示。UI 建置和 60 個前端測試檔案均通過（572 個測試）。`InspectionRefreshIdentityTest` 驗證一般請求維持原有身分，明確世代值則產生不同的 Worker 快取身分。`ServerRuntimeInspectionTest`、`ServerRuntimeQuickLoadTest`、`ApiServletIntegratedLimitsTest` 和 `LiveSourceIdentityTest` 的指定案例使用一次性測試資料通過；Quick Load 案例確認選定範本的位元組變更會改變摘要，且不會建立 Job 或 Schedule；Debug 案例確認側邊檔變更後舊草稿失效，且不會建立 Job。較廣泛的舊版測試選擇也在一個舊 Quick Load 測試資料中發現 schema 身分不符；Worker 執行測試則被 Mac 的作業系統強制沙箱探測阻擋。由 UI 重新整理後比較核准身分，以及整合 #448/#449 的驗收仍待完成。
