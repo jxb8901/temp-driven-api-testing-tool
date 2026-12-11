@@ -60,9 +60,10 @@ describe('SettingsPage global SUT Metrics Data Sources', () => {
     const buttonTexts = Array.from(host.querySelectorAll('button')).map(button => button.textContent?.trim());
     for (const packageEditor of ['Save Metric Source', 'Save Metric Group', 'Save Metrics Profile',
       'Save Business Metrics Profile', 'Save Flat Profile', 'New Metric Source draft', 'New Metric Group draft',
-      'New Flat Profile draft', 'Preview fetch and outputs', 'Preview group rules', 'Preview sources and fetch count', 'Validate binding']) {
+      'New Flat Profile draft', 'Preview fetch and outputs', 'Preview group rules', 'Preview sources and fetch count']) {
       expect(buttonTexts).not.toContain(packageEditor);
     }
+    expect(buttonTexts).toContain('Validate binding');
     expect(buttonTexts).not.toContain('Save Data Source');
     expect(buttonTexts).not.toContain('Delete');
     expect(buttonTexts).toContain('View JSON');
@@ -86,12 +87,85 @@ describe('SettingsPage global SUT Metrics Data Sources', () => {
     });
     const editorValues = Array.from(host.querySelectorAll<HTMLTextAreaElement>('textarea')).map(editor => editor.value);
     expect(editorValues.some(value => /att-sut-metrics-(?:metric-source|group|profile)\//.test(value))).toBe(false);
-    expect(editorValues.some(value => value.includes('att-load-observability/v1'))).toBe(false);
+    expect(editorValues.some(value => value.includes('att-load-observability/v1'))).toBe(true);
     expect(dataSourceEditor.value).not.toContain('never-render-this-secret');
 
     const testButton = Array.from(sourceRow.querySelectorAll('button')).find(button => button.textContent === 'Test')!;
     await act(async () => { testButton.click(); await Promise.resolve(); });
     expect(testSource).toHaveBeenCalledWith('prom-main');
+    expect(api.listSutMetricAcquisitions).not.toHaveBeenCalled();
+    expect(api.listSutMetricGroups).not.toHaveBeenCalled();
+    expect(api.listSutMetricProfiles).not.toHaveBeenCalled();
+  });
+
+  it('keeps config-backed connection Test and LOAD binding preview operational without source authoring', async () => {
+    const binding = {
+      schemaVersion: 'att-load-observability/v1',
+      collections: [{ profile: 'runtime-profile', source: 'prom-main', targets: [{ id: 'sut-1', type: 'application', parameters: { instance: 'app-1:8080' } }] }],
+      collection: { mode: 'post-run', before: '5m', after: '2m', step: '30s' },
+      livePreview: { enabled: true, refreshInterval: '30s', defaultRange: '15m' },
+    };
+    vi.spyOn(api, 'listSutMetricSources').mockResolvedValue({
+      configuration: { origin: 'server.runtimeConfigPath', state: 'ACTIVE', configured: true, revision: 'a'.repeat(64) },
+      items: [{ id: 'prom-main', name: 'Main Prometheus', provider: 'PROMETHEUS',
+        url: 'https://prometheus.example.internal', apiPath: '/api/v1/query_range', revision: 'b'.repeat(64),
+        tls: { verify: true }, auth: { mode: 'bearer', secretRef: 'prom-secret', token: 'never-render-this-secret' },
+        readRoles: ['USER'], limits: { maxQueriesPerJob: 16 } }],
+    });
+    const testSource = vi.spyOn(api, 'testSutMetricSource').mockResolvedValue({ state: 'connected' });
+    const previewBinding = vi.spyOn(api, 'previewSutMetricBinding').mockResolvedValue({
+      valid: true, queries: [{ profile: 'runtime-profile', source: 'prom-main', query: 'up{instance="[REDACTED]"}' }],
+    });
+    const sourceSave = vi.spyOn(api, 'saveSutMetricSource');
+    const sourceDelete = vi.spyOn(api, 'deleteSutMetricSource');
+    const metricSourceSave = vi.spyOn(api, 'saveSutMetricAcquisition');
+    const metricGroupSave = vi.spyOn(api, 'saveSutMetricGroup');
+    const profileSave = vi.spyOn(api, 'saveSutMetricProfile');
+
+    await act(async () => {
+      root.render(<AppShellContext.Provider value={context}><SettingsPage /></AppShellContext.Provider>);
+      await Promise.resolve();
+    });
+
+    const sourceRow = Array.from(host.querySelectorAll('li')).find(item => item.textContent?.includes('prom-main'))!;
+    const dataSourceEditor = Array.from(host.querySelectorAll<HTMLTextAreaElement>('textarea')).find(editor =>
+      editor.parentElement?.textContent?.includes('Data Source JSON'))!;
+    const bindingEditor = Array.from(host.querySelectorAll<HTMLTextAreaElement>('textarea')).find(editor =>
+      editor.parentElement?.textContent?.includes('Observability JSON'))!;
+    expect(dataSourceEditor.readOnly).toBe(true);
+    expect(dataSourceEditor.value).not.toContain('never-render-this-secret');
+    expect(bindingEditor.readOnly).toBe(false);
+
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    expect(valueSetter).toBeTypeOf('function');
+    await act(async () => {
+      valueSetter!.call(bindingEditor, JSON.stringify(binding));
+      bindingEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(bindingEditor.value).toContain('runtime-profile');
+
+    const testButton = Array.from(sourceRow.querySelectorAll('button')).find(button => button.textContent === 'Test')!;
+    await act(async () => { testButton.click(); await Promise.resolve(); await Promise.resolve(); });
+    expect(testSource).toHaveBeenCalledWith('prom-main');
+
+    const validateButton = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Validate binding')!;
+    await act(async () => { validateButton.click(); await Promise.resolve(); await Promise.resolve(); });
+    expect(previewBinding).toHaveBeenCalledWith(binding);
+    expect(host.querySelector('[aria-label="Redacted SUT Metrics preview"]')?.textContent).toContain('[REDACTED]');
+    expect(host.textContent).toContain('Observability binding is valid.');
+
+    const buttonTexts = Array.from(host.querySelectorAll('button')).map(button => button.textContent?.trim());
+    expect(buttonTexts).toContain('View JSON');
+    expect(buttonTexts).toContain('Test');
+    for (const retiredControl of ['Edit JSON', 'Save Data Source', 'Delete', 'Save Metric Source',
+      'Save Metric Group', 'Save Metrics Profile', 'Save Business Metrics Profile', 'Save Flat Profile']) {
+      expect(buttonTexts).not.toContain(retiredControl);
+    }
+    expect(sourceSave).not.toHaveBeenCalled();
+    expect(sourceDelete).not.toHaveBeenCalled();
+    expect(metricSourceSave).not.toHaveBeenCalled();
+    expect(metricGroupSave).not.toHaveBeenCalled();
+    expect(profileSave).not.toHaveBeenCalled();
     expect(api.listSutMetricAcquisitions).not.toHaveBeenCalled();
     expect(api.listSutMetricGroups).not.toHaveBeenCalled();
     expect(api.listSutMetricProfiles).not.toHaveBeenCalled();

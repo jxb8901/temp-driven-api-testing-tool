@@ -58,6 +58,10 @@ async function main() {
       });
 
       if (method === 'GET' && resource === 'version') return json({ apiVersion: '1', inlineLoadEnabled: true });
+      if (method === 'GET' && resource === 'auth/capabilities') return json({
+        capabilities: { operate: true, accountManage: false, systemSettingsWrite: false, configurationAdmin: false },
+        configurationAdmin: false, inspectionCacheContext: 'load-jobs-smoke-user',
+      });
       if (method === 'GET' && resource === 'packages') return json({ items: [{ packageId: 'payments', name: 'Payments' }] });
       if (method === 'GET' && resource === 'packages/payments/configuration') return json({
         view: 'declared', environments: [{ name: 'SIT' }, { name: 'UAT' }],

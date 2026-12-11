@@ -112,6 +112,7 @@ describe('App Dashboard job refresh', () => {
     sessionStorage.setItem('att.workspace.context', JSON.stringify({packageId:'payments', environment:'UAT'}));
     window.history.replaceState(null, '', window.location.pathname + '#/jobs/J1234567890ABCDEF');
     vi.spyOn(api, 'getDeclaredConfiguration').mockResolvedValue({environments:[{name:'UAT',state:'active'}]});
+    vi.spyOn(api, 'subscribeJob').mockReturnValue(() => {});
     vi.spyOn(api, 'getJob').mockResolvedValue({jobId:'J1234567890ABCDEF',command:'run',packageId:'legacy',environment:'SIT',status:'PASS',targetIdentity:{type:'flow',id:'checkout'}});
     await act(async () => root.render(<App />)); await settle();
     const packageSelect = host.querySelector<HTMLSelectElement>('[aria-label="Workspace Package"]')!;
@@ -131,7 +132,7 @@ describe('App Dashboard job refresh', () => {
     vi.mocked(api.getPackages).mockResolvedValue({ items: [{ packageId: 'payments', name: 'Payments' }] });
     vi.spyOn(api, 'getDeclaredConfiguration').mockResolvedValue({ environments: [{ name: 'UAT', state: 'active' }] });
     vi.spyOn(api, 'getPackageManifest').mockResolvedValue({
-      packageId: 'payments', present: true, canEdit: false, manifestDigest: 'a'.repeat(64),
+      packageId: 'payments', present: true, manifestDigest: 'a'.repeat(64),
       environment: 'UAT', environmentOrigin: 'request',
     });
 
@@ -150,7 +151,7 @@ describe('App Dashboard job refresh', () => {
     vi.mocked(api.getPackages).mockResolvedValue({ items: [{ packageId: 'payments', name: 'Payments' }] });
     vi.spyOn(api, 'getDeclaredConfiguration').mockResolvedValue({ environments: [{ name: 'UAT', state: 'active' }] });
     vi.spyOn(api, 'getPackageManifest').mockResolvedValue({
-      packageId: 'payments', present: true, canEdit: false, manifestDigest: 'a'.repeat(64),
+      packageId: 'payments', present: true, manifestDigest: 'a'.repeat(64),
       environment: 'UAT', environmentOrigin: 'request',
     });
     vi.spyOn(api, 'listConfigurationFiles').mockResolvedValue({ items: [], truncated: false, nextOffset: null });

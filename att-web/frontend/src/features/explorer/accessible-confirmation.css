@@ -1,0 +1,9 @@
+.att-confirm-backdrop { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgb(16 24 40 / .58); }
+.att-confirm-dialog { width: min(100%, 34rem); box-sizing: border-box; padding: 1rem; border: 1px solid var(--att-color-border, #cbd5e1); border-radius: .75rem; background: var(--att-color-surface, #fff); color: var(--att-color-text, #172033); box-shadow: 0 1.25rem 3rem rgb(16 24 40 / .28); }
+.att-confirm-dialog h2 { margin: 0 0 .6rem; font-size: 1.15rem; }
+.att-confirm-dialog p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.att-confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin-block-start: 1rem; }
+.att-confirm-actions button { min-height: 2.35rem; padding: .4rem .7rem; border: 1px solid var(--att-color-border, #cbd5e1); border-radius: .4rem; background: var(--att-color-surface, #fff); color: inherit; font: inherit; cursor: pointer; }
+.att-confirm-actions .button-primary { border-color: var(--att-color-primary, #2563eb); background: var(--att-color-primary, #2563eb); color: #fff; }
+.att-confirm-actions .button-danger { border-color: var(--att-color-danger, #b42318); background: var(--att-color-danger, #b42318); color: #fff; }
+.att-confirm-actions button:focus-visible { outline: 2px solid var(--att-color-focus, #3b82f6); outline-offset: 2px; }

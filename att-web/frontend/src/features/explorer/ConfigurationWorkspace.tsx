@@ -2,8 +2,7 @@ import { useInspectionRefresh } from '../../useInspectionRefresh';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CodeEditor, detectCodeLanguage } from '../code/CodeEditor';
 import { ConfigurationExplorer } from './ConfigurationExplorer';
-import type { ConfigurationFileNode, ExplorerApi, ResourceReference, ResourceSourceReference, SourceProjection } from './types';
-import { SourceAuthoringWorkspace } from './SourceAuthoringWorkspace';
+import type { ConfigurationActivationStatus, ConfigurationFileNode, ExplorerApi, ResourceReference, ResourceSourceReference, SourceProjection } from './types';
 import { readUiLocale } from '../../uiLocale';
 import './configuration-workspace.css';
 
@@ -20,15 +19,14 @@ interface ConfigurationWorkspaceProps {
   onEnvironmentChange(environment: string): void;
   onFileChange(filePath?: string, origin?: string, reference?: ResourceSourceReference, configurationReferenceId?: string): void;
   onTabChange(tab: WorkspaceTab): void;
-  onOpenResource(resource: { type: string; resourceId: string }): void;
+  onOpenResource?(resource: { type: string; resourceId: string }): void;
   onValidate?(): void;
   validationLabel?: string;
   validationHelp?: string;
   onValidatePackage?(): void;
   packageValidationLabel?: string;
   canRevealAdminFields?: boolean;
-  canManageCentralConfiguration?: boolean;
-  registerUnsavedChanges?: (isDirty: boolean, description?: string) => () => void;
+  showActivationStatus?: boolean;
 }
 interface DirectoryState { items: ConfigurationFileNode[]; loading: boolean; error: string; truncated?: boolean; nextOffset?: number | null }
 
@@ -42,7 +40,7 @@ function errorText(error: unknown, action: string): string {
   if (status) return `${action} failed (HTTP ${status}).`;
   return `Could not ${action}. Check the connection and retry.`;
 }
-export function ConfigurationWorkspace({ api, packageId, environment, filePath, fileOrigin, sourceReference, configurationReferenceId, tab, onEnvironmentChange, onFileChange, onTabChange, onOpenResource, onValidate, validationLabel, validationHelp, onValidatePackage, packageValidationLabel, canRevealAdminFields = false, canManageCentralConfiguration = false, registerUnsavedChanges }: ConfigurationWorkspaceProps) {
+export function ConfigurationWorkspace({ api, packageId, environment, filePath, fileOrigin, sourceReference, configurationReferenceId, tab, onEnvironmentChange, onFileChange, onTabChange, onOpenResource, onValidate, validationLabel, validationHelp, onValidatePackage, packageValidationLabel, canRevealAdminFields = false, showActivationStatus = false }: ConfigurationWorkspaceProps) {
   const inspectionRefresh = useInspectionRefresh(true);
   const [declared, setDeclared] = useState<Awaited<ReturnType<ExplorerApi['getDeclaredConfiguration']>> | null>(null);
   const [directoryMap, setDirectoryMap] = useState<Record<string, DirectoryState>>({});
@@ -55,7 +53,9 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
   const [source, setSource] = useState<{ text: string; format: string; logicalPath?: string; reason?: string; available: boolean; fileReferences?: SourceProjection['fileReferences'] } | null>(null);
   const [sourceError, setSourceError] = useState('');
   const [sourceLoading, setSourceLoading] = useState(false);
+  const [sourceRefresh, setSourceRefresh] = useState(0);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [activationStatus, setActivationStatus] = useState<ConfigurationActivationStatus | null>(null);
   const [includeAllFields, setIncludeAllFields] = useState(false);
   const requestRefs = useRef(new Map<string, AbortController>());
   const sourceFlight = useRef<Promise<void>>(Promise.resolve());
@@ -68,6 +68,16 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
     return { name: resolved.split('/').pop() || resolved, path: resolved, kind: 'file' as const,
       format: source?.format, sourceAvailable: source?.available, reason: source?.reason };
   }, [directoryMap, filePath, source]);
+
+  useEffect(() => {
+    setActivationStatus(null);
+    if (!showActivationStatus || !api.getConfigurationActivationStatus) return;
+    const controller = new AbortController();
+    api.getConfigurationActivationStatus(controller.signal).then(status => {
+      if (!controller.signal.aborted) setActivationStatus(status);
+    }).catch(() => { if (!controller.signal.aborted) setActivationStatus(null); });
+    return () => controller.abort();
+  }, [api, showActivationStatus, inspectionRefresh]);
 
   const loadDirectory = useCallback(async (path = '', query?: string, offset = 0) => {
     if (!api.listConfigurationFiles) { setTreeError('This Server does not provide the bounded Configuration file tree yet.'); return; }
@@ -98,7 +108,7 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
 
   useEffect(() => {
     sourceFlight.current = Promise.resolve();
-    if (tab !== 'source' || !filePath || (sourceReference && !packageId)) { setSource(null); setSourceError(''); return; }
+    if (tab !== 'source' || !filePath || (sourceReference && !packageId)) { setSource(null); setSourceError(''); setSourceLoading(false); return; }
     const controller = new AbortController(); setSourceLoading(true); setSource(null); setSourceError('');
     const sourceRequest = sourceReference
       ? api.getResourceSourceFile?.({ packageId, type: sourceReference.type, resourceId: sourceReference.resourceId }, sourceReference.referenceId, controller.signal, fileOrigin)
@@ -109,7 +119,7 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
     }); }).catch(error => { if (!controller.signal.aborted) setSourceError(errorText(error, 'load safe source')); })
       .finally(() => { if (!controller.signal.aborted) setSourceLoading(false); });
     return () => controller.abort();
-  }, [api, sourceReference ? packageId : '', filePath, fileOrigin, sourceReference?.type, sourceReference?.resourceId, sourceReference?.referenceId, configurationReferenceId, tab, inspectionRefresh]);
+  }, [api, sourceReference ? packageId : '', filePath, fileOrigin, sourceReference?.type, sourceReference?.resourceId, sourceReference?.referenceId, configurationReferenceId, tab, inspectionRefresh, sourceRefresh]);
 
   useEffect(() => {
     requestRefs.current.forEach(controller => controller.abort()); requestRefs.current.clear();
@@ -224,7 +234,7 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
 
   return <div className="page-content att-configuration-page">
     <header className="att-configuration-page-heading">
-      <div><p className="eyebrow">Shared Runtime Configuration</p><h1>Configuration</h1><p>Global Runtime Configuration applies across Packages. The source inspector is read-only; authorized ADMINs author changes as a separate reviewed draft.</p></div>
+      <div><p className="eyebrow">Shared Runtime Configuration</p><h1>Configuration</h1><p>Inspect read-only Global Runtime Configuration shared across Packages.</p></div>
       <div className="att-configuration-context">
         {onValidate && <button className="button button-quiet" type="button" title={validationHelp} onClick={onValidate}>{validationLabel || 'Validate Shared Config'}</button>}
         {onValidatePackage && <button className="button button-quiet" type="button" title={validationHelp} onClick={onValidatePackage}>{packageValidationLabel || 'Validate Effective Config'}</button>}
@@ -237,6 +247,17 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
         {canRevealAdminFields && (tab === 'effective' || tab === 'compare') && <label className="att-config-all-fields-toggle"><input type="checkbox" checked={includeAllFields} onChange={event => setIncludeAllFields(event.currentTarget.checked)} /> Show more DB fields (sensitive values stay hidden)</label>}
       </div>
     </header>
+    {showActivationStatus && <details className="att-resource-meta">
+      <summary>Runtime Config revision status</summary>
+      <dl>
+        <div><dt>Activation</dt><dd>{activationStatus?.state || 'Unavailable'}</dd></div>
+        <div><dt>Active revision</dt><dd><code>{activationStatus?.activeRevision?.revision || 'Unavailable'}</code></dd></div>
+        <div><dt>Published revision</dt><dd><code>{activationStatus?.publishedRevision?.revision || 'Unavailable'}</code></dd></div>
+        {activationStatus?.failureCode && <div><dt>Failure code</dt><dd>{activationStatus.failureCode}</dd></div>}
+      </dl>
+      <p>The inspector shows the Server’s legacy revision-backed projection, not the current external Runtime Config directory. The response does not identify the revision inspected, so this view cannot establish which Runtime Config revision the running process successfully activated.</p>
+      {activationStatus?.state !== 'ACTIVE' && <p>Check the server diagnostics and deployment configuration before admitting new work.</p>}
+    </details>}
     <div className={`att-configuration-layout${inspectorOpen ? '' : ' inspector-collapsed'}`}>
       <aside className="att-configuration-tree" aria-label="Shared configuration files">
         <h2>Configuration files</h2>
@@ -273,26 +294,16 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
         {tab === 'source' && <section className="att-config-source-view" aria-label="Safe configuration source">
           <div className="att-config-source-heading"><div><h2>{source?.logicalPath || filePath || 'Select a configuration file'}</h2><p>{source?.format ? `${source.format.toUpperCase()} · ` : ''}{source?.available ? 'Safe read-only source' : source?.reason ? `Source unavailable (${source.reason})` : 'Select a file from the shared configuration tree.'}</p></div></div>
           {sourceLoading && <p role="status">Loading safe configuration source…</p>}
-          {sourceError && <p className="att-error" role="alert">{sourceError}<button type="button" onClick={() => filePath && void loadDirectory(filePath.split('/').slice(0, -1).join('/'))}>Refresh file list</button></p>}
+          {sourceError && <p className="att-error" role="alert">{sourceError}<button type="button" onClick={() => setSourceRefresh(value => value + 1)}>Retry source</button></p>}
           {source && !source.available && <div className="att-config-unavailable"><h3>Source is not available</h3><p>The Server withheld or could not read this file. Its path and safe metadata remain visible.</p></div>}
           {source?.available && source.text.includes('&{') && !source.fileReferences?.some(item => item.referenceId && item.available !== false) && <p className="att-config-tree-message" role="status">The Server did not authorize any referenced files for navigation from this source.</p>}
-          {source?.available && (canManageCentralConfiguration && !sourceReference
-            ? <details className="att-config-safe-source"><summary>Safe inspection projection</summary><CodeEditor value={source.text} language={detectCodeLanguage(source.logicalPath || filePath || source.format || '')} label={`Safe source ${filePath || ''}`} readOnly sourcePath={source.logicalPath || filePath} fileReferences={source.fileReferences || []} onFileReference={(_locator, origin, referenceId) => {
-            const reference = source.fileReferences?.find(item => item.referenceId === referenceId && item.available !== false);
-            if (!reference) return;
-            const nextOrigin = source.logicalPath || origin;
-            onFileChange(reference.logicalPath, nextOrigin, undefined, reference.referenceId);
-          }} maxCharacters={200_000} /></details>
-            : <CodeEditor value={source.text} language={detectCodeLanguage(source.logicalPath || filePath || source.format || '')} label={`Safe source ${filePath || ''}`} readOnly sourcePath={source.logicalPath || filePath} fileReferences={source.fileReferences || []} onFileReference={(_locator, origin, referenceId) => {
+          {source?.available && <CodeEditor value={source.text} language={detectCodeLanguage(source.logicalPath || filePath || source.format || '')} label={`Safe source ${filePath || ''}`} readOnly sourcePath={source.logicalPath || filePath} fileReferences={source.fileReferences || []} onFileReference={(_locator, origin, referenceId) => {
               const reference = source.fileReferences?.find(item => item.referenceId === referenceId && item.available !== false);
               if (!reference) return;
               const nextOrigin = source.logicalPath || origin;
               if (sourceReference) onFileChange(reference.logicalPath, nextOrigin, { ...sourceReference, referenceId: reference.referenceId });
               else onFileChange(reference.logicalPath, nextOrigin, undefined, reference.referenceId);
-            }} maxCharacters={200_000} />)}
-          {tab === 'source' && filePath && !sourceReference && canManageCentralConfiguration && <SourceAuthoringWorkspace api={api}
-            target={{ domain: 'CENTRAL_RUNTIME_CONFIG', path: source?.logicalPath || filePath, label: `Shared Runtime Configuration · ${source?.logicalPath || filePath}` }}
-            canManageCentral={canManageCentralConfiguration} registerUnsavedChanges={registerUnsavedChanges} />}
+            }} maxCharacters={200_000} />}
           {!filePath && !sourceLoading && <div className="att-config-empty"><h3>Select a file</h3><p>Choose a configuration file to inspect its safe source.</p></div>}
         </section>}
         {(tab === 'declared' || tab === 'effective' || tab === 'compare') && <ConfigurationExplorer
@@ -316,7 +327,7 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
   </div>;
 }
 
-function ReferenceLink({ reference, onOpen }: { reference: ResourceReference; onOpen(resource: { type: string; resourceId: string }): void }) {
-  if (!reference.type || !['case', 'template', 'flow', 'tool'].includes(reference.type) || !reference.resourceId || reference.resolution === 'unresolved') return <li>{reference.logicalId || reference.name || reference.resourceId || 'Unresolved reference'} <span>{reference.resolution || 'unresolved'}</span></li>;
+function ReferenceLink({ reference, onOpen }: { reference: ResourceReference; onOpen?(resource: { type: string; resourceId: string }): void }) {
+  if (!onOpen || !reference.type || !['case', 'template', 'flow', 'tool'].includes(reference.type) || !reference.resourceId || reference.resolution === 'unresolved') return <li>{reference.logicalId || reference.name || reference.resourceId || 'Unresolved reference'} <span>{reference.resolution || 'unresolved'}</span></li>;
   return <li><button type="button" onClick={() => onOpen({ type: reference.type!, resourceId: reference.resourceId! })}>{reference.logicalId || reference.name || reference.resourceId}</button> <span>{reference.type}</span></li>;
 }

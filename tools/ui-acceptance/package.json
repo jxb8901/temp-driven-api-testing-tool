@@ -25,7 +25,8 @@
     "smoke:saved-scenario-lifecycle": "node saved-scenario-lifecycle.cjs",
     "smoke:workspace-context": "node workspace-context.cjs",
     "smoke:report-fragments": "node report-fragments.cjs",
-    "smoke:validation": "node validation-workspace.cjs"
+    "smoke:validation": "node validation-workspace.cjs",
+    "smoke:settings-sut-metrics": "node settings-sut-metrics.cjs"
   },
   "devDependencies": {
     "axe-core": "4.11.4",

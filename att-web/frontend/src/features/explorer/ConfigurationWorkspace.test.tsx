@@ -45,21 +45,31 @@ function Harness({ api, sourceReference, canRevealAdminFields = false }: { api: 
 }
 
 describe('ConfigurationWorkspace', () => {
-  it('clearly separates read-only shared-config inspection from ADMIN draft authoring', async () => {
+  it('shows a safe source projection and actual activation failure to ADMIN', async () => {
+    const getConfigurationActivationStatus = vi.fn(async () => ({
+      state: 'FAILED' as const, failureCode: 'ATT-CONFIG-ACTIVATION-FAILED',
+      activeRevision: { revision: 'active-revision' }, publishedRevision: { revision: 'published-revision' },
+    }));
+    const getCentralAuthoringSource = vi.fn();
     const api = {
       getDeclaredConfiguration: vi.fn(async () => ({ environments: [] })),
       listConfigurationFiles: vi.fn(async () => ({ items: [], total: 0 })),
+      getConfigurationFileSource: vi.fn(async () => ({ available: true, text: 'password: [REDACTED]' })),
+      getConfigurationActivationStatus, getCentralAuthoringSource,
     } as unknown as ExplorerApi;
-    const render = (canManageCentralConfiguration: boolean) => <ConfigurationWorkspace api={api} packageId="" environment=""
-      filePath={undefined} tab="source" onEnvironmentChange={vi.fn()} onFileChange={vi.fn()} onTabChange={vi.fn()}
-      onOpenResource={vi.fn()} canManageCentralConfiguration={canManageCentralConfiguration} />;
-
-    await act(async () => root.render(render(false)));
+    await act(async () => root.render(<ConfigurationWorkspace api={api} packageId="" environment=""
+      filePath="config/db.yaml" tab="source" onEnvironmentChange={vi.fn()} onFileChange={vi.fn()} onTabChange={vi.fn()}
+      showActivationStatus />));
     await flush();
-    expect(host.textContent).toContain('Global Runtime Configuration applies across Packages. The source inspector is read-only; authorized ADMINs author changes as a separate reviewed draft.');
-    await act(async () => root.render(render(true)));
-    await flush();
-    expect(host.textContent).toContain('The source inspector is read-only; authorized ADMINs author changes as a separate reviewed draft.');
+    expect(host.textContent).toContain('password: [REDACTED]');
+    expect(host.textContent).toContain('ATT-CONFIG-ACTIVATION-FAILED');
+    expect(host.textContent).toContain('active-revision');
+    expect(host.textContent).toContain('published-revision');
+    expect(host.textContent).toContain('legacy revision-backed projection, not the current external Runtime Config directory');
+    expect(host.textContent).toContain('The response does not identify the revision inspected');
+    expect(host.textContent).not.toContain('shows the configured source');
+    expect(host.querySelector('textarea')).toBeNull();
+    expect(getCentralAuthoringSource).not.toHaveBeenCalled();
   });
 
   it('loads shared views with All packages and does not reload them on package selection', async () => {

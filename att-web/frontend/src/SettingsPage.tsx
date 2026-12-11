@@ -564,8 +564,9 @@ function SutMetricsAdminPanel() {
         {catalogCanEdit && <button type="button" disabled={busy} onClick={() => void run(() => api.saveSutMetricProfile(parseEditableDefinition(flatProfileJson, 'Flat Metrics Profile')), zh ? 'Flat Profile 已儲存，來源、Groups 與重疊規則均已驗證。' : 'Flat Profile saved; sources, Groups, and overlap rules were validated.', 'flat-profile')}>{zh ? '儲存 Flat Profile' : 'Save Flat Profile'}</button>}
       </div>
     </section>
+    </div>}
     <section aria-labelledby="sut-binding-title"><h3 id="sut-binding-title">Validate a LOAD observability binding</h3>
-      <p>Validation resolves registered profiles, checks permissions and budgets, and returns a redacted query preview.</p>
+      <p>Validation resolves profiles from the selected Runtime Config, checks permissions and budgets, and returns a redacted query preview. It does not run source queries or create a Job.</p>
       <label>Observability JSON<textarea value={bindingJson} onChange={event => setBindingJson(event.target.value)} rows={10} spellCheck={false} /></label>
       <button type="button" disabled={busy} onClick={() => {
         try {
@@ -578,7 +579,6 @@ function SutMetricsAdminPanel() {
       }}>Validate binding</button>
       {preview !== null && <pre className="att-sut-preview" aria-label="Redacted SUT Metrics preview">{JSON.stringify(preview, null, 2)}</pre>}
     </section>
-    </div>}
   </section>;
 }
 

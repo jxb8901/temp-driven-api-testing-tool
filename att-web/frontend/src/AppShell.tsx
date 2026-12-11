@@ -61,6 +61,7 @@ export interface AppShellProps {
   workspaceNotice?: string;
   workspaceResolvedEnvironment?: string | null;
   workspaceResolutionError?: boolean;
+  onAccessChange?(operate: boolean, sessionKey: string): void;
   onPackageChange(packageId: string): void;
   onEnvironmentChange(environment: string): void;
   onJobAccepted(job: { jobId: string; packageId?: string }): void;
@@ -162,6 +163,9 @@ function KeyboardDialog({ open, mode, showScheduledLoad, selectedPackage, access
     { label: 'Monitoring', description: 'Live server health and capacity', route: { kind: 'monitoring' } },
     { label: 'Settings', description: 'Manage accounts and administration settings', route: { kind: 'settings' } },
   ] : [];
+  if (accessCapabilities.configurationAdmin && !accessCapabilities.operate) {
+    commands.push({ label: 'Configuration', description: 'Inspect shared runtime configuration', route: { kind: 'configuration' } });
+  }
   const matches = commands.filter(command => `${command.label} ${command.description}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
 
   useEffect(() => {
@@ -255,7 +259,7 @@ function DiscardChangesDialog({ navigation }: { navigation: RouteState }) {
 
 export function AppShell({
   route, navigation, serverVersion, showScheduledLoad = false, selectedPackage, selectedEnvironment, workspacePackages = [], workspaceEnvironments = [], workspaceNotice = '', workspaceResolvedEnvironment, workspaceResolutionError,
-  onPackageChange, onEnvironmentChange, onJobAccepted, children,
+  onAccessChange, onPackageChange, onEnvironmentChange, onJobAccepted, children,
 }: AppShellProps) {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
@@ -292,8 +296,9 @@ export function AppShell({
   const [authContextKey,setAuthContextKey]=useState('');
   const [canRevealConfigurationFields, setCanRevealConfigurationFields] = useState(false);
   const [accessCapabilities, setAccessCapabilities] = useState<AccessCapabilities>({ operate: false, accountManage: false, systemSettingsWrite: false, configurationAdmin: false });
-  const [capabilitiesResolved, setCapabilitiesResolved] = useState(false);
+  const [capabilitySession, setCapabilitySession] = useState<number | null>(null);
   const inspectionSessionEpoch = useSyncExternalStore(inspectionCache.subscribeSession, () => inspectionCache.sessionEpoch);
+  const capabilitiesResolved = capabilitySession === inspectionSessionEpoch;
   useLayoutEffect(() => { inspectionCache.select(selectedPackage, selectedEnvironment); }, [selectedPackage, selectedEnvironment]);
   useEffect(() => {
     // A hidden tab may have refilled while another tab changed the account.
@@ -400,9 +405,9 @@ export function AppShell({
     }
   };
   useEffect(() => {
-    if (!versionData) { setCurrentUser(null);setAuthContextKey('');setCanRevealConfigurationFields(false); setAccessCapabilities({ operate: false, accountManage: false, systemSettingsWrite: false, configurationAdmin: false }); setCapabilitiesResolved(false); return; }
+    if (!versionData) { setCurrentUser(null);setAuthContextKey('');setCanRevealConfigurationFields(false); setAccessCapabilities({ operate: false, accountManage: false, systemSettingsWrite: false, configurationAdmin: false }); setCapabilitySession(null); return; }
     const controller = new AbortController();
-    setCapabilitiesResolved(false);
+    setCapabilitySession(null);
     if (versionData.authMode === 'local') api.getCurrentUser(controller.signal).then(user => { if (!controller.signal.aborted) setCurrentUser(user); }).catch(() => {
         if (controller.signal.aborted) return;
         const returnTo = contextRelativeReturnTo(location.pathname, location.search, location.hash);
@@ -413,9 +418,13 @@ export function AppShell({
       if (!controller.signal.aborted) {
         const caps=result.capabilities || {};
         const next={operate:caps.operate===true,accountManage:caps.accountManage===true,systemSettingsWrite:caps.systemSettingsWrite===true,configurationAdmin:result.configurationAdmin===true||caps.configurationAdmin===true};
-        setCanRevealConfigurationFields(next.configurationAdmin);setAccessCapabilities(next);setAuthContextKey(result.inspectionCacheContext||`auth:${versionData.authMode||'container'}`);setCapabilitiesResolved(true);
+        if (result.inspectionCacheContext) inspectionCache.setContext(result.inspectionCacheContext);
+        setCanRevealConfigurationFields(next.configurationAdmin);
+        setAccessCapabilities(next);
+        setAuthContextKey(result.inspectionCacheContext || `auth:${versionData.authMode || 'container'}`);
+        setCapabilitySession(inspectionCache.sessionEpoch);
       }
-    }).catch(() => { if (!controller.signal.aborted) {setCanRevealConfigurationFields(false);setAccessCapabilities({ operate: false, accountManage: false, systemSettingsWrite: false, configurationAdmin: false });setAuthContextKey(`auth:${versionData.authMode||'container'}`);setCapabilitiesResolved(true);} });
+    }).catch(() => { if (!controller.signal.aborted) {setCanRevealConfigurationFields(false);setAccessCapabilities({ operate: false, accountManage: false, systemSettingsWrite: false, configurationAdmin: false });setAuthContextKey(`auth:${versionData.authMode||'container'}`);setCapabilitySession(inspectionSessionEpoch);} });
     return () => controller.abort();
   }, [versionData?.authMode, versionData?.apiVersion, inspectionSessionEpoch]);
   useEffect(() => {
@@ -458,10 +467,18 @@ export function AppShell({
     });
     return()=>controller.abort();
   },[versionData?.authMode,versionData?.authenticationRequired,versionData?.apiVersion,currentUser?.loginId,authContextKey]);
+  const canOpenSharedConfiguration = accessCapabilities.operate || accessCapabilities.configurationAdmin;
+  const sharedConfigurationRoute = route.kind === 'configuration' && route.view !== 'package-manifest' && !route.sourceReference;
+  const adminRoute = (route.kind === 'settings' || route.kind === 'monitoring') && accessCapabilities.accountManage;
+  const routeAllowed = accessCapabilities.operate || adminRoute || (sharedConfigurationRoute && canOpenSharedConfiguration);
   useEffect(() => {
-    if(!capabilitiesResolved)return;
-    if(accessCapabilities.accountManage&&!accessCapabilities.operate&&route.kind!=='settings')navigation.navigate({kind:'settings'});
-  },[capabilitiesResolved,accessCapabilities.accountManage,accessCapabilities.operate,route.kind,navigation.navigate]);
+    onAccessChange?.(capabilitiesResolved && accessCapabilities.operate, `${inspectionSessionEpoch}:${authContextKey}`);
+  }, [onAccessChange, capabilitiesResolved, accessCapabilities.operate, inspectionSessionEpoch, authContextKey]);
+  useEffect(() => {
+    if (!capabilitiesResolved || routeAllowed) return;
+    if (accessCapabilities.accountManage) navigation.navigate({ kind: 'settings' });
+    else if (accessCapabilities.configurationAdmin) navigation.navigate({ kind: 'configuration' });
+  }, [capabilitiesResolved, routeAllowed, accessCapabilities.accountManage, accessCapabilities.configurationAdmin, navigation.navigate]);
   async function signOut() {
     try { await api.logout(); } finally {
       clearLegacyPreferences();
@@ -574,7 +591,7 @@ export function AppShell({
     || (route.kind === 'schedules' && Boolean(route.view));
   const packageHref = selectedPackage ? '#/packages/' + encodeURIComponent(selectedPackage) : '#/packages';
   const loadHref = '#/advanced-load';
-  const configurationHref = formatRoute({ kind: 'configuration', packageId: selectedPackage || undefined, environment: selectedEnvironment });
+  const configurationHref = formatRoute({ kind: 'configuration', packageId: accessCapabilities.operate ? selectedPackage || undefined : undefined, environment: accessCapabilities.operate ? selectedEnvironment : undefined });
   const changeThemePreference = (preference: ThemePreference) => {
     applyThemePreference(preference);recordPreferenceEdit('theme',preference,saveLocalThemePreference(preference));
   };
@@ -611,9 +628,6 @@ export function AppShell({
             <a className="nav-link" href={packageHref} data-nav="explorer" aria-current={activeNav === 'explorer' ? 'page' : undefined} onClick={link(packageHref)}>
               <span className="nav-icon" aria-hidden="true">⌕</span><span className="nav-label">Explorer</span>
             </a>
-            <a className="nav-link" href={configurationHref} data-nav="configuration" aria-current={activeNav === 'configuration' ? 'page' : undefined} onClick={link(configurationHref)}>
-              <span className="nav-icon" aria-hidden="true">⚙</span><span className="nav-label">Configuration</span>
-            </a>
             <a className="nav-link" href={loadHref} data-nav="load-testing" aria-current={activeNav === 'load-testing' ? 'page' : undefined} onClick={link(loadHref)}>
               <span className="nav-icon" aria-hidden="true">⌁</span><span className="nav-label">Load testing</span>
             </a>
@@ -624,6 +638,10 @@ export function AppShell({
               <span className="nav-icon" aria-hidden="true">◷</span><span className="nav-label">Schedules</span>
             </a>}
             </>}
+            {canOpenSharedConfiguration &&
+            <a className="nav-link" href={configurationHref} data-nav="configuration" aria-current={activeNav === 'configuration' ? 'page' : undefined} onClick={link(configurationHref)}>
+              <span className="nav-icon" aria-hidden="true">⚙</span><span className="nav-label">Configuration</span>
+            </a>}
             {(accessCapabilities.operate||accessCapabilities.accountManage) && <a className="nav-link" href="#/monitoring" data-nav="monitoring" aria-current={activeNav === 'monitoring' ? 'page' : undefined} onClick={link('#/monitoring')}>
               <span className="nav-icon" aria-hidden="true">◌</span><span className="nav-label">{uiLocale === 'zh-Hant' ? '監控' : 'Monitoring'}</span>
             </a>}
@@ -659,6 +677,7 @@ export function AppShell({
             </button>
             </div>
             <div className="context-toolbar" role="group" aria-label="Workspace context and actions">
+              {accessCapabilities.operate && <>
               <label className="context-chip" title={selectedPackage || 'Select a Package'}><span>Workspace Package</span><select aria-label="Workspace Package" value={selectedPackage} disabled={workspaceLocked} aria-describedby={workspaceLocked ? 'workspace-lock-reason' : undefined} onChange={event => onPackageChange(event.currentTarget.value)}>
                 <option value="">Select a Package</option>{[...new Set([...workspacePackages, ...(selectedPackage ? [selectedPackage] : [])])].map(id => <option key={id} value={id}>{id}</option>)}
               </select></label>
@@ -667,6 +686,7 @@ export function AppShell({
               </select></label>
               {workspaceLocked && <small id="workspace-lock-reason">Workspace is locked while viewing history or editing an execution.</small>}
               {workspaceNotice && <small role="status">{workspaceNotice}</small>}
+              </>}
               <div className="context-chip context-identity" title={currentUser ? `${currentUser.displayName || currentUser.loginId} · ${currentUser.loginId} · ${currentUser.role}` : 'Server-managed identity'}><span>Identity</span>
                 {versionData?.authMode === 'local'
                   ? <><strong>{currentUser?.displayName || currentUser?.loginId || 'Loading identity…'}</strong><small>{currentUser ? `${currentUser.loginId} · ${currentUser.role}` : 'Loading authenticated identity'}</small></>
@@ -683,14 +703,14 @@ export function AppShell({
                 {route.kind === 'packages' && <Breadcrumb label="Packages" navigate={navigate} />}
                 {route.kind === 'package' && <>
                   <Breadcrumb label="Packages" href="#/packages" navigate={navigate} />
-                  <Breadcrumb label={route.packageId} href={route.resource || route.view ? packageHref : undefined} navigate={navigate} />
+                  <Breadcrumb label={route.packageId} href={route.resource || route.view ? formatRoute({ kind: 'package', packageId: route.packageId, environment: route.environment }) : undefined} navigate={navigate} />
                   {route.resource && <Breadcrumb label={route.resource.resourceId} navigate={navigate} />}
                   {route.view === 'testdata' && <Breadcrumb label="Testdata" navigate={navigate} />}
                   {route.view === 'source-file' && <Breadcrumb label={route.filePath?.split('/').pop() || 'Safe source'} navigate={navigate} />}
                 </>}
                 {route.kind === 'configuration' && <>
-                  <Breadcrumb label="Configuration" href={route.packageId ? '#/configuration' : undefined} navigate={navigate} />
-                  {route.packageId && <Breadcrumb label={route.packageId} navigate={navigate} />}
+                  <Breadcrumb label="Configuration" href={route.packageId && accessCapabilities.operate ? '#/configuration' : undefined} navigate={navigate} />
+                  {route.packageId && accessCapabilities.operate && <Breadcrumb label={route.packageId} navigate={navigate} />}
                   {route.filePath && <Breadcrumb label={route.filePath.split('/').filter(Boolean).pop() || route.filePath} navigate={navigate} />}
                 </>}
                 {route.kind === 'quick-load' && <>
@@ -721,7 +741,8 @@ export function AppShell({
           </div>
 
           <main key={inspectionSessionEpoch} id="main-content" tabIndex={-1}>
-            {capabilitiesResolved ? children : <div className="page-content" role="status" aria-busy="true">Checking ATT access…</div>}
+            {!capabilitiesResolved ? <div className="page-content" role="status" aria-busy="true">Checking ATT access…</div>
+              : routeAllowed ? children : <div className="page-content" role="status">This page is unavailable for your account.</div>}
           </main>
           <footer className="page-footer"><span>ATT Server</span><span>API v{versionData?.apiVersion || '1'}</span></footer>
         </div>

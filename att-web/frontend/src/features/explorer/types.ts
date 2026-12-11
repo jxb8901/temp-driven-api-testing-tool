@@ -1,10 +1,4 @@
 import type { ResourceRoute, ValidationScope } from '../../router';
-import type {
-  ManagedAuthoringSource, PackageAuthoringSourceQuery, SourceChangeAction, SourceChangeSet,
-  SourceDomain, SourceImpactReport, SourceImpactAcknowledgement, SourceOperation, SourcePublishResult, SourceSnapshotRequest,
-  SourceHistoryDiffResponse, SourceHistoryResponse,
-} from './sourceManagement';
-
 export type ResourceType = 'case' | 'template' | 'flow' | 'tool';
 export type DebugResourceType = Exclude<ResourceType, 'case'>;
 export type JsonPrimitive = string | number | boolean | null;
@@ -101,7 +95,6 @@ export interface PackageFileIndexPage {
   total: number;
   nextCursor?: string | null;
   packageRevision: string;
-  canEdit?: boolean;
   coverage: {
     state: 'COMPLETE' | 'PARTIAL' | string;
     complete: boolean;
@@ -110,55 +103,6 @@ export interface PackageFileIndexPage {
     referenceSetsTruncated: number;
     filesTruncated?: boolean;
   };
-}
-
-export interface NativeTestCasePreviewDiagnostic {
-  code?: string;
-  summary?: string;
-  detail?: string;
-  file?: string;
-  field?: string;
-  sheet?: string;
-  row?: number;
-  column?: number;
-  suggestion?: string;
-}
-
-export interface NativeTestCasePreviewCase {
-  qualifiedCaseId: string;
-  caseId: string;
-  definitionId: string;
-  flowId: string;
-  tags: string[];
-  inputs: Record<string, unknown>;
-  redacted?: boolean;
-  provenance: {
-    sourceType: 'inline' | 'excel' | string;
-    sourceReference: string;
-    recordId?: string;
-    recordIndex?: number;
-    sheet?: string;
-    row?: number;
-    metadata?: Record<string, unknown>;
-  };
-}
-
-export interface NativeTestCasePreviewResponse {
-  kind: 'NativeTestCasePreview' | string;
-  valid: boolean;
-  sourceType: 'direct' | 'inline' | 'excel' | 'invalid' | string;
-  sourceReference?: string;
-  definitionRevision?: string;
-  packageSourceRevision?: string;
-  registryRevision?: string;
-  workbookRevision?: string;
-  resolvedCount: number;
-  selectedCount: number;
-  previewCount: number;
-  truncated: boolean;
-  cases: NativeTestCasePreviewCase[];
-  diagnostics: NativeTestCasePreviewDiagnostic[];
-  requestId?: string;
 }
 
 export interface ResourceDetail {
@@ -365,7 +309,6 @@ export interface PackageSutMetricsCatalog {
   schemaVersion: 'att-package-sut-metrics-catalog/v1' | string;
   packageId: string;
   environment: string;
-  canEdit?: boolean;
   manifestDigest?: string;
   packageRevision?: string;
   runtimeConfigRevision?: string;
@@ -375,59 +318,12 @@ export interface PackageSutMetricsCatalog {
   profiles: Array<Record<string, unknown>>;
 }
 
-export type PackageSutMetricsResourceKind = 'source' | 'group' | 'profile';
-
-export interface PackageSutMetricsResource {
-  packageId: string;
-  kind: PackageSutMetricsResourceKind;
-  id: string;
-  path: string;
-  resourceDigest: string;
-  source: string;
-  canEdit: boolean;
+export interface ConfigurationActivationStatus {
+  state: 'ACTIVE' | 'PENDING' | 'FAILED' | 'UNAVAILABLE';
+  activeRevision?: { revision: string } | null;
+  publishedRevision?: { revision: string } | null;
+  failureCode?: string | null;
 }
-
-export type PackageSutMetricsResourceDraftInput = {
-  resourcePath: string;
-  environment: string;
-  source: string;
-  expectedResourceDigest: string;
-} & ({ candidateManifestSource: string; expectedManifestDigest: string }
-  | { candidateManifestSource?: never; expectedManifestDigest?: never });
-
-export interface PackageSutMetricsDraftValidation {
-  valid?: boolean;
-  diagnostics?: Array<Record<string, unknown>>;
-  resourceDigest?: string;
-  candidateManifestDigest?: string;
-  validationRevision?: string;
-}
-
-export interface PackageSutMetricsDraft {
-  draftId: string;
-  packageId: string;
-  resourcePath: string;
-  expectedResourceDigest: string;
-  expectedManifestDigest?: string;
-  candidateManifestDigest?: string;
-  manifestDigest?: string;
-  beforeManifestDigest?: string;
-  beforeResourceDigest?: string;
-  recoveredExistingResource?: boolean;
-  candidateResourceDigest?: string;
-  validationRevision?: string;
-  configurationIdentity?: string;
-  activationMode?: 'resource-then-manifest';
-  expiresAt?: string;
-  state: 'draft' | 'validated' | 'reviewed' | string;
-  validation?: PackageSutMetricsDraftValidation;
-  published?: boolean;
-  refreshRequired?: boolean;
-  resourceDigest?: string;
-  environment?: string;
-}
-
-export type PackageSutMetricsDraftAction = 'validate' | 'review' | 'publish' | 'discard';
 
 /** Operation-level facade implemented by the shared same-origin API module. */
 export interface ExplorerApi {
@@ -435,22 +331,8 @@ export interface ExplorerApi {
   listPackageFileIndex?(packageId: string, query: { query?: string; cursor?: string; limit?: number }, signal?: AbortSignal): Promise<PackageFileIndexPage>;
   getResource(identity: ResourceIdentity, signal?: AbortSignal): Promise<ResourceDetail>;
   getSafeSource(identity: ResourceIdentity, signal?: AbortSignal): Promise<SourceProjection>;
-  getManagedPackageAuthoringSource?(packageId: string, query: PackageAuthoringSourceQuery, signal?: AbortSignal): Promise<ManagedAuthoringSource>;
-  previewNativeTestCase?(packageId: string, input: { path: string; source: string }, signal?: AbortSignal): Promise<NativeTestCasePreviewResponse>;
-  getCentralAuthoringSource?(path: string, signal?: AbortSignal): Promise<ManagedAuthoringSource>;
-  stageSourceChangeSet?(domain: SourceDomain, scopeId: string, baseSourceRevision: string, registryRevision: string | undefined,
-    operations: SourceOperation[], signal?: AbortSignal): Promise<SourceChangeSet>;
-  stagePackageSourceArchive?(packageId: string, archive: File, signal?: AbortSignal): Promise<SourceChangeSet>;
-  sourceChangeSetAction?(domain: SourceDomain, scopeId: string, changeSetId: string, action: SourceChangeAction,
-    signal?: AbortSignal, impactAcknowledgement?: SourceImpactAcknowledgement): Promise<SourceChangeSet | SourcePublishResult | { discarded: boolean; changeSetId: string }>;
-  getSourceHistory?(domain: SourceDomain, scopeId: string, offset?: number, limit?: number, signal?: AbortSignal): Promise<SourceHistoryResponse>;
-  getSourceHistoryDiff?(domain: SourceDomain, scopeId: string, beforeSnapshotId: string, afterSnapshotId: string,
-    path?: string, signal?: AbortSignal, offset?: number, limit?: number): Promise<SourceHistoryDiffResponse>;
-  stageSourceRestore?(domain: SourceDomain, scopeId: string, snapshotId: string, expectedSourceRevision: string,
-    registryRevision?: string, signal?: AbortSignal): Promise<SourceChangeSet>;
-  generateTestcaseSnapshot?(packageId: string, changeSetId: string, input: SourceSnapshotRequest, signal?: AbortSignal): Promise<SourceChangeSet>;
-  getCentralConfigImpact?(changeSetId: string, cursor?: string, signal?: AbortSignal): Promise<SourceImpactReport>;
   getResourceSourceFile?(identity: ResourceIdentity, referenceId: string, signal?: AbortSignal, origin?: string): Promise<SourceProjection>;
+  getConfigurationActivationStatus?(signal?: AbortSignal): Promise<ConfigurationActivationStatus>;
   getDeclaredConfiguration(packageId: string, signal?: AbortSignal): Promise<ConfigurationResponse>;
   getEffectiveConfiguration(packageId: string, query: EffectiveConfigurationQuery, signal?: AbortSignal): Promise<ConfigurationResponse>;
   compareConfiguration(packageId: string, query: ConfigurationComparisonQuery, signal?: AbortSignal): Promise<ConfigurationResponse>;
@@ -458,13 +340,6 @@ export interface ExplorerApi {
   getConfigurationFileSource?(packageId: string, path: string, origin?: string, signal?: AbortSignal, referenceId?: string): Promise<SourceProjection>;
   getTestdataRecords?(packageId: string, descriptorId: string, query: { environment?: string; offset?: number; limit?: number; previewGenerated?: boolean }, signal?: AbortSignal): Promise<TestdataRecordsResponse>;
   getPackageSutMetricsCatalog?(packageId: string, environment?: string, signal?: AbortSignal): Promise<PackageSutMetricsCatalog>;
-  getPackageSutMetricsResource?(packageId: string, kind: PackageSutMetricsResourceKind, id: string, signal?: AbortSignal): Promise<PackageSutMetricsResource>;
-  createPackageSutMetricsDraft?(packageId: string, input: PackageSutMetricsResourceDraftInput, signal?: AbortSignal): Promise<PackageSutMetricsDraft>;
-  packageSutMetricsDraftAction?(packageId: string, draftId: string, action: PackageSutMetricsDraftAction, signal?: AbortSignal): Promise<PackageSutMetricsDraft>;
-  getPackageManifest?(packageId: string, view: 'source', environment?: string, signal?: AbortSignal): Promise<{
-    packageId: string; manifestDigest: string; present: boolean; canEdit: boolean;
-    available?: boolean; text?: string; redacted?: boolean;
-  }>;
   getDebugForm(identity: ResourceIdentity, environment?: string, signal?: AbortSignal): Promise<DebugFormResponse>;
   previewRun?(input: import('../run/RunPage').RunDefinition, signal?: AbortSignal): Promise<DraftResponse>;
   supportsNativeCaseRun?(): boolean;
@@ -494,5 +369,5 @@ export interface ExplorerPageProps {
   onOpenConfigurationFile?: (path: string, origin?: string, reference?: ResourceSourceReference) => void;
   onOpenTestdata?: () => void;
   onOpenPackageConfiguration?: () => void;
-  canManagePackageSource?: boolean;
+  onRefreshRegistry?(): void;
 }

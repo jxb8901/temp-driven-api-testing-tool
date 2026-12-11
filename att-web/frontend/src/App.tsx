@@ -217,7 +217,7 @@ function ValidationContextCache({ routeKey, supportsValidationRecords, navigate,
 }
 
 function ExplorerRouteView({ route, inlineLoadEnabled, schedulingEnabled, onSchedule, packageRegistrationState, registered, packageLabel,
-  onValidateContext, canManagePackageSource }: {
+  onValidateContext, onRefreshRegistry }: {
   route: Extract<AppRoute, { kind: 'package' }>;
   inlineLoadEnabled: boolean;
   schedulingEnabled: boolean;
@@ -226,7 +226,7 @@ function ExplorerRouteView({ route, inlineLoadEnabled, schedulingEnabled, onSche
   registered: boolean;
   packageLabel: string;
   onValidateContext(request: ValidationRequest, title: string): void;
-  canManagePackageSource: boolean;
+  onRefreshRegistry(): void;
 }) {
   const workspace = useAppShellContext();
   const navigation = useNavigationGuard();
@@ -278,22 +278,24 @@ function ExplorerRouteView({ route, inlineLoadEnabled, schedulingEnabled, onSche
     return onSchedule(input);
   }, [onSchedule]);
 
+  if (packageRegistrationState === 'ready' && !registered) return <main className="page-content">
+    <h1>Package unavailable</h1><p role="status">Package {packageId} is not registered or is no longer available.</p>
+    <button type="button" onClick={() => navigation.navigate({ kind: 'packages' })}>Open Packages</button>
+  </main>;
   const contextNotice = packageId !== workspace.selectedPackage && <div className="page-content"><p>Browsing Package {packageId}; Workspace is {workspace.selectedPackage || 'unselected'}.</p><button type="button" onClick={() => workspace.onPackageChange(packageId)}>Use this Package as Workspace</button></div>;
   if (route.view === 'testdata') return <>
     {contextNotice}
     <PackageTestdataWorkspace api={api} packageId={packageId} packageLabel={packageLabel} registrationState={packageRegistrationState} registered={registered}
       environment={environment} descriptorId={route.testdataDescriptorId} onEnvironmentChange={onTestdataEnvironmentChange}
       onDescriptorChange={onTestdataDescriptorChange} onBackToResources={() => navigation.navigate({ kind: 'package', packageId, environment })}
-      onOpenResource={onOpenTestdataResource} onOpenPackageConfiguration={onOpenPackageConfiguration}
-      canManagePackageSource={canManagePackageSource} registerUnsavedChanges={navigation.registerUnsavedChanges} />
+      onOpenResource={onOpenTestdataResource} onOpenPackageConfiguration={onOpenPackageConfiguration} />
   </>;
   if (route.view === 'source-file') return <>
     {contextNotice}
     <PackageSafeSourceFileViewer api={api} packageId={packageId} filePath={route.filePath} fileOrigin={route.fileOrigin}
-      sourceReference={route.sourceReference} locale={workspace.uiLocale} canManagePackageSource={canManagePackageSource}
+      sourceReference={route.sourceReference} locale={workspace.uiLocale}
       onBack={() => navigation.navigate(route.returnTo || formatRoute({ kind: 'package', packageId,
-        ...(route.sourceReference ? { resource: { type: route.sourceReference.type, resourceId: route.sourceReference.resourceId, tab: route.sourceReference.returnTab || 'source' as const, ...(route.sourceReference.actionId ? { actionId: route.sourceReference.actionId } : {}) } } : {}) }))}
-      registerUnsavedChanges={navigation.registerUnsavedChanges}
+        environment, ...(route.sourceReference ? { resource: { type: route.sourceReference.type, resourceId: route.sourceReference.resourceId, tab: route.sourceReference.returnTab || 'source' as const, ...(route.sourceReference.actionId ? { actionId: route.sourceReference.actionId } : {}) } } : {}) }))}
       onOpenFile={(path, origin, sourceReference) => navigation.navigate({ kind: 'package', packageId, view: 'source-file', environment,
         filePath: path, fileOrigin: origin, sourceReference: { ...sourceReference, returnTab: route.sourceReference?.returnTab || 'source', ...(route.sourceReference?.actionId ? { actionId: route.sourceReference.actionId } : {}) }, returnTo: formatRoute(route) })} />
   </>;
@@ -321,7 +323,7 @@ function ExplorerRouteView({ route, inlineLoadEnabled, schedulingEnabled, onSche
     }}
     onOpenTestdata={onOpenTestdata}
     onOpenPackageConfiguration={onOpenPackageConfiguration}
-    canManagePackageSource={canManagePackageSource}
+    onRefreshRegistry={onRefreshRegistry}
   /></>;
 }
 
@@ -399,11 +401,10 @@ function ConfigurationRouteView({ route, onValidateContext }: {
   onValidateContext(request: ValidationRequest, title: string): void;
 }) {
   const workspace = useAppShellContext();
-  const [showManifest, setShowManifest] = useState(route.view === 'package-manifest');
-  const [manifestDirty, setManifestDirty] = useState(false);
-  useEffect(() => { setShowManifest(route.view === 'package-manifest'); }, [route.filePath, route.packageId, route.view]);
+  const packageId = workspace.accessCapabilities.operate ? route.packageId : undefined;
+  const showManifest = route.view === 'package-manifest' && Boolean(packageId);
   const navigation = useNavigationGuard();
-  const selectedEnvironment = route.environment ?? (route.packageId === workspace.selectedPackage ? workspace.selectedEnvironment : '');
+  const selectedEnvironment = route.environment ?? (packageId === workspace.selectedPackage && packageId ? workspace.selectedEnvironment : '');
   const onEnvironmentChange = useCallback((environment: string) => {
     navigation.navigate({ ...route, environment });
   }, [navigation.navigate, route]);
@@ -414,42 +415,41 @@ function ConfigurationRouteView({ route, onValidateContext }: {
     navigation.navigate({ ...route, tab });
   }, [navigation.navigate, route]);
   const onOpenResource = useCallback((resource: { type: string; resourceId: string }) => {
-    navigation.navigate({ kind: 'package', packageId: route.packageId || '', resource });
-  }, [navigation.navigate, route.packageId]);
+    if (packageId) navigation.navigate({ kind: 'package', packageId, resource, environment: selectedEnvironment });
+  }, [navigation.navigate, packageId, selectedEnvironment]);
   const onValidateConfiguration = useCallback(() => {
     onValidateContext({ targetKind: 'config' }, 'Shared Runtime Config');
   }, [onValidateContext]);
   const onValidatePackageConfiguration = useCallback(() => {
-    if (!route.packageId) return;
-    onValidateContext({ targetKind: 'config', packageId: route.packageId,
-      ...(selectedEnvironment ? { environment: selectedEnvironment } : {}) }, `${route.packageId} effective Config`);
-  }, [onValidateContext, route.packageId, selectedEnvironment]);
+    if (!packageId) return;
+    onValidateContext({ targetKind: 'config', packageId,
+      ...(selectedEnvironment ? { environment: selectedEnvironment } : {}) }, `${packageId} effective Config`);
+  }, [onValidateContext, packageId, selectedEnvironment]);
   return <>
-    <nav className="configuration-scope" aria-label="Configuration ownership">
-      <button type="button" aria-pressed={showManifest} disabled={!route.packageId} onClick={() => navigation.navigate({ ...route, view: 'package-manifest' })}>Package Configuration</button>
-      <button type="button" aria-pressed={!showManifest} disabled={manifestDirty} onClick={() => navigation.navigate({ ...route, view: undefined })}>Shared Runtime Configuration</button>
-    </nav>
-    {showManifest && route.packageId ? <PackageManifestWorkspace key={route.packageId} api={api} packageId={route.packageId} registerUnsavedChanges={navigation.registerUnsavedChanges} onDirtyChange={setManifestDirty} /> : <ConfigurationWorkspace
+    {packageId && <nav className="configuration-scope" aria-label="Configuration ownership">
+      <button type="button" aria-pressed={showManifest} onClick={() => navigation.navigate({ ...route, view: 'package-manifest' })}>Package Configuration</button>
+      <button type="button" aria-pressed={!showManifest} onClick={() => navigation.navigate({ ...route, view: undefined })}>Shared Runtime Configuration</button>
+    </nav>}
+    {showManifest && packageId ? <PackageManifestWorkspace key={packageId} api={api} packageId={packageId} environment={selectedEnvironment} onEnvironmentChange={onEnvironmentChange} /> : <ConfigurationWorkspace
     api={api}
-    packageId={route.packageId || ''}
+    packageId={packageId || ''}
     environment={selectedEnvironment}
     filePath={route.filePath}
     fileOrigin={route.fileOrigin}
     sourceReference={route.sourceReference}
     configurationReferenceId={route.configurationReferenceId}
     canRevealAdminFields={workspace.canRevealConfigurationFields}
-    canManageCentralConfiguration={workspace.accessCapabilities.systemSettingsWrite}
-    registerUnsavedChanges={navigation.registerUnsavedChanges}
+    showActivationStatus={workspace.accessCapabilities.systemSettingsWrite}
     tab={route.tab || (route.filePath ? 'source' : 'declared')}
     onEnvironmentChange={onEnvironmentChange}
     onFileChange={onFileChange}
     onTabChange={onTabChange}
-    onOpenResource={onOpenResource}
-    onValidate={onValidateConfiguration}
+    onOpenResource={packageId ? onOpenResource : undefined}
+    onValidate={workspace.accessCapabilities.operate ? onValidateConfiguration : undefined}
     validationLabel={workspace.uiLocale === 'zh-Hant' ? '驗證共用設定' : 'Validate Shared Config'}
     validationHelp={workspace.uiLocale === 'zh-Hant'
       ? '唯讀檢查設定，不會執行測試或建立 Job。' : 'Read-only configuration inspection; it does not run tests or create a Job.'}
-    onValidatePackage={route.packageId ? onValidatePackageConfiguration : undefined}
+    onValidatePackage={packageId ? onValidatePackageConfiguration : undefined}
     packageValidationLabel={route.packageId ? (workspace.uiLocale === 'zh-Hant'
       ? '驗證生效設定' : 'Validate Effective Config') : undefined}
   />}</>;
@@ -546,7 +546,6 @@ function LoadResourceRouteView({ route, inlineLoadEnabled }: {
     environment={selectedEnvironment} environments={environments} environmentState={environmentState}
     environmentNotice={environmentNotice} onRetryEnvironments={() => setEnvironmentReload(value => value + 1)} inlineLoadEnabled={inlineLoadEnabled}
     onEnvironmentChange={onEnvironmentChange}
-    registerUnsavedChanges={navigation.registerUnsavedChanges}
     onBack={() => navigation.navigate(route.returnTo || '#/advanced-load')}
     onQuickLoad={(packageId, detail) => navigation.navigate({ kind: 'quick-load', packageId,
       templateId: detail.resourceId, model: detail.model || 'virtualUsers', environment: selectedEnvironment })} /></Suspense>;
@@ -555,6 +554,10 @@ function LoadResourceRouteView({ route, inlineLoadEnabled }: {
 export default function App() {
   const navigation = useRouteState();
   const [state, dispatch] = useReducer(appReducer, initialAppState);
+  const [access, setAccess] = useState({ operate: false, sessionKey: '' });
+  const onAccessChange = useCallback((operate: boolean, sessionKey: string) => {
+    setAccess(current => current.operate === operate && current.sessionKey === sessionKey ? current : { operate, sessionKey });
+  }, []);
   const [jobsRefreshing, setJobsRefreshing] = useState(false);
   const [jobsUpdatedAt, setJobsUpdatedAt] = useState<string | null>(null);
   const jobsRefreshCount = useRef(0);
@@ -581,19 +584,19 @@ export default function App() {
     const controller = new AbortController();
     setWorkspaceEnvironments([]);
     setWorkspaceProfilesStatus(selectedPackage ? 'loading' : 'ready');
-    if (selectedPackage) api.getDeclaredConfiguration(selectedPackage, controller.signal).then(configuration => {
+    if (access.operate && selectedPackage) api.getDeclaredConfiguration(selectedPackage, controller.signal).then(configuration => {
       if (!controller.signal.aborted) { setWorkspaceEnvironments((configuration.environments || []).filter(item => item.name && item.state === 'active').map(item => item.name)); setWorkspaceProfilesStatus('ready'); }
     }).catch(() => { if (!controller.signal.aborted) { setWorkspaceEnvironments([]); setWorkspaceProfilesStatus('error'); } });
     return () => controller.abort();
-  }, [selectedPackage]);
+  }, [access, selectedPackage]);
   useEffect(() => {
     const controller = new AbortController();
     const key = `${selectedPackage}\n${selectedEnvironment}`;
-    if (selectedPackage) api.getPackageManifest(selectedPackage, 'effective', selectedEnvironment || undefined, controller.signal).then(value => {
+    if (access.operate && selectedPackage) api.getPackageManifest(selectedPackage, 'effective', selectedEnvironment || undefined, controller.signal).then(value => {
       if (!controller.signal.aborted) setWorkspaceResolution({key, environment: value.environment, error: !value.environment});
     }).catch(() => { if (!controller.signal.aborted) setWorkspaceResolution({key, error: true}); });
     return () => controller.abort();
-  }, [selectedPackage, selectedEnvironment]);
+  }, [access, selectedPackage, selectedEnvironment]);
   const changeWorkspacePackage = useCallback((packageId: string) => setWorkspaceContext(current => current.packageId === packageId ? current : {packageId, environment: ''}), []);
   const changeWorkspaceEnvironment = useCallback((environment: string) => setWorkspaceContext(current => ({...current, environment})), []);
   const [scheduleIntent, setScheduleIntent] = useState<ValidatedScheduleIntent | null>(null);
@@ -620,13 +623,15 @@ export default function App() {
   }, [navigation.navigate]);
 
 
-  const loadPackages = useCallback(async (signal?: AbortSignal) => {
-    dispatch({ type: 'packages/loading' });
+  const packageRequestSequence = useRef(0);
+  const loadPackages = useCallback(async (signal?: AbortSignal, refresh = false) => {
+    const sequence = ++packageRequestSequence.current;
+    if (!refresh) dispatch({ type: 'packages/loading' });
     try {
       const response = await api.getPackages(signal);
-      dispatch({ type: 'packages/ready', data: Array.isArray(response.items) ? response.items : [] });
+      if (!signal?.aborted && sequence === packageRequestSequence.current) dispatch({ type: 'packages/ready', data: Array.isArray(response.items) ? response.items : [] });
     } catch (error) {
-      if (!signal?.aborted) dispatch({ type: 'packages/error', error: asError(error) });
+      if (!signal?.aborted && sequence === packageRequestSequence.current) dispatch({ type: 'packages/error', error: asError(error) });
     }
   }, []);
 
@@ -656,10 +661,6 @@ export default function App() {
       if (version.apiVersion !== '1') throw new Error('Incompatible ATT Server API version: expected v1.');
       if (controller.signal.aborted) return;
       dispatch({ type: 'version/ready', data: version });
-      if (navigation.route.kind !== 'job-console' && navigation.route.kind !== 'job-artifact' && !(navigation.route.kind === 'jobs' && navigation.route.standalone)) {
-        void loadPackages(controller.signal);
-        if (navigation.route.kind === 'dashboard') void loadJobs(controller.signal);
-      }
     }).catch(error => {
       if (controller.signal.aborted) return;
       const reason = asError(error);
@@ -668,21 +669,29 @@ export default function App() {
       dispatch({ type: 'jobs/error', error: reason });
     });
     return () => controller.abort();
-  }, [loadJobs, loadPackages, navigation.route.kind === 'job-console' || navigation.route.kind === 'job-artifact' || (navigation.route.kind === 'jobs' && !!navigation.route.standalone)]);
+  }, []);
 
-  const previousRouteKind = useRef(navigation.route.kind);
+  const standalone = navigation.route.kind === 'job-console' || navigation.route.kind === 'job-artifact'
+    || (navigation.route.kind === 'jobs' && Boolean(navigation.route.standalone));
   useEffect(() => {
-    const previous = previousRouteKind.current;
-    previousRouteKind.current = navigation.route.kind;
-    if (navigation.route.kind === 'dashboard' && previous !== 'dashboard') void loadJobs();
-  }, [navigation.route.kind, loadJobs]);
+    const controller = new AbortController();
+    if (access.operate && !standalone) void loadPackages(controller.signal);
+    else packageRequestSequence.current++;
+    return () => controller.abort();
+  }, [access, standalone, loadPackages]);
+  useEffect(() => {
+    if (!access.operate || navigation.route.kind !== 'dashboard') return;
+    const controller = new AbortController();
+    void loadJobs(controller.signal);
+    return () => controller.abort();
+  }, [access, navigation.route.kind, loadJobs]);
   const hasActiveDashboardJobs = state.jobs.status === 'ready' && state.jobs.data.some(job =>
     ['QUEUED', 'PREPARING', 'RUNNING', 'CANCEL_REQUESTED'].includes(String(job.status).toUpperCase()));
   useEffect(() => {
-    if (navigation.route.kind !== 'dashboard' || !hasActiveDashboardJobs) return;
+    if (!access.operate || navigation.route.kind !== 'dashboard' || !hasActiveDashboardJobs) return;
     const timer = window.setInterval(() => void loadJobs(), 5000);
     return () => window.clearInterval(timer);
-  }, [navigation.route.kind, hasActiveDashboardJobs, loadJobs]);
+  }, [access.operate, navigation.route.kind, hasActiveDashboardJobs, loadJobs]);
 
   const onPackageChange = useCallback((packageId: string) => {
     navigation.navigate({ kind: 'package', packageId });
@@ -794,7 +803,7 @@ export default function App() {
         registered={Boolean(registeredPackage)}
         packageLabel={registeredPackage?.name || packageRoute.packageId}
         onValidateContext={onValidateContext}
-        canManagePackageSource={registeredPackage?.canEditPackageContent === true}
+        onRefreshRegistry={() => void loadPackages(undefined, true)}
       />
     </Suspense>;
   } else {
@@ -842,6 +851,7 @@ export default function App() {
       showScheduledLoad={capabilities.loadSchedulingEnabled}
       selectedPackage={selectedPackage}
       selectedEnvironment={selectedEnvironment}
+      onAccessChange={onAccessChange}
       onPackageChange={changeWorkspacePackage}
       onEnvironmentChange={changeWorkspaceEnvironment}
       workspacePackages={state.packages.status === 'ready' ? state.packages.data.map(item => item.packageId) : []}

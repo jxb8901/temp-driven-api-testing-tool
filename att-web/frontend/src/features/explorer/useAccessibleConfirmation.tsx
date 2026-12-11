@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { readUiLocale, translateUiMessage } from '../../uiLocale';
-import './source-authoring.css';
+import './accessible-confirmation.css';
 
 export interface ConfirmationOptions {
   title: string;

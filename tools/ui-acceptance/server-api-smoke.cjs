@@ -11,8 +11,23 @@ async function inspectEditor(locator, tokenSelector) {
       tokenText: token?.textContent || '',
       tokenColor: token ? getComputedStyle(token).color : '',
       editorColor: content ? getComputedStyle(content).color : '',
+      backgroundColor: getComputedStyle(element).backgroundColor,
     };
   }, tokenSelector);
+}
+
+function contrastRatio(foreground, background) {
+  const luminance = color => {
+    const channels = color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+    if (!channels || channels.length !== 3) return 0;
+    const linear = channels.map(channel => {
+      const normalized = channel / 255;
+      return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  };
+  const first = luminance(foreground), second = luminance(background);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
 
 async function main() {
@@ -34,6 +49,13 @@ async function main() {
   const navigationEvents = [];
   const inspectionRequests = [];
   const packageResourceRequests = [];
+  const sourceAuthoringRequests = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (/\/(?:authoring-source|change-sets|source-history|package-configuration\/(?:drafts|history))(?:\/|$)/.test(path)) {
+      sourceAuthoringRequests.push(`${request.method()} ${path}`);
+    }
+  });
   page.on('response', response => {
     if (/\/(load-catalog|configuration|load-templates)(?:[/?]|$)/.test(response.url())) inspectionRequests.push(`${response.status()} ${new URL(response.url()).pathname}`);
     if (/\/packages\/payments\/resources\//.test(response.url())) packageResourceRequests.push(`${response.request().method()} ${response.status()} ${new URL(response.url()).pathname}${new URL(response.url()).search}`);
@@ -150,6 +172,8 @@ async function main() {
     await page.getByRole('tab', { name: 'Source' }).waitFor();
     await page.locator('.att-source-path code').getByText('tools/fpp/inspectFiles.yaml', { exact: true }).waitFor();
     await page.locator('.att-code-editor .cm-content').getByText('id: inspectFiles', { exact: false }).waitFor();
+    assert.equal(await page.locator('.att-code-editor .cm-content[contenteditable="true"]').count(), 0,
+      'Tool source remains a safe read-only inspection projection');
     const groupedToolSourceResponse = await page.request.get(`${origin}/tools/att/api/v1/packages/payments/resources/tool/${encodeURIComponent(groupedTool.resourceId)}/source`);
     assert.equal(groupedToolSourceResponse.status(), 200, 'the authenticated Tool source projection endpoint must be available');
     const groupedToolProjection = await groupedToolSourceResponse.json();
@@ -181,6 +205,8 @@ async function main() {
       'the deep link must preserve the reference across reload');
     await page.locator('.att-source-path code').getByText('tools/fpp/tool-group.yaml', { exact: true }).waitFor();
     await page.locator('.att-code-editor .cm-content').getByText('id: fpp', { exact: false }).waitFor();
+    assert.equal(await page.locator('.att-code-editor .cm-content[contenteditable="true"]').count(), 0,
+      'referenced Tool manifests remain read only');
     await page.reload();
     await page.locator('.att-source-path code').getByText('tools/fpp/tool-group.yaml', { exact: true }).waitFor();
     await page.goBack();
@@ -210,6 +236,8 @@ async function main() {
     await page.locator('.att-source-path code').getByText('templates/SCHEDULED/payload/request.xml', { exact: true }).waitFor();
     await page.locator('.att-package-source-file .att-code-editor .cm-content')
       .getByText('safe payload', { exact: false }).waitFor();
+    assert.equal(await page.locator('.att-package-source-file .cm-content[contenteditable="true"]').count(), 0,
+      'referenced Package files remain read-only projections');
     assert.ok((await page.locator('.att-package-source-file').innerText()).includes('safe payload'),
       'Dependencies must reopen the server-authorized safe file, including when the response is cached');
     await page.goBack();
@@ -241,6 +269,8 @@ async function main() {
     await page.getByRole('tabpanel', { name: 'Source' }).getByText('Code viewer ready.').waitFor();
     const editor = page.locator('.att-explorer-source .cm-editor');
     await editor.waitFor();
+    assert.equal(await editor.locator('.cm-content[contenteditable="true"]').count(), 0,
+      'the original Flow source is inspectable but cannot be edited in Studio');
     const activePageNonce = await page.locator('script[nonce]').evaluate(script => script.nonce);
     const editorState = await editor.evaluate(element => {
       const content = element.querySelector('.cm-content');
@@ -267,9 +297,17 @@ async function main() {
       'Copy must reproduce the complete authorized Source text, including authored CRLF separators');
     await page.getByRole('button', { name: 'Switch to dark theme' }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    // Wait for the active Source panel and its editor box to be laid out before
+    // sampling computed colors. Keep the content, geometry, and contrast checks
+    // below so a persistently hidden or unreadable editor still fails this test.
+    await page.locator('#att-explorer-panel-source').waitFor({ state: 'visible' });
+    await editor.waitFor({ state: 'visible' });
     const yamlDark = await inspectEditor(editor, '.att-token-property');
-    assert.ok(yamlDark.text.includes('&{../../SCHEDULED/payload/request.xml}') && yamlDark.height > 0, 'YAML Source text and layout must remain visible in the dark theme');
-    assert.ok(yamlDark.tokenText && yamlDark.tokenColor !== yamlDark.editorColor, 'YAML keys must have visible syntax color in the dark theme');
+    assert.ok(yamlDark.text.includes('&{../../SCHEDULED/payload/request.xml}') && yamlDark.height > 0,
+      `YAML Source text and layout must remain visible in the dark theme: ${JSON.stringify(yamlDark)}`);
+    assert.ok(yamlDark.tokenText && contrastRatio(yamlDark.tokenColor, yamlDark.backgroundColor) >= 4.5
+      && contrastRatio(yamlDark.editorColor, yamlDark.backgroundColor) >= 4.5,
+    `YAML source text and keys must meet normal-text contrast in the dark theme: ${JSON.stringify(yamlDark)}`);
     await page.getByText(/Some file references could not be verified/).waitFor();
     await page.getByRole('button', { name: 'Switch to light theme' }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
@@ -312,12 +350,15 @@ async function main() {
     const payloadSourceText = await payloadSource.evaluate(element => element.textContent || '');
     assert.ok(payloadSourceText.includes('<request>safe payload</request>'),
       `the safe package source should remain visible through CodeMirror: ${payloadSourceText}`);
+    assert.equal(await page.locator('.att-package-source-file .cm-content[contenteditable="true"]').count(), 0,
+      'Package file contents remain visible only through the safe read-only viewer');
     assert.equal(await page.locator('.att-code-language').last().textContent(), 'XML');
     assert.equal(await page.getByText('template-secret').count(), 0, 'classified source values must remain redacted');
 
     await page.goBack();
     await page.getByRole('heading', { name: 'Reference Flow' }).waitFor();
     if (process.env.ATT_UI_EXPLORER_ONLY === '1') {
+      assert.deepEqual(sourceAuthoringRequests, [], 'Tool and Package inspection must not request source authoring routes');
       assert.deepEqual(pageErrors, [], 'the packaged Explorer source flow must not throw browser errors');
       assert.deepEqual(consoleErrors.filter(message => /content security policy|refused to apply inline style/i.test(message)), [],
         'the packaged Explorer source flow must not violate CSP');
@@ -345,6 +386,8 @@ async function main() {
     await page.getByRole('treeitem', { name: /config\.yaml/ }).click();
     const configSource = page.locator('.att-config-source-view .att-code-editor .cm-content');
     await configSource.getByText('testcase:', { exact: false }).waitFor();
+    assert.equal(await page.locator('.att-config-source-view .cm-content[contenteditable="true"]').count(), 0,
+      'Runtime Config source remains a safe read-only projection');
     await page.getByText(/Safe read-only source/).waitFor();
 
     await page.goto(`${origin}/tools/att/ui/index.html#/packages/payments/testdata?environment=SIT&descriptor=generatedAccounts`);
@@ -353,6 +396,8 @@ async function main() {
       'Testdata should support a Package, Environment, and descriptor deep link');
     await page.getByRole('button', { name: /generatedAccounts/ }).click();
     await page.getByRole('button', { name: 'Preview first 50 generated records' }).click();
+    assert.equal(await page.locator('.att-testdata-workspace').getByRole('button', { name: 'Edit', exact: true }).count(), 0,
+      'Package Testdata inspection does not expose a source editing affordance');
     await page.getByRole('table').getByText('A-001000', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Package Configuration', exact: true }).click();
     await page.getByRole('region', { name: 'Package Configuration', exact: true }).waitFor();
@@ -470,6 +515,10 @@ async function main() {
     assert.equal(await page.locator('.att-code-editor').count(), 0, 'structured details must load before optional source');
     await page.getByRole('button', { name: 'Show YAML Source' }).click();
     await page.getByRole('region', { name: 'Load YAML Source', exact: true }).waitFor();
+    assert.equal(await page.locator('[aria-label="Load YAML Source"] .cm-content[contenteditable="true"]').count(), 0,
+      'the selected Environment LOAD source is available only in a read-only viewer');
+    assert.equal(await page.locator('[aria-label="Load YAML Source"] .cm-content[contenteditable="false"]').count(), 1,
+      'the selected Environment YAML remains visible in a non-editable code surface');
     await page.getByRole('button', { name: 'Back to LOAD Catalog' }).click();
     await page.getByRole('heading', { name: 'Scenarios', level: 1, exact: true }).waitFor();
     await page.locator('.att-load-environment-context').filter({ hasText: 'Environment: UAT' }).waitFor();
@@ -561,6 +610,7 @@ async function main() {
     assert.deepEqual(cspViolations, [], `the live Studio must not violate its CSP: ${JSON.stringify(cspViolations)}`);
     assert.deepEqual(pageErrors, [], 'the live ATT Studio UI must not throw browser errors');
     assert.deepEqual(consoleErrors.filter(message => /content security policy|refused to apply inline style/i.test(message)), [], 'the live Studio must not produce CSP console errors');
+    assert.deepEqual(sourceAuthoringRequests, [], 'safe Tool, Package, Runtime Config, and Environment inspection must never call source authoring routes');
     process.stdout.write('Packaged-WAR Playwright API smoke passed under /tools/att; source references, Configuration, Testdata, and Quick Load used the real Server API.\n');
   } catch (error) {
     const state = await page.locator('.att-load-catalog').innerText({ timeout: 1000 }).catch(() => 'Catalog not mounted');
