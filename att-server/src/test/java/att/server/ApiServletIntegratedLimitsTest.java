@@ -1123,8 +1123,9 @@ class ApiServletIntegratedLimitsTest {
         Files.writeString(testdata,"schemaVersion: att-testdata/v1.0\nid: accounts\nrecords: [{accountId: A-1001}]\n");
         String packageManifest="schemaVersion: att-package/v1\ndefaultEnvironment: SIT\ntestdata: {descriptors: [testdata/accounts.yaml]}\n";
         Files.writeString(packageRoot.resolve("package.yaml"),packageManifest);
-        String legacyEndpoint="http://127.0.0.1:45101",liveEndpoint="http://127.0.0.1:45102";
-        AtomicInteger legacyProbeCalls=new AtomicInteger(),liveProbeCalls=new AtomicInteger();
+        try(ApiPrometheusFixture legacyStub=new ApiPrometheusFixture(0,0);
+            ApiPrometheusFixture liveStub=new ApiPrometheusFixture(0,0)) {
+        String legacyEndpoint=legacyStub.url(),liveEndpoint=liveStub.url();
         Path runtimeConfig=writeSutMetricsConfig(sharedRuntimeConfig("live-sut-catalog-config"),
                     List.of(prometheusSource("prom","Legacy endpoint",legacyEndpoint,List.of("alice"),List.of(),List.of(),null,Map.of(),Map.of()),
                             prometheusSource("legacy-only","Legacy only",legacyEndpoint,List.of("alice"),List.of(),List.of(),null,Map.of(),Map.of())),
@@ -1136,13 +1137,12 @@ class ApiServletIntegratedLimitsTest {
                     packagePolicy,List.of("config/config.yaml"))) {
                 runtime.auth.createUser("alice","Alice","live source read test password","USER");
                 runtime.auth.createUser("admin","Admin","live source admin test password","ADMIN");
-                runtime.sutMetrics.setSourceConnectionProbeForTesting((sourceId,source)->{
-                    String url=String.valueOf(source.get("url"));
-                    if(legacyEndpoint.equals(url))legacyProbeCalls.incrementAndGet();
-                    else if(liveEndpoint.equals(url))liveProbeCalls.incrementAndGet();
-                    else throw new AssertionError("Unexpected non-stub SUT endpoint: "+url);
-                });
                 ApiServlet servlet=servlet(runtime);
+                Captured deniedConnectionTest=invokeAs(servlet,"POST","/admin/sut-metrics/sources/prom/test",
+                        Collections.emptyMap(),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(403,deniedConnectionTest.status,deniedConnectionTest.bodyText());
+                assertEquals(0,legacyStub.requests.get(),"Denied connection tests must not reach the legacy local stub.");
+                assertEquals(0,liveStub.requests.get(),"Authorization must complete before any connection probe.");
                 String packageState=revisionStoreState(packageRoot);
                 Path centralRoot=ServerConfig.runtimeConfigRoot(runtimeConfig);
                 String centralState=revisionStoreState(centralRoot);
@@ -1193,12 +1193,17 @@ class ApiServletIntegratedLimitsTest {
                                 prometheusSource("live-only","New live source",liveEndpoint,List.of("alice"),List.of(),List.of(),null,Map.of(),Map.of())),
                         List.of(),List.of(),List.of(baseProfile("live-profile","Live profile",List.of(
                                 Map.of("id","requests","title","Requests","unit","count","kind","gauge","query","up{instance=\"live-b\"}")))),false);
+                String editedConfig=Files.readString(runtimeConfig)
+                        .replace("environment: SIT","environment: UAT")
+                        .replace("environments:\n  SIT:\n    {}\n  UAT: {}","environments:\n  UAT: {}\n  SIT:\n    {}");
+                assertTrue(editedConfig.contains("environment: UAT")&&editedConfig.contains("  UAT: {}"),
+                        "The live test fixture selects UAT as the first SUT Environment in this Global Config observation.");
+                Files.writeString(runtimeConfig,editedConfig);
                 String editedManifest=packageManifest.replace("defaultEnvironment: SIT","defaultEnvironment: UAT");
                 Files.writeString(packageRoot.resolve("package.yaml"),editedManifest);
                 assertFalse(configuredPackageMatchesActive(packageRoot),
                         "The migration handoff must detect Package mirror edits against the transaction-backed active revision.");
                 String editedPackage=Files.readString(packageRoot.resolve("package.yaml"));
-                String editedConfig=Files.readString(runtimeConfig);
                 JsonNode retainedJobSnapshot=ServerRuntime.JSON.valueToTree(runtime.sutMetrics.snapshotForJob(legacyJobId));
                 assertEquals(acceptedLegacyJobSnapshot,retainedJobSnapshot,"Accepted Job SUT source remains exactly pinned after live Config edits.");
 
@@ -1208,6 +1213,8 @@ class ApiServletIntegratedLimitsTest {
                 JsonNode sharedSource=catalog.path("items").get(1);
                 assertEquals("prom",sharedSource.path("id").asText());
                 assertEquals("Live endpoint B",sharedSource.path("name").asText());
+                assertEquals("UAT",catalog.path("sourceContext").path("environment").asText());
+                assertEquals(sha256(Files.readAllBytes(runtimeConfig)),catalog.path("sourceContext").path("globalConfigSha256").asText());
                 assertEquals("LIVE",catalog.path("sourceContext").path("sourceRole").asText());
                 assertEquals("RECONCILIATION_REQUIRED",catalog.path("sourceContext").path("migrationHandoff").path("state").asText());
                 assertEquals("DIVERGED",catalog.path("sourceContext").path("migrationHandoff").path("scopes").get(0).path("state").asText());
@@ -1222,16 +1229,19 @@ class ApiServletIntegratedLimitsTest {
 
                 Captured sameIdTest=invokeAsAdmin(servlet,"admin","POST","/admin/sut-metrics/sources/prom/test",Collections.emptyMap(),new byte[0]);
                 assertEquals(200,sameIdTest.status,sameIdTest.bodyText());
-                assertEquals("LIVE",ServerRuntime.JSON.readTree(sameIdTest.body()).path("sourceContext").path("sourceRole").asText());
+                JsonNode sameIdTestBody=ServerRuntime.JSON.readTree(sameIdTest.body());
+                assertEquals("LIVE",sameIdTestBody.path("sourceContext").path("sourceRole").asText());
+                assertEquals("UAT",sameIdTestBody.path("sourceContext").path("environment").asText());
+                assertEquals(sha256(Files.readAllBytes(runtimeConfig)),sameIdTestBody.path("sourceContext").path("globalConfigSha256").asText());
                 assertEquals(packageState,revisionStoreState(packageRoot),"Live SUT source tests must not import Package mirror edits.");
                 Captured newIdTest=invokeAsAdmin(servlet,"admin","POST","/admin/sut-metrics/sources/live-only/test",Collections.emptyMap(),new byte[0]);
                 assertEquals(200,newIdTest.status,newIdTest.bodyText());
                 assertEquals(packageState,revisionStoreState(packageRoot),"New live SUT source tests must not import Package mirror edits.");
-                assertEquals(2,liveProbeCalls.get(),"Both same-ID updates and newly introduced IDs must test the configured live endpoint.");
-                assertEquals(0,legacyProbeCalls.get(),"No read action may contact the retained legacy endpoint.");
+                assertEquals(2,liveStub.requests.get(),"Both same-ID updates and newly introduced IDs must query the configured live endpoint stub.");
+                assertEquals(0,legacyStub.requests.get(),"No read action may contact the retained legacy endpoint stub.");
                 Captured removedIdTest=invokeAsAdmin(servlet,"admin","POST","/admin/sut-metrics/sources/legacy-only/test",Collections.emptyMap(),new byte[0]);
                 assertEquals(400,removedIdTest.status,removedIdTest.bodyText());
-                assertEquals(0,legacyProbeCalls.get());
+                assertEquals(0,legacyStub.requests.get());
                 assertEquals(packageState,revisionStoreState(packageRoot),"Missing live SUT source tests must not import Package mirror edits.");
 
                 Map<String,Object> previewScenario=Map.of("schemaVersion","att-load-observability/v1",
@@ -1245,7 +1255,9 @@ class ApiServletIntegratedLimitsTest {
                 assertEquals(200,previewResponse.status,previewResponse.bodyText());
                 assertTrue(preview.path("items").get(0).path("queryPreview").asText().contains("live-b"),preview.toString());
                 assertEquals("LIVE",preview.path("sourceContext").path("sourceRole").asText());
-                assertEquals(2,liveProbeCalls.get(),"Preview resolves the same live catalog and performs no external query.");
+                assertEquals("UAT",preview.path("sourceContext").path("environment").asText());
+                assertEquals(sha256(Files.readAllBytes(runtimeConfig)),preview.path("sourceContext").path("globalConfigSha256").asText());
+                assertEquals(2,liveStub.requests.get(),"Preview resolves the same live catalog and performs no connection query.");
                 assertEquals(packageState,revisionStoreState(packageRoot),
                         "Central SUT catalog, test, and preview reads must leave the Package active pointer unchanged.");
 
@@ -1294,7 +1306,18 @@ class ApiServletIntegratedLimitsTest {
                 assertEquals(centralState,revisionStoreState(centralRoot),"Live read and blocked cutover checks must leave Central Config pointers and revisions unchanged.");
                 assertEquals(editedPackage,Files.readString(packageRoot.resolve("package.yaml")));
                 assertEquals(editedConfig,Files.readString(runtimeConfig));
+
+                Path packageActivePointer=sourceRevisionActiveFile(packageRoot);
+                Files.delete(packageActivePointer);
+                Captured missingLegacyPointer=invokeAsAdmin(servlet,"admin","GET","/packages/p/sut-metrics/catalog",
+                        Map.of("environment","UAT"),null);
+                assertEquals(200,missingLegacyPointer.status,missingLegacyPointer.bodyText());
+                JsonNode missingPointerContext=ServerRuntime.JSON.readTree(missingLegacyPointer.body()).path("sourceContext");
+                JsonNode missingPointerPackageScope=missingPointerContext.path("migrationHandoff").path("scopes").get(1);
+                assertEquals("UNVERIFIED",missingPointerPackageScope.path("state").asText(),missingPointerContext.toString());
+                assertFalse(Files.exists(packageActivePointer),"A live read must surface a missing legacy pointer without creating it.");
             }
+        }
     }
 
     @Test void sutMetricsJobRouteRequiresJobOwnershipAndAuthorizedSourceReaders() throws Exception {
@@ -2095,6 +2118,17 @@ class ApiServletIntegratedLimitsTest {
             revisionIds=revisions.map(path->path.getFileName().toString()).sorted().toList();
         }
         return Files.readString(store.resolve("active"))+"\n"+String.join("\n",revisionIds);
+    }
+
+    private static Path sourceRevisionActiveFile(Path sourceRoot) throws Exception {
+        Path canonical=sourceRoot.toRealPath();
+        String prefix="."+canonical.getFileName()+".att-source-revisions-";
+        List<Path> stores;
+        try(var entries=Files.list(canonical.getParent())) {
+            stores=entries.filter(path->path.getFileName().toString().startsWith(prefix)).toList();
+        }
+        assertEquals(1,stores.size(),"Expected one registered SourceRevisionStore for "+canonical.getFileName());
+        return stores.get(0).resolve("active");
     }
 
     private static boolean configuredPackageMatchesActive(Path sourceRoot) throws Exception {

@@ -629,6 +629,33 @@ class ServerRuntimeTest {
         } finally {runtime.close();}
     }
 
+    @Test void registeredPackageUnderSymlinkedParentAliasIsCanonicalizedBeforeLiveReads() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name","").toLowerCase().contains("win"),
+                "Uses POSIX symlink behavior");
+        Path allowed=Files.createDirectories(temp.resolve("canonical-alias-allowed"));
+        Path packageRoot=Files.createDirectories(allowed.resolve("p"));
+        Files.writeString(packageRoot.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: SIT\n");
+        Path aliasParent=temp.resolve("canonical-alias-parent");
+        Files.createSymbolicLink(aliasParent,allowed);
+        Path aliasPackage=aliasParent.resolve("p");
+        Path runtimeConfig=Files.createDirectories(temp.resolve("canonical-alias-config/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.15\nenvironment: SIT\nenvironments: {SIT: {}}\n");
+        Path yaml=Files.writeString(temp.resolve("canonical-alias-server.yaml"),
+                "server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("canonical-alias-data"))+"\n"
+                        +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
+                        +"workers: {}\npackages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(allowed)+"\n"
+                        +"  entries:\n    p: "+ServerRuntimeTestSupport.yaml(aliasPackage)+"\n");
+        ServerConfig config=ServerConfig.load(yaml);
+        assertEquals(packageRoot.toRealPath(),config.packages.get("p"),
+                "Registry loading resolves an ancestor alias before the live-root equality check.");
+        try(ServerRuntime runtime=new ServerRuntime(config,null)) {
+            Map<String,Object> catalog=runtime.packageSutMetricsCatalog("p",null,"admin",true);
+            Map<?,?> sourceContext=(Map<?,?>)catalog.get("sourceContext");
+            assertEquals("p",sourceContext.get("packageId"));
+            assertEquals("SIT",sourceContext.get("environment"));
+        }
+    }
+
     @Test void workerCanLoadDriverFromSeparatelyConfiguredLibraryJar() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("external-driver-packages"));Path pkg=Files.createDirectory(allowed.resolve("package"));
         Path externalLibraries=Files.createDirectory(temp.resolve("external-worker-libraries"));Path webLibs=Files.createDirectory(temp.resolve("external-worker-web-libs"));
