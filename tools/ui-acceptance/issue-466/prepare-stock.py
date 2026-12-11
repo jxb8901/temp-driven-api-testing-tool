@@ -1,25 +1,64 @@
 import json
 import pathlib
 import shutil
+import socket
+import subprocess
 import sys
 import tarfile
+import uuid
+import zipfile
 import xml.etree.ElementTree as ET
 
-worktree, mode, port, editing, evidence, tomcat_home = sys.argv[1:]
+worktree, mode, port, editing, evidence, state_dir, tomcat_home = sys.argv[1:]
 root = pathlib.Path(evidence).resolve()
-worktree = pathlib.Path(worktree).resolve()
+state = pathlib.Path(state_dir).resolve()
+worktree = pathlib.Path(worktree).resolve(strict=True)
+stock = pathlib.Path(tomcat_home).resolve(strict=True)
 port = int(port)
 if mode not in ('container', 'local') or editing not in ('true', 'false', 'central-only', 'package-only') or not 1024 <= port <= 65535:
     raise SystemExit('Use container or local mode, a nonprivileged port, and false, true, central-only, or package-only legacy flags.')
 central_editing = editing in ('true', 'central-only')
 package_editing = editing in ('true', 'package-only')
-state = root / ('stock-' + mode + '-' + editing)
-if root.is_relative_to(worktree):
-    raise SystemExit("Keep the evidence directory outside the tested checkout.")
+paths = [root, state, worktree, stock]
+for index, first in enumerate(paths):
+    for second in paths[index + 1:]:
+        if first == second or first in second.parents or second in first.parents:
+            raise SystemExit('Fixture state, evidence, Tomcat installation and tested checkout must not overlap.')
+if root.exists() or state.exists():
+    raise SystemExit('Use new, empty evidence and state directories for each fixture.')
+if not root.parent.is_dir() or not state.parent.is_dir():
+    raise SystemExit('Evidence and state parents must already exist; use separate disposable directories.')
+try:
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', port))
+except OSError as failure:
+    raise SystemExit('The selected loopback port is unavailable.') from failure
+war_source = worktree / 'att-server/target/att-server-4.6.2.war'
+archive_source = worktree / 'att-dist/target/att-4.6.2-local.tar.gz'
+if not war_source.is_file() or not archive_source.is_file() or not (stock / 'conf/server.xml').is_file():
+    raise SystemExit('Build the tested checkout and provide stock Tomcat before preparing a fixture.')
+try:
+    with zipfile.ZipFile(war_source) as archive:
+        if archive.testzip() is not None:
+            raise SystemExit('The packaged WAR failed its ZIP integrity check.')
+    with tarfile.open(archive_source) as archive:
+        local_jars = [entry for entry in archive.getmembers()
+                      if entry.isfile() and pathlib.PurePosixPath(entry.name).parts
+                      == ('att-4.6.2-local', 'lib', 'att-local-4.6.2.jar')]
+        if len(local_jars) != 1:
+            raise SystemExit('The Local archive must contain exactly one version-matched runtime JAR.')
+except (OSError, tarfile.TarError, zipfile.BadZipFile) as failure:
+    raise SystemExit('The tested WAR or Local archive is unreadable.') from failure
+try:
+    ET.parse(stock / 'conf/server.xml')
+except (OSError, ET.ParseError) as failure:
+    raise SystemExit('The stock Tomcat server.xml is invalid.') from failure
+
+# Inputs are complete and pairwise isolated before either disposable directory is created.
+root.mkdir(mode=0o700)
 state.mkdir(mode=0o700)
 base = state / 'tomcat'
 home = state / 'att'
-stock = pathlib.Path(tomcat_home).resolve()
 shutil.copytree(stock / 'conf', base / 'conf')
 for folder in ['logs', 'temp', 'webapps', 'work']:
     (base / folder).mkdir()
@@ -125,4 +164,17 @@ packages:
       path: {json.dumps(str(packages / 'payments'))}
       editors: [shared-editor]
 ''')
+
+baseline_commit = subprocess.check_output(
+    ['git', '-C', str(worktree), 'rev-parse', 'HEAD'], text=True).strip()
+marker = {
+    'schema': 'att-466-disposable-fixture/v1',
+    'disposable': True,
+    'fixtureId': str(uuid.uuid4()),
+    'baselineCommit': baseline_commit,
+    'authMode': mode,
+    'legacyFlags': editing,
+    'tomcat': {'status': 'stopped'},
+}
+(state / '.att-466-disposable-fixture.json').write_text(json.dumps(marker, indent=2, sort_keys=True) + '\n')
 print(state)

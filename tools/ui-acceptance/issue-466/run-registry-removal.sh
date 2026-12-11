@@ -7,12 +7,12 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 scripts=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 evidence=${ATT_466_EVIDENCE_DIR:?Set ATT_466_EVIDENCE_DIR to a fresh private directory outside the checkout}
-mkdir -p "$evidence"
+state_dir=${ATT_466_STATE_DIR:?Set ATT_466_STATE_DIR to a fresh disposable fixture directory outside evidence and checkouts}
 worktree=$1
 port=$2
 export JAVA_HOME=${JAVA_HOME:?Set JAVA_HOME to the Java 17 installation}
 export CATALINA_HOME=${ATT_466_TOMCAT_HOME:?Set ATT_466_TOMCAT_HOME to stock Tomcat 10.1.24}
-state=$(python3 "$scripts/prepare-stock.py" "$worktree" container "$port" false "$evidence" "$CATALINA_HOME")
+state=$(python3 "$scripts/prepare-stock.py" "$worktree" container "$port" false "$evidence" "$state_dir" "$CATALINA_HOME")
 export CATALINA_BASE="$state/tomcat"
 export ATT_HOME="$state/att"
 export ATT_SERVER_CONFIG="$state/server.yaml"
@@ -22,6 +22,7 @@ pid=
 start_tomcat() {
     "$CATALINA_HOME/bin/catalina.sh" run >>"$state/tomcat.log" 2>&1 &
     pid=$!
+    python3 "$scripts/fixture-safety.py" running "$state" "$pid"
     for attempt in $(seq 1 70); do
         if curl --fail --silent --max-time 2 "$app/api/v1/health" >"$state/health.json"; then return; fi
         if ! kill -0 "$pid" 2>/dev/null; then tail -35 "$state/tomcat.log" >&2; exit 1; fi
@@ -32,8 +33,10 @@ start_tomcat() {
 }
 stop_tomcat() {
     if [ -n "$pid" ]; then
+        stopping_pid=$pid
         kill "$pid" 2>/dev/null || :
         wait "$pid" 2>/dev/null || :
+        python3 "$scripts/fixture-safety.py" stopped "$state" "$stopping_pid"
         pid=
     fi
 }
