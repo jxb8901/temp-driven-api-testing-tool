@@ -20,9 +20,6 @@ import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -98,7 +95,7 @@ class AuthenticationIntegrationTest {
         } finally {tomcat.stop();tomcat.destroy();restore(previousServerConfig);}
     }
 
-    @Test void packageManifestHttpPublicationEnforcesCsrfOwnerRevocationAndConflict() throws Exception {
+    @Test void retiredSourceAuthoringPreservesAuthenticationCsrfAndReadContracts() throws Exception {
         previousAttHome=System.getProperty("att.home");Path home=createLocalRuntime();System.setProperty("att.home",home.toString());
         Path packages=Files.createDirectories(temp.resolve("manifest-packages"));Path pkg=Files.createDirectories(packages.resolve("business-folder"));
         Path adminPackage=Files.createDirectories(packages.resolve("admin-business"));
@@ -149,293 +146,83 @@ class AuthenticationIntegrationTest {
             assertEquals(401,send(client,port,"GET",base+"/source",null,null,null).statusCode());
             HttpResponse<String> source=sendWithCookie(client,port,"GET",base+"/source",owner.cookie,null,null,null);
             assertEquals(200,source.statusCode(),source.body());
-            String digest=ServerRuntime.JSON.readTree(source.body()).path("manifestDigest").asText();assertTrue(digest.matches("[a-f0-9]{64}"));
-            String rawPath="/att/api/v1/packages/owner/authoring-source?type=manifest";
-            HttpResponse<String> raw=sendWithCookie(client,port,"GET",rawPath,owner.cookie,null,null,null);
-            assertEquals(200,raw.statusCode(),raw.body());assertEquals(original,ServerRuntime.JSON.readTree(raw.body()).path("text").asText());
-            assertEquals(ServerRuntime.JSON.readTree(raw.body()).path("sourceEtag").asText(),raw.headers().firstValue("ETag").orElseThrow());
-            assertEquals("private, no-store",raw.headers().firstValue("Cache-Control").orElseThrow());
-            HttpResponse<String> caseList=sendWithCookie(client,port,"GET","/att/api/v1/packages/owner/resources?type=case",owner.cookie,null,null,null);
-            assertEquals(200,caseList.statusCode(),caseList.body());
-            JsonNode caseItems=ServerRuntime.JSON.readTree(caseList.body()).path("items");String caseResourceId=null;
-            for(JsonNode item:caseItems)if("ready".equals(item.path("state").asText()))caseResourceId=item.path("resourceId").asText();
-            assertNotNull(caseResourceId,caseList.body());
-            String testcaseSourcePath="/att/api/v1/packages/owner/authoring-source?type=testcase&resourceId="
-                    +caseResourceId+"&selector=sidecar";
-            HttpResponse<String> testcaseSource=sendWithCookie(client,port,"GET",testcaseSourcePath,owner.cookie,null,null,null);
-            assertEquals(200,testcaseSource.statusCode(),testcaseSource.body());
-            assertEquals(sidecar,ServerRuntime.JSON.readTree(testcaseSource.body()).path("text").asText());
-            assertEquals(ServerRuntime.JSON.readTree(testcaseSource.body()).path("sourceEtag").asText(),
-                    testcaseSource.headers().firstValue("ETag").orElseThrow());
-            assertEquals(404,sendWithCookie(client,port,"GET",testcaseSourcePath+"&path=testcase%2Fother.yaml",
-                    owner.cookie,null,null,null).statusCode(),"The Testcase selector does not accept caller-supplied paths");
-            assertEquals(403,sendWithCookie(client,port,"GET",rawPath,other.cookie,null,null,null).statusCode());
-            assertEquals(403,sendWithCookie(client,port,"GET",rawPath,admin.cookie,null,null,null).statusCode(),"ADMIN does not receive Package USER or owner access");
-            assertEquals(403,sendWithCookie(client,port,"GET","/att/api/v1/packages/admin/authoring-source?type=manifest",admin.cookie,null,null,null).statusCode(),
-                    "A matching ADMIN login remains outside Package USER owner permissions");
-            assertEquals(403,sendWithCookie(client,port,"POST","/att/api/v1/jobs/run",admin.cookie,origin,admin.csrf,"{}").statusCode(),
-                    "A local ADMIN does not acquire RUN permission from being active");
-            assertEquals(403,sendWithCookie(client,port,"POST","/att/api/v1/jobs/load",admin.cookie,origin,admin.csrf,"{}").statusCode(),
-                    "A local ADMIN does not acquire LOAD permission from being active");
-            assertEquals(202,sendWithCookie(client,port,"POST","/att/api/v1/jobs/run",other.cookie,origin,other.csrf,
-                    "{\"packageId\":\"owner\",\"all\":true}").statusCode(),
-                    "Another active USER retains operational RUN rights for the registered Package");
-            assertEquals(401,send(client,port,"GET",rawPath,null,null,null).statusCode());
-            assertEquals(404,sendWithCookie(client,port,"GET",rawPath+"&redacted=false",owner.cookie,null,null,null).statusCode());
-            assertEquals(200,sendWithCookie(client,port,"GET","/att/api/v1/configuration/declared",admin.cookie,null,null,null).statusCode(),
-                    "ADMIN may inspect the safe Central Runtime Config projection");
-            assertEquals(403,sendWithCookie(client,port,"GET","/att/api/v1/configuration/authoring-source?path=config%2Fconfig.yaml",owner.cookie,null,null,null).statusCode(),
-                    "Package owners do not receive Central Runtime Config authoring access");
-            String centralPath="/att/api/v1/configuration/authoring-source?path=config%2Fconfig.yaml";
-            Path centralSource=home.resolve("config/config.yaml");String centralText=Files.readString(centralSource);
-            HttpResponse<String> central=sendWithCookie(client,port,"GET",centralPath,admin.cookie,null,null,null);
-            assertEquals(200,central.statusCode(),central.body());
-            assertEquals(centralText,ServerRuntime.JSON.readTree(central.body()).path("text").asText());
-            assertEquals("private, no-store",central.headers().firstValue("Cache-Control").orElseThrow());
-            assertEquals(200,sendWithCookie(client,port,"GET","/att/api/v1/configuration/source-history",admin.cookie,null,null,null).statusCode());
-            assertEquals(403,sendWithCookie(client,port,"GET","/att/api/v1/configuration/source-history",owner.cookie,null,null,null).statusCode());
-            List<String> embeddedProtectedRecords=List.of(
-                    "schemaVersion: att-package/v1\npayload: |\n  classification: secret\n  value: route-block-canary\n",
-                    "schemaVersion: att-package/v1\npayload: >\n  classification: secret\n  value: route-folded-canary\n",
-                    "schemaVersion: att-package/v1\npayload: |\n  <payload>{&quot;classification&quot;:&quot;secret&quot;,&quot;value&quot;:&quot;route-xml-text-canary&quot;}</payload>\n",
-                    "schemaVersion: att-package/v1\npayload: |\n  <payload value=\"{&quot;classification&quot;:&quot;secret&quot;,&quot;value&quot;:&quot;route-xml-attribute-canary&quot;}\"/>\n",
-                    "schemaVersion: att-package/v1\npayload: |\n  <payload><![CDATA[{\"classification\":\"secret\",\"value\":\"route-xml-cdata-canary\"}]]></payload>\n",
-                    "schemaVersion: att-package/v1\npayload: |\n  records:\n    opaqueConfigValue: route-configured-canary\n",
-                    "schemaVersion: att-package/v1\npayload: \"{\\\"classification\\\":\\\"secret\\\",\\\"value\\\":\\\"route-escaped-canary\\\"}\"\n");
-            for(String embedded:embeddedProtectedRecords) {
-                Files.writeString(pkg.resolve("package.yaml"),embedded);
-                assertEquals(404,sendWithCookie(client,port,"GET",rawPath,owner.cookie,null,null,null).statusCode(),
-                        "The owner-only Package source route must withhold protected embedded scalar content");
-                Files.writeString(centralSource,embedded);
-                HttpResponse<String> centralMirrorEdit=sendWithCookie(client,port,"GET",centralPath,admin.cookie,null,null,null);
-                assertEquals(200,centralMirrorEdit.statusCode(),centralMirrorEdit.body());
-                assertEquals(centralText,ServerRuntime.JSON.readTree(centralMirrorEdit.body()).path("text").asText(),
-                        "Central authoring reads only the active approved revision, not direct deployment-mirror edits");
+            JsonNode safeManifest=ServerRuntime.JSON.readTree(source.body());
+            assertTrue(safeManifest.path("manifestDigest").asText().matches("[a-f0-9]{64}"));
+            assertFalse(safeManifest.path("canEdit").asBoolean(true));
+            Path centralSource=home.resolve("config/config.yaml");
+            byte[] centralBefore=Files.readAllBytes(centralSource);
+            byte[] workbookBefore=Files.readAllBytes(workbookPath);
+            Path snapshotPath=pkg.resolve("testcase/cases.xml");
+            byte[] snapshotBefore=Files.readAllBytes(snapshotPath);
+            String api="/att/api/v1";
+            String ownerPackage=api+"/packages/owner";
+            String fixtures="{\"source\":\"retired-draft-fixture\"}";
+            String manifestDraft=base+"/drafts/M00000000000000000000000000000000";
+            String changeSet=ownerPackage+"/change-sets/CS00000000000000000000000000000000";
+
+            for(String route:List.of(base+"/history",manifestDraft+"/source",ownerPackage+"/source-history",
+                    ownerPackage+"/source-history/diff",ownerPackage+"/authoring-source?type=manifest",
+                    ownerPackage+"/authoring-source?type=tool",
+                    ownerPackage+"/authoring-source?type=file",ownerPackage+"/authoring-source?type=testdata")) {
+                assertRetired(sendWithCookie(client,port,"GET",route,owner.cookie,null,null,null));
+                assertRetired(sendWithCookie(client,port,"GET",route,editor.cookie,null,null,null));
             }
-            Files.writeString(pkg.resolve("package.yaml"),original);Files.writeString(centralSource,centralText);
-            String candidate="schemaVersion: att-package/v1\ndefaultEnvironment: SIT\ndefaults: {timeoutMs: 12000}\n";
-            String body=ServerRuntime.JSON.writeValueAsString(Map.of("source",candidate,"expectedManifestDigest",digest));
-            assertEquals(403,sendWithCookie(client,port,"POST",base+"/drafts",owner.cookie,origin,null,body).statusCode());
-            assertEquals(403,sendWithCookie(client,port,"POST",base+"/drafts",owner.cookie,"https://attacker.example",owner.csrf,body).statusCode());
-            assertEquals(403,sendWithCookie(client,port,"POST",base+"/drafts",other.cookie,origin,other.csrf,body).statusCode());
-            assertEquals(403,sendWithCookie(client,port,"POST",base+"/drafts",admin.cookie,origin,admin.csrf,body).statusCode());
-            HttpResponse<String> staged=sendWithCookie(client,port,"POST",base+"/drafts",owner.cookie,origin,owner.csrf,body);
-            assertEquals(200,staged.statusCode(),staged.body());String id=ServerRuntime.JSON.readTree(staged.body()).path("draftId").asText();
+            for(String route:List.of(base+"/drafts",base+"/rollback",manifestDraft+"/validate",manifestDraft+"/review",
+                    manifestDraft+"/publish",manifestDraft+"/discard",ownerPackage+"/native-testcase-preview",
+                    ownerPackage+"/change-sets",ownerPackage+"/change-sets/import",changeSet+"/validate",changeSet+"/review",
+                    changeSet+"/publish",changeSet+"/discard",changeSet+"/generate-snapshot",ownerPackage+"/source-history/restore")) {
+                assertRetired(sendWithCookie(client,port,"POST",route,owner.cookie,origin,owner.csrf,fixtures));
+            }
+            for(String method:List.of("PUT","PATCH","DELETE")) {
+                assertRetired(sendWithCookie(client,port,method,changeSet+"/publish",editor.cookie,origin,editor.csrf,fixtures));
+            }
+            for(String route:List.of("/configuration/authoring-source?path=config%2Fconfig.yaml",
+                    "/configuration/source-history","/configuration/source-history/diff","/configuration/change-sets/C1/impact")) {
+                assertRetired(sendWithCookie(client,port,"GET",api+route,admin.cookie,null,null,null));
+                assertEquals(403,sendWithCookie(client,port,"GET",api+route,owner.cookie,null,null,null).statusCode());
+            }
+            for(String route:List.of("/configuration/change-sets","/configuration/source-history/restore",
+                    "/configuration/change-sets/C1/validate","/configuration/change-sets/C1/review",
+                    "/configuration/change-sets/C1/publish","/configuration/change-sets/C1/discard")) {
+                assertRetired(sendWithCookie(client,port,"POST",api+route,admin.cookie,origin,admin.csrf,fixtures));
+            }
+            String retired=ownerPackage+"/authoring-source?type=manifest";
+            assertEquals(401,send(client,port,"GET",retired,null,null,null).statusCode());
+            assertEquals(403,sendWithCookie(client,port,"GET",retired,other.cookie,null,null,null).statusCode());
+            assertEquals(403,sendWithCookie(client,port,"GET",retired,admin.cookie,null,null,null).statusCode());
+            assertEquals(403,sendWithCookie(client,port,"GET",api+"/packages/default/authoring-source",
+                    owner.cookie,null,null,null).statusCode());
+            HttpResponse<String> noCsrf=sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,origin,null,fixtures);
+            assertEquals(403,noCsrf.statusCode());
+            assertEquals("ATT-AUTH-CSRF-INVALID",ServerRuntime.JSON.readTree(noCsrf.body()).path("error").path("code").asText());
+            HttpResponse<String> crossOrigin=sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,
+                    "https://different-origin.example",owner.csrf,fixtures);
+            assertEquals(403,crossOrigin.statusCode());
+            assertEquals("ATT-SERVER-ORIGIN-MISMATCH",ServerRuntime.JSON.readTree(crossOrigin.body()).path("error").path("code").asText());
+
+            assertEquals(200,sendWithCookie(client,port,"GET",api+"/configuration/declared",admin.cookie,null,null,null).statusCode());
+            assertEquals(200,sendWithCookie(client,port,"GET",ownerPackage+"/resources?type=case",other.cookie,null,null,null).statusCode());
+            JsonNode files=ServerRuntime.JSON.readTree(sendWithCookie(client,port,"GET",ownerPackage+"/resources/files",
+                    owner.cookie,null,null,null).body());
+            assertFalse(files.path("canEdit").asBoolean(true));
+            for(ManifestSession session:List.of(owner,editor,admin)) {
+                JsonNode caps=ServerRuntime.JSON.readTree(sendWithCookie(client,port,"GET",api+"/auth/capabilities",
+                        session.cookie,null,null,null).body()).path("capabilities");
+                assertFalse(caps.path("sourceEditing").asBoolean(true));
+                assertEquals(session==admin,caps.path("systemSettingsWrite").asBoolean());
+                assertEquals(session!=admin,caps.path("operate").asBoolean());
+            }
+            assertEquals(403,sendWithCookie(client,port,"POST",api+"/jobs/run",admin.cookie,origin,admin.csrf,"{}").statusCode());
+            assertEquals(202,sendWithCookie(client,port,"POST",api+"/jobs/run",other.cookie,origin,other.csrf,
+                    "{\"packageId\":\"owner\",\"all\":true}").statusCode());
             assertEquals(original,Files.readString(pkg.resolve("package.yaml")));
-            for(String action:List.of("validate","review")) {
-                HttpResponse<String> response=sendWithCookie(client,port,"POST",base+"/drafts/"+id+"/"+action,owner.cookie,origin,owner.csrf,"{}");
-                assertEquals(200,response.statusCode(),response.body());assertEquals(original,Files.readString(pkg.resolve("package.yaml")));
-            }
-            HttpResponse<String> published=sendWithCookie(client,port,"POST",base+"/drafts/"+id+"/publish",owner.cookie,origin,owner.csrf,"{}");
-            assertEquals(200,published.statusCode(),published.body());assertEquals(candidate,Files.readString(pkg.resolve("package.yaml")));
-            assertEquals(200,sendWithCookie(client,port,"GET",base+"/history",owner.cookie,null,null,null).statusCode());
-            String currentManifestDigest=PackageManifestPublisher.digest(candidate.getBytes(StandardCharsets.UTF_8));
-            String rollbackBody=ServerRuntime.JSON.writeValueAsString(Map.of("revision",digest,"expectedManifestDigest",currentManifestDigest));
-            HttpResponse<String> rollback=sendWithCookie(client,port,"POST",base+"/rollback",owner.cookie,origin,owner.csrf,rollbackBody);
-            assertEquals(200,rollback.statusCode(),rollback.body());String rollbackId=ServerRuntime.JSON.readTree(rollback.body()).path("draftId").asText();
-            String rollbackSourcePath=base+"/drafts/"+rollbackId+"/source";
-            assertEquals(403,sendWithCookie(client,port,"GET",rollbackSourcePath,other.cookie,null,null,null).statusCode());
-            assertEquals(403,sendWithCookie(client,port,"GET",rollbackSourcePath,admin.cookie,null,null,null).statusCode());
-            HttpResponse<String> rollbackSource=sendWithCookie(client,port,"GET",rollbackSourcePath,owner.cookie,null,null,null);
-            assertEquals(200,rollbackSource.statusCode(),rollbackSource.body());
-            assertEquals("private, no-store",rollbackSource.headers().firstValue("Cache-Control").orElseThrow());
-            JsonNode rollbackSourceBody=ServerRuntime.JSON.readTree(rollbackSource.body());
-            assertEquals(rollbackId,rollbackSourceBody.path("draftId").asText());
-            assertEquals(original,rollbackSourceBody.path("source").asText());
-            assertEquals(digest,rollbackSourceBody.path("sourceDigest").asText());
-            assertEquals(currentManifestDigest,rollbackSourceBody.path("expectedManifestDigest").asText());
-            HttpResponse<String> discardedRollback=sendWithCookie(client,port,"POST",base+"/drafts/"+rollbackId+"/discard",owner.cookie,origin,owner.csrf,"{}");
-            assertEquals(200,discardedRollback.statusCode(),discardedRollback.body());
-            String sourceHistoryPath="/att/api/v1/packages/owner/source-history";
-            HttpResponse<String> sourceHistory=sendWithCookie(client,port,"GET",sourceHistoryPath,owner.cookie,null,null,null);
-            assertEquals(200,sourceHistory.statusCode(),sourceHistory.body());
-            assertEquals("private, no-store",sourceHistory.headers().firstValue("Cache-Control").orElseThrow());
-            JsonNode sourceHistoryBody=ServerRuntime.JSON.readTree(sourceHistory.body());
-            assertTrue(sourceHistoryBody.path("currentSourceRevision").isTextual());
-            assertTrue(sourceHistoryBody.path("registryRevision").isTextual());
-            assertEquals(ChangeSetPublisher.MAX_HISTORY_RECORDS,sourceHistoryBody.path("retention").path("transactionLimit").asInt());
-            assertEquals("within_limit",sourceHistoryBody.path("retention").path("state").asText());
-            JsonNode publication=sourceHistoryBody.path("items").get(0);
-            String beforeSnapshot=publication.path("beforeSnapshotId").asText();
-            String afterSnapshot=publication.path("afterSnapshotId").asText();
-            assertTrue(publication.path("changedResources").toString().contains("package.yaml"));
-            String diffPath=sourceHistoryPath+"/diff?beforeSnapshotId="+beforeSnapshot+"&afterSnapshotId="+afterSnapshot+"&path=package.yaml";
-            HttpResponse<String> sourceDiff=sendWithCookie(client,port,"GET",diffPath,owner.cookie,null,null,null);
-            assertEquals(200,sourceDiff.statusCode(),sourceDiff.body());
-            assertEquals(original,ServerRuntime.JSON.readTree(sourceDiff.body()).path("items").get(0).path("beforeContent").asText());
-            assertEquals(candidate,ServerRuntime.JSON.readTree(sourceDiff.body()).path("items").get(0).path("afterContent").asText());
-            HttpResponse<String> safeHistory=sendWithCookie(client,port,"GET",sourceHistoryPath,other.cookie,null,null,null);
-            assertEquals(200,safeHistory.statusCode(),safeHistory.body());
-            assertFalse(safeHistory.body().contains("package.yaml"));assertFalse(safeHistory.body().contains("defaultEnvironment"));
-            assertTrue(ServerRuntime.JSON.readTree(safeHistory.body()).path("items").get(0).path("changedResourceCount").asInt()>0);
-            HttpResponse<String> safeDiff=sendWithCookie(client,port,"GET",diffPath,other.cookie,null,null,null);
-            assertEquals(200,safeDiff.statusCode(),safeDiff.body());
-            assertEquals(Boolean.FALSE,ServerRuntime.JSON.readTree(safeDiff.body()).path("items").get(0).path("contentAvailable").asBoolean());
-
-            String restoreBody=ServerRuntime.JSON.writeValueAsString(Map.of("snapshotId",beforeSnapshot,
-                    "expectedSourceRevision",sourceHistoryBody.path("currentSourceRevision").asText(),
-                    "registryRevision",sourceHistoryBody.path("registryRevision").asText()));
-            HttpResponse<String> restore=sendWithCookie(client,port,"POST",sourceHistoryPath+"/restore",owner.cookie,origin,owner.csrf,restoreBody);
-            assertEquals(201,restore.statusCode(),restore.body());
-            String restoreId=ServerRuntime.JSON.readTree(restore.body()).path("changeSetId").asText();
-            for(String action:List.of("validate","review")) {
-                HttpResponse<String> response=sendWithCookie(client,port,"POST","/att/api/v1/packages/owner/change-sets/"+restoreId+"/"+action,
-                        owner.cookie,origin,owner.csrf,"{}");
-                assertEquals(200,response.statusCode(),response.body());
-            }
-            HttpResponse<String> restored=sendWithCookie(client,port,"POST","/att/api/v1/packages/owner/change-sets/"+restoreId+"/publish",
-                    owner.cookie,origin,owner.csrf,"{}");
-            assertEquals(200,restored.statusCode(),restored.body());assertEquals(original,Files.readString(pkg.resolve("package.yaml")));
-            JsonNode restoreHistory=ServerRuntime.JSON.readTree(sendWithCookie(client,port,"GET",sourceHistoryPath,owner.cookie,null,null,null).body());
-            assertEquals("SOURCE_RESTORE_PUBLISH",restoreHistory.path("items").get(0).path("action").asText());
-            assertEquals(beforeSnapshot,restoreHistory.path("items").get(0).path("restoredFromSnapshotId").asText());
-            HttpResponse<String> firstHistoryPage=sendWithCookie(client,port,"GET",sourceHistoryPath+"?offset=0&limit=1",owner.cookie,null,null,null);
-            assertEquals(200,firstHistoryPage.statusCode(),firstHistoryPage.body());
-            JsonNode firstHistoryPageBody=ServerRuntime.JSON.readTree(firstHistoryPage.body());
-            assertEquals(1,firstHistoryPageBody.path("items").size());assertEquals(2,firstHistoryPageBody.path("total").asInt());
-            assertTrue(firstHistoryPageBody.path("hasMore").asBoolean(),"The first history page reports another retained transaction");
-            HttpResponse<String> secondHistoryPage=sendWithCookie(client,port,"GET",sourceHistoryPath+"?offset=1&limit=1",owner.cookie,null,null,null);
-            assertEquals(200,secondHistoryPage.statusCode(),secondHistoryPage.body());
-            JsonNode secondHistoryPageBody=ServerRuntime.JSON.readTree(secondHistoryPage.body());
-            assertEquals(1,secondHistoryPageBody.path("items").size());assertFalse(secondHistoryPageBody.path("hasMore").asBoolean());
-            assertEquals(publication.path("transactionId").asText(),secondHistoryPageBody.path("items").get(0).path("transactionId").asText());
-
-            HttpResponse<String> editorPackages=sendWithCookie(client,port,"GET","/att/api/v1/packages",editor.cookie,null,null,null);
-            assertEquals(200,editorPackages.statusCode(),editorPackages.body());
-            JsonNode editorPackage=null;
-            for(JsonNode item:ServerRuntime.JSON.readTree(editorPackages.body()).path("items"))
-                if("owner".equals(item.path("packageId").asText()))editorPackage=item;
-            assertNotNull(editorPackage,editorPackages.body());
-            assertTrue(editorPackage.path("canEditPackageContent").asBoolean(),
-                    "An active USER explicitly assigned to a Package receives the edit capability");
-
-            HttpResponse<String> editorManifestSource=sendWithCookie(client,port,"GET",base+"/source",editor.cookie,null,null,null);
-            assertEquals(200,editorManifestSource.statusCode(),editorManifestSource.body());
-            String editorOriginalDigest=ServerRuntime.JSON.readTree(editorManifestSource.body()).path("manifestDigest").asText();
-            assertEquals(PackageManifestPublisher.digest(original.getBytes(StandardCharsets.UTF_8)),editorOriginalDigest);
-            String editorCandidate=original+"# published by assigned editor\n";
-            String editorDraftBody=ServerRuntime.JSON.writeValueAsString(Map.of("source",editorCandidate,
-                    "expectedManifestDigest",editorOriginalDigest));
-            assertEquals(403,sendWithCookie(client,port,"POST",base+"/drafts",other.cookie,origin,other.csrf,editorDraftBody).statusCode(),
-                    "An unassigned USER cannot stage Manifest edits");
-            assertEquals(403,sendWithCookie(client,port,"POST",base+"/drafts",admin.cookie,origin,admin.csrf,editorDraftBody).statusCode(),
-                    "An ADMIN listed as an editor does not receive Package USER edit authority");
-            HttpResponse<String> editorStaged=sendWithCookie(client,port,"POST",base+"/drafts",editor.cookie,origin,editor.csrf,editorDraftBody);
-            assertEquals(200,editorStaged.statusCode(),editorStaged.body());
-            String editorDraftId=ServerRuntime.JSON.readTree(editorStaged.body()).path("draftId").asText();
-            for(String action:List.of("validate","review")) {
-                HttpResponse<String> response=sendWithCookie(client,port,"POST",base+"/drafts/"+editorDraftId+"/"+action,
-                        editor.cookie,origin,editor.csrf,"{}");
-                assertEquals(200,response.statusCode(),response.body());
-            }
-            HttpResponse<String> editorPublished=sendWithCookie(client,port,"POST",base+"/drafts/"+editorDraftId+"/publish",
-                    editor.cookie,origin,editor.csrf,"{}");
-            assertEquals(200,editorPublished.statusCode(),editorPublished.body());
-            assertEquals(editorCandidate,Files.readString(pkg.resolve("package.yaml")));
-            JsonNode editorManifestHistory=ServerRuntime.JSON.readTree(sendWithCookie(client,port,"GET",base+"/history",
-                    editor.cookie,null,null,null).body()).path("items");
-            assertTrue(java.util.stream.StreamSupport.stream(editorManifestHistory.spliterator(),false)
-                    .anyMatch(item->editorOriginalDigest.equals(item.path("manifestDigest").asText())),
-                    "The assigned editor can inspect shared Manifest revision history");
-            String editorCandidateDigest=PackageManifestPublisher.digest(editorCandidate.getBytes(StandardCharsets.UTF_8));
-            String editorRollbackBody=ServerRuntime.JSON.writeValueAsString(Map.of("revision",editorOriginalDigest,
-                    "expectedManifestDigest",editorCandidateDigest));
-            HttpResponse<String> editorRollback=sendWithCookie(client,port,"POST",base+"/rollback",editor.cookie,
-                    origin,editor.csrf,editorRollbackBody);
-            assertEquals(200,editorRollback.statusCode(),editorRollback.body());
-            String editorRollbackId=ServerRuntime.JSON.readTree(editorRollback.body()).path("draftId").asText();
-            for(String action:List.of("validate","review"))
-                assertEquals(200,sendWithCookie(client,port,"POST",base+"/drafts/"+editorRollbackId+"/"+action,
-                        editor.cookie,origin,editor.csrf,"{}").statusCode());
-            HttpResponse<String> editorRestored=sendWithCookie(client,port,"POST",base+"/drafts/"+editorRollbackId+"/publish",
-                    editor.cookie,origin,editor.csrf,"{}");
-            assertEquals(200,editorRestored.statusCode(),editorRestored.body());
-            assertEquals(original,Files.readString(pkg.resolve("package.yaml")),
-                    "The assigned editor can publish a rollback from shared Manifest history");
-
-            HttpResponse<String> editorCaseList=sendWithCookie(client,port,"GET","/att/api/v1/packages/owner/resources?type=case",
-                    editor.cookie,null,null,null);
-            assertEquals(200,editorCaseList.statusCode(),editorCaseList.body());
-            String editorCaseResourceId=null;
-            for(JsonNode item:ServerRuntime.JSON.readTree(editorCaseList.body()).path("items"))
-                if("ready".equals(item.path("state").asText()))editorCaseResourceId=item.path("resourceId").asText();
-            assertNotNull(editorCaseResourceId,editorCaseList.body());
-            String editorTestcaseSourcePath="/att/api/v1/packages/owner/authoring-source?type=testcase&resourceId="
-                    +editorCaseResourceId+"&selector=sidecar";
-            HttpResponse<String> editorTestcaseSource=sendWithCookie(client,port,"GET",editorTestcaseSourcePath,
-                    editor.cookie,null,null,null);
-            assertEquals(200,editorTestcaseSource.statusCode(),editorTestcaseSource.body());
-            JsonNode editorTestcaseSourceBody=ServerRuntime.JSON.readTree(editorTestcaseSource.body());
-            assertEquals(sidecar,editorTestcaseSourceBody.path("text").asText());
-            assertEquals(403,sendWithCookie(client,port,"GET",editorTestcaseSourcePath,other.cookie,null,null,null).statusCode(),
-                    "An unassigned USER cannot read raw Testcase sidecars");
-            assertEquals(403,sendWithCookie(client,port,"GET",editorTestcaseSourcePath,admin.cookie,null,null,null).statusCode(),
-                    "An ADMIN listed as an editor cannot read raw Testcase sidecars");
-
-            byte[] candidateWorkbookBytes;
-            try(Workbook candidateWorkbook=new XSSFWorkbook(new ByteArrayInputStream(Files.readAllBytes(workbookPath)));
-                ByteArrayOutputStream output=new ByteArrayOutputStream()) {
-                candidateWorkbook.getSheet("Cases").getRow(1).getCell(2).setCellValue("published by shared editor");
-                candidateWorkbook.write(output);candidateWorkbookBytes=output.toByteArray();
-            }
-            String editorChangeSetPath="/att/api/v1/packages/owner/change-sets";
-            Map<String,Object> workbookOperation=Map.of("operation","replace","path","testcase/cases.xlsx",
-                    "contentBase64",Base64.getEncoder().encodeToString(candidateWorkbookBytes));
-            Map<String,Object> editorChangeSetBody=Map.of("baseSourceRevision",editorTestcaseSourceBody.path("baseSourceRevision").asText(),
-                    "registryRevision",editorTestcaseSourceBody.path("registryRevision").asText(),"operations",List.of(workbookOperation));
-            String editorChangeSetJson=ServerRuntime.JSON.writeValueAsString(editorChangeSetBody);
-            assertEquals(403,sendWithCookie(client,port,"POST",editorChangeSetPath,other.cookie,origin,other.csrf,
-                    editorChangeSetJson).statusCode(),"An unassigned USER cannot stage Testcase workbook changes");
-            assertEquals(403,sendWithCookie(client,port,"POST",editorChangeSetPath,admin.cookie,origin,admin.csrf,
-                    editorChangeSetJson).statusCode(),"An ADMIN cannot stage Testcase workbook changes");
-            HttpResponse<String> editorChangeSet=sendWithCookie(client,port,"POST",editorChangeSetPath,editor.cookie,
-                    origin,editor.csrf,editorChangeSetJson);
-            assertEquals(201,editorChangeSet.statusCode(),editorChangeSet.body());
-            String editorChangeSetId=ServerRuntime.JSON.readTree(editorChangeSet.body()).path("changeSetId").asText();
-            String snapshotBody=ServerRuntime.JSON.writeValueAsString(Map.of(
-                    "expectedSourceRevision",editorTestcaseSourceBody.path("baseSourceRevision").asText(),
-                    "workbookPath","testcase/cases.xlsx",
-                    "expectedWorkbookHash",sha256Bytes(candidateWorkbookBytes),
-                    "expectedSidecarHash",sha256Bytes(sidecar.getBytes(StandardCharsets.UTF_8))));
-            HttpResponse<String> generatedSnapshot=sendWithCookie(client,port,"POST",editorChangeSetPath+"/"+editorChangeSetId+"/generate-snapshot",
-                    editor.cookie,origin,editor.csrf,snapshotBody);
-            assertEquals(200,generatedSnapshot.statusCode(),generatedSnapshot.body());
-            assertEquals("testcase/cases.xml",ServerRuntime.JSON.readTree(generatedSnapshot.body()).path("snapshotPath").asText());
-            for(String action:List.of("validate","review")) {
-                HttpResponse<String> response=sendWithCookie(client,port,"POST",editorChangeSetPath+"/"+editorChangeSetId+"/"+action,
-                        editor.cookie,origin,editor.csrf,"{}");
-                assertEquals(200,response.statusCode(),response.body());
-            }
-            HttpResponse<String> testcasePublished=sendWithCookie(client,port,"POST",editorChangeSetPath+"/"+editorChangeSetId+"/publish",
-                    editor.cookie,origin,editor.csrf,"{}");
-            assertEquals(200,testcasePublished.statusCode(),testcasePublished.body());
-            assertArrayEquals(candidateWorkbookBytes,Files.readAllBytes(workbookPath));
-            String publishedSnapshot=Files.readString(pkg.resolve("testcase/cases.xml"));
-            assertTrue(publishedSnapshot.contains("published by shared editor"),publishedSnapshot);
-
-            assertEquals(200,sendWithCookie(client,port,"DELETE","/att/api/v1/auth/users/editor",admin.cookie,
-                    origin,admin.csrf,"{}").statusCode(),"Disabling a granted editor invalidates the active account");
-            assertEquals(401,sendWithCookie(client,port,"GET","/att/api/v1/auth/me",editor.cookie,null,null,null).statusCode());
-            assertEquals(401,sendWithCookie(client,port,"GET",base+"/source",editor.cookie,null,null,null).statusCode(),
-                    "A disabled editor cannot retain privileged Package source access");
-
-            for(boolean revoke:List.of(false,true)) {
-                source=sendWithCookie(client,port,"GET",base+"/source",owner.cookie,null,null,null);
-                digest=ServerRuntime.JSON.readTree(source.body()).path("manifestDigest").asText();
-                body=ServerRuntime.JSON.writeValueAsString(Map.of("source",candidate+"# reviewed candidate\n","expectedManifestDigest",digest));
-                staged=sendWithCookie(client,port,"POST",base+"/drafts",owner.cookie,origin,owner.csrf,body);assertEquals(200,staged.statusCode(),staged.body());
-                id=ServerRuntime.JSON.readTree(staged.body()).path("draftId").asText();
-                for(String action:List.of("validate","review"))assertEquals(200,sendWithCookie(client,port,"POST",base+"/drafts/"+id+"/"+action,owner.cookie,origin,owner.csrf,"{}").statusCode());
-                if(revoke)assertEquals(200,sendWithCookie(client,port,"DELETE","/att/api/v1/auth/users/owner",admin.cookie,origin,admin.csrf,"{}").statusCode());
-                else Files.writeString(pkg.resolve("package.yaml"),candidate+"# external publication\n");
-                String before=Files.readString(pkg.resolve("package.yaml"));
-                published=sendWithCookie(client,port,"POST",base+"/drafts/"+id+"/publish",owner.cookie,origin,owner.csrf,"{}");
-                assertEquals(revoke?401:409,published.statusCode(),published.body());assertEquals(before,Files.readString(pkg.resolve("package.yaml")));
-            }
+            assertArrayEquals(centralBefore,Files.readAllBytes(centralSource));
+            assertArrayEquals(workbookBefore,Files.readAllBytes(workbookPath));
+            assertArrayEquals(snapshotBefore,Files.readAllBytes(snapshotPath));
         } finally {try{tomcat.stop();}finally{tomcat.destroy();}}
     }
 
-    @Test void packageSutMetricsResourceDraftApiRequiresOwnerAndAcceptsManifestActivationPair() throws Exception {
+    @Test void packageSutMetricsCatalogRemainsReadableWhenAuthoringIsRetired() throws Exception {
         previousAttHome=System.getProperty("att.home");Path home=createLocalRuntime();System.setProperty("att.home",home.toString());
         Path packages=Files.createDirectories(temp.resolve("package-sut-metrics-packages"));Path pkg=Files.createDirectories(packages.resolve("owner"));
         Files.createDirectories(pkg.resolve("templates"));Files.createDirectories(pkg.resolve("testcase"));
@@ -474,71 +261,30 @@ class AuthenticationIntegrationTest {
             assertEquals("owner",packageCatalog.path("packageId").asText());
             assertEquals(1,packageCatalog.path("resourceProvenance").size());
             assertEquals("package-catalog",packageCatalog.path("resourceProvenance").path(0).path("kind").asText());
-            HttpResponse<String> source=sendWithCookie(client,port,"GET","/att/api/v1/packages/owner/package-configuration/source",owner.cookie,null,null,null);
-            assertEquals(200,source.statusCode(),source.body());
-            String manifestDigest=ServerRuntime.JSON.readTree(source.body()).path("manifestDigest").asText();
-            assertTrue(manifestDigest.matches("[a-f0-9]{64}"));
-            String candidate="schemaVersion: att-package/v2\nmetadata: {name: Owner Package}\ndefaultEnvironment: SIT\n"
-                    +"observability:\n  metricSources:\n    - load/sut-metrics/sources/cpu.yaml\n  groups: []\n  profiles: []\n";
-            String resource="schemaVersion: att-sut-metrics-metric-source/v1\nid: cpu\nname: CPU\n"
-                    +"connection: {kind: DATA_SOURCE, id: prom-main}\n"
-                    +"fetch: {id: cpu-range, mode: prometheus-range, query: up, parameters: {}, sampling: range, step: 30s}\n"
-                    +"mapping:\n  labels: {retain: [instance]}\n  outputs:\n    - {id: up, title: Up, unit: count, kind: gauge, metricName: up}\n"
-                    +"limits: {maxRows: 1024, maxSeries: 128, maxSamples: 10000, maxArtifactBytes: 1048576}\n";
-            String body=ServerRuntime.JSON.writeValueAsString(Map.of("resourcePath","load/sut-metrics/sources/cpu.yaml",
-                    "source",resource,"environment","SIT","expectedResourceDigest",sha256(""),
-                    "candidateManifestSource",candidate,"expectedManifestDigest",manifestDigest));
-            HttpResponse<String> denied=sendWithCookie(client,port,"POST",base+"/drafts",other.cookie,origin,other.csrf,body);
-            assertEquals(403,denied.statusCode(),"A different active USER may read safe catalog metadata but cannot stage raw Package source changes.");
-            assertEquals("private, no-store",denied.headers().firstValue("Cache-Control").orElse(""));
-            HttpResponse<String> unpaired=sendWithCookie(client,port,"POST",base+"/drafts",owner.cookie,origin,owner.csrf,
-                    ServerRuntime.JSON.writeValueAsString(Map.of("resourcePath","load/sut-metrics/sources/cpu.yaml","source",resource,
-                            "expectedResourceDigest",sha256(""),"candidateManifestSource",candidate)));
-            assertEquals(400,unpaired.statusCode(),unpaired.body());
-            HttpResponse<String> staged=sendWithCookie(client,port,"POST",base+"/drafts",owner.cookie,origin,owner.csrf,body);
-            assertEquals(201,staged.statusCode(),staged.body());
-            assertEquals("private, no-store",staged.headers().firstValue("Cache-Control").orElse(""));
-            JsonNode draft=ServerRuntime.JSON.readTree(staged.body());
-            assertTrue(draft.path("draftId").asText().startsWith("R"));
-            assertEquals("resource-then-manifest",draft.path("activationMode").asText());
-            assertEquals(manifestDigest,draft.path("expectedManifestDigest").asText());
-            assertTrue(draft.path("candidateManifestDigest").asText().matches("[a-f0-9]{64}"));
-            assertEquals(original,Files.readString(pkg.resolve("package.yaml")),"Staging must not activate the candidate inventory.");
-            assertFalse(Files.exists(pkg.resolve("load/sut-metrics/sources/cpu.yaml")),"Staging must not write candidate resource content.");
-            String draftId=draft.path("draftId").asText();
-            HttpResponse<String> validated=sendWithCookie(client,port,"POST",base+"/drafts/"+draftId+"/validate",owner.cookie,origin,owner.csrf,"{}");
-            assertEquals(200,validated.statusCode(),validated.body());
-            HttpResponse<String> reviewed=sendWithCookie(client,port,"POST",base+"/drafts/"+draftId+"/review",owner.cookie,origin,owner.csrf,"{}");
-            assertEquals(200,reviewed.statusCode(),reviewed.body());
-            HttpResponse<String> published=sendWithCookie(client,port,"POST",base+"/drafts/"+draftId+"/publish",owner.cookie,origin,owner.csrf,"{}");
-            assertEquals(200,published.statusCode(),published.body());
-            assertEquals("resource-then-manifest",ServerRuntime.JSON.readTree(published.body()).path("activationMode").asText());
-            assertEquals(candidate,Files.readString(pkg.resolve("package.yaml")));
-            assertEquals(resource,Files.readString(pkg.resolve("load/sut-metrics/sources/cpu.yaml")));
-            HttpResponse<String> activeCatalog=sendWithCookie(client,port,"GET",base+"/catalog?environment=SIT",owner.cookie,null,null,null);
-            assertEquals(200,activeCatalog.statusCode(),activeCatalog.body());
-            assertEquals("cpu",ServerRuntime.JSON.readTree(activeCatalog.body()).path("metricSources").path(0).path("id").asText());
-            HttpResponse<String> peerCatalog=sendWithCookie(client,port,"GET",base+"/catalog?environment=SIT",other.cookie,null,null,null);
+            assertFalse(packageCatalog.path("canEdit").asBoolean(true));
+            HttpResponse<String> peerCatalog=sendWithCookie(client,port,"GET",base+"/catalog",other.cookie,null,null,null);
             assertEquals(200,peerCatalog.statusCode(),peerCatalog.body());
-            assertFalse(ServerRuntime.JSON.readTree(peerCatalog.body()).path("canEdit").asBoolean(),
-                    "A non-owner may read the safe catalog but must not receive source-edit access.");
-            HttpResponse<String> rawSource=sendWithCookie(client,port,"GET",base+"/resource?kind=source&id=cpu",owner.cookie,null,null,null);
-            assertEquals(200,rawSource.statusCode(),rawSource.body());
-            assertEquals(resource,ServerRuntime.JSON.readTree(rawSource.body()).path("source").asText());
-            assertEquals("private, no-store",rawSource.headers().firstValue("Cache-Control").orElse(""));
-            HttpResponse<String> peerRawSource=sendWithCookie(client,port,"GET",base+"/resource?kind=source&id=cpu",other.cookie,null,null,null);
-            assertEquals(404,peerRawSource.statusCode(),"Raw Package YAML is only visible to its registered Package owner.");
+            assertRetired(sendWithCookie(client,port,"GET",base+"/resource?kind=source&id=cpu",owner.cookie,null,null,null));
+            assertEquals(403,sendWithCookie(client,port,"GET",base+"/resource?kind=source&id=cpu",
+                    other.cookie,null,null,null).statusCode());
+            for(String action:List.of("/drafts","/drafts/R1/validate","/drafts/R1/review","/drafts/R1/publish","/drafts/R1/discard")) {
+                assertRetired(sendWithCookie(client,port,"POST",base+action,owner.cookie,origin,owner.csrf,"{}"));
+            }
+            assertEquals(original,Files.readString(pkg.resolve("package.yaml")));
+            assertFalse(Files.exists(pkg.resolve("load/sut-metrics/sources/cpu.yaml")));
         } finally {try{tomcat.stop();}finally{tomcat.destroy();}}
     }
 
-    private static String sha256(String value) throws Exception {
-        byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        return java.util.HexFormat.of().formatHex(digest);
+    private void assertRetired(HttpResponse<String> response) throws Exception {
+        assertEquals(410,response.statusCode(),response.body());
+        assertEquals("private, no-store",response.headers().firstValue("Cache-Control").orElseThrow());
+        JsonNode error=ServerRuntime.JSON.readTree(response.body()).path("error");
+        assertEquals("ATT-SOURCE-AUTHORING-RETIRED",error.path("code").asText());
+        assertEquals(response.headers().firstValue("X-Request-ID").orElseThrow(),error.path("requestId").asText());
+        assertFalse(response.body().contains("retired-draft-fixture"));
+        assertFalse(response.body().contains(temp.toString()));
     }
-    private static String sha256Bytes(byte[] value) throws Exception {
-        byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(value);
-        return java.util.HexFormat.of().formatHex(digest);
-    }
+
     private record ManifestSession(String cookie,String csrf) { }
     private static ManifestSession manifestLogin(HttpClient client,int port,String login,String password) throws Exception {
         HttpResponse<String> response=send(client,port,"POST","/att/api/v1/auth/login","http://localhost:"+port,null,
@@ -836,8 +582,8 @@ class AuthenticationIntegrationTest {
             boolean editorCanEdit=false;
             for(JsonNode item:packageItems)if("fpp-common".equals(item.path("packageId").asText()))
                 editorCanEdit=item.path("canEditPackageContent").asBoolean();
-            assertTrue(editorCanEdit,"A trusted active USER editor sees the Package source capability");
-            assertEquals(200,get(port,"/att/api/v1/packages/fpp-common/authoring-source?type=manifest",basic));
+            assertFalse(editorCanEdit,"Legacy editing flags do not advertise editing to a trusted USER editor");
+            assertEquals(410,get(port,"/att/api/v1/packages/fpp-common/authoring-source?type=manifest",basic));
             assertEquals(403,get(port,"/att/api/v1/packages/fpp-common/authoring-source?type=manifest",peerUser),
                     "An authenticated USER without a registry grant cannot read the source");
             assertEquals(403,get(port,"/att/api/v1/packages/admin/authoring-source?type=manifest",adminBasic),

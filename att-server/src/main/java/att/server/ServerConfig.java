@@ -184,14 +184,25 @@ public final class ServerConfig {
         }
         for(Path packageRoot:resolved.values()) if(packageRoot.startsWith(realData)||realData.startsWith(packageRoot))
             throw new IllegalArgumentException("server.dataDir must be separate from configured package roots");
+        Object rawPackageConfiguration=server.get("packageConfiguration");
+        PackageConfigurationPolicy packageConfiguration=PackageConfigurationPolicy.load(rawPackageConfiguration);
         if (initializeDataDirectory) {
+            if(server.containsKey("centralConfigurationEditingEnabled"))
+                warnRetiredSourceFlag("server.centralConfigurationEditingEnabled");
+            if(rawPackageConfiguration instanceof Map<?,?> values&&values.containsKey("sourceEditingEnabled"))
+                warnRetiredSourceFlag("server.packageConfiguration.sourceEditingEnabled");
             privateDirectory(realData);privateDirectory(realData.resolve("db"));privateDirectory(realData.resolve("jobs"));
         }
         return new ServerConfig(configFile,realData,runtimeConfig,java,max,queue,load,stop,retention,heapInitial,heapMax,request,
                 events,eventJournalBytes,artifacts,authenticationRequired,centralConfigurationEditingEnabled,authMode,security,
                 resolved,packageRoots.editors(),allowed,workerLibraries,inspection,validationRecords,inlineLoad,scheduling,authorization,jobStorage,
-                liveOutput,archiveCompression,executionPool,PackageConfigurationPolicy.load(server.get("packageConfiguration")),
+                liveOutput,archiveCompression,executionPool,packageConfiguration,
                 digest(sourceBytes),root);
+    }
+
+    private static void warnRetiredSourceFlag(String name) {
+        System.getLogger(ServerConfig.class.getName()).log(System.Logger.Level.WARNING,
+                name + " is deprecated and cannot enable online source authoring.");
     }
 
     private static String digest(byte[] bytes) throws Exception {

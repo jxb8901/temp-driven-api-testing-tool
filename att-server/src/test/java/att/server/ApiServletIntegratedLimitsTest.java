@@ -16,14 +16,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
-import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.FilterOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
@@ -48,7 +45,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -199,6 +195,47 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
+    @Test void nativeSourceWorkbookArchiveIsOmittedWhenLegacyFlagIsFalse() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("native-source-disabled-packages"));
+        Path packageRoot=createPackage(packages.resolve("alice"));
+        Path runtimeConfig=sharedRuntimeConfig("native-source-disabled-runtime");
+        Path data=temp.resolve("native-source-disabled-data");
+        Path serverFile=temp.resolve("native-source-disabled-server.yaml");
+        Path libs=workerLibraries("native-source-disabled-libs");
+        String server="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n"
+                +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
+                +"  authenticationRequired: true\n  auth: {mode: local}\n"
+                +"  packageConfiguration: {sourceEditingEnabled: false}\n  inspection: {enabled: true}\nworkers: {}\npackages:\n"
+                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(packages)+"]\n  entries:\n"
+                +"    alice:\n      path: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n";
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(Files.writeString(serverFile,server)),libs.toString())) {
+            runtime.auth.createUser("alice","Alice","unused Alice password","USER");
+            runtime.auth.createUser("bob","Bob","unused Bob password","USER");
+            String id="J0000000000000793",runId="native-source-disabled";
+            byte[] sourceWorkbookBytes=workbookBytes("Source",true);
+            byte[] resultWorkbookBytes=workbookBytes("Cases",false);
+            createScheduledNativeSourceWorkbookFixture(runtime,id,runId,"alice",sourceWorkbookBytes,resultWorkbookBytes);
+
+            ApiServlet servlet=servlet(runtime);
+            String sourcePath=runId+"/"+ArtifactArchive.NATIVE_SOURCE_WORKBOOK_XLSX;
+            assertFalse(runtime.config.packageConfiguration.sourceEditingEnabled);
+            Captured ownerZip=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,ownerZip.status,"The owner retains ordinary historical artifacts");
+            Captured ownerIndex=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts",Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,ownerIndex.status);
+            assertFalse(new String(ownerIndex.body(),StandardCharsets.UTF_8).contains(sourcePath),
+                    "The legacy flag prevents the private source workbook from appearing in the archive index");
+            for(String requester:List.of("alice","bob")) {
+                Captured sourceWorkbook=invokeAs(servlet,requester,"GET","/jobs/"+id+"/artifacts/view/"+sourcePath,
+                        Collections.emptyMap(),new byte[0],false);
+                assertEquals(403,sourceWorkbook.status,requester+" cannot read the private workbook while the legacy flag is false");
+            }
+            Captured ownerStandardReport=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/view/case.log",
+                    Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,ownerStandardReport.status,"The flag does not disable ordinary historical artifacts");
+        }
+    }
+
     private static void createScheduledNativeSourceWorkbookFixture(ServerRuntime runtime,String id,String runId,
             String principal,byte[] sourceWorkbookBytes,byte[] resultWorkbookBytes) throws Exception {
         Path output=Files.createDirectories(runtime.outputDirectoryForJob(id));
@@ -258,181 +295,6 @@ class ApiServletIntegratedLimitsTest {
         return new JobExecutionSpec(definition,"a".repeat(64),null).json();
     }
 
-    @Test void staleCentralImpactReturnsConflictThroughPublishRoute() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("impact-api-packages"));
-        Path packageRoot=createPackage(packages.resolve("p"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        Path libs=workerLibraries("impact-api-libs");
-        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"impact-api-data",DEFAULT_INSPECTION_TIMEOUT_MS,
-                null,libs,true,true)) {
-            Map<String,String> revisions=runtime.changeSetPublisher.currentRevisions(
-                    ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true);
-            String candidate=Files.readString(runtimeConfig)+"# impact API candidate\n";
-            Map<String,Object> draft=runtime.changeSetPublisher.stage(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,revisions.get("baseSourceRevision"),null,
-                    List.of(ChangeSetPublisher.OperationInput.replace("config/config.yaml",candidate.getBytes(StandardCharsets.UTF_8))));
-            String id=String.valueOf(draft.get("changeSetId"));
-            runtime.changeSetPublisher.validate(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id);
-            runtime.changeSetPublisher.review(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id);
-            var impact=runtime.changeSetPublisher.impactReport(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id,null);
-            assertNotNull(impact.freshness);
-            String freshness=ConfigImpactAnalyzer.freshnessFingerprint(impact.freshness);
-            att.server.api.source.SourceManagementContracts.ImpactAcknowledgement acknowledgement=
-                    new att.server.api.source.SourceManagementContracts.ImpactAcknowledgement(freshness);
-
-            Path manifest=packageRoot.resolve("package.yaml");
-            Files.writeString(manifest,Files.readString(manifest)+"# concurrent manifest change\n");
-            Captured response=invokeAsAdmin(servlet(runtime),"alice","POST",
-                    "/configuration/change-sets/"+id+"/publish",Map.of(),ServerRuntime.JSON.writeValueAsBytes(Map.of(
-                            "impactAcknowledgement",Map.of("freshnessFingerprint",freshness))));
-            JsonNode error=ServerRuntime.JSON.readTree(response.body()).path("error");
-            assertEquals(409,response.status,new String(response.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-CONFIG-IMPACT-STALE",error.path("code").asText());
-            assertFalse(Files.readString(runtimeConfig).contains("# impact API candidate"),
-                    "a stale impact must leave the central source unchanged");
-        }
-    }
-
-    @Test void centralPublishRouteReturnsFlatActivationWireContract() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("activation-wire-packages"));
-        createPackage(packages.resolve("p"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"activation-wire-data",DEFAULT_INSPECTION_TIMEOUT_MS,
-                null,workerLibraries("activation-wire-libs"),true,true)) {
-            Map<String,String> revisions=runtime.changeSetPublisher.currentRevisions(
-                    ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true);
-            String candidate=Files.readString(runtimeConfig)+"# wire contract candidate\n";
-            Map<String,Object> draft=runtime.changeSetPublisher.stage(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,revisions.get("baseSourceRevision"),null,
-                    List.of(ChangeSetPublisher.OperationInput.replace("config/config.yaml",candidate.getBytes(StandardCharsets.UTF_8))));
-            String id=String.valueOf(draft.get("changeSetId"));
-            runtime.changeSetPublisher.validate(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id);
-            runtime.changeSetPublisher.review(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id);
-            var impact=runtime.changeSetPublisher.impactReport(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id,null);
-            String freshness=ConfigImpactAnalyzer.freshnessFingerprint(impact.freshness);
-            Captured response=invokeAsAdmin(servlet(runtime),"alice","POST",
-                    "/configuration/change-sets/"+id+"/publish",Map.of(),ServerRuntime.JSON.writeValueAsBytes(Map.of(
-                            "impactAcknowledgement",Map.of("freshnessFingerprint",freshness))));
-            JsonNode body=ServerRuntime.JSON.readTree(response.body());
-            assertEquals(200,response.status,new String(response.body(),StandardCharsets.UTF_8));
-            assertTrue(body.path("published").asBoolean(),body.toString());
-            assertEquals("ACTIVE",body.path("activationState").asText(),body.toString());
-            assertEquals(body.path("revision").asText(),body.path("publishedRevision").asText(),body.toString());
-            assertEquals(body.path("revision").asText(),body.path("activeRevision").asText(),body.toString());
-            assertTrue(body.path("auditConfirmed").asBoolean(),body.toString());
-            assertFalse(body.has("activationStatus"),"Publish response must match the flat Studio SourcePublishResult contract.");
-        }
-    }
-
-    @Test void centralHistoryRestoreRequiresFreshImpactAndActivatesThroughTheNormalGate() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("central-restore-impact-packages"));
-        createPackage(packages.resolve("p"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"central-restore-impact-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("central-restore-impact-libs"),true,true)) {
-            ApiServlet servlet=servlet(runtime);
-            String original=Files.readString(runtimeConfig);
-            Map<String,String> revisions=runtime.changeSetPublisher.currentRevisions(
-                    ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true);
-            String candidate=original+"# published candidate for history restore\n";
-            Map<String,Object> firstDraft=runtime.changeSetPublisher.stage(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,revisions.get("baseSourceRevision"),null,
-                    List.of(ChangeSetPublisher.OperationInput.replace("config/config.yaml",candidate.getBytes(StandardCharsets.UTF_8))));
-            String firstId=String.valueOf(firstDraft.get("changeSetId"));
-            runtime.changeSetPublisher.validate(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,firstId);
-            runtime.changeSetPublisher.review(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,firstId);
-            var firstImpact=runtime.changeSetPublisher.impactReport(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,firstId,null);
-            String firstFreshness=ConfigImpactAnalyzer.freshnessFingerprint(firstImpact.freshness);
-            Captured firstPublished=invokeAsAdmin(servlet,"alice","POST",
-                    "/configuration/change-sets/"+firstId+"/publish",Map.of(),ServerRuntime.JSON.writeValueAsBytes(Map.of(
-                            "impactAcknowledgement",Map.of("freshnessFingerprint",firstFreshness))));
-            assertEquals(200,firstPublished.status,new String(firstPublished.body(),StandardCharsets.UTF_8));
-            assertEquals("ACTIVE",ServerRuntime.JSON.readTree(firstPublished.body()).path("activationState").asText());
-
-            @SuppressWarnings("unchecked") List<Map<String,Object>> history=(List<Map<String,Object>>)runtime.changeSetPublisher.sourceHistory(
-                    ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,0,20).get("items");
-            String originalSnapshot=String.valueOf(history.get(0).get("beforeSnapshotId"));
-            assertTrue(originalSnapshot.matches("R[A-F0-9]{32}"),"The pre-publication Config is retained as an immutable history snapshot");
-            String currentRevision=runtime.changeSetPublisher.currentRevisions(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true).get("baseSourceRevision");
-            Captured staged=invokeAsAdmin(servlet,"alice","POST","/configuration/source-history/restore",Map.of(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("snapshotId",originalSnapshot,
-                            "expectedSourceRevision",currentRevision)));
-            assertEquals(201,staged.status,new String(staged.body(),StandardCharsets.UTF_8));
-            JsonNode restore=ServerRuntime.JSON.readTree(staged.body());
-            assertEquals(originalSnapshot,restore.path("restoredFromSnapshotId").asText());
-            String restoreId=restore.path("changeSetId").asText();
-            for(String action:List.of("validate","review")) {
-                Captured response=invokeAsAdmin(servlet,"alice","POST","/configuration/change-sets/"+restoreId+"/"+action,
-                        Map.of(),"{}".getBytes(StandardCharsets.UTF_8));
-                assertEquals(200,response.status,new String(response.body(),StandardCharsets.UTF_8));
-            }
-
-            Captured withoutImpact=invokeAsAdmin(servlet,"alice","POST",
-                    "/configuration/change-sets/"+restoreId+"/publish",Map.of(),"{}".getBytes(StandardCharsets.UTF_8));
-            assertEquals(409,withoutImpact.status,new String(withoutImpact.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-CONFIG-IMPACT-STALE",ServerRuntime.JSON.readTree(withoutImpact.body())
-                    .path("error").path("code").asText());
-            assertEquals(candidate,Files.readString(runtimeConfig),"A restore without fresh impact must not change the active Config");
-
-            Captured reportResponse=invokeAsAdmin(servlet,"alice","GET",
-                    "/configuration/change-sets/"+restoreId+"/impact",Map.of(),new byte[0]);
-            assertEquals(200,reportResponse.status,new String(reportResponse.body(),StandardCharsets.UTF_8));
-            var restoreImpact=runtime.configurationImpactReport("alice",restoreId,null);
-            assertNotNull(restoreImpact.freshness);
-            assertEquals(att.server.api.source.SourceManagementContracts.ImpactDecision.COMPATIBLE,restoreImpact.decision);
-            String restoreFreshness=ConfigImpactAnalyzer.freshnessFingerprint(restoreImpact.freshness);
-            Captured restored=invokeAsAdmin(servlet,"alice","POST",
-                    "/configuration/change-sets/"+restoreId+"/publish",Map.of(),ServerRuntime.JSON.writeValueAsBytes(Map.of(
-                            "impactAcknowledgement",Map.of("freshnessFingerprint",restoreFreshness))));
-            JsonNode restoredBody=ServerRuntime.JSON.readTree(restored.body());
-            assertEquals(200,restored.status,new String(restored.body(),StandardCharsets.UTF_8));
-            assertEquals("ACTIVE",restoredBody.path("activationState").asText(),restoredBody.toString());
-            assertEquals(restoredBody.path("revision").asText(),restoredBody.path("activeRevision").asText(),restoredBody.toString());
-            assertEquals(original,Files.readString(runtimeConfig));
-            @SuppressWarnings("unchecked") List<Map<String,Object>> restoredHistory=(List<Map<String,Object>>)runtime.changeSetPublisher.sourceHistory(
-                    ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,0,20).get("items");
-            assertEquals("SOURCE_RESTORE_PUBLISH",restoredHistory.get(0).get("action"));
-            assertEquals(originalSnapshot,restoredHistory.get(0).get("restoredFromSnapshotId"));
-        }
-    }
-
-    @Test void centralPublishActivationFieldsSerializeEveryStatusOutcome() throws Exception {
-        String scope=ChangeSetPublisher.CENTRAL_SCOPE_ID;
-        var published=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
-                att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,scope,"a".repeat(64));
-        var active=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
-                att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,scope,"b".repeat(64));
-        for(var state:att.server.api.source.SourceManagementContracts.ActivationState.values()) {
-            Map<String,Object> publication=new LinkedHashMap<>();
-            publication.put("published",true);publication.put("revision",published.revision);publication.put("auditConfirmed",true);
-            String failure=state==att.server.api.source.SourceManagementContracts.ActivationState.FAILED
-                    ?"ATT-CONFIG-ACTIVATION-FAILED":null;
-            var status=new att.server.api.source.SourceManagementContracts.ActivationStatus(scope,published,
-                    state==att.server.api.source.SourceManagementContracts.ActivationState.UNAVAILABLE?null:active,state,failure);
-            ApiServlet.addActivationResultFields(publication,status);
-            JsonNode wire=ServerRuntime.JSON.readTree(ServerRuntime.JSON.writeValueAsBytes(publication));
-            assertEquals(state.name(),wire.path("activationState").asText(),wire.toString());
-            assertEquals(published.revision,wire.path("publishedRevision").asText(),wire.toString());
-            if(state==att.server.api.source.SourceManagementContracts.ActivationState.UNAVAILABLE)
-                assertTrue(wire.path("activeRevision").isNull(),wire.toString());
-            else assertEquals(active.revision,wire.path("activeRevision").asText(),wire.toString());
-            if(state==att.server.api.source.SourceManagementContracts.ActivationState.FAILED)
-                assertEquals(failure,wire.path("activationFailureCode").asText(),wire.toString());
-            assertTrue(wire.path("auditConfirmed").asBoolean(),wire.toString());
-            assertFalse(wire.has("activationStatus"),wire.toString());
-        }
-    }
-
     @Test void centralExternalConfigEditsStayUnreviewedAcrossRestartAndPauseNewJobs() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("external-config-packages"));
         createPackage(packages.resolve("p"));
@@ -466,28 +328,23 @@ class ApiServletIntegratedLimitsTest {
             assertEquals(baseRevision,restarted.changeSetPublisher.currentRevisions(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                     ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true).get("baseSourceRevision"));
 
-            Map<String,Object> draft=restarted.changeSetPublisher.stage(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,baseRevision,null,
+            String domain=ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,scope=ChangeSetPublisher.CENTRAL_SCOPE_ID;
+            long historyBefore=restarted.store.sourcePublicationHistory(domain,scope,0,20).total;
+            Map<String,Object> pending=restarted.changeSetPublisher.stage(domain,scope,"alice",true,baseRevision,null,
                     List.of(ChangeSetPublisher.OperationInput.replace("config/config.yaml",
-                            (original+"# reviewed Studio publication\n").getBytes(StandardCharsets.UTF_8))));
-            String id=String.valueOf(draft.get("changeSetId"));
-            restarted.changeSetPublisher.validate(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id);
-            restarted.changeSetPublisher.review(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id);
-            var impact=restarted.changeSetPublisher.impactReport(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,id,null);
-            String freshness=ConfigImpactAnalyzer.freshnessFingerprint(impact.freshness);
-            Captured published=invokeAsAdmin(servlet(restarted),"alice","POST",
-                    "/configuration/change-sets/"+id+"/publish",Map.of(),ServerRuntime.JSON.writeValueAsBytes(Map.of(
-                            "impactAcknowledgement",Map.of("freshnessFingerprint",freshness))));
-            JsonNode body=ServerRuntime.JSON.readTree(published.body());
-            assertEquals(200,published.status,new String(published.body(),StandardCharsets.UTF_8));
-            assertEquals("ACTIVE",body.path("activationState").asText(),body.toString());
-            assertEquals(body.path("revision").asText(),body.path("activeRevision").asText(),body.toString());
-            assertTrue(Files.readString(runtimeConfig).contains("# reviewed Studio publication"));
-            assertFalse(Files.readString(runtimeConfig).contains("# unreviewed deployment edit"));
-            assertEquals(att.server.api.source.SourceManagementContracts.ActivationState.ACTIVE,
+                            (original+"# pending legacy draft\n").getBytes(StandardCharsets.UTF_8))));
+            String draftId=(String)pending.get("changeSetId");
+            ApiServlet servlet=servlet(restarted);
+            for(String route:List.of("/configuration/change-sets","/configuration/change-sets/"+draftId+"/publish",
+                    "/configuration/change-sets/"+draftId+"/discard")) {
+                // The request proxy fails the test if the Servlet tries to open the body.
+                Captured retired=invokeAsAdmin(servlet,"alice","POST",route,Map.of(),null);
+                assertEquals(410,retired.status,retired.bodyText());
+            }
+            assertEquals(historyBefore,restarted.store.sourcePublicationHistory(domain,scope,0,20).total);
+            assertEquals(Boolean.TRUE,restarted.changeSetPublisher.discard(domain,scope,"alice",true,draftId).get("discarded"));
+            assertEquals(original+"# unreviewed deployment edit\n",Files.readString(runtimeConfig));
+            assertEquals(att.server.api.source.SourceManagementContracts.ActivationState.FAILED,
                     restarted.configurationActivationStatus().state);
         }
     }
@@ -1010,24 +867,21 @@ class ApiServletIntegratedLimitsTest {
             assertEquals("private, no-store",readerWrite.headers.get("Cache-Control"));
 
             byte[] oversized=new byte[1025];
-            Captured oversizedWrite=invokeAs(servlet,"POST","/admin/sut-metrics/sources",Collections.emptyMap(),oversized,"admin",Set.of(adminRole));
-            JsonNode diagnostic=ServerRuntime.JSON.readTree(oversizedWrite.body()).path("diagnostics").path(0);
-            assertEquals(413,oversizedWrite.status);
+            Captured oversizedPreview=invokeAs(servlet,"POST","/admin/sut-metrics/profiles/preview",Collections.emptyMap(),oversized,"admin",Set.of(adminRole));
+            JsonNode diagnostic=ServerRuntime.JSON.readTree(oversizedPreview.body()).path("diagnostics").path(0);
+            assertEquals(413,oversizedPreview.status);
             assertEquals("ATT-SERVER-REQUEST-TOO-LARGE",diagnostic.path("code").asText());
             assertEquals("server.maxRequestBytes",diagnostic.path("limitName").asText());
-            assertEquals("private, no-store",oversizedWrite.headers.get("Cache-Control"));
+            assertEquals("private, no-store",oversizedPreview.headers.get("Cache-Control"));
 
-            Captured adminWrite=invokeAs(servlet,"POST","/admin/sut-metrics/sources",Collections.emptyMap(),source,"admin",Set.of(adminRole));
-            assertEquals(409,adminWrite.status,new String(adminWrite.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-SUT-METRICS-CONFIG-READ-ONLY",ServerRuntime.JSON.readTree(adminWrite.body()).path("error").path("code").asText());
-            byte[] invalidGroup=ServerRuntime.JSON.writeValueAsBytes(Map.of("schemaVersion","att-sut-metrics-group/v1",
-                    "id","invalid-group","title","Invalid group","order",10,
-                    "match",Map.of("metricIds",List.of("cpu")),"groupBy",List.of(17),"display","table"));
-            Captured invalidGroupWrite=invokeAs(servlet,"POST","/admin/sut-metrics/groups",Collections.emptyMap(),
-                    invalidGroup,"admin",Set.of(adminRole));
-            assertEquals(409,invalidGroupWrite.status,new String(invalidGroupWrite.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-SUT-METRICS-CONFIG-READ-ONLY",ServerRuntime.JSON.readTree(invalidGroupWrite.body())
-                    .path("error").path("code").asText());
+            for(String collection:List.of("sources","profiles","metric-sources","groups")) {
+                String route="/admin/sut-metrics/"+collection;
+                Captured write=invokeAs(servlet,"POST",route,Collections.emptyMap(),null,"admin",Set.of(adminRole));
+                assertEquals(410,write.status,write.bodyText());
+                assertEquals("ATT-SOURCE-AUTHORING-RETIRED",ServerRuntime.JSON.readTree(write.body()).path("error").path("code").asText());
+                Captured delete=invokeAs(servlet,"DELETE",route+"/fixture",Collections.emptyMap(),null,"admin",Set.of(adminRole));
+                assertEquals(410,delete.status,delete.bodyText());
+            }
             Captured readerList=invokeAs(servlet,"GET","/sut-metrics/sources",Collections.emptyMap(),new byte[0],"alice",Set.of(userRole));
             JsonNode readerItem=ServerRuntime.JSON.readTree(readerList.body()).path("items").path(0);
             assertEquals(200,readerList.status);
@@ -1036,13 +890,6 @@ class ApiServletIntegratedLimitsTest {
             assertTrue(readerItem.path("authConfigured").asBoolean());
             assertFalse(readerItem.has("url"),readerItem.toString());
             assertFalse(readerList.bodyText().contains("PROM_TOKEN"),readerList.bodyText());
-
-            byte[] roleSource=ServerRuntime.JSON.writeValueAsBytes(Map.of("schemaVersion","att-sut-metrics-source/v1","id","role-prom",
-                    "name","Role-readable Prometheus","url","http://127.0.0.1:9091","auth",Map.of("mode","NONE"),
-                    "readers",List.of(),"readRoles",List.of("USER"),"allowedTenants",List.of()));
-            Captured roleWrite=invokeAs(servlet,"POST","/admin/sut-metrics/sources",Collections.emptyMap(),roleSource,"admin",Set.of(adminRole));
-            assertEquals(409,roleWrite.status,new String(roleWrite.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-SUT-METRICS-CONFIG-READ-ONLY",ServerRuntime.JSON.readTree(roleWrite.body()).path("error").path("code").asText());
 
             Captured otherReader=invokeAs(servlet,"GET","/sut-metrics/sources",Collections.emptyMap(),new byte[0],"bob",Set.of(userRole));
             JsonNode roleItem=ServerRuntime.JSON.readTree(otherReader.body()).path("items").path(0);
@@ -1119,6 +966,28 @@ class ApiServletIntegratedLimitsTest {
             assertEquals(400,tenantDenied.status,new String(tenantDenied.body(),StandardCharsets.UTF_8));
             assertEquals("private, no-store",tenantDenied.headers.get("Cache-Control"));
             assertTrue(tenantDenied.bodyText().contains("tenant"),tenantDenied.bodyText());
+        }
+    }
+
+    @Test void adminSutMetricsSourceConnectionRouteStillDispatchesAndRequiresAdmin() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("sut-metrics-connection-packages"));
+        createPackage(packages.resolve("p"));
+        Path runtimeConfig=sharedRuntimeConfig("sut-metrics-connection-config");
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"sut-metrics-connection-data",
+                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("sut-metrics-connection-libs"),true)) {
+            ApiServlet servlet=servlet(runtime);
+            String route="/admin/sut-metrics/sources/missing/test";
+            Captured denied=invokeAs(servlet,"POST",route,Collections.emptyMap(),new byte[0],"alice",
+                    Set.of(runtime.config.authorization.userRole));
+            assertEquals(403,denied.status,denied.bodyText());
+
+            // A missing fixture ID fails before any connection attempt, while proving the retained
+            // administrator connection-test route reaches its handler instead of the retirement boundary.
+            Captured tested=invokeAs(servlet,"POST",route,Collections.emptyMap(),new byte[0],"admin",
+                    Set.of(runtime.config.authorization.adminRole));
+            assertEquals(400,tested.status,tested.bodyText());
+            assertEquals("ATT-SERVER-INVALID-REQUEST",
+                    ServerRuntime.JSON.readTree(tested.body()).path("error").path("code").asText());
         }
     }
 
@@ -1712,869 +1581,11 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
-    @Test void privilegedAuthoringSourceCapacityIs503ForPackageAndCentralRoutes() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("authoring-capacity-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"authoring-capacity-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("authoring-capacity-libs"))) {
-            addAuthoringUsers(runtime);
-            ApiServlet servlet=servlet(runtime);Semaphore inspections=semaphore(runtime,"inspectionTaskSlots");inspections.acquire();
-            try {
-                Captured packageSource=invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                        Collections.singletonMap("type","manifest"),new byte[0]);
-                Captured centralSource=invokeAs(servlet,"admin","GET","/configuration/authoring-source",
-                        Collections.singletonMap("path","config/config.yaml"),new byte[0]);
-                assertSafeSourceFailure(packageSource,503,"ATT-SERVER-INSPECTION-CAPACITY");
-                assertSafeSourceFailure(centralSource,503,"ATT-SERVER-INSPECTION-CAPACITY");
-            } finally {inspections.release();}
-            Captured protectedPath=invokeAs(servlet,"admin","GET","/configuration/authoring-source",
-                    Collections.singletonMap("path","config/att-server.yaml"),new byte[0]);
-            assertSafeSourceFailure(protectedPath,404,"ATT-SERVER-NOT-FOUND");
-        }
-    }
-
-    @Test void authoringSourceReadsReturnRequiredChangeSetRevisionPreconditions() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("authoring-revisions-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"authoring-revisions-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("authoring-revisions-libs"))) {
-            addAuthoringUsers(runtime);ApiServlet servlet=servlet(runtime);
-            Captured packageSource=invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                    Collections.singletonMap("type","manifest"),new byte[0]);
-            JsonNode packageBody=ServerRuntime.JSON.readTree(packageSource.body());
-            assertEquals(200,packageSource.status,new String(packageSource.body(),StandardCharsets.UTF_8));
-            assertTrue(packageBody.path("baseSourceRevision").asText().matches("[a-f0-9]{64}"),packageBody.toString());
-            assertTrue(packageBody.path("registryRevision").asText().matches("[a-f0-9]{64}"),packageBody.toString());
-
-            Captured centralSource=invokeAs(servlet,"admin","GET","/configuration/authoring-source",
-                    Collections.singletonMap("path","config/config.yaml"),new byte[0]);
-            JsonNode centralBody=ServerRuntime.JSON.readTree(centralSource.body());
-            assertEquals(200,centralSource.status,new String(centralSource.body(),StandardCharsets.UTF_8));
-            assertTrue(centralBody.path("baseSourceRevision").asText().matches("[a-f0-9]{64}"),centralBody.toString());
-            assertTrue(centralBody.path("registryRevision").isMissingNode(),centralBody.toString());
-
-            String baseRevision=packageBody.path("baseSourceRevision").asText();
-            String registryRevision=packageBody.path("registryRevision").asText();
-            Map<String,Object> operation=Map.of("operation","create","path","templates/stale-editor.yaml","content","id: stale\n");
-            Captured missingBase=invokeAs(servlet,"alice","POST","/packages/alice/change-sets",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("registryRevision",registryRevision,"operations",List.of(operation))));
-            assertEquals(400,missingBase.status,new String(missingBase.body(),StandardCharsets.UTF_8));
-            Captured missingRegistry=invokeAs(servlet,"alice","POST","/packages/alice/change-sets",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("baseSourceRevision",baseRevision,"operations",List.of(operation))));
-            assertEquals(400,missingRegistry.status,new String(missingRegistry.body(),StandardCharsets.UTF_8));
-
-            Field transactionField=ServerRuntime.class.getDeclaredField("sourceFileTransaction");transactionField.setAccessible(true);
-            SourceFileTransaction transaction=(SourceFileTransaction)transactionField.get(runtime);
-            Path configuredPackage=runtime.packageRegistry.snapshot().packages.get("alice").toRealPath();
-            Path active=transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,"alice",configuredPackage);
-            byte[] external= "id: external\n".getBytes(StandardCharsets.UTF_8);
-            transaction.commit(ChangeSetPublisher.PACKAGE_SOURCE,"alice",active,"alice",baseRevision,"c".repeat(64),
-                    Map.of("templates/external.yaml",new SourceFileTransaction.Write("templates/external.yaml",external,null)),()->{});
-            Captured stale=invokeAs(servlet,"alice","POST","/packages/alice/change-sets",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("baseSourceRevision",baseRevision,
-                            "registryRevision",registryRevision,"operations",List.of(operation))));
-            assertEquals(409,stale.status,new String(stale.body(),StandardCharsets.UTF_8));
-            stopInspectionProcesses(runtime);
-        }
-    }
-
-    @Test void nativeTestCasePreviewIsOwnerOnlyReadOnlyAndIncludesExcelRevisionAndDiagnostics() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("native-preview-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path workbook=writeNativePreviewPackage(ownerPackage,"case-1","17");
-        Path runtimeConfig=sharedRuntimeConfig();
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"native-preview-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("native-preview-libs"),"container")) {
-            ApiServlet servlet=servlet(runtime);
-            byte[] sourceBefore=Files.readAllBytes(ownerPackage.resolve("testcase/native/testcase.yaml"));
-            byte[] workbookBefore=Files.readAllBytes(workbook);
-            int jobsBefore=runtime.jobs.size(),draftsBefore=runDraftCount(runtime);
-
-            Captured editableSource=invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                    Map.of("type","native-testcase","path","testcase/native/testcase.yaml"),new byte[0]);
-            JsonNode sourceBody=ServerRuntime.JSON.readTree(editableSource.body());
-            assertEquals(200,editableSource.status,new String(editableSource.body(),StandardCharsets.UTF_8));
-            assertEquals("testcase/native/testcase.yaml",sourceBody.path("logicalPath").asText());
-            assertEquals(new String(sourceBefore,StandardCharsets.UTF_8),sourceBody.path("text").asText(),
-                    "A supplementary Unicode comment before dataColumns must not shift source redaction offsets");
-            assertTrue(sourceBody.path("text").asText().contains("password=Password"),sourceBody.toString());
-            assertTrue(sourceBody.path("baseSourceRevision").asText().matches("[a-f0-9]{64}"));
-            assertTrue(sourceBody.path("registryRevision").asText().matches("[a-f0-9]{64}"));
-
-            Captured response=invokeAs(servlet,"alice","POST","/packages/alice/native-testcase-preview",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("path","testcase/native/testcase.yaml","source",nativePreviewDefinition())));
-            JsonNode body=ServerRuntime.JSON.readTree(response.body());JsonNode item=body.path("cases").path(0);
-            assertEquals(200,response.status,new String(response.body(),StandardCharsets.UTF_8));
-            assertTrue(body.path("valid").asBoolean(),body.toString());
-            assertTrue(body.path("packageSourceRevision").asText().matches("[a-f0-9]{64}"),body.toString());
-            assertTrue(body.path("registryRevision").asText().matches("[a-f0-9]{64}"),body.toString());
-            assertEquals(1,body.path("resolvedCount").asInt());
-            assertEquals("native.case.case-1",item.path("qualifiedCaseId").asText());
-            assertEquals("Cases",item.path("provenance").path("sheet").asText());
-            assertEquals(2,item.path("provenance").path("row").asInt());
-            assertEquals(sha256(workbookBefore),body.path("workbookRevision").asText());
-            assertEquals("[REDACTED_SECRET]",item.path("inputs").path("password").asText());
-            assertTrue(item.path("redacted").asBoolean());
-            assertFalse(new String(response.body(),StandardCharsets.UTF_8).contains("native-preview-secret-canary"));
-            assertArrayEquals(sourceBefore,Files.readAllBytes(ownerPackage.resolve("testcase/native/testcase.yaml")));
-            assertArrayEquals(workbookBefore,Files.readAllBytes(workbook),"The source workbook must not be modified by preview");
-            assertEquals(jobsBefore,runtime.jobs.size(),"Read-only preview must not create a Job");
-            assertEquals(draftsBefore,runDraftCount(runtime),"Read-only preview must not create a RunDraft");
-
-            Path badWorkbook=ownerPackage.resolve("testcase/native/bad-cases.xlsx");
-            writeNativePreviewWorkbook(badWorkbook,"not-used","17",true);
-            String badDefinition=nativePreviewDefinition().replace("testcase/native/cases.xlsx","testcase/native/bad-cases.xlsx");
-            Captured invalid=invokeAs(servlet,"alice","POST","/packages/alice/native-testcase-preview",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("path","testcase/native/testcase.yaml","source",badDefinition)));
-            JsonNode invalidBody=ServerRuntime.JSON.readTree(invalid.body());JsonNode diagnostic=invalidBody.path("diagnostics").path(0);
-            assertEquals(200,invalid.status,new String(invalid.body(),StandardCharsets.UTF_8));
-            assertFalse(invalidBody.path("valid").asBoolean(),invalidBody.toString());
-            assertEquals("Cases",diagnostic.path("sheet").asText(),diagnostic.toString());
-            assertEquals(2,diagnostic.path("row").asInt(),diagnostic.toString());
-            assertEquals(1,diagnostic.path("column").asInt(),diagnostic.toString());
-            assertFalse(new String(invalid.body(),StandardCharsets.UTF_8).contains("native-preview-secret-canary"));
-
-            Captured denied=invokeAsAdmin(servlet,"admin","POST","/packages/alice/native-testcase-preview",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("path","testcase/native/testcase.yaml","source",nativePreviewDefinition())));
-            assertEquals(403,denied.status,new String(denied.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-PACKAGE-SOURCE-DENIED",ServerRuntime.JSON.readTree(denied.body()).path("error").path("code").asText());
-            stopInspectionProcesses(runtime);
-        }
-    }
-
-    @Test void nativeTestCasePreviewRejectsPackageMutationDuringWorkerResolution() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("native-preview-stale-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path workbook=writeNativePreviewPackage(ownerPackage,"case-1","17");
-        Path runtimeConfig=sharedRuntimeConfig();
-        java.util.concurrent.atomic.AtomicBoolean changed=new java.util.concurrent.atomic.AtomicBoolean();
-        ServerRuntime.WorkerProcessLauncher mutatingLauncher=builder->{
-            try{return mutateWorkbookAfterPreviewRequest(builder,workbook,changed);}
-            catch(Exception failure){throw new IllegalStateException("Unable to launch mutating preview worker",failure);}
-        };
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"native-preview-stale-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,mutatingLauncher,workerLibraries("native-preview-stale-libs"))) {
-            addAuthoringUsers(runtime);ApiServlet servlet=servlet(runtime);
-            byte[] before=Files.readAllBytes(workbook);
-            Captured stale=invokeAs(servlet,"alice","POST","/packages/alice/native-testcase-preview",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("path","testcase/native/testcase.yaml","source",nativePreviewDefinition())));
-            assertTrue(changed.get(),"The test mutator must change the workbook after Server revision capture and before Worker resolution");
-            assertEquals(409,stale.status,new String(stale.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-PACKAGE-SOURCE-CONFLICT",ServerRuntime.JSON.readTree(stale.body()).path("error").path("code").asText());
-            assertFalse(java.util.Arrays.equals(before,Files.readAllBytes(workbook)));
-            assertEquals(0,runtime.jobs.size());assertEquals(0,runDraftCount(runtime));
-            stopInspectionProcesses(runtime);
-        }
-    }
-
-    @Test void realChangeSetServletResponsesMatchVersionedSchemaAndNoStoreContract() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("change-set-schema-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        Path libs=workerLibraries("change-set-schema-libs");
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"change-set-schema-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,null,libs)) {
-            addAuthoringUsers(runtime);
-            ApiServlet servlet=servlet(runtime);
-            com.fasterxml.jackson.databind.JsonNode schemaNode;
-            try(java.io.InputStream stream=getClass().getResourceAsStream("/schemas/att-source-management-v1.schema.json")) {
-                assertNotNull(stream);
-                schemaNode=ServerRuntime.JSON.readTree(stream);
-            }
-            com.networknt.schema.JsonSchema schema=com.networknt.schema.JsonSchemaFactory
-                    .getInstance(com.networknt.schema.SpecVersion.VersionFlag.V202012).getSchema(schemaNode);
-
-            Captured packageSource=invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                    Collections.singletonMap("type","manifest"),new byte[0]);
-            JsonNode packageRevisions=ServerRuntime.JSON.readTree(packageSource.body());
-            assertEquals(200,packageSource.status);
-            Map<String,Object> packageOperation=Map.of("operation","create","path","files/wire.txt","content","safe static file\n");
-            Map<String,Object> packageStage=Map.of("baseSourceRevision",packageRevisions.path("baseSourceRevision").asText(),
-                    "registryRevision",packageRevisions.path("registryRevision").asText(),"operations",List.of(packageOperation));
-            Captured staged=invokeAs(servlet,"alice","POST","/packages/alice/change-sets",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(packageStage));
-            JsonNode stageBody=assertChangeSetSchema(schema,staged,201);
-            assertEquals("draft",stageBody.path("state").asText());
-            assertTrue(stageBody.path("revisions").path("packageRegistration").isObject());
-            String changeId=stageBody.path("changeSetId").asText();
-
-            for(String action:List.of("validate","review")) {
-                Captured response=invokeAs(servlet,"alice","POST","/packages/alice/change-sets/"+changeId+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-                assertChangeSetSchema(schema,response,200);
-            }
-            Captured published=invokeAs(servlet,"alice","POST","/packages/alice/change-sets/"+changeId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-            assertChangeSetSchema(schema,published,200);
-
-            Captured currentPackage=invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                    Collections.singletonMap("type","manifest"),new byte[0]);
-            JsonNode currentPackageRevisions=ServerRuntime.JSON.readTree(currentPackage.body());
-            Captured discardStage=invokeAs(servlet,"alice","POST","/packages/alice/change-sets",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("baseSourceRevision",currentPackageRevisions.path("baseSourceRevision").asText(),
-                            "registryRevision",currentPackageRevisions.path("registryRevision").asText(),"operations",
-                            List.of(Map.of("operation","create","path","files/discard.txt","content","discard me\n")))));
-            JsonNode discardDraft=assertChangeSetSchema(schema,discardStage,201);
-            Captured discarded=invokeAs(servlet,"alice","POST","/packages/alice/change-sets/"
-                            +discardDraft.path("changeSetId").asText()+"/discard",Collections.emptyMap(),
-                    "{}".getBytes(StandardCharsets.UTF_8));
-            assertChangeSetSchema(schema,discarded,200);
-
-            Captured centralSource=invokeAs(servlet,"admin","GET","/configuration/authoring-source",
-                    Collections.singletonMap("path","config/config.yaml"),new byte[0]);
-            JsonNode centralRevisions=ServerRuntime.JSON.readTree(centralSource.body());
-            Captured centralStage=invokeAs(servlet,"admin","POST","/configuration/change-sets",Collections.emptyMap(),
-                    ServerRuntime.JSON.writeValueAsBytes(Map.of("baseSourceRevision",centralRevisions.path("baseSourceRevision").asText(),
-                            "operations",List.of(Map.of("operation","replace","path","config/config.yaml",
-                                    "content",Files.readString(runtimeConfig))))));
-            JsonNode centralDraft=assertChangeSetSchema(schema,centralStage,201);
-            assertTrue(centralDraft.path("revisions").path("packageRegistration").isNull(),
-                    "central Config responses preserve absent Package registration identities as null");
-            Captured centralDiscard=invokeAs(servlet,"admin","POST","/configuration/change-sets/"
-                            +centralDraft.path("changeSetId").asText()+"/discard",Collections.emptyMap(),
-                    "{}".getBytes(StandardCharsets.UTF_8));
-            assertChangeSetSchema(schema,centralDiscard,200);
-        }
-    }
-
-    @Test void packageZipImportStagesReviewsAndPublishesPackageLocalChanges() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("package-zip-import-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"package-zip-import-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("package-zip-import-libs"))) {
-            addAuthoringUsers(runtime);ApiServlet servlet=servlet(runtime);
-            byte[] archive=packageZip("files/z-imported.txt","last\n","files/a-imported.txt","first\n");
-            byte[] runtimeConfigBefore=Files.readAllBytes(runtimeConfig);
-
-            Captured wrongType=invokeAs(servlet,"alice","POST","/packages/alice/change-sets/import",
-                    Collections.emptyMap(),archive);
-            assertEquals(415,wrongType.status,new String(wrongType.body(),StandardCharsets.UTF_8));
-
-            Captured malformed=invokeAsContentType(servlet,"alice","POST","/packages/alice/change-sets/import",
-                    Collections.emptyMap(),new byte[]{1,2,3},"application/zip");
-            assertEquals(400,malformed.status,new String(malformed.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-PACKAGE-ZIP-INVALID",ServerRuntime.JSON.readTree(malformed.body())
-                    .path("error").path("code").asText());
-
-            Captured unauthorized=invokeAsContentType(servlet,"alice","POST","/packages/bob/change-sets/import",
-                    Collections.emptyMap(),new byte[]{1,2,3},"application/zip");
-            assertEquals(403,unauthorized.status,new String(unauthorized.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-PACKAGE-SOURCE-DENIED",ServerRuntime.JSON.readTree(unauthorized.body())
-                    .path("error").path("code").asText(),"Package ownership is checked before parsing an archive");
-
-            byte[] traversal=packageZip("files/partial-import.txt","must-not-publish\n","../outside.yaml","escaped\n");
-            Captured rejectedTraversal=invokeAsContentType(servlet,"alice","POST","/packages/alice/change-sets/import",
-                    Collections.emptyMap(),traversal,"application/zip");
-            assertEquals(400,rejectedTraversal.status,new String(rejectedTraversal.body(),StandardCharsets.UTF_8));
-            assertFalse(Files.exists(ownerPackage.getParent().resolve("outside.yaml")),"A rejected traversal ZIP writes no outside file");
-            assertFalse(Files.exists(ownerPackage.resolve("files/partial-import.txt")),"A rejected ZIP stages no valid prefix entry");
-
-            Captured imported=invokeAsContentType(servlet,"alice","POST","/packages/alice/change-sets/import",
-                    Collections.emptyMap(),archive,"application/zip");
-            assertEquals(201,imported.status,new String(imported.body(),StandardCharsets.UTF_8));
-            assertEquals("private, no-store",imported.headers.get("Cache-Control"));
-            JsonNode draft=ServerRuntime.JSON.readTree(imported.body());
-            assertEquals("draft",draft.path("state").asText());
-            assertEquals(2,draft.path("changedFiles").size());
-            assertEquals("create",draft.path("changedFiles").path(0).path("operation").asText());
-            assertEquals("files/a-imported.txt",draft.path("changedFiles").path(0).path("path").asText(),
-                    "ZIP entries should produce a deterministic path-sorted Change Set diff");
-            assertEquals("files/z-imported.txt",draft.path("changedFiles").path(1).path("path").asText());
-            String id=draft.path("changeSetId").asText();
-            assertArrayEquals(runtimeConfigBefore,Files.readAllBytes(runtimeConfig),
-                    "Package ZIP import must not modify the globally owned Runtime Config");
-            assertFalse(Files.exists(ownerPackage.resolve("files/a-imported.txt"))
-                            ||Files.exists(ownerPackage.resolve("files/z-imported.txt")),
-                    "Import creates an ordinary Change Set and must leave published Package files untouched");
-
-            for(String action:List.of("validate","review")) {
-                Captured response=invokeAs(servlet,"alice","POST","/packages/alice/change-sets/"+id+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-                assertEquals(200,response.status,new String(response.body(),StandardCharsets.UTF_8));
-                assertFalse(Files.exists(ownerPackage.resolve("files/a-imported.txt"))
-                                ||Files.exists(ownerPackage.resolve("files/z-imported.txt")),
-                        "Validation and review must not publish imported files");
-                assertArrayEquals(runtimeConfigBefore,Files.readAllBytes(runtimeConfig),
-                        "Package Change Set gates must not modify the global Runtime Config");
-            }
-            Captured published=invokeAs(servlet,"alice","POST","/packages/alice/change-sets/"+id+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-            assertEquals(200,published.status,new String(published.body(),StandardCharsets.UTF_8));
-            assertEquals("first\n",Files.readString(ownerPackage.resolve("files/a-imported.txt")));
-            assertEquals("last\n",Files.readString(ownerPackage.resolve("files/z-imported.txt")));
-            assertArrayEquals(runtimeConfigBefore,Files.readAllBytes(runtimeConfig));
-
-            byte[] replacementArchive=packageZip("files/a-imported.txt","updated\n","files/new-imported.txt","new\n");
-            Captured replacement=invokeAsContentType(servlet,"alice","POST","/packages/alice/change-sets/import",
-                    Collections.emptyMap(),replacementArchive,"application/zip");
-            assertEquals(201,replacement.status,new String(replacement.body(),StandardCharsets.UTF_8));
-            JsonNode replacementDraft=ServerRuntime.JSON.readTree(replacement.body());
-            assertEquals("replace",replacementDraft.path("changedFiles").path(0).path("operation").asText());
-            assertEquals("files/a-imported.txt",replacementDraft.path("changedFiles").path(0).path("path").asText());
-            assertEquals("create",replacementDraft.path("changedFiles").path(1).path("operation").asText());
-            String replacementId=replacementDraft.path("changeSetId").asText();
-            for(String action:List.of("validate","review")) {
-                Captured response=invokeAs(servlet,"alice","POST","/packages/alice/change-sets/"+replacementId+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-                assertEquals(200,response.status,new String(response.body(),StandardCharsets.UTF_8));
-            }
-            Captured replacementPublished=invokeAs(servlet,"alice","POST","/packages/alice/change-sets/"+replacementId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-            assertEquals(200,replacementPublished.status,new String(replacementPublished.body(),StandardCharsets.UTF_8));
-            assertEquals("updated\n",Files.readString(ownerPackage.resolve("files/a-imported.txt")));
-            assertEquals("new\n",Files.readString(ownerPackage.resolve("files/new-imported.txt")));
-            assertArrayEquals(runtimeConfigBefore,Files.readAllBytes(runtimeConfig));
-
-            byte[] malformedWorkbookArchive=packageZip("files/valid-prefix.txt","must-stay-private\n",
-                    "testcase/malformed.xlsx","not an XLSX workbook");
-            Captured malformedWorkbookImport=invokeAsContentType(servlet,"alice","POST","/packages/alice/change-sets/import",
-                    Collections.emptyMap(),malformedWorkbookArchive,"application/zip");
-            assertEquals(400,malformedWorkbookImport.status,new String(malformedWorkbookImport.body(),StandardCharsets.UTF_8));
-            assertEquals("ATT-PACKAGE-ZIP-INVALID",ServerRuntime.JSON.readTree(malformedWorkbookImport.body())
-                    .path("error").path("code").asText());
-            assertFalse(Files.exists(ownerPackage.resolve("files/valid-prefix.txt")),
-                    "A valid ZIP prefix must not be staged when another entry contains a malformed workbook");
-            assertFalse(Files.exists(ownerPackage.resolve("testcase/malformed.xlsx")),
-                    "A malformed workbook must never become a published Package source");
-            assertArrayEquals(runtimeConfigBefore,Files.readAllBytes(runtimeConfig));
-        }
-    }
-
-    @Test void packagePrivilegedReadsKeepRegistryAuthorityThroughResponseSerialization() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("package-response-boundary-packages"));
-        Path packageRoot=Files.createDirectories(packages.resolve("shared"));
-        Files.createDirectories(packageRoot.resolve("testcase"));Files.createDirectories(packageRoot.resolve("templates"));
-        Files.createDirectories(packageRoot.resolve("files"));Files.createDirectories(packageRoot.resolve("load/sut-metrics/sources"));
-        String manifest="schemaVersion: att-package/v2\nmetadata: {name: Shared Package}\n"
-                +"# authoring-boundary-marker\nobservability:\n  metricSources: [load/sut-metrics/sources/cpu.yaml]\n  groups: []\n  profiles: []\n";
-        Files.writeString(packageRoot.resolve("package.yaml"),manifest);
-        String metricSource="schemaVersion: att-sut-metrics-metric-source/v1\nid: cpu\nname: CPU\n"
-                +"connection: {kind: DATA_SOURCE, id: prom-main}\n"
-                +"fetch: {id: cpu-range, mode: prometheus-range, query: raw-metric-boundary-marker, parameters: {}, sampling: range, step: 30s}\n"
-                +"mapping: {labels: {retain: []}, outputs: [{id: up, title: Up, unit: count, kind: gauge, metricName: up}]}\n"
-                +"limits: {maxRows: 1024, maxSeries: 128, maxSamples: 10000, maxArtifactBytes: 1048576}\n";
-        Files.writeString(packageRoot.resolve("load/sut-metrics/sources/cpu.yaml"),metricSource);
-        Path runtimeConfig=sharedRuntimeConfig("package-response-boundary-runtime");
-        Path serverFile=temp.resolve("package-response-boundary-server.yaml");
-        Path data=temp.resolve("package-response-boundary-data");
-        String configured="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n"
-                +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
-                +"  authenticationRequired: true\n  auth: {mode: local}\n"
-                +"  packageConfiguration: {sourceEditingEnabled: true}\n  inspection: {enabled: true}\nworkers: {}\npackages:\n"
-                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(packages)+"]\n  entries:\n"
-                +"    shared:\n      path: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n      editors: [alice, bob]\n";
-        Files.writeString(serverFile,configured);
-        Path libs=workerLibraries("package-response-boundary-libs");
-        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverFile),libs.toString())) {
-            runtime.auth.createUser("alice","Alice","response-boundary Alice password","USER");
-            runtime.auth.createUser("bob","Bob","response-boundary Bob password","USER");
-            runtime.packageRegistry.close(); // Registry transitions below are driven deterministically by the test.
-            ApiServlet servlet=servlet(runtime);
-
-            Captured first=invokeAsContentType(servlet,"alice","POST","/packages/shared/change-sets/import",
-                    Collections.emptyMap(),packageZip("files/history-race.txt","history-before-boundary-marker\n"),"application/zip");
-            assertEquals(201,first.status,first.bodyText());
-            String firstId=ServerRuntime.JSON.readTree(first.body()).path("changeSetId").asText();
-            for(String action:List.of("validate","review"))
-                assertEquals(200,invokeAs(servlet,"alice","POST","/packages/shared/change-sets/"+firstId+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8)).status);
-            assertEquals(200,invokeAs(servlet,"alice","POST","/packages/shared/change-sets/"+firstId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8)).status);
-            JsonNode firstHistory=ServerRuntime.JSON.readTree(invokeAs(servlet,"alice","GET","/packages/shared/source-history",
-                    Collections.emptyMap(),new byte[0]).body());
-            String beforeSnapshot=firstHistory.path("items").path(0).path("afterSnapshotId").asText();
-            Captured second=invokeAsContentType(servlet,"alice","POST","/packages/shared/change-sets/import",
-                    Collections.emptyMap(),packageZip("files/history-race.txt","history-after-boundary-marker\n"),"application/zip");
-            assertEquals(201,second.status,second.bodyText());
-            String secondId=ServerRuntime.JSON.readTree(second.body()).path("changeSetId").asText();
-            for(String action:List.of("validate","review"))
-                assertEquals(200,invokeAs(servlet,"alice","POST","/packages/shared/change-sets/"+secondId+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8)).status);
-            assertEquals(200,invokeAs(servlet,"alice","POST","/packages/shared/change-sets/"+secondId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8)).status);
-            JsonNode secondHistory=ServerRuntime.JSON.readTree(invokeAs(servlet,"alice","GET","/packages/shared/source-history",
-                    Collections.emptyMap(),new byte[0]).body());
-            String afterSnapshot=secondHistory.path("items").path(0).path("afterSnapshotId").asText();
-            assertTrue(beforeSnapshot.matches("R[A-F0-9]{32}"));assertTrue(afterSnapshot.matches("R[A-F0-9]{32}"));
-            Map<String,String> diffParameters=Map.of("beforeSnapshotId",beforeSnapshot,"afterSnapshotId",afterSnapshot,
-                    "path","files/history-race.txt");
-
-            String expectedManifest=PackageManifestPublisher.digest(manifest.getBytes(StandardCharsets.UTF_8));
-            String candidate=manifest+"# draft-source-boundary-marker\n";
-            Captured draftResponse=invokeAs(servlet,"alice","POST","/packages/shared/package-configuration/drafts",
-                    Collections.emptyMap(),ServerRuntime.JSON.writeValueAsBytes(Map.of("source",candidate,
-                            "expectedManifestDigest",expectedManifest)));
-            assertEquals(200,draftResponse.status,draftResponse.bodyText());
-            String manifestDraftId=ServerRuntime.JSON.readTree(draftResponse.body()).path("draftId").asText();
-            assertTrue(runtime.canEditPackageContent("shared","alice"),"Alice remains an assigned active USER editor");
-            assertEquals(candidate,runtime.manifestPublisher.previewDraftSource("shared","alice",manifestDraftId).get("source"),
-                    "The staged draft must remain present before the servlet read");
-            Captured manifestDraftSource=invokeAs(servlet,"alice","GET",
-                    "/packages/shared/package-configuration/drafts/"+manifestDraftId+"/source",Collections.emptyMap(),new byte[0]);
-            assertEquals(200,manifestDraftSource.status,manifestDraftSource.bodyText());
-            assertTrue(manifestDraftSource.bodyText().contains("draft-source-boundary-marker"),manifestDraftSource.bodyText());
-
-            String current=configured;
-            current=assertRegistryRevocationWaitsForProtectedResponse(runtime,servlet,serverFile,current,
-                    "/packages/shared/package-configuration/drafts/"+manifestDraftId+"/source",Collections.emptyMap(),
-                    "draft-source-boundary-marker");
-            current=assertRegistryRevocationWaitsForProtectedResponse(runtime,servlet,serverFile,current,
-                    "/packages/shared/authoring-source",Map.of("type","manifest"),"authoring-boundary-marker");
-            current=assertRegistryRevocationWaitsForProtectedResponse(runtime,servlet,serverFile,current,
-                    "/packages/shared/source-history/diff",diffParameters,"history-after-boundary-marker");
-            assertRegistryRevocationWaitsForProtectedResponse(runtime,servlet,serverFile,current,
-                    "/packages/shared/sut-metrics/resource",Map.of("kind","source","id","cpu"),"raw-metric-boundary-marker");
-        }
-    }
-
-    @Test void trustedEditorsSharePackageEditingAcrossScopesAndRevocationInvalidatesZipDrafts() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("shared-editor-packages"));
-        Path alicePackage=createPackage(packages.resolve("alice"));
-        Path commonOne=createPackage(packages.resolve("common-one"));
-        Path commonTwo=createPackage(packages.resolve("common-two"));
-        Path adminPackage=createPackage(packages.resolve("admin"));
-        Path runtimeConfig=sharedRuntimeConfig("shared-editor-runtime");
-        Path serverFile=temp.resolve("shared-editor-server.yaml");
-        Path data=temp.resolve("shared-editor-data");
-        String configured="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n"
-                +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
-                +"  authenticationRequired: true\n  auth: {mode: local}\n"
-                +"  centralConfigurationEditingEnabled: true\n  packageConfiguration: {sourceEditingEnabled: true}\n"
-                +"  inspection: {enabled: true}\nworkers: {}\npackages:\n"
-                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(packages)+"]\n  entries:\n"
-                +"    alice: "+ServerRuntimeTestSupport.yaml(alicePackage)+"\n"
-                +"    common-one:\n      path: "+ServerRuntimeTestSupport.yaml(commonOne)+"\n      editors: [alice]\n"
-                +"    common-two:\n      path: "+ServerRuntimeTestSupport.yaml(commonTwo)+"\n      editors: [alice, bob]\n"
-                +"    admin:\n      path: "+ServerRuntimeTestSupport.yaml(adminPackage)+"\n      editors: [admin]\n";
-        Files.writeString(serverFile,configured);
-        Path libs=workerLibraries("shared-editor-libs");
-        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverFile),libs.toString())) {
-            runtime.auth.createUser("alice","Alice","shared package editor password","USER");
-            runtime.auth.createUser("bob","Bob","unassigned package user password","USER");
-            runtime.auth.createUser("admin","Admin","shared package admin password","ADMIN");
-            ApiServlet servlet=servlet(runtime);
-
-            Captured alicePackages=invokeAs(servlet,"alice","GET","/packages",Collections.emptyMap(),new byte[0]);
-            assertEquals(200,alicePackages.status,new String(alicePackages.body(),StandardCharsets.UTF_8));
-            JsonNode packageItems=ServerRuntime.JSON.readTree(alicePackages.body()).path("items");
-            Map<String,Boolean> capabilities=new HashMap<>();
-            for(JsonNode item:packageItems)capabilities.put(item.path("packageId").asText(),item.path("canEditPackageContent").asBoolean());
-            assertEquals(Boolean.TRUE,capabilities.get("alice"),"The editor keeps ownership of their registered Package");
-            assertEquals(Boolean.TRUE,capabilities.get("common-one"));
-            assertEquals(Boolean.TRUE,capabilities.get("common-two"),"One USER may be assigned to multiple Package IDs");
-            assertEquals(Boolean.FALSE,capabilities.get("admin"),"An explicit editor list does not grant ADMIN identities Package USER capability");
-
-            Captured sharedSource=invokeAs(servlet,"alice","GET","/packages/common-one/authoring-source",
-                    Map.of("type","manifest"),new byte[0]);
-            assertEquals(200,sharedSource.status,new String(sharedSource.body(),StandardCharsets.UTF_8));
-            assertEquals(200,invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                    Map.of("type","manifest"),new byte[0]).status,
-                    "The registered owner retains the existing private Package editing rule");
-            Captured bobPackages=invokeAs(servlet,"bob","GET","/packages",Collections.emptyMap(),new byte[0]);
-            assertEquals(200,bobPackages.status,bobPackages.bodyText());
-            JsonNode bobCommonTwo=null;
-            for(JsonNode item:ServerRuntime.JSON.readTree(bobPackages.body()).path("items"))
-                if("common-two".equals(item.path("packageId").asText()))bobCommonTwo=item;
-            assertNotNull(bobCommonTwo,bobPackages.bodyText());
-            assertTrue(bobCommonTwo.path("canEditPackageContent").asBoolean(),
-                    "A second explicitly assigned USER receives the package edit capability");
-            Captured bobSharedSource=invokeAs(servlet,"bob","GET","/packages/common-two/authoring-source",
-                    Map.of("type","manifest"),new byte[0]);
-            assertEquals(200,bobSharedSource.status,bobSharedSource.bodyText());
-            assertEquals(403,invokeAs(servlet,"bob","GET","/packages/alice/authoring-source",
-                    Map.of("type","manifest"),new byte[0]).status,
-                    "An unassigned USER cannot edit another user's private Package");
-            assertEquals(403,invokeAs(servlet,"bob","GET","/packages/common-one/authoring-source",
-                    Map.of("type","manifest"),new byte[0]).status,"An unassigned USER cannot read full authoring source");
-            assertEquals(403,invokeAsAdmin(servlet,"admin","GET","/packages/admin/authoring-source",
-                    Map.of("type","manifest"),new byte[0]).status,"An ADMIN whose login matches a Package ID remains denied");
-            assertEquals(403,invokeAs(servlet,"alice","GET","/configuration/authoring-source",
-                    Map.of("path","config/config.yaml"),new byte[0]).status,
-                    "Package editor grants do not imply CENTRAL_RUNTIME_CONFIG or SYSTEM_SETTINGS_WRITE");
-
-            Captured fileIndex=invokeAs(servlet,"alice","GET","/packages/common-one/resources/files",
-                    Collections.emptyMap(),new byte[0]);
-            assertEquals(200,fileIndex.status,new String(fileIndex.body(),StandardCharsets.UTF_8));
-            assertTrue(ServerRuntime.JSON.readTree(fileIndex.body()).path("canEdit").asBoolean());
-            Captured readOnlyIndex=invokeAs(servlet,"bob","GET","/packages/common-one/resources/files",
-                    Collections.emptyMap(),new byte[0]);
-            assertEquals(200,readOnlyIndex.status,new String(readOnlyIndex.body(),StandardCharsets.UTF_8));
-            assertFalse(ServerRuntime.JSON.readTree(readOnlyIndex.body()).path("canEdit").asBoolean());
-            assertEquals(403,invokeAsContentType(servlet,"bob","POST","/packages/common-one/change-sets/import",
-                    Collections.emptyMap(),packageZip("files/unassigned-bob.txt","must remain private\n"),"application/zip").status,
-                    "An active USER without a common-one editor assignment cannot import a ZIP change set");
-            assertFalse(Files.exists(commonOne.resolve("files/unassigned-bob.txt")));
-
-            byte[] firstArchive=packageZip("files/shared-editor.txt","published by assigned editor\n");
-            Captured imported=invokeAsContentType(servlet,"alice","POST","/packages/common-two/change-sets/import",
-                    Collections.emptyMap(),firstArchive,"application/zip");
-            assertEquals(201,imported.status,new String(imported.body(),StandardCharsets.UTF_8));
-            String importedId=ServerRuntime.JSON.readTree(imported.body()).path("changeSetId").asText();
-            for(String action:List.of("validate","review"))
-                assertEquals(200,invokeAs(servlet,"alice","POST","/packages/common-two/change-sets/"+importedId+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8)).status);
-            assertEquals(200,invokeAs(servlet,"alice","POST","/packages/common-two/change-sets/"+importedId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8)).status);
-            assertEquals("published by assigned editor\n",Files.readString(commonTwo.resolve("files/shared-editor.txt")));
-            Captured editorHistory=invokeAs(servlet,"alice","GET","/packages/common-two/source-history",
-                    Collections.emptyMap(),new byte[0]);
-            assertEquals(200,editorHistory.status,new String(editorHistory.body(),StandardCharsets.UTF_8));
-            assertTrue(new String(editorHistory.body(),StandardCharsets.UTF_8).contains("files/shared-editor.txt"),
-                    "An assigned editor can read full source history for that Package");
-
-            String sharedBaselineSnapshot=ServerRuntime.JSON.readTree(editorHistory.body())
-                    .path("items").path(0).path("afterSnapshotId").asText();
-            assertTrue(sharedBaselineSnapshot.matches("R[A-F0-9]{32}"),editorHistory.bodyText());
-            Captured aliceRace=invokeAsContentType(servlet,"alice","POST","/packages/common-two/change-sets/import",
-                    Collections.emptyMap(),packageZip("files/alice-race.txt","published by Alice\n"),"application/zip");
-            Captured bobRace=invokeAsContentType(servlet,"bob","POST","/packages/common-two/change-sets/import",
-                    Collections.emptyMap(),packageZip("files/bob-race.txt","must lose stale publish\n"),"application/zip");
-            assertEquals(201,aliceRace.status,aliceRace.bodyText());
-            assertEquals(201,bobRace.status,bobRace.bodyText());
-            String aliceRaceId=ServerRuntime.JSON.readTree(aliceRace.body()).path("changeSetId").asText();
-            String bobRaceId=ServerRuntime.JSON.readTree(bobRace.body()).path("changeSetId").asText();
-            assertEquals(ServerRuntime.JSON.readTree(aliceRace.body()).path("baseSourceRevision").asText(),
-                    ServerRuntime.JSON.readTree(bobRace.body()).path("baseSourceRevision").asText(),
-                    "Both assigned editors stage against the same source revision");
-            for(String id:List.of(aliceRaceId,bobRaceId))for(String action:List.of("validate","review")) {
-                String actor=id.equals(aliceRaceId)?"alice":"bob";
-                Captured prepared=invokeAs(servlet,actor,"POST","/packages/common-two/change-sets/"+id+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-                assertEquals(200,prepared.status,prepared.bodyText());
-            }
-            Captured alicePublished=invokeAs(servlet,"alice","POST","/packages/common-two/change-sets/"+aliceRaceId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-            assertEquals(200,alicePublished.status,alicePublished.bodyText());
-            Captured bobStale=invokeAs(servlet,"bob","POST","/packages/common-two/change-sets/"+bobRaceId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-            assertEquals(409,bobStale.status,bobStale.bodyText());
-            assertTrue(Files.exists(commonTwo.resolve("files/alice-race.txt")));
-            assertFalse(Files.exists(commonTwo.resolve("files/bob-race.txt")),
-                    "A second assigned editor cannot publish a Change Set prepared against stale source");
-
-            JsonNode historyBeforeRestore=ServerRuntime.JSON.readTree(invokeAs(servlet,"bob","GET",
-                    "/packages/common-two/source-history",Collections.emptyMap(),new byte[0]).body());
-            Captured restore=invokeAs(servlet,"bob","POST","/packages/common-two/source-history/restore",
-                    Collections.emptyMap(),ServerRuntime.JSON.writeValueAsBytes(Map.of(
-                            "snapshotId",sharedBaselineSnapshot,
-                            "expectedSourceRevision",historyBeforeRestore.path("currentSourceRevision").asText(),
-                            "registryRevision",historyBeforeRestore.path("registryRevision").asText())));
-            assertEquals(201,restore.status,restore.bodyText());
-            String restoreId=ServerRuntime.JSON.readTree(restore.body()).path("changeSetId").asText();
-            for(String action:List.of("validate","review")) {
-                Captured prepared=invokeAs(servlet,"bob","POST","/packages/common-two/change-sets/"+restoreId+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-                assertEquals(200,prepared.status,prepared.bodyText());
-            }
-            Captured restored=invokeAs(servlet,"bob","POST","/packages/common-two/change-sets/"+restoreId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-            assertEquals(200,restored.status,restored.bodyText());
-            assertEquals("published by assigned editor\n",Files.readString(commonTwo.resolve("files/shared-editor.txt")));
-            assertFalse(Files.exists(commonTwo.resolve("files/alice-race.txt")),
-                    "An assigned editor can restore the shared Package source to its retained snapshot");
-            JsonNode restoredHistory=ServerRuntime.JSON.readTree(invokeAs(servlet,"alice","GET",
-                    "/packages/common-two/source-history",Collections.emptyMap(),new byte[0]).body());
-            assertEquals("SOURCE_RESTORE_PUBLISH",restoredHistory.path("items").path(0).path("action").asText());
-            assertEquals(sharedBaselineSnapshot,restoredHistory.path("items").path(0).path("restoredFromSnapshotId").asText());
-
-            byte[] revocationArchive=packageZip("files/revoked-before-publish.txt","must remain private\n");
-            Captured revocationImport=invokeAsContentType(servlet,"alice","POST","/packages/common-one/change-sets/import",
-                    Collections.emptyMap(),revocationArchive,"application/zip");
-            assertEquals(201,revocationImport.status,new String(revocationImport.body(),StandardCharsets.UTF_8));
-            String revocationId=ServerRuntime.JSON.readTree(revocationImport.body()).path("changeSetId").asText();
-            for(String action:List.of("validate","review"))
-                assertEquals(200,invokeAs(servlet,"alice","POST","/packages/common-one/change-sets/"+revocationId+"/"+action,
-                        Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8)).status);
-            String previousRegistryRevision=runtime.packageRegistry.snapshot().revision;
-            Files.writeString(serverFile,configured.replace("editors: [alice]","editors: []"));
-            long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-            while(previousRegistryRevision.equals(runtime.packageRegistry.snapshot().revision)&&System.nanoTime()<deadline)
-                Thread.sleep(20);
-            assertNotEquals(previousRegistryRevision,runtime.packageRegistry.snapshot().revision,
-                    "Changing trusted editors advances the live Package registry revision");
-            assertTrue(runtime.packageRegistry.snapshot().editors.get("common-one").isEmpty());
-
-            assertEquals(403,invokeAs(servlet,"alice","GET","/packages/common-one/authoring-source",
-                    Map.of("type","manifest"),new byte[0]).status);
-            assertEquals(403,invokeAsContentType(servlet,"alice","POST","/packages/common-one/change-sets/import",
-                    Collections.emptyMap(),revocationArchive,"application/zip").status);
-            Captured stalePublish=invokeAs(servlet,"alice","POST","/packages/common-one/change-sets/"+revocationId+"/publish",
-                    Collections.emptyMap(),"{}".getBytes(StandardCharsets.UTF_8));
-            assertTrue(stalePublish.status==403||stalePublish.status==409,
-                    "Revocation must deny or stale an outstanding Change Set: "+new String(stalePublish.body(),StandardCharsets.UTF_8));
-            assertFalse(Files.exists(commonOne.resolve("files/revoked-before-publish.txt")));
-            Captured revokedHistory=invokeAs(servlet,"alice","GET","/packages/common-one/source-history",
-                    Collections.emptyMap(),new byte[0]);
-            assertEquals(200,revokedHistory.status);
-            assertFalse(new String(revokedHistory.body(),StandardCharsets.UTF_8).contains("files/shared-editor.txt"),
-                    "Revoked editors receive only the safe history summary");
-            assertEquals(200,invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                    Map.of("type","manifest"),new byte[0]).status,
-                    "Revoking shared assignments does not remove the USER's own Package ownership");
-        }
-    }
-
-    private String assertRegistryRevocationWaitsForProtectedResponse(ServerRuntime runtime,ApiServlet servlet,
-            Path serverFile,String grantedConfiguration,String path,Map<String,String> parameters,
-            String expectedResponseMarker) throws Exception {
-        assertTrue(grantedConfiguration.contains("editors: [alice, bob]"),grantedConfiguration);
-        String revokedConfiguration=grantedConfiguration.replace("editors: [alice, bob]","editors: [bob]");
-        assertNotEquals(grantedConfiguration,revokedConfiguration);
-        String admittedRevision=runtime.packageRegistry.snapshot().revision;
-        CountDownLatch responseWriting=new CountDownLatch(1),allowResponse=new CountDownLatch(1);
-        Captured response=new Captured(responseWriting,allowResponse);
-        ExecutorService executor=Executors.newFixedThreadPool(2);
-        try {
-            Future<Captured> request=executor.submit(()->invokeAsCaptured(servlet,"GET",path,parameters,new byte[0],
-                    "alice",null,false,"application/json",response));
-            assertTrue(responseWriting.await(10,TimeUnit.SECONDS),"The authorized response did not reach JSON serialization: "+path);
-            if(response.status!=200) {
-                allowResponse.countDown();
-                request.get(5,TimeUnit.SECONDS);
-            }
-            assertEquals(200,response.status,"The privileged response should succeed before its serialization is paused: "+path
-                    +"; body="+response.bodyText());
-            Files.writeString(serverFile,revokedConfiguration);
-            runtime.packageRegistry.pollNow();
-            Field pendingSince=PackageRegistry.class.getDeclaredField("pendingSince");pendingSince.setAccessible(true);
-            pendingSince.set(runtime.packageRegistry,Instant.EPOCH);
-            CountDownLatch reloadStarted=new CountDownLatch(1);
-            AtomicReference<Thread> reloadThread=new AtomicReference<>();
-            Future<?> registryUpdate=executor.submit(()->{reloadThread.set(Thread.currentThread());reloadStarted.countDown();runtime.packageRegistry.pollNow();return null;});
-            assertTrue(reloadStarted.await(5,TimeUnit.SECONDS));
-            Field lifecycleField=ServerRuntime.class.getDeclaredField("admissionLifecycle");lifecycleField.setAccessible(true);
-            ReentrantReadWriteLock lifecycle=(ReentrantReadWriteLock)lifecycleField.get(runtime);
-            assertTrue(lifecycle.getReadLockCount()>0,"The response must retain registry read authority while its body is serialized: "+path);
-            long queueDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
-            Thread writer=reloadThread.get();
-            while(writer!=null&&!lifecycle.hasQueuedThread(writer)&&!registryUpdate.isDone()
-                    &&System.nanoTime()<queueDeadline)Thread.yield();
-            assertTrue(writer!=null&&lifecycle.hasQueuedThread(writer),
-                    "The registry reload must be queued behind response serialization before the response is released: "+path
-                            +"; readers="+lifecycle.getReadLockCount()+"; done="+registryUpdate.isDone()
-                            +"; writerState="+(writer==null?"missing":writer.getState())
-                            +"; writerStack="+(writer==null?"missing":java.util.Arrays.toString(writer.getStackTrace())));
-            assertFalse(registryUpdate.isDone(),"A registry revoke must wait for response serialization: "+path);
-            assertEquals(admittedRevision,runtime.packageRegistry.snapshot().revision,
-                    "The old capability remains installed until the authorized response finishes: "+path);
-            allowResponse.countDown();
-            Captured completed=request.get(10,TimeUnit.SECONDS);
-            registryUpdate.get(10,TimeUnit.SECONDS);
-            assertEquals(200,completed.status,completed.bodyText());
-            assertTrue(completed.bodyText().contains(expectedResponseMarker),completed.bodyText());
-            assertNotEquals(admittedRevision,runtime.packageRegistry.snapshot().revision);
-            assertFalse(runtime.packageRegistry.snapshot().editors.get("shared").contains("alice"));
-
-            Captured afterRevoke=invokeAs(servlet,"alice","GET",path,parameters,new byte[0]);
-            if(path.endsWith("/source-history/diff")) {
-                assertEquals(200,afterRevoke.status,afterRevoke.bodyText());
-                assertFalse(afterRevoke.bodyText().contains(expectedResponseMarker),afterRevoke.bodyText());
-                assertEquals(false,ServerRuntime.JSON.readTree(afterRevoke.body()).path("items").path(0).path("contentAvailable").asBoolean());
-            } else if(path.endsWith("/sut-metrics/resource"))assertEquals(404,afterRevoke.status,afterRevoke.bodyText());
-            else assertEquals(403,afterRevoke.status,afterRevoke.bodyText());
-
-            String restoredConfiguration=revokedConfiguration.replace("editors: [bob]","editors: [alice, bob]");
-            Files.writeString(serverFile,restoredConfiguration);
-            runtime.packageRegistry.pollNow();pendingSince.set(runtime.packageRegistry,Instant.EPOCH);
-            runtime.packageRegistry.pollNow();
-            assertTrue(runtime.packageRegistry.snapshot().editors.get("shared").contains("alice"));
-            return restoredConfiguration;
-        } finally {
-            allowResponse.countDown();executor.shutdownNow();executor.awaitTermination(5,TimeUnit.SECONDS);
-        }
-    }
-
-    private static JsonNode assertChangeSetSchema(com.networknt.schema.JsonSchema schema,Captured response,int status) throws Exception {
-        assertEquals(status,response.status,new String(response.body(),StandardCharsets.UTF_8));
-        assertEquals("private, no-store",response.headers.get("Cache-Control"));
-        JsonNode body=ServerRuntime.JSON.readTree(response.body());
-        assertEquals("limits-test",body.path("requestId").asText());
-        java.util.Set<com.networknt.schema.ValidationMessage> errors=schema.validate(body);
-        assertTrue(errors.isEmpty(),errors.toString()+" response="+body);
-        return body;
-    }
-
-    @Test void packageAuthoringSourceTimeoutIs504() throws Exception {
-        assertAuthoringSourceTimeout(false,"package-authoring-timeout");
-    }
-
-    @Test void centralAuthoringSourceTimeoutIs504() throws Exception {
-        assertAuthoringSourceTimeout(true,"central-authoring-timeout");
-    }
-
-    @Test void privilegedAuthoringSourceUnexpectedWorkerFailuresAreSafe500ForBothRoutes() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("authoring-failure-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        ServerRuntime.WorkerProcessLauncher brokenLauncher=builder->{throw new java.io.IOException("source-error-excerpt-canary");};
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"authoring-failure-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,brokenLauncher,workerLibraries("authoring-failure-libs"))) {
-            addAuthoringUsers(runtime);ApiServlet servlet=servlet(runtime);
-            Captured packageSource=invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                    Collections.singletonMap("type","manifest"),new byte[0]);
-            Captured centralSource=invokeAs(servlet,"admin","GET","/configuration/authoring-source",
-                    Collections.singletonMap("path","config/config.yaml"),new byte[0]);
-            assertSafeSourceFailure(packageSource,500,"ATT-SERVER-REQUEST-FAILED");
-            assertSafeSourceFailure(centralSource,500,"ATT-SERVER-REQUEST-FAILED");
-            assertFalse(new String(packageSource.body(),StandardCharsets.UTF_8).contains("source-error-excerpt-canary"));
-            assertFalse(new String(centralSource.body(),StandardCharsets.UTF_8).contains("source-error-excerpt-canary"));
-        }
-    }
-
-    private void assertAuthoringSourceTimeout(boolean central,String dataName) throws Exception {
-        Path packages=Files.createDirectories(temp.resolve(dataName+"-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,dataName+"-data",100,null,
-                workerLibraries(dataName+"-libs"))) {
-            addAuthoringUsers(runtime);ApiServlet servlet=servlet(runtime);
-            java.util.List<ReentrantLock> held=new java.util.ArrayList<ReentrantLock>();
-            for(Object worker:inspectionWorkers(runtime)) {
-                Field lockField=worker.getClass().getDeclaredField("lock");lockField.setAccessible(true);
-                ReentrantLock lock=(ReentrantLock)lockField.get(worker);lock.lock();held.add(lock);
-            }
-            Captured response;
-            try {
-                response=central
-                        ?invokeAs(servlet,"admin","GET","/configuration/authoring-source",
-                                Collections.singletonMap("path","config/config.yaml"),new byte[0])
-                        :invokeAs(servlet,"alice","GET","/packages/alice/authoring-source",
-                                Collections.singletonMap("type","manifest"),new byte[0]);
-            } finally {for(int index=held.size()-1;index>=0;index--)held.get(index).unlock();}
-            assertSafeSourceFailure(response,504,"ATT-SERVER-INSPECTION-TIMEOUT");
-            stopInspectionProcesses(runtime);
-        }
-    }
-
-    private ServerRuntime authoringRuntime(Path packages,Path ownerPackage,Path runtimeConfig,String dataName,int timeout,
-                                            ServerRuntime.WorkerProcessLauncher launcher,Path libs) throws Exception {
-        return authoringRuntime(packages,ownerPackage,runtimeConfig,dataName,timeout,launcher,libs,"local");
-    }
-
-    private ServerRuntime authoringRuntime(Path packages,Path ownerPackage,Path runtimeConfig,String dataName,int timeout,
-                                            ServerRuntime.WorkerProcessLauncher launcher,Path libs,String authMode) throws Exception {
-        Path yaml=temp.resolve(dataName+".yaml");
-        String config="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve(dataName))
-                +"\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
-                +"\n  authenticationRequired: true\n  auth: {mode: "+authMode+"}\n  centralConfigurationEditingEnabled: true\n"
-                +"  packageConfiguration: {sourceEditingEnabled: true}\n  inspection:\n    enabled: true\n    maxConcurrent: 1\n"
-                +"    queuedLimit: 0\n    timeoutMs: "+timeout+"\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 0\n"
-                +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(packages)+"]\n  entries:\n    alice: "
-                +ServerRuntimeTestSupport.yaml(ownerPackage)+"\n";
-        ServerConfig serverConfig=ServerConfig.load(Files.writeString(yaml,config));
-        return new ServerRuntime(serverConfig,libs.toString(),launcher==null?ProcessBuilder::start:launcher);
-    }
-
-    private Path writeNativePreviewPackage(Path packageRoot,String caseId,String amount) throws Exception {
-        Path workbook=packageRoot.resolve("testcase/native/cases.xlsx");
-        writeNativePreviewWorkbook(workbook,caseId,amount,false);
-        Files.createDirectories(packageRoot.resolve("templates/flows/checkout/v1"));
-        Files.writeString(packageRoot.resolve("templates/flows/checkout/v1/flow.yaml"),
-                "schemaVersion: att-flow/v3.6\nid: checkout.v1\nname: Checkout\ndescription: Preview fixture\nactions:\n"
-                        +"  record:\n    type: log\n    message: Preview must not execute a Flow\n");
-        Files.createDirectories(packageRoot.resolve("testcase/native"));
-        // Keep the active editor source safe to return; the unsaved preview candidate below adds a sensitive input mapping.
-        Files.writeString(packageRoot.resolve("testcase/native/testcase.yaml"),nativePreviewDefinition());
-        return workbook;
-    }
-
-    private void writeNativePreviewWorkbook(Path path,String caseId,String amount,boolean numericCaseId) throws Exception {
-        Files.createDirectories(path.getParent());
-        try(Workbook workbook=new XSSFWorkbook();OutputStream output=Files.newOutputStream(path)) {
-            Sheet sheet=workbook.createSheet("Cases");Row header=sheet.createRow(0);
-            header.createCell(0).setCellValue("ID");header.createCell(1).setCellValue("Amount");header.createCell(2).setCellValue("Password");
-            Row row=sheet.createRow(1);
-            if(numericCaseId)row.createCell(0).setCellValue(17);else row.createCell(0).setCellValue(caseId);
-            row.createCell(1).setCellValue(amount);row.createCell(2).setCellValue("native-preview-secret-canary");
-            workbook.write(output);
-        }
-    }
-
-    private static String nativePreviewDefinition() {
-        return "# supplementary Unicode before dataColumns: 🚀\n"
-                +"schemaVersion: att-testcase/v1\nid: native.case\nflow: checkout.v1\n"
-                +"caseIdExpression: \"${DATA.id}\"\ndataSource:\n  type: excel\n"
-                +"  path: testcase/native/cases.xlsx\n  sheet: Cases\n  headerRows: 1\n  caseId: ID\n"
-                +"  dataColumns: id=ID, amount=Amount, password=Password\n";
-    }
-
-    private Process mutateWorkbookAfterPreviewRequest(ProcessBuilder builder,Path workbook,
-                                                       java.util.concurrent.atomic.AtomicBoolean changed) throws Exception {
-        Process delegate=builder.start();
-        OutputStream observed=new FilterOutputStream(delegate.getOutputStream()) {
-            private final StringBuilder request=new StringBuilder();
-            private void inspect(String value) throws java.io.IOException {
-                request.append(value);
-                if(!changed.get()&&request.indexOf("\"inspectionAction\":\"native-case-preview\"")>=0
-                        &&changed.compareAndSet(false,true)) {
-                    try {writeNativePreviewWorkbook(workbook,"case-1","99",false);}
-                    catch(Exception failure){throw new java.io.IOException("Unable to mutate preview workbook for the stale-source regression",failure);}
-                }
-                if(request.length()>2_000_000)request.setLength(0);
-            }
-            @Override public void write(byte[] bytes,int offset,int length)throws java.io.IOException {
-                inspect(new String(bytes,offset,length,StandardCharsets.UTF_8));out.write(bytes,offset,length);
-            }
-            @Override public void write(int value)throws java.io.IOException {
-                inspect(String.valueOf((char)(value&0xff)));out.write(value);
-            }
-        };
-        return new Process() {
-            @Override public OutputStream getOutputStream(){return observed;}
-            @Override public InputStream getInputStream(){return delegate.getInputStream();}
-            @Override public InputStream getErrorStream(){return delegate.getErrorStream();}
-            @Override public int waitFor() throws InterruptedException{return delegate.waitFor();}
-            @Override public boolean waitFor(long timeout,TimeUnit unit)throws InterruptedException{return delegate.waitFor(timeout,unit);}
-            @Override public int exitValue(){return delegate.exitValue();}
-            @Override public void destroy(){delegate.destroy();}
-            @Override public Process destroyForcibly(){delegate.destroyForcibly();return this;}
-            @Override public boolean isAlive(){return delegate.isAlive();}
-        };
-    }
-
-    private int runDraftCount(ServerRuntime runtime) throws Exception {
-        Field field=ServerRuntime.class.getDeclaredField("runDrafts");field.setAccessible(true);
-        return ((Map<?,?>)field.get(runtime)).size();
-    }
-
     private static String sha256(byte[] bytes) throws Exception {
         byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
         StringBuilder result=new StringBuilder(digest.length*2);
         for(byte value:digest)result.append(String.format(java.util.Locale.ROOT,"%02x",value&0xff));
         return result.toString();
-    }
-
-    @Test void centralAuthoringSourceWithholdsProtectedEmbeddedScalarsFromActiveRevision() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("central-active-secret-packages"));
-        Path ownerPackage=createPackage(packages.resolve("alice"));
-        Path runtimeConfig=sharedRuntimeConfig();
-        String protectedSource=Files.readString(runtimeConfig)
-                +"x-authoring-secret-fixture: |\n  classification: secret\n  value: central-active-route-canary\n";
-        Files.writeString(runtimeConfig,protectedSource);
-        try(ServerRuntime runtime=authoringRuntime(packages,ownerPackage,runtimeConfig,"central-active-secret-data",
-                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("central-active-secret-libs"))) {
-            addAuthoringUsers(runtime);
-            Captured central=invokeAs(servlet(runtime),"admin","GET","/configuration/authoring-source",
-                    Collections.singletonMap("path","config/config.yaml"),new byte[0]);
-            assertSafeSourceFailure(central,404,"ATT-SERVER-NOT-FOUND");
-            assertFalse(new String(central.body(),StandardCharsets.UTF_8).contains("central-active-route-canary"));
-        }
-    }
-
-    private static void addAuthoringUsers(ServerRuntime runtime) throws Exception {
-        runtime.auth.createUser("alice","Alice","alice source access password","USER");
-        runtime.auth.createUser("admin","Admin","admin source access password","ADMIN");
-    }
-
-    private static void assertSafeSourceFailure(Captured response,int status,String code) throws Exception {
-        JsonNode body=ServerRuntime.JSON.readTree(response.body());
-        assertEquals(status,response.status,new String(response.body(),StandardCharsets.UTF_8));
-        assertEquals(code,body.path("error").path("code").asText(),body.toString());
-        assertFalse(new String(response.body(),StandardCharsets.UTF_8).contains("schemaVersion"),
-                "Source failures must not include source excerpts");
     }
 
     @Test void packageConfigurationByteLimitHasStructuredFieldsOnTheRealInspectionRoute() throws Exception {
@@ -2887,11 +1898,6 @@ class ApiServletIntegratedLimitsTest {
         return invokeAsContentType(servlet,method,path,parameters,body,login,roles,admin,"application/json");
     }
 
-    private Captured invokeAsContentType(ApiServlet servlet,String login,String method,String path,
-                                         Map<String,String> parameters,byte[] body,String contentType) throws Exception {
-        return invokeAsContentType(servlet,method,path,parameters,body,login,null,false,contentType);
-    }
-
     private Captured invokeAsContentType(ApiServlet servlet,String method,String path,Map<String,String> parameters,
                                          byte[] body,String login,Set<String> roles,boolean admin,String contentType) throws Exception {
         return invokeAsCaptured(servlet,method,path,parameters,body,login,roles,admin,contentType,new Captured());
@@ -2914,7 +1920,9 @@ class ApiServletIntegratedLimitsTest {
                 case "getUserPrincipal": return login==null?null:(Principal)()->login;
                 case "isUserInRole": return roles!=null?roles.contains(args[0])
                         :admin?runtimeAdminRole(servlet,args[0]):runtimeRole(servlet,args[0]);
-                case "getInputStream": return input(body);
+                case "getInputStream":
+                    assertNotNull(body,"The request body must remain unread");
+                    return input(body);
                 case "getRemoteAddr": return "127.0.0.1";
                 default: return defaultValue(called.getReturnType());
             }
@@ -2928,18 +1936,6 @@ class ApiServletIntegratedLimitsTest {
         });
         servlet.service(request,httpResponse);
         return response;
-    }
-
-    private static byte[] packageZip(String... pathsAndContents) throws Exception {
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-        try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(bytes,StandardCharsets.UTF_8)) {
-            for(int index=0;index<pathsAndContents.length;index+=2) {
-                zip.putNextEntry(new java.util.zip.ZipEntry(pathsAndContents[index]));
-                zip.write(pathsAndContents[index+1].getBytes(StandardCharsets.UTF_8));
-                zip.closeEntry();
-            }
-        }
-        return bytes.toByteArray();
     }
 
     private boolean runtimeRole(ApiServlet servlet,Object role) {

@@ -2220,77 +2220,9 @@ final class ServerRuntime implements AutoCloseable {
                     activeConfigRoot.resolve("config/config.yaml"),activeConfigRoot,root,null).environment();
         }
         Map<String,Object> catalog=sutMetrics.packageCatalog(root,packageId,selectedEnvironment,principal,admin);
-        catalog.put("canEdit",canEditPackageSource(packageId,principal));
+        catalog.put("canEdit",false);
         return catalog;
     }
-    Map<String,Object> packageSutMetricsResource(String packageId,String kind,String id,String principal) throws Exception {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        // Raw resource YAML can contain query expressions and Package implementation details. The
-        // safe catalog endpoint applies Data Source reader policy; source text is limited to the
-        // same registered Package owner that is allowed to edit it.
-        if(!canEditPackageSource(packageId,principal))throw new NotFoundException();
-        if(id==null||!id.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,79}"))throw new NotFoundException();
-        att.config.PackageConfig configuration=att.config.PackageConfig.load(root);
-        Map<String,att.config.PackageConfig.PackageMetricResource> resources=switch(kind==null?"":kind) {
-            case "source" -> configuration.metricSourceResources();
-            case "group" -> configuration.metricGroupResources();
-            case "profile" -> configuration.metricProfileResources();
-            default -> throw new NotFoundException();
-        };
-        att.config.PackageConfig.PackageMetricResource resource=resources.get(id);
-        if(resource==null)throw new NotFoundException();
-        Path file=resource.canonicalPath();
-        byte[] bytes=readBoundedPackageMetricResource(file);
-        byte[] second=readBoundedPackageMetricResource(file);
-        String digest=PackageManifestPublisher.digest(bytes);
-        if(!java.util.Arrays.equals(bytes,second)||!digest.equals(resource.digest()))
-            throw new StaleCursorException();
-        String source;
-        try {source=StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(bytes)).toString();}
-        catch(java.nio.charset.CharacterCodingException invalid){throw new IllegalArgumentException("Package SUT Metrics resource is not valid UTF-8.");}
-        att.config.PackageConfig reloaded=att.config.PackageConfig.load(root);
-        Map<String,att.config.PackageConfig.PackageMetricResource> current=switch(kind) {
-            case "source" -> reloaded.metricSourceResources();
-            case "group" -> reloaded.metricGroupResources();
-            case "profile" -> reloaded.metricProfileResources();
-            default -> Map.of();
-        };
-        att.config.PackageConfig.PackageMetricResource currentResource=current.get(id);
-        if(currentResource==null||!resource.relativePath().equals(currentResource.relativePath())||!digest.equals(currentResource.digest()))
-            throw new StaleCursorException();
-        if(!registry.revision.equals(packageRegistry.snapshot().revision))throw new StaleCursorException();
-        // The role or registry assignment may have changed while the file was read. Never return
-        // raw YAML with only canEdit=false; the source itself is privileged data.
-        if(!canEditPackageSource(packageId,principal))throw new NotFoundException();
-        Map<String,Object> view=new LinkedHashMap<>();view.put("schemaVersion","att-package-sut-metrics-resource/v1");
-        view.put("packageId",packageId);view.put("kind",kind);view.put("id",id);view.put("path",resource.relativePath());
-        view.put("resourceDigest",digest);view.put("source",source);view.put("canEdit",true);
-        return view;
-    }
-    private static byte[] readBoundedPackageMetricResource(Path file) throws Exception {
-        if(Files.isSymbolicLink(file)||!Files.isRegularFile(file,java.nio.file.LinkOption.NOFOLLOW_LINKS))
-            throw new IllegalArgumentException("Package SUT Metrics resource is unavailable or exceeds its limit.");
-        byte[] bytes;
-        try(java.io.InputStream input=Files.newInputStream(file,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            bytes=input.readNBytes(att.config.PackageConfig.MAX_BYTES+1);
-        }
-        if(bytes.length>att.config.PackageConfig.MAX_BYTES)
-            throw new IllegalArgumentException("Package SUT Metrics resource is unavailable or exceeds its limit.");
-        return bytes;
-    }
-    private boolean canEditPackageSource(String packageId,String principal) throws Exception {
-        return canEditPackageContent(packageId,principal);
-    }
-    Map<String,Object> saveSutMetricSource(Map<String,Object> value) throws Exception { return sutMetrics.upsertSource(value); }
-    Map<String,Object> saveSutMetricProfile(Map<String,Object> value) throws Exception { return sutMetrics.upsertProfile(value); }
-    Map<String,Object> saveSutMetricSourceV2(Map<String,Object> value) throws Exception { return sutMetrics.upsertMetricSource(value); }
-    Map<String,Object> saveSutMetricGroup(Map<String,Object> value) throws Exception { return sutMetrics.upsertGroup(value); }
-    Map<String,Object> deleteSutMetricSource(String id) throws Exception { return sutMetrics.deleteSource(id); }
-    Map<String,Object> deleteSutMetricProfile(String id) throws Exception { return sutMetrics.deleteProfile(id); }
-    Map<String,Object> deleteSutMetricSourceV2(String id) throws Exception { return sutMetrics.deleteMetricSource(id); }
-    Map<String,Object> deleteSutMetricGroup(String id) throws Exception { return sutMetrics.deleteGroup(id); }
     Map<String,Object> testSutMetricSource(String id) throws Exception { return sutMetrics.testSource(id); }
     Map<String,Object> previewSutMetrics(Map<String,Object> observability,String principal,boolean admin) {
         return sutMetrics.previewResolution(observability,principal,admin);
@@ -2793,7 +2725,7 @@ final class ServerRuntime implements AutoCloseable {
     Map<String,Object> packageRegistryView() { return packageRegistry.snapshot().view(); }
     private Map<String,Object> packageMetadata(String id,Path root,String principal,PackageRegistry.Snapshot registry) throws Exception {
         Map<String,Object> item=new LinkedHashMap<>();item.put("packageId",id);item.put("name",registry.packages.get(id).getFileName().toString());
-        item.put("canExecute",isOperationalPrincipal(principal));item.put("canEditPackageContent",canEditPackageContent(id,principal));item.put("registryRevision",registry.revision);
+        item.put("canExecute",isOperationalPrincipal(principal));item.put("canEditPackageContent",false);item.put("registryRevision",registry.revision);
         item.put("state",registry.packageStates.getOrDefault(id,"Registered"));
         return item;
     }
@@ -5879,6 +5811,13 @@ final class ServerRuntime implements AutoCloseable {
         return root;
     }
 
+    // Used only to select the response for a retired route, after the live USER-role check.
+    boolean isFormerPackageEditor(String packageId,String loginId) {
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        return registry.packages.containsKey(packageId)&&SourceAuthorizationPolicy.canEditPackageContent(
+                config.authenticationRequired,true,packageId,loginId,true,registry.editors.getOrDefault(packageId,List.of()));
+    }
+
     boolean canEditPackageContent(String packageId,String loginId) throws Exception {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         if(packageId==null||!registry.packages.containsKey(packageId))return false;
@@ -5955,90 +5894,6 @@ final class ServerRuntime implements AutoCloseable {
     @FunctionalInterface interface PackageSourceAction<T> { T run() throws Exception; }
     private record PackageSourceAuthority(String loginId,PackageSourceActiveUserCheck activeUserCheck) { }
 
-    Map<String,Object> inspectAuthoringPackageSource(String packageId,String kind,String resourceType,String resourceId,
-                                                      String path,String origin,String referenceId,String environment,String principal,
-                                                      String sourceSelector) throws Exception {
-        if(!canEditPackageContent(packageId,principal))throw new AuthoringSourceDeniedException();
-        admissionLifecycle.readLock().lock();
-        try {
-            PackageRegistry.Snapshot registry=packageRegistry.snapshot();Path root=pinPackageRoot(registry,packageId);
-            if(root==null)throw new NotFoundException();validatePackageRoot(root);root=root.toRealPath();
-            WorkerRequest request=inspectionRequest(packageId,root,null);request.inspectionAction="authoring-source";
-            request.authoringSourceKind=kind;request.authoringResourceType=resourceType;
-            request.authoringSourceSelector=sourceSelector;
-            request.inspectionResourceId=resourceId;request.inspectionPath=path;request.inspectionOrigin=origin;
-            request.inspectionReferenceId=referenceId;
-            if("testdata".equals(kind)&&environment!=null&&!environment.isBlank())
-                request.inspectionEnvironment=inspectionEnvironment(environment,"environment");
-            Map<String,Object> source=executeInspection(root,request);
-            PackageRegistry.Snapshot current=packageRegistry.snapshot();
-            if(!registry.revision.equals(current.revision)||!root.equals(packageRoot(packageId))
-                    ||!canEditPackageContent(packageId,principal))throw new StaleDraftException();
-            validatePackageRoot(root);
-            Map<String,String> editRevisions=changeSetPublisher.currentRevisions(ChangeSetPublisher.PACKAGE_SOURCE,packageId,principal,false);
-            if(!registry.revision.equals(packageRegistry.snapshot().revision)||!root.equals(packageRoot(packageId)))throw new StaleDraftException();
-            Map<String,Object> response=new LinkedHashMap<>(source);response.putAll(editRevisions);
-            return response;
-        } finally {admissionLifecycle.readLock().unlock();}
-    }
-
-    Map<String,Object> previewNativeTestCase(String packageId,String path,String source,String principal) throws Exception {
-        if(!config.inspection.enabled)throw new NotFoundException();
-        if(!canEditPackageContent(packageId,principal))throw new AuthoringSourceDeniedException();
-        if(path==null||source==null||source.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-                >att.testcase.TestCaseDefinitionResolver.MAX_SOURCE_BYTES)
-            throw new IllegalArgumentException("Native Test Case preview source is missing or too large");
-        if(path.length()>1024||!path.equals(path.trim())||path.startsWith("/")||path.indexOf('\\')>=0
-                ||path.contains("//")||path.matches("^[A-Za-z]:.*")||!path.endsWith("/testcase.yaml")
-                ||java.util.Arrays.stream(path.split("/",-1)).anyMatch(part->part.isEmpty()||".".equals(part)||"..".equals(part)))
-            throw new IllegalArgumentException("A safe Package-relative testcase.yaml path is required");
-        admissionLifecycle.readLock().lock();
-        try {
-            PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-            Path root=pinPackageRoot(registry,packageId);
-            if(root==null)throw new NotFoundException();
-            validatePackageRoot(root);root=root.toRealPath();
-            Map<String,String> before=changeSetPublisher.currentRevisions(ChangeSetPublisher.PACKAGE_SOURCE,
-                    packageId,principal,false);
-            if(!registry.revision.equals(before.get("registryRevision")))throw new StaleDraftException();
-            WorkerRequest request=inspectionRequest(packageId,root,null);
-            request.inspectionAction="native-case-preview";request.inspectionPath=path;
-            request.nativeCasePreviewSource=source;
-            Map<String,Object> inspected=executeInspection(root,request);
-            PackageRegistry.Snapshot current=packageRegistry.snapshot();
-            if(!registry.revision.equals(current.revision)||!root.equals(packageRoot(packageId))
-                    ||!canEditPackageContent(packageId,principal))throw new StaleDraftException();
-            Map<String,String> after=changeSetPublisher.currentRevisions(ChangeSetPublisher.PACKAGE_SOURCE,
-                    packageId,principal,false);
-            if(!before.equals(after)||!registry.revision.equals(packageRegistry.snapshot().revision)
-                    ||!root.equals(packageRoot(packageId)))throw new StaleDraftException();
-            inspected.put("packageSourceRevision",after.get("baseSourceRevision"));
-            inspected.put("registryRevision",after.get("registryRevision"));
-            return inspected;
-        } finally {admissionLifecycle.readLock().unlock();}
-    }
-
-    Map<String,Object> inspectAuthoringCentralSource(String logicalPath,String principal) throws Exception {
-        if(!config.centralConfigurationEditingEnabled)throw new NotFoundException();
-        Path root=centralSourceRoot();
-        Path selected=workerConfigPath(root);
-        if(!selected.startsWith(root)||!Files.isRegularFile(selected,java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                ||!"config/config.yaml".equals(root.relativize(selected).toString().replace(java.io.File.separatorChar,'/')))
-            throw new NotFoundException();
-        WorkerRequest request=inspectionRequest(null,root,null);request.inspectionAction="authoring-source";
-        request.authoringSourceKind="central";request.inspectionPath=logicalPath;
-        request.inspectionSharedConfiguration=Boolean.TRUE;
-        Map<String,Object> source=executeInspection(root,request);
-        Path currentRoot=centralSourceRoot();
-        Path currentConfig=workerConfigPath(currentRoot);
-        if(!root.equals(currentRoot)||!selected.equals(currentConfig))
-            throw new StaleDraftException();
-        Map<String,String> editRevisions=changeSetPublisher.currentRevisions(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,principal,true);
-        if(!root.equals(centralSourceRoot())||!selected.equals(workerConfigPath(root)))throw new StaleDraftException();
-        Map<String,Object> response=new LinkedHashMap<>(source);response.putAll(editRevisions);
-        return response;
-    }
     private Map<String,Object> validateManifestCandidate(String packageId,String source) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
@@ -6063,7 +5918,7 @@ final class ServerRuntime implements AutoCloseable {
         WorkerRequest request=inspectionRequest(packageId,root,selected);
         request.inspectionType="package-configuration";request.inspectionAction=action;
         Map<String,Object> result=executeInspection(root,request);result.put("packageId",packageId);
-        result.put("canEdit",canEditPackageContent(packageId,principal));
+        result.put("canEdit",false);
         return result;
     }
 

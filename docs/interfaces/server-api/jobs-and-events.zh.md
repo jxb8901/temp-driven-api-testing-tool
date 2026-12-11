@@ -33,7 +33,7 @@ Artifact 路徑必須相對於工作輸出目錄。絕對路徑、目錄 travers
 
 ## Job replay 與可編輯 draft
 
-只有來源 Job 對目前呼叫者授權，且安全保留 `att-job-execution/v1` 或 `/v2` 定義時才可 Replay。系統不會從 log／artifact 重建秘密、Worker transport data、host path 或不安全 source path。
+來源 Job 安全保留 `att-job-execution/v1` 或 `/v2` 定義時，已登入且有效的操作性 USER 可使用 replay。這遵循一般操作性 Job API 存取 policy，不受 Package 來源編輯設定或編輯者 ACL 影響。系統不會從 log／artifact 重建秘密、Worker transport data、host path 或不安全 source path。私人 native source-workbook artifact 則使用獨立的 Package 設定及目前擁有者／編輯者授權規則。
 
 v2 retained-spec 合約見 [att-job-execution/v2](../../../schemas/api/att-job-execution-v2.schema.json)；短期 editor draft response envelope 見 [att-job-replay-draft/v1](../../../schemas/api/att-job-replay-draft-v1.schema.json)。
 
