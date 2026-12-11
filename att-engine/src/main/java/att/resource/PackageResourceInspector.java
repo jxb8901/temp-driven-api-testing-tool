@@ -2349,7 +2349,7 @@ public final class PackageResourceInspector implements AutoCloseable {
                     index.validationSourceRevisionComputed=true;
                     validationSourceRevisionBuildCount++;
                     index.validationSourceRevisionDigest=validationSourceRevision(index,current);
-                    try { packageWatch().registerFileParents(index.validationSourceFiles); }
+                    try { registerValidationSourceDirectories(index); }
                     catch(Exception unavailable) { /* bounded file stamps still guard these descriptors */ }
                 }
                 if(index.validationSourceRevisionDigest==null
@@ -2358,6 +2358,23 @@ public final class PackageResourceInspector implements AutoCloseable {
                 return index.validationSourceRevisionDigest;
             }
         } catch(Exception changedOrUnavailable) { return null; }
+    }
+
+    private void registerValidationSourceDirectories(Index index) throws Exception {
+        PackageWatch watch=packageWatch();
+        Map<Path,FileStamp> previous=index.watchedDirectoryStamps;
+        watch.registerFileParents(index.validationSourceFiles);
+        Map<Path,FileStamp> current=watch.directoryStamps();
+        boolean previousDirectoriesUnchanged=previous!=null&&current!=null;
+        if(previousDirectoriesUnchanged)for(Map.Entry<Path,FileStamp> directory:previous.entrySet())
+            if(!directory.getValue().equals(current.get(directory.getKey()))) {previousDirectoriesUnchanged=false;break;}
+        if(previousDirectoriesUnchanged&&sameFileStamps(index.sourceFileStamps)
+                &&validationSourceFilesUnchanged(index)) {
+            index.watchedDirectoryStamps=current;
+        } else {
+            cachedIndex=null;
+            cachedIndexVersion=Long.MIN_VALUE;
+        }
     }
 
     private boolean sharedConfigSourcesUnchanged(Index index) {
