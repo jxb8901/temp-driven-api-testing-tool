@@ -527,6 +527,10 @@ class ApiServletIntegratedLimitsTest {
             assertEquals(200,configuration.status,new String(configuration.body(),StandardCharsets.UTF_8));
             assertTrue(new String(configuration.body(),StandardCharsets.UTF_8).contains("UAT"),
                     new String(configuration.body(),StandardCharsets.UTF_8));
+            Captured sharedConfiguration=invokeAsAdmin(servlet,"admin","GET","/configuration/declared",
+                    Collections.emptyMap(),new byte[0]);
+            assertEquals(200,sharedConfiguration.status,sharedConfiguration.bodyText());
+            assertTrue(sharedConfiguration.bodyText().contains("UAT"),sharedConfiguration.bodyText());
 
             String liveConfig=Files.readString(runtimeConfig);
             Files.delete(runtimeConfig);
@@ -559,6 +563,13 @@ class ApiServletIntegratedLimitsTest {
             assertTrue(sourceBody.path("text").asText().contains("External edit is live"),sourceBody.toString());
             assertEquals(packageRevisionStateAfterRestart,revisionStoreState(packageRoot),
                     "A live Package source read after restart must not move the legacy revision pointer");
+            Captured sharedConfiguration=invokeAsAdmin(servlet(restarted),"admin","GET","/configuration/declared",
+                    Collections.emptyMap(),new byte[0]);
+            assertEquals(200,sharedConfiguration.status,sharedConfiguration.bodyText());
+            assertTrue(sharedConfiguration.bodyText().contains("UAT"),sharedConfiguration.bodyText());
+            assertEquals(globalConfigRevisionStateAfterReads,
+                    revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig)),
+                    "A Shared Config read after restart must not move the legacy Central Config revision pointer");
         }
     }
 

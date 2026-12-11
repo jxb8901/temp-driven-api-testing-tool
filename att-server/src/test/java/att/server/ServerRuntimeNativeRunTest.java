@@ -66,6 +66,23 @@ class ServerRuntimeNativeRunTest {
                     "draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
             LoadSchedule prepared=runtime.prepareScheduledExecution(schedule,"alice");
             assertEquals(schedule.expectedRevisionDigest,prepared.expectedRevisionDigest);
+
+            String acceptedFlow=Files.readString(flow);
+            String scheduleOwner=JobSourceClosureStore.SCHEDULE_OWNER_PREFIX+schedule.id+":"+schedule.snapshotVersion;
+            JobSourceClosureStore retainedSources=new JobSourceClosureStore(runtime.config.dataDir);
+            JobSourceClosureStore.SourceSnapshot captured=retainedSources.snapshotForOwner(scheduleOwner);
+            assertEquals(acceptedFlow,Files.readString(captured.packageRoot.resolve("flows/payments/transfer/v1/flow.yaml")));
+            Files.writeString(flow,acceptedFlow+"\n# live Package edit after Schedule acceptance\n");
+            Map<String,Object> liveScope=runtime.packageScope("p");
+            assertNotEquals(schedule.expectedRevisionDigest,liveScope.get("executionRevisionDigest"),
+                    "A new live read must observe edits while the idle legacy Schedule retains its approved source");
+
+            LoadSchedule retained=runtime.loadSchedule(schedule.id);
+            assertEquals(schedule.expectedRevisionDigest,retained.expectedRevisionDigest);
+            assertEquals(schedule.sourceLeaseId,retained.sourceLeaseId);
+            JobSourceClosureStore.SourceSnapshot stillCaptured=retainedSources.snapshotForOwner(scheduleOwner);
+            assertEquals(acceptedFlow,Files.readString(stillCaptured.packageRoot.resolve("flows/payments/transfer/v1/flow.yaml")),
+                    "A live Package read must not rebind an accepted Schedule source lease");
         }
     }
 
