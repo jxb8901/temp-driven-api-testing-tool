@@ -1,0 +1,154 @@
+{
+  "externalServicesStarted": false,
+  "networkRequestsMadeByThisScript": false,
+  "packageValidationRunCount": 6,
+  "packageValidationRuns": [
+    {
+      "attVersion": "4.6.2",
+      "command": "./att.sh validate --config <temporary>/global-config/config/config.yaml --env SIT --package --format json",
+      "exitCode": 0,
+      "mode": "package",
+      "package": "default",
+      "side": "live",
+      "stderrEmpty": true,
+      "summary": {
+        "cases": 0,
+        "errors": 0,
+        "suites": 0,
+        "templates": 1,
+        "tools": 1,
+        "warnings": 0
+      },
+      "valid": true
+    },
+    {
+      "attVersion": "4.6.2",
+      "command": "./att.sh validate --config <temporary>/global-config/config/config.yaml --env SIT --package --format json",
+      "exitCode": 0,
+      "mode": "package",
+      "package": "payments",
+      "side": "live",
+      "stderrEmpty": true,
+      "summary": {
+        "cases": 0,
+        "errors": 0,
+        "suites": 0,
+        "templates": 1,
+        "tools": 1,
+        "warnings": 0
+      },
+      "valid": true
+    },
+    {
+      "attVersion": "4.6.2",
+      "command": "./att.sh validate --config <temporary>/global-config/config/config.yaml --env SIT --package --format json",
+      "exitCode": 0,
+      "mode": "package",
+      "package": "default",
+      "side": "legacy",
+      "stderrEmpty": true,
+      "summary": {
+        "cases": 0,
+        "errors": 0,
+        "suites": 0,
+        "templates": 1,
+        "tools": 1,
+        "warnings": 0
+      },
+      "valid": true
+    },
+    {
+      "attVersion": "4.6.2",
+      "command": "./att.sh validate --config <temporary>/global-config/config/config.yaml --env SIT --package --format json",
+      "exitCode": 0,
+      "mode": "package",
+      "package": "payments",
+      "side": "legacy",
+      "stderrEmpty": true,
+      "summary": {
+        "cases": 0,
+        "errors": 0,
+        "suites": 0,
+        "templates": 1,
+        "tools": 1,
+        "warnings": 0
+      },
+      "valid": true
+    },
+    {
+      "attVersion": "4.6.2",
+      "command": "./att.sh validate --config <temporary>/global-config/config/config.yaml --env SIT --package --format json",
+      "exitCode": 0,
+      "mode": "package",
+      "package": "payments",
+      "side": "binding-live",
+      "stderrEmpty": true,
+      "summary": {
+        "cases": 0,
+        "errors": 0,
+        "suites": 0,
+        "templates": 1,
+        "tools": 1,
+        "warnings": 0
+      },
+      "valid": true
+    },
+    {
+      "attVersion": "4.6.2",
+      "command": "./att.sh validate --config <temporary>/global-config/config/config.yaml --env SIT --package --format json",
+      "exitCode": 0,
+      "mode": "package",
+      "package": "payments",
+      "side": "binding-legacy",
+      "stderrEmpty": true,
+      "summary": {
+        "cases": 0,
+        "errors": 0,
+        "suites": 0,
+        "templates": 1,
+        "tools": 1,
+        "warnings": 0
+      },
+      "valid": true
+    }
+  ],
+  "placeholderEnvironmentVariables": [
+    "PHASE2D_DB_USERNAME",
+    "PHASE2D_DB_PASSWORD",
+    "PHASE2D_SIT_TOKEN",
+    "PHASE2D_UAT_TOKEN"
+  ],
+  "recordedAtUtc": "2026-12-11T10:51:15+00:00",
+  "sameIdSutBinding": {
+    "bothEndpointsAreExampleInvalid": true,
+    "endpointRequestsMade": 0,
+    "id": "phase2d-prometheus",
+    "legacyDescriptorSha256": "7574d394deed042a75470c9be6a4f76cfb06f88243f2c3c969b0cf546d9c0436",
+    "legacyUrl": "https://prometheus-legacy-sit.example.invalid",
+    "liveDescriptorSha256": "1c467e47637a9775bb1c4f5539d5b7a200525599de578549e9da7dfa99069468",
+    "liveUrl": "https://prometheus-sit.example.invalid"
+  },
+  "scope": "local fixture preparation and read-only CLI Package validation",
+  "selectedTargets": {
+    "debugSidecarSha256Legacy": "564743ce1201ee5e0e75648bfe87ab4bc4186348ba02a5abe5789fc1444dd18e",
+    "debugSidecarSha256Live": "6e2586b8d46db5f8150c637885cf2a1ce5780f91dff6961532132f82436018b6",
+    "fileExpression": "templates/phase2d/request.txt",
+    "fileExpressionSha256Legacy": "c2996e9bc32a7c6417fc2cf988e28538ccda52d3ae213bdd7b9021a51a2a565e",
+    "fileExpressionSha256Live": "b75f968f376043d9159f7ddf0151bf34f5053a2cdd182489fea4e3c44a63bbd2",
+    "flow": "phase2d.payments.read",
+    "globalConfigSha256Legacy": "3062e1cf6de19a06d061367cbb951dcb272b0193a634275ada3b640ea6610b42",
+    "globalConfigSha256Live": "3062e1cf6de19a06d061367cbb951dcb272b0193a634275ada3b640ea6610b42",
+    "manifestSha256Legacy": "04b2fd67a058239c1f8a851eaa5fbef43a2806f247c4ba49b7296e01c392038e",
+    "manifestSha256Live": "04b2fd67a058239c1f8a851eaa5fbef43a2806f247c4ba49b7296e01c392038e",
+    "modeOnlyScriptExecuted": false,
+    "modeOnlyScriptMode": "0755",
+    "template": "PHASE2D_PAYMENTS",
+    "templateDebugSidecar": "templates/phase2d/debug.yaml",
+    "templateSha256Legacy": "2c3b0f9dc092d7b1e80b3e360d0290f9b0253c43cd36426fe512d8478a6c17a0",
+    "templateSha256Live": "bdd910deda4c173b9e36dca5f9386ac9de41b5926f9498da926f37bcd6f36ede"
+  },
+  "source": "tools/ui-acceptance/issue-468/fixtures/live-source",
+  "temporaryDataDeletedOnExit": true,
+  "toolsOrJobsExecuted": false,
+  "verifiedCodeCommit": "17888c51031c5aa30e63267c2de9f86a796faa8a"
+}
