@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { request } from './api';
+import { apiBaseUrl, request } from './api';
 import { inspectionCache } from './inspectionCache';
 import { AcknowledgedInspectionRefresh } from './useInspectionRefresh';
 
@@ -13,6 +13,16 @@ const deferred = <T,>() => {
 
 describe('explicit API inspection refresh', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('resolves API requests below a non-root UI context', () => {
+    const originalUrl = window.location.href;
+    try {
+      window.history.replaceState({}, '', '/tools/att/ui/index.html');
+      expect(apiBaseUrl().pathname).toBe('/tools/att/api/v1/');
+    } finally {
+      window.history.replaceState({}, '', originalUrl);
+    }
+  });
 
   it('defers revision and subscriber invalidation until the refresh response is acknowledged', async () => {
     const context = `acknowledged-refresh-${Date.now()}`;

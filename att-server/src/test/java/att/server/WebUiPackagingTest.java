@@ -13,7 +13,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WebUiPackagingTest {
     private static final Pattern SCRIPT = Pattern.compile("<script[^>]+src=\\\"([^\\\"]+\\.js)\\\"");
-    private static final Pattern STYLESHEET = Pattern.compile("<link[^>]+href=\\\"([^\\\"]+\\.css)\\\"");
 
     @Test void activeReactAssetsAreOnTheServerClasspath() throws IOException {
         var loader = Thread.currentThread().getContextClassLoader();
@@ -23,15 +22,25 @@ class WebUiPackagingTest {
         assertFalse(page.contains("legacy.html"), "The rollback page must not be linked from the active entry.");
 
         String scriptPath = match(SCRIPT, page, "Vite must reference its generated JavaScript bundle.");
-        String stylePath = match(STYLESHEET, page, "Vite must reference its generated stylesheet.");
         String scriptResource = "META-INF/resources/ui/" + scriptPath.replaceFirst("^\\./", "");
-        String styleResource = "META-INF/resources/ui/" + stylePath.replaceFirst("^\\./", "");
         String script = read(loader, scriptResource);
-        String style = read(loader, styleResource);
-        assertTrue(script.contains("../api/v1/"), "The bundle must resolve API requests relative to the UI context.");
+        boolean contextRelativeApi = script.contains("../api/v1/");
+        for (var module : org.jsoup.Jsoup.parse(page).select("link[rel=modulepreload][href$=.js]")) {
+            String moduleResource = "META-INF/resources/ui/" + module.attr("href").replaceFirst("^\\./", "");
+            contextRelativeApi |= read(loader, moduleResource).contains("../api/v1/");
+        }
+        assertTrue(contextRelativeApi, "The active JavaScript entry or its preloaded modules must resolve API requests relative to the UI context.");
         assertTrue(script.contains("Server managed") && script.contains("not exposed by API"),
                 "The shell must not imply a principal that the API does not expose.");
-        assertTrue(style.contains("--att-color-primary") && style.contains("--att-focus-ring"),
+        var stylesheets = org.jsoup.Jsoup.parse(page).select("link[rel=stylesheet][href$=.css]");
+        assertFalse(stylesheets.isEmpty(), "Vite must reference at least one generated stylesheet.");
+        boolean sharedTokens = false;
+        for (var stylesheet : stylesheets) {
+            String styleResource = "META-INF/resources/ui/" + stylesheet.attr("href").replaceFirst("^\\./", "");
+            String style = read(loader, styleResource);
+            sharedTokens |= style.contains("--att-color-primary") && style.contains("--att-focus-ring");
+        }
+        assertTrue(sharedTokens,
                 "The generated stylesheet must include the shared tokens.");
         assertNotNull(loader.getResource("META-INF/resources/ui/legacy.html"), "Keep the explicit rollback page during migration.");
         assertNotNull(loader.getResource("META-INF/resources/ui/app.js"), "Legacy workflow assets remain available only to the rollback page.");
