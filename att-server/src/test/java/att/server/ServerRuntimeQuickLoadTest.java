@@ -101,6 +101,83 @@ class ServerRuntimeQuickLoadTest {
         return identity;
     }
 
+    @Test void liveSidecarDivergenceMakesLegacyNormalizedDraftReviewUnavailable() throws Exception {
+        Path allowed=Files.createDirectory(temp.resolve("live-divergence-packages"));
+        Path packageRoot=Files.createDirectory(allowed.resolve("p"));
+        Path templateRoot=Files.createDirectories(packageRoot.resolve("templates/FORM"));
+        Files.createDirectory(packageRoot.resolve("testcase"));
+        Files.createDirectories(packageRoot.resolve("load"));
+        Files.writeString(templateRoot.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\n"
+                +"description: Live sidecar divergence fixture\nactions:\n  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
+        Path debugSidecar=templateRoot.resolve("debug.yaml");
+        Files.writeString(debugSidecar,"schemaVersion: att-debug/v1.2\ninputs: {value: default, password: fixture-secret-old}\nvars: {reference: '@{edda.old}'}\n");
+        Path runtimeConfig=Files.createDirectories(temp.resolve("live-divergence-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path serverConfig=temp.resolve("live-divergence-server.yaml");
+        Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("live-divergence-data"))
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  inlineLoad: {enabled: true}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
+                +"  scheduling: {enabled: true}\nworkers: {maxConcurrent: 1, queuedLimit: 2, maxConcurrentLoad: 1}\n"
+                +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
+                +"  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+        Path libs=Files.createDirectories(temp.resolve("live-divergence-libs"));
+        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
+            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString())) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            Path legacyPin=runtime.packageRoot("p");
+            assertTrue(Files.readString(legacyPin.resolve("templates/FORM/debug.yaml")).contains("fixture-secret-old"),
+                    "The fixture must establish the old execution pin before editing live source");
+            com.fasterxml.jackson.databind.node.ObjectNode input=ServerRuntime.JSON.createObjectNode();input.put("packageId","p");
+            input.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));
+            input.set("input",ServerRuntime.JSON.valueToTree(Map.of("schemaVersion","att-debug/v1.2",
+                    "inputs",Map.of("value","legacy-input","password",Map.of("$attDebugKeepDefault","/inputs/password")),
+                    "vars",Map.of("reference",Map.of("$attDebugKeepDefault","/vars/reference")))));
+            // Hold the source transaction lock while changing the configured mirror. The
+            // existing draft path observes the active immutable revision, while live-source
+            // validation reads the changed registered root. This reproduces a publication
+            // window without mutating the revision store or racing the test runner.
+            SourceFileTransaction mirrorTransaction=new SourceFileTransaction(temp.resolve("live-divergence-data"),
+                    new SourcePublicationBarrier());
+            Path registeredRoot=packageRoot.toRealPath();
+            mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);
+            Map<String,Object> draft;
+            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(
+                    ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot)) {
+                Files.writeString(debugSidecar,"schemaVersion: att-debug/v1.2\ninputs: {value: default, password: fixture-secret-live}\nvars: {reference: '@{edda.live}'}\n");
+                assertTrue(Files.readString(legacyPin.resolve("templates/FORM/debug.yaml")).contains("fixture-secret-old"),
+                        "The existing draftId path must remain tied to its legacy pinned source");
+                assertEquals(legacyPin,runtime.packageRoot("p"),
+                        "The transaction lock must keep legacy draft resolution on the active immutable revision");
+                draft=runtime.createDebugDraft(input,"alice");
+            }
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval,draft.toString());
+            assertEquals("unavailable",approval.get("status"),draft.toString());
+            assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> diagnostic=(Map<String,Object>)approval.get("diagnostic");
+            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",diagnostic.get("code"),draft.toString());
+            assertTrue(draft.containsKey("draftId"),"The legacy draft remains available through its existing draftId contract");
+            assertTrue(draft.toString().contains("legacy-input"),"The returned draftId preview retains the legacy normalized input");
+            assertTrue(draft.toString().contains("@{edda.old}"),"The visible draft remains bound to its legacy normalized sidecar value");
+            assertFalse(draft.toString().contains("@{edda.live}"),"The unavailable live handoff does not replace the legacy preview");
+            assertFalse(draft.toString().contains("fixture-secret-old"),"The legacy preview retains its secret redaction");
+            assertFalse(draft.toString().contains("fixture-secret-live"),"The live review diagnostic does not expose a changed sidecar secret");
+            assertFalse(draft.toString().contains("packageLogicalPaths"));
+            assertFalse(draft.toString().contains("configLogicalPaths"));
+            assertFalse(draft.toString().contains(packageRoot.toString()),"The public handoff does not expose trusted Package paths");
+            assertFalse(draft.toString().contains(runtimeConfig.toString()),"The public handoff does not expose Global Config paths");
+            assertTrue(runtime.store.jobIds(10).isEmpty(),"Divergent review must create no Job");
+            assertTrue(runtime.store.schedules().isEmpty(),"Divergent review must create no Schedule");
+        }
+    }
+
     @Test void quickLoadDraftOmitsDebugImportsAndRunsOnlyExplicitLoadTestdata() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("quick-load-packages"));Path packageRoot=Files.createDirectory(allowed.resolve("p"));
         Path templates=Files.createDirectories(packageRoot.resolve("templates/FORM"));Files.createDirectories(packageRoot.resolve("testcase"));

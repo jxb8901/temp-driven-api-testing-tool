@@ -7,17 +7,24 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.SimpleFileVisitor;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -27,7 +34,7 @@ import java.util.TreeSet;
  */
 final class LiveSourceIdentity {
     static final String VERSION = "att-live-execution-identity/v1";
-    private static final String SOURCE_VERSION = "att-live-source-closure/v1";
+    private static final String SOURCE_VERSION = "att-live-source-closure/v2";
     private static final int MAX_FILES = 20_000;
     private static final int MAX_DEFINITION_BYTES = 256 * 1024;
     private static final long MAX_FILE_BYTES = 64L * 1024L * 1024L;
@@ -133,22 +140,67 @@ final class LiveSourceIdentity {
     }
 
     /**
-     * Phase 3 verifier handoff. The captured trees may be relocated, but the approved path lists,
-     * bytes, and executable bits must match exactly before admission.
+     * Low-level selected-file verifier for a Phase 3 captured tree. It verifies expiry, exact
+     * namespace, selected bytes, and file mode metadata only. Phase 3 must separately reauthorize
+     * the principal and recheck current registry, runtime/schema, Environment, definition, and
+     * closure identity before any admission; this method does not authorize or dispatch work.
      */
     static void verifyCaptured(ValidatedExecutionIdentity approval, Path capturedPackageRoot,
                               Path capturedGlobalConfigRoot, Instant now) throws IOException {
         Objects.requireNonNull(approval, "approval");
         if (now == null || !approval.expiresAt().isAfter(now))
             throw new StaleLiveSourceException("Execution approval has expired");
+        List<String> packagePaths = validateLogicalPaths(approval.packageLogicalPaths(), false);
+        List<String> configPaths = validateLogicalPaths(approval.configLogicalPaths(), false);
+        Path packageRoot = canonicalDirectory(capturedPackageRoot, "Captured Package root");
         Path configRoot = canonicalDirectory(capturedGlobalConfigRoot, "Captured Global Config root");
         Path configPath = configRoot.resolve(approval.globalConfigPath()).normalize();
         if (!configPath.startsWith(configRoot))
             throw new StaleLiveSourceException("Captured Global Config path is invalid");
-        String captured = sourceDigest(approval.packageId(), capturedPackageRoot, configRoot, configPath,
-                approval.packageLogicalPaths(), approval.configLogicalPaths());
+        verifyExactCaptureNamespace(packageRoot, packagePaths, "Package");
+        verifyExactCaptureNamespace(configRoot, configPaths, "Global Config");
+        String captured = sourceDigest(approval.packageId(), packageRoot, configRoot, configPath,
+                packagePaths, configPaths);
+        verifyExactCaptureNamespace(packageRoot, packagePaths, "Package");
+        verifyExactCaptureNamespace(configRoot, configPaths, "Global Config");
         if (!MessageDigest.isEqual(HexFormat.of().parseHex(approval.sourceDigest()), HexFormat.of().parseHex(captured)))
             throw new StaleLiveSourceException("Captured source does not match the validated approval");
+    }
+
+    private static void verifyExactCaptureNamespace(Path root, List<String> expectedFiles,
+                                                    String description) throws IOException {
+        TreeSet<String> files = new TreeSet<>(expectedFiles);
+        TreeSet<String> directories = new TreeSet<>();
+        for (String file : files) {
+            String parent = file;
+            int separator;
+            while ((separator = parent.lastIndexOf('/')) >= 0) {
+                parent = parent.substring(0, separator);
+                directories.add(parent);
+            }
+        }
+        TreeSet<String> observedFiles = new TreeSet<>();
+        int entryLimit = files.size() + directories.size();
+        int[] entries = {0};
+        Files.walkFileTree(root, EnumSet.noneOf(FileVisitOption.class), 65, new SimpleFileVisitor<>() {
+            @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attrs) throws IOException {
+                if (directory.equals(root)) return FileVisitResult.CONTINUE;
+                String logical = logical(root.relativize(directory));
+                if (++entries[0] > entryLimit || attrs.isSymbolicLink() || !directories.contains(logical))
+                    throw new IOException("Captured " + description + " namespace contains an unexpected directory");
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                String logical = logical(root.relativize(file));
+                if (++entries[0] > entryLimit || attrs.isSymbolicLink() || !attrs.isRegularFile()
+                        || !files.contains(logical) || !observedFiles.add(logical))
+                    throw new IOException("Captured " + description + " namespace contains an unexpected file");
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        if (!observedFiles.equals(files))
+            throw new StaleLiveSourceException("Captured " + description + " namespace is missing a selected file");
     }
 
     private static void updateEntries(MessageDigest digest, String namespace, Path root, List<String> paths,
@@ -161,11 +213,13 @@ final class LiveSourceIdentity {
                 throw new IOException("Selected source dependency is not a regular file");
             if (before.size() > MAX_FILE_BYTES || (totalBytes[0] += before.size()) > MAX_TOTAL_BYTES)
                 throw new IOException("Selected source closure exceeds its byte limit");
-            boolean executable = Files.isExecutable(file);
+            long modeBefore = modeFingerprint(file);
             text(digest, namespace);
             text(digest, logicalPath);
             digest.update((byte) 'F');
             digest.update(ByteBuffer.allocate(Long.BYTES).putLong(before.size()).array());
+            digest.update((byte) 'M');
+            digest.update(ByteBuffer.allocate(Long.BYTES).putLong(modeBefore).array());
             long readBytes = 0;
             try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] buffer = new byte[8192];
@@ -183,11 +237,34 @@ final class LiveSourceIdentity {
                     || !file.equals(afterRead) || Files.isSymbolicLink(file) || after.size() != before.size()
                     || !after.lastModifiedTime().equals(before.lastModifiedTime())
                     || before.fileKey() != null && after.fileKey() != null && !before.fileKey().equals(after.fileKey())
-                    || executable != Files.isExecutable(file))
+                    || modeBefore != modeFingerprint(file))
                 throw new StaleLiveSourceException("Selected source changed while computing its logical digest");
-            digest.update((byte) (executable ? 1 : 0));
             digest.update((byte) 0xff);
             totalBytes[0] += readBytes - before.size();
+        }
+    }
+
+    private static long modeFingerprint(Path file) throws IOException {
+        try {
+            Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS);
+            long bits = 0x100L;
+            PosixFilePermission[] ordered = PosixFilePermission.values();
+            for (int index = 0; index < ordered.length; index++)
+                if (permissions.contains(ordered[index])) bits |= 1L << index;
+            return bits;
+        } catch (UnsupportedOperationException unsupportedPosix) {
+            DosFileAttributeView view = Files.getFileAttributeView(file, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view == null) throw new IOException("Reliable selected-file mode metadata is unavailable", unsupportedPosix);
+            var attrs = view.readAttributes();
+            long bits = 0x200L;
+            if (attrs.isReadOnly()) bits |= 1L;
+            if (attrs.isHidden()) bits |= 1L << 1;
+            if (attrs.isSystem()) bits |= 1L << 2;
+            if (attrs.isArchive()) bits |= 1L << 3;
+            if (Files.isReadable(file)) bits |= 1L << 4;
+            if (Files.isWritable(file)) bits |= 1L << 5;
+            if (Files.isExecutable(file)) bits |= 1L << 6;
+            return bits;
         }
     }
 
@@ -223,6 +300,7 @@ final class LiveSourceIdentity {
                     || path.chars().anyMatch(Character::isISOControl))
                 throw new IOException("Selected source path is invalid");
             String[] segments = path.split("/", -1);
+            if (segments.length > 64) throw new IOException("Selected source path is too deep");
             for (String segment : segments)
                 if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment))
                     throw new IOException("Selected source path is invalid");
@@ -231,7 +309,7 @@ final class LiveSourceIdentity {
         return List.copyOf(sorted);
     }
 
-    private static String definitionDigest(JsonNode definition) throws IOException {
+    static String definitionDigest(JsonNode definition) throws IOException {
         if (definition == null || !definition.isObject())
             throw new IOException("Validated execution definition must be a JSON object");
         byte[] canonical = canonicalJson(definition);

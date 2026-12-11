@@ -52,6 +52,45 @@ class ApiServletIntegratedLimitsTest {
     private static final int DEFAULT_INSPECTION_TIMEOUT_MS=30_000;
     @TempDir Path temp;
 
+    @Test void debugDraftRouteReturnsNonDispatchableLiveIdentityWithoutCreatingWork() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("live-approval-api-packages"));
+        Path packageRoot=createPackage(packages.resolve("p"));
+        Path templateRoot=Files.createDirectories(packageRoot.resolve("templates/FORM"));
+        Files.writeString(templateRoot.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\n"
+                +"description: HTTP debug approval fixture\nactions:\n  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
+        Files.writeString(templateRoot.resolve("debug.yaml"),"schemaVersion: att-debug/v1.2\ninputs: {value: default}\n");
+        Path runtimeConfig=sharedRuntimeConfig("live-approval-api-runtime");
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"live-approval-api-data",
+                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("live-approval-api-libs"))) {
+            ApiServlet servlet=servlet(runtime);
+            com.fasterxml.jackson.databind.node.ObjectNode request=ServerRuntime.JSON.createObjectNode();
+            request.put("packageId","p");
+            request.set("target",ServerRuntime.JSON.createObjectNode().put("type","template").put("id","FORM"));
+            com.fasterxml.jackson.databind.node.ObjectNode debugInput=ServerRuntime.JSON.createObjectNode();
+            debugInput.put("schemaVersion","att-debug/v1.2");
+            debugInput.set("inputs",ServerRuntime.JSON.createObjectNode().put("value","stable"));
+            request.set("input",debugInput);
+
+            Captured response=invoke(servlet,"POST","/drafts/debug",Collections.emptyMap(),
+                    ServerRuntime.JSON.writeValueAsBytes(request));
+            JsonNode draft=ServerRuntime.JSON.readTree(response.body());
+            assertEquals(201,response.status,draft.toString());
+            assertTrue(draft.path("draftId").isTextual(),draft.toString());
+            JsonNode approval=draft.path("liveSourceApproval");
+            assertEquals("validated",approval.path("status").asText(),approval.toString());
+            assertFalse(approval.path("dispatchable").asBoolean(true));
+            JsonNode identity=approval.path("identity");
+            assertTrue(identity.path("sourceDigest").asText().matches("[a-f0-9]{64}"),identity.toString());
+            assertFalse(identity.has("packageLogicalPaths"));
+            assertFalse(identity.has("configLogicalPaths"));
+            assertFalse(identity.has("draftId"));
+            assertFalse(draft.toString().contains(packageRoot.toString()),"The HTTP response must not expose the trusted Package root");
+            assertFalse(draft.toString().contains(runtimeConfig.toString()),"The HTTP response must not expose the configured Global Config path");
+            assertTrue(runtime.store.jobIds(10).isEmpty(),"Posting a draft must not create a Job");
+            assertTrue(runtime.store.schedules().isEmpty(),"Posting a draft must not create a Schedule");
+        }
+    }
+
     @Test void nativeArtifactStatusSurvivesNonLoadJobsAndCorruptOptionalLoadMetadata() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("artifact-status-packages"));
         createPackage(packages.resolve("p"));
