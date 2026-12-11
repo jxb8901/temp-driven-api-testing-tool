@@ -233,6 +233,74 @@ describe('Explorer source viewer', () => {
     expect(submitDebug).not.toHaveBeenCalled();
   });
 
+  it('clears Current live-source status when the authenticated context or route hash changes', async () => {
+    const template = resource('template', 'checkout');
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    let identitySequence = 0;
+    let sourceDigest = 'a'.repeat(64);
+    const approval = () => ({
+      schemaVersion: 'att-live-source-approval/v1', status: 'validated', dispatchable: false,
+      identity: {
+        schemaVersion: 'att-live-execution-identity/v1', sourceDigest, definitionDigest: 'b'.repeat(64),
+        packageId: 'payments', packageRegistryRevision: 'registry-r1', packageRegistryGeneration: 7,
+        globalConfigPath: 'config/global.yaml', environment: 'UAT', serverVersion: '4.7.0',
+        serverCommit: 'server-commit', workerSchemaRegistryDigest: 'c'.repeat(64), principal: 'owner@example.test',
+        executionFingerprint: `opaque-per-validation-${++identitySequence}`, expiresAt,
+      },
+    });
+    const previewRun = vi.fn(async () => ({
+      draftId: `draft-${identitySequence + 1}`, previewYaml: 'accepted: true', liveSourceApproval: approval(),
+    }));
+    const submitRun = vi.fn(async () => ({ jobId: 'must-not-run' }));
+    const submitDebug = vi.fn(async () => ({ jobId: 'must-not-run' }));
+    const api = apiWith({
+      listResources: vi.fn(async () => ({ items: [template], total: 1, nextCursor: null })),
+      getResource: vi.fn(async () => ({ resource: template, definition: { name: 'Checkout' } })),
+      getDebugForm: vi.fn(async () => ({ target: { type: 'template' as const, id: 'checkout' }, input: {} })),
+      previewRun, submitRun, submitDebug,
+    });
+    const originalUrl = window.location.href;
+    const app = (authContextKey: string) => <AppShellContext.Provider value={{ authContextKey } as never}><ExplorerPage
+      api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'checkout' }} environment="UAT"
+      registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} /></AppShellContext.Provider>;
+    const refreshAndValidate = async () => {
+      click(button('Refresh resources'));
+      await settle();
+      click(button('Validate and preview'));
+      await settle();
+    };
+    try {
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}#route-one`);
+      await render(app('alice:USER:session-1:policy-1'));
+      click(button('Run this target'));
+      await settle();
+      await refreshAndValidate();
+      expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+      await refreshAndValidate();
+      expect(container.textContent).toContain('Current source identityCurrent');
+
+      sourceDigest = 'd'.repeat(64);
+      await refreshAndValidate();
+      expect(container.textContent).toContain('Current source identityStale');
+      await act(async () => root.render(app('alice:USER:session-2:policy-1')));
+      await settle();
+      expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+      await refreshAndValidate();
+      expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+      await refreshAndValidate();
+      expect(container.textContent).toContain('Current source identityCurrent');
+
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}#route-two`);
+      await act(async () => root.render(app('alice:USER:session-2:policy-1')));
+      await settle();
+      expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+      expect(submitRun).not.toHaveBeenCalled();
+      expect(submitDebug).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, '', originalUrl);
+    }
+  });
+
   it('distinguishes browseable metadata from unresolved execution dependencies', async () => {
     const target = resource('template', 'dependent', {
       metadataState: 'available',
