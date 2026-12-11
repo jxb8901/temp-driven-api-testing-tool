@@ -321,8 +321,32 @@ async function main() {
         && content.querySelectorAll('[data-att-reference]').length === 2;
     }, null, { timeout: 15000 });
     const sourceFileLinks = page.locator('.att-explorer-source [data-att-reference]');
-    await sourceFileLinks.first().waitFor({ state: 'visible' });
-    assert.equal(await sourceFileLinks.count(), 2, 'Both referring Actions remain linked in the authored Source');
+    try {
+      await sourceFileLinks.first().waitFor({ state: 'visible' });
+      assert.equal(await sourceFileLinks.count(), 2, 'Both referring Actions remain linked in the authored Source');
+    } catch (error) {
+      const renderedCount = await sourceFileLinks.count().catch(() => 0);
+      if (renderedCount < 2 && error instanceof Error) {
+        const metadata = await page.evaluate(() => {
+          const panel = document.querySelector('#att-explorer-panel-source');
+          const content = panel?.querySelector('.att-explorer-source .cm-content');
+          return {
+            route: location.hash,
+            sourcePanelMounted: Boolean(panel),
+            sourcePanelVisible: Boolean(panel && !panel.hidden),
+            renderedLineCount: content?.querySelectorAll('.cm-line').length ?? 0,
+            renderedReferenceCount: content?.querySelectorAll('[data-att-reference]').length ?? 0,
+          };
+        }).catch(() => ({ route: '', sourcePanelMounted: false, sourcePanelVisible: false,
+          renderedLineCount: 0, renderedReferenceCount: 0 }));
+        const diagnostic = `Source reference metadata: ${JSON.stringify({
+          ...metadata, projectedReferenceCount: flowSourceProjection.fileReferences?.length ?? 0,
+        })}`;
+        error.message += `\n${diagnostic}`;
+        error.stack = `${error.stack || error}\n${diagnostic}`;
+      }
+      throw error;
+    }
     const referenceIds = await sourceFileLinks.evaluateAll(elements => elements.map(element => element.getAttribute('data-att-reference')));
     assert.equal(new Set(referenceIds).size, 1, 'Repeated authored file references resolve to one canonical safe file');
     const fileLink = sourceFileLinks.first();
@@ -622,8 +646,7 @@ async function main() {
     assert.deepEqual(sourceAuthoringRequests, [], 'safe Tool, Package, Runtime Config, and Environment inspection must never call source authoring routes');
     process.stdout.write('Packaged-WAR Playwright API smoke passed under /tools/att; source references, Configuration, Testdata, and Quick Load used the real Server API.\n');
   } catch (error) {
-    const state = await page.locator('.att-load-catalog').innerText({ timeout: 1000 }).catch(() => 'Catalog not mounted');
-    throw new Error(`${error.message}\nInspection requests: ${JSON.stringify(inspectionRequests)}\nPackage resource requests: ${JSON.stringify(packageResourceRequests)}\nPage errors: ${pageErrors.join(' | ')}\nCatalog state: ${state}`);
+    throw error;
   } finally {
     await context.close();
     await browser.close();

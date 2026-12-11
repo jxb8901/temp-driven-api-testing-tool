@@ -46,6 +46,18 @@ describe('LiveSourceApprovalStatus', () => {
     expect(markup).not.toContain('old-revision-id');
   });
 
+  it('keeps sensitive drafts Unknown when the public identity omits comparison fields', () => {
+    const sensitiveDraft = liveApproval();
+    delete (sensitiveDraft.identity as Record<string, unknown>).definitionDigest;
+    delete (sensitiveDraft.identity as Record<string, unknown>).executionFingerprint;
+    const markup = renderToStaticMarkup(<LiveSourceApprovalStatus approval={sensitiveDraft} currentStatus="unknown" />);
+
+    expect(compareLiveSourceApprovals(liveApproval(), sensitiveDraft)).toBe('unknown');
+    expect(markup).toContain('Current source identity</dt><dd>Unknown outside this validation');
+    expect(markup).toContain('Identity at last validation</dt><dd><code>');
+    expect(markup).toContain('Not dispatchable');
+  });
+
   it('does not treat legacy identity aliases as a current live identity', () => {
     const legacyAlias = 'legacy-current-source-alias';
     const markup = renderToStaticMarkup(<LiveSourceApprovalStatus approval={{
