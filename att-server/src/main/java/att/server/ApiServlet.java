@@ -358,6 +358,7 @@ public final class ApiServlet extends HttpServlet {
           catch(ServerRuntime.JobConflictException e){error(res,409,e.code,safeDetail(new IllegalArgumentException(e.getMessage())),requestId);}
           catch(ServerRuntime.ReplayDraftExpiredException e){error(res,410,"ATT-SERVER-REPLAY-DRAFT-EXPIRED","The replay draft expired or was lost after Server restart. Reopen the source Job and create a new draft.",requestId);}
           catch(ServerRuntime.NotFoundException e){error(res,404,"ATT-SERVER-NOT-FOUND","API resource was not found",requestId);}
+          catch(SutMetricsService.LiveSourceChangedException e){error(res,409,"ATT-SUT-METRICS-SOURCE-CHANGED","The configured Global Config changed during this read; refresh and retry",requestId);}
           catch(ServerRuntime.StaleCursorException e){error(res,409,"ATT-RESOURCE-CURSOR-STALE","The package resources changed; refresh the Explorer",requestId);}
           catch(ServerRuntime.SavedScenarioConflictException e){error(res,409,"ATT-SAVED-SCENARIO-CHANGED","Saved Scenario changed; review and validate it again",requestId);}
           catch(ServerRuntime.StaleDraftException e){error(res,409,"ATT-SERVER-DRAFT-STALE","Package content changed after preview; rebuild the draft",requestId);}
@@ -390,6 +391,7 @@ public final class ApiServlet extends HttpServlet {
             }
               catch(SutMetricsService.CapacityException full){error(res,503,"ATT-SUT-METRICS-CAPACITY","SUT Metrics capacity is full; retry shortly",requestId);}
               catch(SutMetricsService.SutMetricsTimeoutException timeout){error(res,504,"ATT-SUT-METRICS-TIMEOUT","SUT Metrics source query timed out",requestId);}
+              catch(SutMetricsService.LiveSourceChangedException changed){error(res,409,"ATT-SUT-METRICS-SOURCE-CHANGED","The configured Global Config changed during this read; refresh and retry",requestId);}
               catch(SutMetricsRequestTooLargeException oversized){error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","SUT Metrics request exceeds the configured size limit",requestId);}
               catch(IllegalArgumentException invalid){
                   List<Map<String,Object>> fieldDiagnostics=schemaFieldDiagnostics(invalid);
@@ -411,6 +413,7 @@ public final class ApiServlet extends HttpServlet {
             } catch(ServerRuntime.NotFoundException denied){error(res,404,"ATT-SERVER-NOT-FOUND","SUT Metrics resource was not found",requestId);}
               catch(SutMetricsService.CapacityException full){error(res,503,"ATT-SUT-METRICS-CAPACITY","SUT Metrics capacity is full; retry shortly",requestId);}
               catch(SutMetricsService.SutMetricsTimeoutException timeout){error(res,504,"ATT-SUT-METRICS-TIMEOUT","SUT Metrics source query timed out",requestId);}
+              catch(SutMetricsService.LiveSourceChangedException changed){error(res,409,"ATT-SUT-METRICS-SOURCE-CHANGED","The configured Global Config changed during this read; refresh and retry",requestId);}
               catch(SutMetricsRequestTooLargeException oversized){error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","SUT Metrics request exceeds the configured size limit",requestId);}
               catch(IllegalArgumentException invalid){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);}
               catch(Exception failure){error(res,500,"ATT-SERVER-REQUEST-FAILED","SUT Metrics resolution could not be completed",requestId);}

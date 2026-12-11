@@ -270,6 +270,8 @@ final class ServerRuntime implements AutoCloseable {
             sourceRecoveryRoots.put(ChangeSetPublisher.PACKAGE_SOURCE+":"+entry.getKey(),entry.getValue().toRealPath());
         Path centralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
         sourceRecoveryRoots.put(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG+":"+ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot);
+        // registerRoot creates the initial baseline only when this source has never had a store;
+        // subsequent live reads observe divergence without importing it or moving that pointer.
         sourceFileTransaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                 ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot,config.runtimeConfigPath);
         sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit,false);
@@ -2221,24 +2223,24 @@ final class ServerRuntime implements AutoCloseable {
         catch(Exception unavailable){return false;}
     }
     Map<String,Object> sutMetricSources(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.listSources(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listSources(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> sutMetricProfiles(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.listProfiles(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listProfiles(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> sutMetricSourcesV2(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.listMetricSources(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listMetricSources(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> sutMetricGroups(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.listGroups(admin,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listGroups(admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> packageSutMetricsCatalog(String packageId,String environment,String principal,boolean admin) throws Exception {
         ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
@@ -2258,39 +2260,57 @@ final class ServerRuntime implements AutoCloseable {
         return withLiveSourceContext(catalog,context);
     }
     Map<String,Object> testSutMetricSource(String id) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.testSource(id,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        // The Servlet authorizes the ADMIN-only connection-test route before this method.
+        // Recheck the trusted registry binding and observed Config digest immediately before any probe.
+        validateLiveSourceContext(operation.context());
+        sutMetrics.validateLiveConfiguredCatalog(operation.catalog());
+        Map<String,Object> result=sutMetrics.testSource(id,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> previewSutMetrics(Map<String,Object> observability,String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
+        LiveSutSourceOperation operation=liveSutSourceOperation();
         Map<String,Object> result=sutMetrics.previewResolution(observability,principal,admin,
-                context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+                operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
 
-    private ResolvedLiveSourceContext liveSutSourceContext() throws Exception {
+    private record LiveSutSourceOperation(ResolvedLiveSourceContext context,
+                                          SutMetricsService.LiveConfiguredCatalog catalog) { }
+
+    private LiveSutSourceOperation liveSutSourceOperation() throws Exception {
         ResolvedLiveSourceContext context=resolveLiveSourceContext(null,null);
-        String environment=new att.config.FrameworkConfigLoader().loadGlobalDiscovery(
-                context.globalConfigPath(),context.globalConfigRoot(),null).environment();
-        return context.withEnvironment(environment);
+        SutMetricsService.LiveConfiguredCatalog catalog=sutMetrics.loadLiveConfiguredCatalog(
+                context.globalConfigPath(),context.globalConfigRoot());
+        context=context.withEnvironment(catalog.environment()).withGlobalConfigSha256(catalog.configSha256());
+        validateLiveSourceContext(context);
+        sutMetrics.validateLiveConfiguredCatalog(catalog);
+        return new LiveSutSourceOperation(context,catalog);
     }
 
     private Map<String,Object> withLiveSourceContext(Map<String,Object> result,ResolvedLiveSourceContext context) throws Exception {
+        return withLiveSourceContext(result,context,null);
+    }
+
+    private Map<String,Object> withLiveSourceContext(Map<String,Object> result,ResolvedLiveSourceContext context,
+                                                     SutMetricsService.LiveConfiguredCatalog catalog) throws Exception {
         List<Map<String,Object>> scopes=new ArrayList<>();
         scopes.add(liveSourceMigrationScope("CENTRAL_RUNTIME_CONFIG",ChangeSetPublisher.CENTRAL_SCOPE_ID,
                 ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,context.globalConfigRoot()));
         if(context.packageId()!=null)scopes.add(liveSourceMigrationScope("PACKAGE_SOURCE",context.packageId(),
                 ChangeSetPublisher.PACKAGE_SOURCE,context.packageRoot()));
         boolean reconciliationRequired=scopes.stream().anyMatch(scope->!"MATCHED".equals(scope.get("state")));
-        result.put("sourceContext",sutFields("sourceRole","LIVE","packageId",context.packageId(),
+        Map<String,Object> sourceContext=sutFields("sourceRole","LIVE","packageId",context.packageId(),
                 "environment",context.environment(),"runtimeIdentity",sutFields("serverVersion",context.serverVersion(),
                         "serverCommit",context.serverCommit(),"workerSchemaRegistryDigest",context.workerSchemaRegistryDigest()),
                 "migrationHandoff",sutFields("schemaVersion","att-live-source-migration-handoff/v1",
                         "state",reconciliationRequired?"RECONCILIATION_REQUIRED":"NO_DIVERGENCE_DETECTED",
                         "scopes",scopes,"executionCutover",sutFields("state","BLOCKED_PENDING_PHASE_3",
-                                "ownerIssue","#447","liveApprovalDispatchEnabled",Boolean.FALSE))));
+                                "ownerIssue","#447","liveApprovalDispatchEnabled",Boolean.FALSE)));
+        if(context.globalConfigSha256()!=null)sourceContext.put("globalConfigSha256",context.globalConfigSha256());
+        result.put("sourceContext",sourceContext);
         validateLiveSourceContext(context);
+        if(catalog!=null)sutMetrics.validateLiveConfiguredCatalog(catalog);
         return result;
     }
 
@@ -3084,7 +3104,7 @@ final class ServerRuntime implements AutoCloseable {
                 ||!globalConfigPath.startsWith(globalConfigRoot)||globalConfigPath.equals(globalConfigRoot))
             throw new IllegalArgumentException("Configured Global Config path is outside its registered source root");
         return new ResolvedLiveSourceContext(packageId,packageRoot,registry.revision,registry.generation,
-                globalConfigRoot,globalConfigPath,environment,ServerBuildInfo.PRODUCT,ServerBuildInfo.GIT_COMMIT,
+                globalConfigRoot,globalConfigPath,environment,null,ServerBuildInfo.PRODUCT,ServerBuildInfo.GIT_COMMIT,
                 workerSchemaRegistryDigest);
     }
 

@@ -19,6 +19,7 @@ record ResolvedLiveSourceContext(
         Path globalConfigRoot,
         Path globalConfigPath,
         String environment,
+        String globalConfigSha256,
         String serverVersion,
         String serverCommit,
         String workerSchemaRegistryDigest) {
@@ -33,6 +34,8 @@ record ResolvedLiveSourceContext(
         if (packageRoot != null) packageRoot = packageRoot.toAbsolutePath().normalize();
         globalConfigRoot = globalConfigRoot.toAbsolutePath().normalize();
         globalConfigPath = globalConfigPath.toAbsolutePath().normalize();
+        if (globalConfigSha256 != null && !globalConfigSha256.matches("[a-f0-9]{64}"))
+            throw new IllegalArgumentException("Global Config observation digest must be a SHA-256 value");
     }
 
     boolean sharedConfiguration() {
@@ -46,6 +49,13 @@ record ResolvedLiveSourceContext(
     ResolvedLiveSourceContext withEnvironment(String selectedEnvironment) {
         return new ResolvedLiveSourceContext(packageId, packageRoot, packageRegistryRevision,
                 packageRegistryGeneration, globalConfigRoot, globalConfigPath, selectedEnvironment,
+                globalConfigSha256,
                 serverVersion, serverCommit, workerSchemaRegistryDigest);
+    }
+
+    ResolvedLiveSourceContext withGlobalConfigSha256(String selectedDigest) {
+        return new ResolvedLiveSourceContext(packageId, packageRoot, packageRegistryRevision,
+                packageRegistryGeneration, globalConfigRoot, globalConfigPath, environment,
+                selectedDigest, serverVersion, serverCommit, workerSchemaRegistryDigest);
     }
 }

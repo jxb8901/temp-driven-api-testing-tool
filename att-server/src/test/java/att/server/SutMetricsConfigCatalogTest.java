@@ -21,6 +21,26 @@ class SutMetricsConfigCatalogTest {
 
     @BeforeEach void installSchemas() throws Exception { TestSchemaInstaller.install(temp); }
 
+    @Test void liveCatalogCarriesOneEnvironmentAndConfigObservationAndRejectsDriftBeforeTesting() throws Exception {
+        Path config=configPath();
+        String observedText=configText("Observed live source")
+                .replace("schemaVersion: att-config/v2.14\n","schemaVersion: att-config/v2.14\nenvironment: UAT\n")
+                .replace("http://localhost:9090","http://127.0.0.1:0");
+        Files.writeString(config,observedText);
+        try(SutMetricsService service=service(temp.resolve("live-observation-data"),config)) {
+            SutMetricsService.LiveConfiguredCatalog observed=service.loadLiveConfiguredCatalog(config,temp);
+            assertEquals("UAT",observed.environment());
+            assertEquals(sha256(Files.readAllBytes(config)),observed.configSha256());
+            Map<String,Object> listed=service.listSources("admin",true,observed);
+            assertEquals("Observed live source",((Map<?,?>)((List<?>)listed.get("items")).get(0)).get("name"));
+
+            Files.writeString(config,observedText.replace("Observed live source","Changed after observation"));
+            assertThrows(SutMetricsService.LiveSourceChangedException.class,
+                    ()->service.testSource("prom",observed),
+                    "A stale observation must be rejected before testSource can enter its connection probe.");
+        }
+    }
+
     @Test void runtimeConfigIsAuthoritativeReloadableAndKeepsLastKnownGood() throws Exception {
         Path config = configPath();
         Path data = temp.resolve("data");
