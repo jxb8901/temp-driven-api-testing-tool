@@ -3,6 +3,7 @@ package att.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import att.server.api.source.SourceManagementContracts.RevisionIdentity;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -167,6 +168,52 @@ final class LiveSourceIdentity {
         verifyExactCaptureNamespace(configRoot, configPaths, "Global Config");
         if (!MessageDigest.isEqual(HexFormat.of().parseHex(approval.sourceDigest()), HexFormat.of().parseHex(captured)))
             throw new StaleLiveSourceException("Captured source does not match the validated approval");
+    }
+
+    /**
+     * Verifies an already materialized store snapshot against a Phase 2B validated execution
+     * identity. The snapshot must have been obtained from the managed-source store; this
+     * adapter neither looks up an owner nor materializes, restores, or changes ownership. It
+     * binds the stored Package/Config namespace to the approval before using the same byte,
+     * mode, and expiry verifier as direct captured roots. Admission must still reauthorize the
+     * principal and recheck current registry generation, runtime/schema, Environment, and
+     * execution definition; this method is not an admission or dispatch decision.
+     */
+    static void verifyCaptured(ValidatedExecutionIdentity approval,
+                              JobSourceClosureStore.SourceSnapshot captured, Instant now) throws IOException {
+        Objects.requireNonNull(approval, "approval");
+        Objects.requireNonNull(captured, "captured snapshot");
+        if (captured.directory == null || captured.packageRoot == null || captured.configRoot == null
+                || captured.revisions == null
+                || !captured.packageRoot.equals(captured.directory.resolve("package"))
+                || !captured.configRoot.equals(captured.directory.resolve("config")))
+            throw new StaleLiveSourceException("Managed source snapshot layout is unavailable");
+
+        RevisionIdentity registration = captured.revisions.packageRegistration;
+        RevisionIdentity packageSource = captured.revisions.packageSourceRevision;
+        RevisionIdentity configSource = captured.revisions.configSource;
+        RevisionIdentity environment = captured.revisions.environment;
+        if (registration == null || packageSource == null || configSource == null || environment == null
+                || !approval.packageId().equals(registration.scopeId)
+                || !approval.packageId().equals(packageSource.scopeId)
+                || !approval.packageRegistryRevision().equals(registration.revision)
+                || !ChangeSetPublisher.CENTRAL_SCOPE_ID.equals(configSource.scopeId)
+                || !approval.globalConfigPath().equals(captured.configRelativePath)
+                || !approval.packageId().equals(environment.qualifier)
+                || !approval.environment().equals(normalizeEnvironment(environment.scopeId))
+                || !sameLogicalPaths(approval.packageLogicalPaths(), captured.packageLogicalPaths)
+                || !sameLogicalPaths(approval.configLogicalPaths(), captured.configLogicalPaths))
+            throw new StaleLiveSourceException("Managed source snapshot namespace does not match the validated approval");
+
+        verifyCaptured(approval, captured.packageRoot, captured.configRoot, now);
+    }
+
+    private static boolean sameLogicalPaths(List<String> approved, List<String> captured) {
+        if (approved == null || captured == null || approved.size() != captured.size()) return false;
+        TreeSet<String> approvedSet = new TreeSet<>(approved);
+        TreeSet<String> capturedSet = new TreeSet<>(captured);
+        return approvedSet.size() == approved.size() && capturedSet.size() == captured.size()
+                && approvedSet.equals(capturedSet);
     }
 
     private static void verifyExactCaptureNamespace(Path root, List<String> expectedFiles,

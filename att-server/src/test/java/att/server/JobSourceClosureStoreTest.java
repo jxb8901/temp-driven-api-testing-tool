@@ -12,6 +12,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -336,6 +337,60 @@ class JobSourceClosureStoreTest {
         Path recoveredTool=recovered.packageRoot.resolve("tools/local-tool.sh");
         assertTrue(Files.isExecutable(recoveredTool),"restart materialization retains the approved executable bit");
         assertEquals("#!/bin/sh\nexit 0\n",Files.readString(recoveredTool));
+    }
+
+    @Test void managedSnapshotVerificationUsesTheExactLiveApprovalWithoutRestoringOrRewriting() throws Exception {
+        Path data=Files.createDirectories(temp.resolve("approved-identity-data"));
+        Path packageRoot=sourceTree("R36500000000000000000000000000001","Approved Package",true);
+        Path configRoot=sourceTree("R36500000000000000000000000000002","Approved Config",false);
+        Path alternateConfig=configRoot.resolve("alternate.yaml");
+        Files.writeString(alternateConfig,"schemaVersion: att-runtime/v1\nenvironment: SIT\n",StandardCharsets.UTF_8);
+        List<String> packagePaths=List.of("templates/use.yaml","testdata/cases.yaml","files/query.sql");
+        List<String> configPaths=List.of("config.yaml");
+        RevisionSet revisions=revisions(packageRoot,configRoot);
+        String owner="job:J0000000000000008";
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
+                packagePaths,List.of(),owner),configRoot.resolve("config.yaml"),List.of(),
+                att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences());
+        JobSourceClosureStore.SourceSnapshot managed=store.snapshotForOwner(owner);
+
+        Instant expiresAt=Instant.parse("2026-12-11T01:00:00Z");
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approvedIdentity(PACKAGE_ID,packageRoot,configRoot,
+                configRoot.resolve("config.yaml"),"SIT",packagePaths,configPaths,expiresAt);
+        assertDoesNotThrow(()->LiveSourceIdentity.verifyCaptured(approval,managed,
+                Instant.parse("2026-12-11T00:59:59Z")));
+        assertEquals("Approved Package",Files.readString(managed.packageRoot.resolve("templates/use.yaml")));
+        assertEquals("Approved Config",Files.readString(managed.workerConfigPath));
+
+        LiveSourceIdentity.ValidatedExecutionIdentity wrongPackage=approvedIdentity("other-package",packageRoot,
+                configRoot,configRoot.resolve("config.yaml"),"SIT",packagePaths,configPaths,expiresAt);
+        assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                ()->LiveSourceIdentity.verifyCaptured(wrongPackage,managed,Instant.parse("2026-12-11T00:59:59Z")),
+                "A different approved Package namespace cannot use the managed tree");
+
+        LiveSourceIdentity.ValidatedExecutionIdentity wrongConfig=approvedIdentity(PACKAGE_ID,packageRoot,
+                configRoot,alternateConfig,"SIT",packagePaths,List.of("alternate.yaml"),expiresAt);
+        assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                ()->LiveSourceIdentity.verifyCaptured(wrongConfig,managed,Instant.parse("2026-12-11T00:59:59Z")),
+                "A different approved Config entry point cannot use the managed tree");
+
+        assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                ()->LiveSourceIdentity.verifyCaptured(approval,managed,expiresAt),
+                "An approval is stale at its expiry instant");
+    }
+
+    private static LiveSourceIdentity.ValidatedExecutionIdentity approvedIdentity(String packageId,Path packageRoot,
+            Path configRoot,Path configPath,String environment,List<String> packagePaths,List<String> configPaths,
+            Instant expiresAt) throws Exception {
+        ResolvedLiveSourceContext context=new ResolvedLiveSourceContext(packageId,packageRoot,"registry-1",1,
+                configRoot,configPath,environment,null,"4.7.0",null,null);
+        String digest=LiveSourceIdentity.sourceDigest(context,packagePaths,configPaths);
+        var definition=ServerRuntime.JSON.createObjectNode();
+        definition.put("command","RUN");
+        return LiveSourceIdentity.bind(context,"operator",definition,expiresAt,packagePaths,configPaths,digest,digest);
     }
 
     @Test void provenanceRestorationReadsCanonicalRevisionsAndLegacyAliases() {
