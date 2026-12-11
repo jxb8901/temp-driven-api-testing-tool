@@ -42,6 +42,32 @@ describe('inspection transport caching', () => {
     expect(urls[2].searchParams.get('refresh')).toBe('true');
   });
 
+  it('bypasses browser query caching for every explicit refresh and keeps a rejected refresh from bumping the shared epoch', async () => {
+    const reads = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (url: URL, init: RequestInit) => {
+      expect(init.method || 'GET').toBe('GET');
+      expect(init.cache).toBe('no-store');
+      if (url.pathname.endsWith('/auth/capabilities')) return json({ inspectionCacheContext: 'alice:USER:session-1:policy-1' });
+      const read = reads.mock.calls.length + 1;
+      reads(url.toString());
+      if (read === 3) return json({ error: { code: 'FORBIDDEN', summary: 'refresh rejected' } }, 403);
+      return json({ items: [{ resourceId: `resource-${read}`, type: 'template', state: 'ready' }], total: 1 }, 200,
+        { 'X-ATT-Inspection-Revision': `revision-${read}` });
+    }));
+
+    const first = await api.listResources('payments', { limit: 1, refresh: true });
+    const sharedEpoch = inspectionCache.sharedEpoch;
+    const second = await api.listResources('payments', { limit: 1, refresh: true });
+    expect(first.items[0]?.resourceId).toBe('resource-1');
+    expect(second.items[0]?.resourceId).toBe('resource-2');
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(inspectionCache.sharedEpoch).toBe(sharedEpoch);
+
+    await expect(api.listResources('payments', { limit: 1, refresh: true })).rejects.toMatchObject({ status: 403 });
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(inspectionCache.sharedEpoch).toBe(sharedEpoch);
+  });
+
   it('reuses pages, detail, safe source and ordinary configuration after a live context check', async () => {
     const reads = vi.fn();
     vi.stubGlobal('fetch', vi.fn(async (url: URL, init: RequestInit) => {

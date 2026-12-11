@@ -117,7 +117,7 @@ export function LiveSourceApprovalStatus({ approval: rawApproval, lastValidatedA
       <div><dt>Identity at last validation</dt><dd>{digest ? <code>{digest}</code> : 'Unknown'}</dd></div>
       <div><dt>Approval dispatchability</dt><dd>{approval?.dispatchable === false ? 'Not dispatchable' : approval?.dispatchable === true ? 'Dispatchable' : 'Unknown'}</dd></div>
     </dl>
-    <p>The digest identifies the selected live-source closure checked by the last validation. Current or Stale requires an acknowledged scoped Package refresh followed by a separate successful revalidation of the same request and selection. This status does not monitor changes continuously or authorize legacy Run Now.</p>
+    <p>The digest identifies the selected live-source closure checked by the last validation. Current or Stale requires an acknowledged scoped Package refresh followed by a separate successful revalidation of the same request and selection. The server-resolved principal is compared exactly. In anonymous mode, every caller shares the Server’s <code>anonymous</code> identity; a submitted job label is attribution only and provides no per-user authorization or isolation. This status does not monitor changes continuously or authorize legacy Run Now.</p>
     {onRefresh && <button className="button button-quiet" type="button" onClick={onRefresh} disabled={refreshing}>
       {refreshing ? 'Refreshing Package…' : 'Refresh Package for status'}
     </button>}

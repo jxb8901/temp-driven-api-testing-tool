@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoadPage, retainedScenarioToEditor } from './LoadPage';
+import { AppShellContext } from '../../AppShell';
 import type { LoadJobsApi } from './types';
 import { NavigationGuardContext } from '../../router';
 import { ApiError } from '../../types';
@@ -81,10 +82,10 @@ describe('LoadPage React feature', () => {
       .mockResolvedValueOnce(draft('A1'))
       .mockResolvedValueOnce(draft('A2'))
       .mockResolvedValueOnce(draft('A3', 'e'.repeat(64)));
-    await act(async () => root.render(<NavigationGuardContext.Provider value={{navigate:vi.fn(),registerUnsavedChanges:vi.fn(()=>vi.fn())} as never}><LoadPage
+    await act(async () => root.render(<AppShellContext.Provider value={{ authContextKey: 'alice:USER:session-1:policy-1' } as never}><NavigationGuardContext.Provider value={{navigate:vi.fn(),registerUnsavedChanges:vi.fn(()=>vi.fn())} as never}><LoadPage
       api={api} packages={[{packageId:'payments',displayName:'Payments'}]} selectedPackage="payments" selectedEnvironment="SIT" environments={['SIT']} inlineLoadEnabled
       onPackageChange={vi.fn()} onEnvironmentChange={vi.fn()} onJobAccepted={vi.fn()}
-    /></NavigationGuardContext.Provider>));
+    /></NavigationGuardContext.Provider></AppShellContext.Provider>));
     await flush();
     const targetInput = host.querySelector('.att-target-editor input[list]') as HTMLInputElement;
     await act(async () => {

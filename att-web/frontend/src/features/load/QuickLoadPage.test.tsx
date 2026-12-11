@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppShellContext } from '../../AppShell';
 import { QuickLoadPage } from './QuickLoadPage';
 import type { LoadJobsApi, LoadTargetType } from './types';
 import { ApiError } from '../../types';
@@ -55,11 +56,11 @@ describe('QuickLoadPage', () => {
         .mockResolvedValueOnce({ draftId: 'L3', packageId: 'payments', model: 'virtualUsers' as const, previewYaml: 'third', expiresAt: new Date(Date.now() + 60_000).toISOString(), liveSourceApproval: approval('e'.repeat(64)) }),
       submitLoadDraft: vi.fn(async () => ({ jobId: 'JOB-QUICK' })),
     } as unknown as LoadJobsApi;
-    await act(async () => root.render(<QuickLoadPage api={api} packageId="payments"
+    await act(async () => root.render(<AppShellContext.Provider value={{ authContextKey: 'alice:USER:session-1:policy-1' } as never}><QuickLoadPage api={api} packageId="payments"
       target={{ type: 'template', resourceId: 'opaque-payments-create', logicalId: 'Payments.create' }}
       environment="" environments={[]} environmentState="ready" inlineLoadEnabled
       onEnvironmentChange={vi.fn()} onJobAccepted={vi.fn()} onCancel={vi.fn()}
-      registerUnsavedChanges={() => () => {}} />));
+      registerUnsavedChanges={() => () => {}} /></AppShellContext.Provider>));
     await flush();
     const click = async (label: string) => act(async () => {
       const button = [...host.querySelectorAll('button')].find(item => item.textContent === label);

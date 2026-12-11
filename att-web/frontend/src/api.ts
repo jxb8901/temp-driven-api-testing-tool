@@ -158,6 +158,10 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     return transport<T>(path, init);
   }
   if (init.signal?.aborted) throw new DOMException('Inspection request cancelled', 'AbortError');
+  // Refresh requests are explicit freshness operations. They still verify the
+  // active auth context above, but neither read from nor populate the browser
+  // query cache; an acknowledged caller invalidates dependent projections.
+  if (isExplicitInspectionRefresh(path, init)) return transport<T>(path, { ...init, cache: 'no-store' });
   return inspectionCache.query(path, signal => transport<T>(path, { ...init, signal, cache: 'no-store' }), init.signal || undefined);
 }
 async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {

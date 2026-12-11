@@ -30,6 +30,8 @@ describe('LiveSourceApprovalStatus', () => {
     expect(markup).toContain(digest);
     expect(markup).toContain('Not dispatchable');
     expect(markup).toContain('does not monitor changes continuously');
+    expect(markup).toContain('every caller shares the Server’s');
+    expect(markup).toContain('provides no per-user authorization or isolation');
   });
 
   it('keeps the identity Unknown when the contract is unavailable or the digest is incomparable', () => {

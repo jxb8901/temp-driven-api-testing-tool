@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RunPage } from './RunPage';
 import { api } from '../../api';
+import { AppShellContext } from '../../AppShell';
 import { NavigationGuardContext, type NavigationGuardApi } from '../../router';
 import { ApiError } from '../../types';
 import type { DebugFormResponse, JsonObject, ResourceIdentity } from '../explorer/types';
@@ -40,7 +41,9 @@ beforeEach(async () => {
     target: { type: identity.type as 'template' | 'flow' | 'tool', id: identity.resourceId }, input: {},
   }));
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  await act(async () => root.render(<NavigationGuardContext.Provider value={guard}><RunPage packageId="payments" onAccepted={onAccepted} onSchedule={onSchedule} schedulingEnabled /></NavigationGuardContext.Provider>));
+  await act(async () => root.render(<AppShellContext.Provider value={{ authContextKey: 'alice:USER:session-1:policy-1' } as never}>
+    <NavigationGuardContext.Provider value={guard}><RunPage packageId="payments" onAccepted={onAccepted} onSchedule={onSchedule} schedulingEnabled /></NavigationGuardContext.Provider>
+  </AppShellContext.Provider>));
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 function control(label: string) { return [...host.querySelectorAll('label')].find(item => item.textContent?.startsWith(label))!.querySelector('input,select') as HTMLInputElement | HTMLSelectElement; }
@@ -59,9 +62,9 @@ function textarea(label: string) { return [...host.querySelectorAll('label')].fi
 async function click(name: string) { const button = [...host.querySelectorAll('button')].find(item => item.textContent === name)!; await act(async () => button.click()); }
 async function settleDebugForm(milliseconds = 220) { await act(async () => { await new Promise(resolve => window.setTimeout(resolve, milliseconds)); }); }
 async function renderTarget(type: 'template' | 'flow' | 'tool', resourceId = 'resource-id', logicalId = 'payment.flow', environment = 'SIT') {
-  await act(async () => root.render(<NavigationGuardContext.Provider value={guard}><RunPage key={`target:${type}:${resourceId}:${environment}`} packageId="payments"
+  await act(async () => root.render(<AppShellContext.Provider value={{ authContextKey: 'alice:USER:session-1:policy-1' } as never}><NavigationGuardContext.Provider value={guard}><RunPage key={`target:${type}:${resourceId}:${environment}`} packageId="payments"
     initialTarget={{ type, resourceId, logicalId }} initialEnvironment={environment} onAccepted={onAccepted} onSchedule={onSchedule} schedulingEnabled />
-  </NavigationGuardContext.Provider>));
+  </NavigationGuardContext.Provider></AppShellContext.Provider>));
 }
 it('validates before submit and clears review when the environment changes', async () => {
   await change('Target ID', 'cases.default.C1');

@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExplorerPage } from './ExplorerPage';
+import { AppShellContext } from '../../AppShell';
 import { SourceViewer, sourceViewerLimits } from './SourceViewer';
 import { ResourceTree } from './ResourceTree';
 import { ConfigurationExplorer } from './ConfigurationExplorer';
@@ -201,8 +202,8 @@ describe('Explorer source viewer', () => {
       submitRun,
       submitDebug,
     });
-    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'checkout' }} environment="UAT"
-      registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
+    await render(<AppShellContext.Provider value={{ authContextKey: 'alice:USER:session-1:policy-1' } as never}><ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'checkout' }} environment="UAT"
+      registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} /></AppShellContext.Provider>);
     await settle();
 
     click(button('Run this target'));
