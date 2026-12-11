@@ -4306,7 +4306,7 @@ final class ServerRuntime implements AutoCloseable {
         if(draft.workerInput.path("failFast").isBoolean())options.put("failFast",draft.workerInput.path("failFast").booleanValue());
         if(draft.workerInput.path("runId").isTextual())options.put("runId",draft.workerInput.path("runId").asText());
         view.put("options",options);
-        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",draft.liveSourceApproval);
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval));
         return view;
     }
     private RunDraft runDraft(String id,String principal,String packageId) {
@@ -5336,7 +5336,7 @@ final class ServerRuntime implements AutoCloseable {
         view.put("preview",draft.preview.get("input"));view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));
         try {DumperOptions options=new DumperOptions();options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);options.setPrettyFlow(true);options.setWidth(120);view.put("previewYaml",new Yaml(options).dump(draft.preview.get("input")));}catch(Exception ignored){view.put("previewYaml","{}");}
         view.put("diagnostics",Collections.emptyList());view.put("expiresAt",draft.expiresAt.toString());
-        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",draft.liveSourceApproval);return view;
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval));return view;
     }
     private Map<String,Object> quickLoadDraftView(QuickLoadDraft draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
@@ -5344,7 +5344,7 @@ final class ServerRuntime implements AutoCloseable {
         view.put("model",draft.model);view.put("preview",draft.preview.get("preview"));view.put("previewYaml",draft.preview.get("previewYaml"));
         view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));view.put("diagnostics",Collections.emptyList());
         view.put("expiresAt",draft.expiresAt.toString());
-        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",draft.liveSourceApproval);return view;
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval));return view;
     }
     private Map<String,Object> advancedLoadDraftView(AdvancedLoadDraftState draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
@@ -5353,7 +5353,7 @@ final class ServerRuntime implements AutoCloseable {
         if(draft.sutMetricsSnapshot!=null)view.put("sutMetrics",sutMetrics.previewSnapshot(draft.sutMetricsSnapshot));
         view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));view.put("diagnostics",Collections.emptyList());
         view.put("expiresAt",draft.expiresAt.toString());
-        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",draft.liveSourceApproval);return view;
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval));return view;
     }
     private Map<String,Object> catalogLoadDraftView(CatalogLoadDraftState draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
@@ -5880,6 +5880,22 @@ final class ServerRuntime implements AutoCloseable {
     private record SelectedExecutionSourcePaths(List<String> packagePaths,List<String> configPaths) { }
 
     private static final String LIVE_SOURCE_APPROVAL_SCHEMA="att-live-source-approval/v1";
+
+    /**
+     * The server retains selected logical paths in the draft handoff for the Phase 3 verifier.
+     * Public draft views omit those path lists so validation does not reveal selected Testdata,
+     * Debug sidecar, or other source names through the preview response.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String,Object> publicLiveSourceApprovalView(Map<String,Object> handoff) {
+        if(handoff==null)return null;
+        Object rawIdentity=handoff.get("identity");
+        if(!(rawIdentity instanceof Map<?,?>))return handoff;
+        Map<String,Object> identity=new LinkedHashMap<>((Map<String,Object>)rawIdentity);
+        identity.remove("packageLogicalPaths");identity.remove("configLogicalPaths");
+        Map<String,Object> view=new LinkedHashMap<>(handoff);view.put("identity",Collections.unmodifiableMap(identity));
+        return Collections.unmodifiableMap(view);
+    }
 
     private Map<String,Object> liveSourceApproval(PackageRegistry.Snapshot registry,String expectedRegistryRevision,
             String packageId,String environment,Object validatedConfiguration,

@@ -140,13 +140,7 @@ class ServerRuntimeQuickLoadTest {
         Path libs=Files.createDirectory(temp.resolve("quick-load-WEB-INF-lib"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-server-api",Path.of("att-server-api/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
-        String classpath=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
-        for(String element:classpath.split(java.util.regex.Pattern.quote(System.getProperty("path.separator")))) {
-            Path candidate=Path.of(element);if(Files.isRegularFile(candidate)&&candidate.toString().endsWith(".jar")
-                    &&!candidate.getFileName().toString().startsWith("att-worker-")&&!candidate.getFileName().toString().startsWith("att-engine-")) {
-                Path target=libs.resolve(candidate.getFileName());try{Files.createSymbolicLink(target,candidate);}catch(Exception unsupported){Files.copy(candidate,target);}
-            }
-        }
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
         ServerRuntimeTestSupport.MutableClock clock=new ServerRuntimeTestSupport.MutableClock();AtomicInteger inspectorStarts=new AtomicInteger();
         ServerRuntime runtime=new ServerRuntime(ServerConfig.load(configFile),libs.toString(),builder->{
             if(builder.command().contains("--inspection-daemon"))inspectorStarts.incrementAndGet();
@@ -195,6 +189,7 @@ class ServerRuntimeQuickLoadTest {
             assertEquals(1,inspectorStarts.get(),"Quick Load inspection and draft validation should reuse one bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Draft validation must not invoke package Tools");
             assertFalse(draft.toString().contains("debugAccounts"));assertFalse(draft.toString().contains("testdata/load.yaml"));
+            assertFalse(draft.toString().contains("packageLogicalPaths"));assertFalse(draft.toString().contains("configLogicalPaths"));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getQuickLoadDraft(draftId,"bob"));
             assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar),"Draft validation must leave Debug sidecars unchanged");
             Map<String,Object> accepted=runtime.submitQuickLoadDraft(ServerRuntime.JSON.readTree("{\"packageId\":\"p\",\"draftId\":\""+draftId+"\"}"),"alice");

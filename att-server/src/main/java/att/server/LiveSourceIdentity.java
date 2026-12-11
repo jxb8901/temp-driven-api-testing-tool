@@ -342,7 +342,7 @@ final class LiveSourceIdentity {
         /** Phase 2 approvals cannot be sent through the legacy admission contract. */
         boolean dispatchable() { return false; }
 
-        /** Safe handoff metadata; raw definitions, secrets, and physical paths are not serialized. */
+        /** Server-side verifier metadata; draft response views strip these logical path lists. */
         Map<String, Object> handoffView() {
             return Map.ofEntries(
                     Map.entry("schemaVersion", VERSION),

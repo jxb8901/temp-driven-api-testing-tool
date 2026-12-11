@@ -38,6 +38,8 @@ class LiveSourceIdentityTest {
         assertEquals(before, approval.handoffView().get("sourceDigest"));
         assertEquals(Boolean.FALSE, approval.handoffView().get("dispatchable"));
         assertFalse(approval.handoffView().containsKey("definition"));
+        assertEquals(PACKAGE_PATHS.stream().sorted().toList(), approval.handoffView().get("packageLogicalPaths"));
+        assertEquals(CONFIG_PATHS.stream().sorted().toList(), approval.handoffView().get("configLogicalPaths"));
         LiveSourceIdentity.verifyCaptured(approval, captured.packageRoot, captured.globalConfigRoot,
                 Instant.parse("2026-12-11T00:00:00Z"));
     }
