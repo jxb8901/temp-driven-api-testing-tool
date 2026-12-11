@@ -12,17 +12,19 @@ Phase 1 acceptance; baseline acceptance remains pending.
 
 | Input | Current value | Status |
 | --- | --- | --- |
-| Phase 1 comparison baseline | Current integrated candidate: `4.7.0` at `eb52c9fe5f13908c407530be5abcc2b9318a2760` (merge #470). #466 closes the populated pending-draft/history evidence gap: durable history and pointers were preserved; loss of M0's process-local unpublished draft is `EXPECTED REMOVAL`. The #466 record withholds overall Phase 1 acceptance. | PENDING acceptance |
+| Phase 1 comparison baseline | Current integrated candidate: `4.7.0` at `eb52c9fe5f13908c407530be5abcc2b9318a2760` (merge #470). The exact #470 head's hosted run `48722369245` completed all eight jobs green on attempt 2. #466 closes the populated pending-draft/history evidence gap: durable history and all three active pointers were preserved; loss of M0's process-local unpublished draft is `EXPECTED REMOVAL`. R06 remains unresolved and was internally deferred only to Engine's next test cycle; R07's fresh M0-based hosted Java 8 check passed 20 tests. The external transaction-backed Package/Global Config update path remains a production blocker. The #466 record withholds overall Phase 1 acceptance. See [the final #466 evidence](phase-1c-qa.md). | PENDING acceptance |
 | Phase 2 candidate | Final integrated candidate containing accepted #448, #449, and #467 heads. | PENDING |
 | #448 current draft | PR [#472](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/472), head `cbc0381e5340e113004f9c0f64309e953757fde0`, based on `4.7.0` `eb52c9fe5f13908c407530be5abcc2b9318a2760`. | Draft; pending review and acceptance |
 | #449 current draft | PR [#475](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/475), head `9c004f664607388df07bea427c309f46e0e9ba3d`, stacked on PR #472. Its branch must be rebased and rechecked after #448 merges. | Draft; pending review and acceptance |
 | #449 earlier draft | PR [#460](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/460) remains open at head `13c8d668635cf2254291e15f3cf5f630fa4a2588` on the older #448/#457 stack (`669e4f8dcf0830ff26ed9dc6b458c090521dcacd`). | Older draft; not the current comparison head |
-| #467 current review state | No open #467 PR was present in the repository's open-PR list at this snapshot. Local provisional reference: `3573bd0e5dd7a4f9dfe707bed198e4987e826bda`. | Pending; not integrated |
-| #449 approval route and identity wiring | Draft #475 computes a live-source identity for draft responses and sets `dispatchable=false`; it is not an accepted approval route. Static inspection of #475 head `9c004f6` found no use of that handoff by the existing `submit`/Worker/Schedule dispatch path, and no production caller of `LiveSourceIdentity` on provisional #467 head `3573bd0`. The existing `JobSourceClosureStore.verifyCapturedTree` check is legacy behavior, not the #449 live-source verifier. | PENDING review and integrated verification |
+| #467 current review state | PR [#477](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/477), head `13422b63e130e15149414d1b455e562242a0e6b9`, is a draft stacked on #475. It displays `Unknown` current status outside the last validation and invalidates Explorer's browser cache before the Server refresh epoch completes. Its end-to-end comparison from actual API/UI live-source digest to displayed current/stale state is not done. A prior Quick LOAD fixture reported `ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH`; classify/retest that exact older fixture separately. | Draft; review and integrated verification pending |
+| #449 approval route and identity wiring | Draft #475 computes a live-source identity for draft responses and sets `dispatchable=false`; it is not a final accepted approval route. Static inspection found no use of that handoff by the existing `submit`/Worker/Schedule dispatch path. The existing `JobSourceClosureStore.verifyCapturedTree` check is legacy behavior, not the #449 live-source verifier. Neither #475 nor #477 proves positive approval/status behavior or runtime isolation. | PENDING review and integrated verification |
 | Phase 3 execution capture/cutover | Owned by #447. | DEFERRED; do not run new live-source execution. |
 
-GitHub PR state in this table was checked on 2026-12-11. Re-fetch branch and
-PR heads before selecting the final paired comparison commits.
+GitHub PR state in this table was checked on 2026-12-11. The current QA
+checkpoint is #476 draft PR head `b492856876fa409471c6f0b1e01b65c050f14b03`;
+this follow-up is local-only and has not been pushed. Re-fetch branch and PR
+heads before selecting the final paired comparison commits.
 
 The Phase 2 comparison must use the exact Phase 1 integration commit accepted
 for this gate. Reuse #466's M0 evidence, comparison fixtures, and
@@ -31,30 +33,44 @@ substitute for the accepted Phase 1 baseline. Do not run the full paired
 comparison until the Phase 1 baseline is accepted and both final comparison
 commits exist.
 
-The latest #466 record closes the pending-draft/history evidence gap using a
-supported M0 seed and exact-candidate upgrade: durable history and pointers
-were preserved, while the unpublished in-memory draft was classified as
-`EXPECTED REMOVAL`. R06 remains unresolved and internally deferred only to
-Engine's next test cycle; it is not PASS or release approval. The external
-transaction-backed Package/Global Config update-path limitation remains a
-Phase 2/3 production blocker. The 24-hour soak and full migration remain Phase
-5 work. Do not waive a baseline failure or a blocked direct Phase 2 test.
+The final #466 record closes the pending-draft/history evidence gap using a
+supported M0 seed and exact-candidate upgrade: durable history and all three
+active revision pointers were preserved, retired mutation/history routes
+returned 410, and the unpublished in-memory draft was classified as
+`EXPECTED REMOVAL`. #470's exact-head hosted run `48722369245` completed all
+eight jobs green on attempt 2. R06 remains unresolved and internally deferred
+only to Engine's next test cycle; it is not PASS or release approval. R07's
+fresh M0-based hosted Java 8 check passed all 20 `LoadRuntimeTest` cases; the
+earlier failure cause remains unverified and is not part of the R06 deferral.
+The external transaction-backed Package/Global Config update-path limitation
+remains a Phase 2/3 production blocker. The 24-hour soak and full migration
+remain Phase 5 work. Do not waive a baseline failure or a blocked direct Phase
+2 test.
 
-Static source inspection of the current #449 draft confirms that
-`LiveSourceIdentity` produces a non-dispatchable draft handoff. The handoff is
-projected in draft responses; no new use from that handoff into the existing
-`submit`, Worker, or Schedule dispatch path was found. The #467 provisional
-head has no production caller of `LiveSourceIdentity`. This does not establish
-positive approval/status behavior or runtime isolation. Record a runtime
-request/admission/Worker trace on the final integrated candidate before
-accepting #468. Do not interpret the legacy
+Static source inspection of #475 confirms that `LiveSourceIdentity` produces
+a non-dispatchable draft handoff and that no use from this handoff into the
+existing `submit`, Worker, or Schedule dispatch path was found. #477 adds a
+draft-only refresh/status projection; its `Unknown` state, browser-cache
+invalidation, and refresh epoch are not positive current/stale verification.
+The final #449 approval route and identity wiring remain pending. Record the
+actual live-source digest and displayed `Current`/`Stale`/`Unknown` state from
+the packaged API/UI on the final integrated candidate. Separately characterize
+the legacy `draftId`-only submit behavior, reject a client-supplied
+`liveSourceApproval`, and capture request/admission/Job/Worker evidence showing
+zero dispatch through a new live-source path. Do not interpret the legacy
 `JobSourceClosureStore.verifyCapturedTree` check as wiring the new approval
 identity.
 
-This branch is a reviewable test plan and synthetic fixture guide only. The
-combined packaged-WAR checks, full Phase 1/Phase 2 comparison, and positive
-approval/status verification remain pending; do not merge before integrated
-Phase 2 acceptance.
+This branch is a reviewable test plan and synthetic fixture guide. A
+disposable local fixture preparation and `att.sh validate --package` smoke is
+recorded in
+[`preparation-smoke-evidence.json`](../../tools/ui-acceptance/issue-468/fixtures/preparation-smoke-evidence.json).
+The local CLI reports ATT `4.6.2`; this verifies fixture preparation and input
+validity only. It is not an integrated WAR, transaction-backed update,
+selected-target execution, API/UI refresh, SUT query, approval, or dispatch
+test. The combined packaged-WAR checks, full Phase 1/Phase 2 comparison, and
+positive approval/status verification remain pending; do not merge before
+integrated Phase 2 acceptance.
 
 ## Scope and safety
 
@@ -102,26 +118,27 @@ not a pass.
 
 | ID | Case | Phase 1 baseline capture | Phase 2 candidate acceptance | Status |
 | --- | --- | --- | --- | --- |
-| P2D-01 | Read authority | Reuse #466 source and current external-update observations; record the exact live root, active pointer/revision identity, and response for the same fixture. | Read the configured live Package and Global Config. Invalid or missing live inputs fail actionably; no hidden stale revision or publication/import step supplies them. | NOT RUN |
+| P2D-01 | Read authority and selected-default divergence | Reuse #466 source and current external-update observations; record the exact live root, active pointer/revision identity, and response for the same fixture. | From a supported transaction-backed disposable Package and Global Config setup, keep the same manifest and config but make the live and legacy selected Template, File Expression bytes, and `debug.yaml` defaults diverge. Read the configured live values and prove the normalized live approval identity and digest came from that same live observation. Missing/invalid live inputs fail actionably; no hidden stale revision or publication/import supplies them. If the transaction-backed update path is unavailable, mark this direct check `BLOCKED`; do not replace it with path edits. | NOT RUN |
 | P2D-02 | Roles and Package context | Reuse #466 ADMIN-only, USER, default Package, Package-scoped role, and safe source/catalog evidence where setups match. | Through packaged UI/API, verify ADMIN-only, USER, default, and payments contexts stay distinct; authorized safe reads work, denied reads stay denied, and no source mutation or authoring capability appears. | NOT RUN |
 | P2D-03 | Registry change | Record current registry revision/generation and current Package root. | Add, replace, and remove synthetic Package registrations using the established disposable Server-config workflow. Resolve only the current trusted registration; reject removed or mismatched context without fallback to another Package or old root. | NOT RUN |
 | P2D-04 | Environment policy | Record the selected Environment and current effective Config identity for SIT and UAT on the same fixture. | Exercise the default, explicit UAT, and a policy-rejected/required-explicit selection through normal Server policy. Selection and policy bind consistently to validation/approval identity; callers cannot override policy. | NOT RUN |
 | P2D-05 | Safe source viewing | Reuse #466 read-only Source/Visual/Dependencies, Manifest, Testdata, Tools, LOAD, Shared Config, redaction, and Workspace-context evidence where candidate/setup match. | On packaged Studio, inspect Source, Visual, Dependencies, File Expression refs, Testdata, Tools/Groups, Manifest, LOAD/SUT Metrics, and Shared Config under authorized ADMIN/USER roles. Content is safe/read-only, redacted, context-correct, and free of retired authoring probes or mutations. | NOT RUN |
 | P2D-06 | Standalone Validate | Record current Validate outcome, target, and whether any Job or persistent source/archive path changes. | Validate the selected fixture Package and Global Config without a Job. Add one unrelated malformed Flow: selected-target validation still checks its required closure while full Package validation reports the unrelated semantic error. | NOT RUN |
-| P2D-07 | Execution preview | Record Phase 1 preview/validation identity fields and current execution admission path. | Validate and inspect the approved definition/source identity through the supported preview contract. No-op refresh preserves identity; changed input requires stale/revalidate. Handoff omits raw roots/secrets and stays non-dispatchable until Phase 3. | PENDING #449 review / final candidate |
+| P2D-07 | Execution preview and live identity | Record Phase 1 preview/validation identity fields and current execution admission path. | Through the packaged API/UI, capture actual live-source digest, selected Definition identity, preview, approval state, and displayed `Current`/`Stale`/`Unknown`; compare the UI state to the actual digest, not mocked report fields. No-op refresh preserves identity; changed selected input requires stale/revalidate. Handoff omits raw roots/secrets and stays non-dispatchable until Phase 3. | PENDING #449 review / final candidate |
 | P2D-08 | Package source changes | Capture baseline identities for Manifest, Flow/Template, Testdata, File Expression content, Package SUT Metrics, and executable metadata. | Change each item separately in copied roots. Refresh/revalidate observes each in-scope edit and changes the appropriate identity; mode-only change is detected where the filesystem exposes executable metadata. | NOT RUN |
 | P2D-09 | Global Config changes | Capture baseline selected Config, helper, SIT/UAT overlay, and shared SUT Metrics identities. | Change the configured Global Config, selected helper/overlay, and shared metrics descriptor separately. Current live data is used and selected identity changes; unselected unrelated files do not create spurious identity changes unless declared dependencies. | NOT RUN |
-| P2D-10 | Refresh and repeat reads | Record current refresh response, cache scope, validation/Job history, and path-specific store sizes before requests. | View, refresh, validate, repeat unchanged reads, then repeat after restart. Refresh is scoped/read-only; unchanged source stays Current, changed source becomes Stale/revalidation-required, and unavailable identity is Unknown. History remains; no Job, publication/import, or snapshot is created. | NOT RUN |
-| P2D-11 | Source errors and races | Record #466 context/error baselines and existing stale-response behavior with exact cause evidence. | Exercise malformed/missing files, wrong Package/environment context, normal unauthorized access, a deterministic two-observation edit, and out-of-order refresh responses. Results are safe/actionable; no fallback, cross-Package projection, or stale approval acceptance. Use a barrier, not timing sleeps. | NOT RUN |
-| P2D-12 | Logical digest | Record the Phase 1 digest/revision fields for identical paths/bytes and relocation if available; do not infer a live digest from legacy aliases. | Compare identical fixture copies at different roots/timestamps, then change selected bytes, executable bit, Manifest, Config logical path, or environment. Identity is relocation/timestamp independent and changes for meaningful selected bytes/identity. Record selected paths; hashes alone do not prove external multi-file atomicity. | NOT RUN |
+| P2D-10 | Refresh ordering and repeat reads | Record current refresh response, cache scope, validation/Job history, and path-specific store sizes before requests. | Hold an old-epoch detail/projection response behind a deterministic barrier, refresh to a new epoch, then release the old response. It must not be shown as refreshed or overwrite the new result. Verify Explorer/browser cache invalidation occurs before Server epoch refresh completes; unchanged selected source remains `Current`, changed source becomes `Stale`/revalidation-required, and unavailable identity is `Unknown`. History remains; no Job, publication/import, or snapshot is created. Use a barrier, not timing sleeps. | NOT RUN |
+| P2D-11 | Source errors, auth/scope changes, and races | Record #466 context/error baselines and existing stale-response behavior with exact cause evidence. | Exercise malformed/missing files, wrong Environment, unauthorized access, Package switch and Principal/role change during refresh, a deterministic two-observation source edit, and out-of-order responses. Re-run the older Quick LOAD fixture that reported `ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH`; classify that schema mismatch independently from direct refresh requirements. Results are safe/actionable; no fallback, cross-Package projection, old-Principal data, or stale approval acceptance. | NOT RUN |
+| P2D-12 | Logical digest | Record the Phase 1 digest/revision fields for identical paths/bytes and relocation if available; do not infer a live digest from legacy aliases. | Compare identical fixture copies at different roots/timestamps, then change selected bytes, executable bit, Manifest, Config logical path, or Environment. Obtain the digest from the actual packaged live-source API/UI observation and compare it with selected input bytes; do not accept mocked report fields. Identity is relocation/timestamp independent and changes for meaningful selected bytes/identity. Record selected paths; hashes alone do not prove external multi-file atomicity. | NOT RUN |
 | P2D-13 | Dependencies and limits | Record currently supported dependency closure and existing Server/Worker limits used by the fixture. | Exercise supported File Expression, helper, overlay, Testdata, Tool/script, and SUT Metrics dependencies through existing closure/validation paths. Only selected supported inputs enter approval. Over-limit or unsupported input fails closed with bounded diagnostics; unrelated resource bodies are not parsed by selected validation. | NOT RUN |
-| P2D-14 | Capture verifier contract | Record Phase 1's existing accepted-Job provenance and source isolation; no live verifier is assumed. | Use matching/mismatching disposable captured copies for bytes, mode, selected paths, runtime/trust identity, and expiry. Matching capture verifies; changed, incomplete, or expired capture rejects. This is contract-only and starts no Worker or source-authority AST persistence. | PENDING #449 review / verifier contract |
-| P2D-15 | Legacy dispatch boundary | Record the Phase 1 Run Now path and any observed legacy admission/Worker call. Static inspection of draft #475 found a `dispatchable=false` handoff and no use of it by the existing submit/Worker/Schedule dispatch path; #467 head has no production caller of `LiveSourceIdentity`. Runtime trace is not available yet. | Inspect the final approval route and admission call graph. Explicitly verify no new live-source approval reaches legacy dispatch, creates a Job/source tree, or starts a Worker while #447 is incomplete. State whether Run Now is legacy, deferred, or blocked. Do not execute the new live-source path. | PENDING integrated runtime trace / #447 |
+| P2D-14 | Capture verifier negatives — Phase 3 handoff only | Record Phase 1's existing accepted-Job provenance and source isolation; no live verifier is assumed. | Handoff cases for #447: a matching captured copy plus negatives for added resolution candidates; mismatched owner, registry, Definition, or runtime/trust identity; changed selected bytes; executable mode-bit change; incomplete or expired capture. Specify the expected fail-closed result and safe diagnostic, but do not claim verifier acceptance until #447 supplies the capture contract. Contract planning only; start no Worker or source-authority AST persistence. | PENDING #447; HANDOFF ONLY |
+| P2D-15 | Legacy `draftId` and live-source dispatch boundary | Record the Phase 1 Run Now path and any observed legacy admission/Worker call. Static inspection of draft #475 found a `dispatchable=false` handoff and no use of it by the existing submit/Worker/Schedule dispatch path. Runtime trace is not available yet. | Separately characterize the supported legacy normal-submit flow using its `draftId`-only contract, then reject a client-supplied `liveSourceApproval` body before admission. Capture request, admission, Job/source-tree and Worker evidence. Verify zero new-path dispatch and state whether Run Now remains legacy, deferred, or blocked. Use only a disposable local candidate with a safe no-op/assignment target; do not execute a live-source approval path while #447 is incomplete. | PENDING final route / #447 |
 | P2D-16 | Persistent side effects | Measure path-specific source revision/pointer rows/files and Job archive writes before and after equivalent Phase 1 read/Validate operations. Record unrelated log/session writes separately. | Repeat view/refresh/Validate and restart; verify the new read paths do not persist source publication/revision/archive state. Measure legacy startup/runtime artifacts rather than assuming the stores are absent. Preserve existing data and accepted Jobs. | NOT RUN |
 | P2D-17 | Accepted Job and history | Reuse #466's disposable existing-Job and Schedule history evidence and record prior provenance and byte identities. #466's supported upgrade fixture preserved durable history and active pointers. | Edit live Package/Config, then read prior Job/report/history without dispatching new execution. Existing accepted Job identity and historical reads do not rebind to live bytes; no history/archive is deleted. | PENDING paired edit/read check |
 | P2D-18 | Unaffected regression matrix | Use exact #466 Phase 1 results for Validate, RUN/DEBUG/short LOAD, Quick LOAD, Schedule, reports/artifacts, CLI/client, operations, #443/#445, and retained Studio reads. | Re-run equivalent cases only when necessary against the final paired commits. Apply #466 cause-based classifications; no new/worsened regression. Direct Phase 2 requirements cannot be waived as baseline failures. | NOT RUN |
-| P2D-19 | Phase 3 handoff | Record #466 deferred issues and existing runtime/snapshot behavior; keep unresolved dependencies visible. | Document supported source context/verifier contract, capture/dependency scope, migration guard, remaining legacy callers, status/errors, and mandatory Run Now/queue/running/schedule/replay/cleanup/restart/long-LOAD tests. Mock verification is not end-to-end success. | PENDING #447 |
+| P2D-19 | Phase 3 handoff | Record #466 deferred issues and existing runtime/snapshot behavior; keep unresolved dependencies visible. | Document supported source context/verifier contract, capture/dependency scope, migration guard, remaining legacy callers, status/errors, and mandatory Run Now/queue/running/schedule/replay/cleanup/restart/long-LOAD tests. Carry P2D-14 capture-negative cases and P2D-15 dispatch evidence as handoff requirements. Mock verification is not end-to-end success. | PENDING #447 |
 | P2D-20 | Docs and performance | Reuse #466 environment/latency context only if the fixture and measurements are comparable. | Update operator/developer docs in English and Traditional Chinese. Explain Refresh vs publication, external deployment coordination/atomicity, and true restart cases. Measure validation/refresh latency and disk/I/O where practical with fixture size, environment, warm/cold condition, and exact commits recorded. | PENDING final candidate |
+| P2D-21 | Same-ID SUT binding context | Record #466's existing SUT Metrics source/Preview observations and exact source identity where comparable. | Bind the same synthetic SUT Metrics ID to different safe local/mock transports in independently copied Package/Config contexts. Compare the displayed catalog, Preview, and separately authorized Test action against the selected context; assert Preview makes no query and Test reaches only the intended local mock. Record exact request counters and zero real-service calls. The current `.example.invalid` descriptors are only validation inputs and are never queried. | NOT RUN |
 
 ## Required Phase 3 handoff
 

@@ -4,13 +4,49 @@ This fixture corpus provides synthetic Package and Global Config trees for the
 Phase 2D checks in [the acceptance matrix](../../../../docs/maintenance/phase-2d-qa.md).
 It contains no production data, credentials, or usable network endpoint. The
 `.example.invalid` hostnames are inert placeholders. The shell files
-are digest inputs only; do not execute them.
+are digest inputs only; do not execute them. `templates/phase2d/debug.yaml`
+provides a harmless `att-debug/v1.2` default for the selected Template; its
+legacy mutation changes only the default value.
 
-This PR publishes the reviewable plan and fixture guide only. The fixture has
-not been exercised through a combined Phase 2 packaged WAR, and no positive
-approval/status runtime result is claimed. Those checks remain pending until
-the Phase 1 baseline is accepted and the #448/#449/#467 candidate is integrated.
-Do not merge before integrated Phase 2 acceptance.
+The local prep smoke described below passes, but it is not a combined Phase 2
+packaged-WAR check. No positive approval/status runtime result is claimed.
+Packaged UI/API, transaction-backed update, live digest/current-stale status,
+SUT mock query, legacy-submit isolation, and Phase 3 verifier checks remain
+pending until the Phase 1 baseline is accepted and #448/#449/#467 are
+integrated. Do not merge before integrated Phase 2 acceptance.
+
+## Prepare and validate disposable fixture pairs
+
+From the repository root, run:
+
+```sh
+python3 -B tools/ui-acceptance/issue-468/fixtures/prepare-and-validate.py
+```
+
+The script creates independent `live` and `legacy` copies under a private
+temporary directory, applies deterministic Template, File Expression, and
+Debug-sidecar changes to the legacy selected-default case, and verifies the
+Package manifest and Global Config hashes still match across that pair. It
+also prepares a separate same-ID SUT binding pair with different inert
+`.example.invalid` URLs. It checks the fixture target IDs and the mode-only
+Tool script's `0755` mode, without executing that script.
+
+It then runs the supported local `./att.sh validate --package` command against
+the default and payments Packages on both selected-default sides and both
+SUT-binding sides (six validation invocations). Only disposable fixture paths
+and placeholder environment values are used. `VALIDATE` reads schemas and
+references without executing Tools, DB/MQ business operations, Server Jobs, or
+a LOAD scheduler ([validator contract](../../../../docs/guides/validate.md)).
+All temporary copies are removed when the command exits. The exact output,
+digests, command summary, and limitations are recorded in
+[`preparation-smoke-evidence.json`](preparation-smoke-evidence.json).
+
+The local CLI reports ATT `4.6.2`. This smoke does not exercise the packaged
+WAR, the transaction-backed Package/Config update path, selected-target
+execution, catalog or Preview behavior, a SUT query, API/UI refresh ordering,
+approval/status, legacy submit, or dispatch. Those rows remain `NOT RUN` or
+`PENDING` in the acceptance matrix. Do not count documentation verification
+or local Package validation as product acceptance evidence.
 
 ## Copy isolated fixture trees
 
@@ -42,6 +78,9 @@ normal Studio read, refresh, or validation entry point under test:
 
 | Scenario | Copy or edit inside the disposable tree |
 | --- | --- |
+| Same-manifest/config live vs legacy selected-default divergence | Use `payments` on independent `live`/`legacy` copies. Keep `package.yaml` and the Global Config `config.yaml` byte-identical; change the legacy Template, File Expression request, and `templates/phase2d/debug.yaml` default. First use the prep smoke to verify the pair shape; the final matrix case requires the supported transaction-backed Server setup and compares the actual live observation/digest with legacy state. |
+| Same-ID SUT binding context | In a separate copy pair, retain `phase2d-prometheus` and use the live and legacy binding descriptors with different inert URLs. For the final UI Test-action check, replace only those URLs with separate loopback mock bindings in the isolated test environment; never call `.example.invalid` or a real service. |
+| Debug selected-default change | Copy `mutations/debug-sidecar-legacy.yaml` over `packages/payments/templates/phase2d/debug.yaml`; confirm the schema remains `att-debug/v1.2`. This mutation is only a fixture input; it does not start Debug. |
 | Package Manifest change | Copy `mutations/manifest-changed.yaml` over `packages/payments/package.yaml`. |
 | Flow change | Copy `mutations/flow-changed.yaml` over `packages/payments/flows/phase2d/read-fixture.yaml`. |
 | Template change | Copy `mutations/template-changed.yaml` over `packages/payments/templates/phase2d/template.yaml`. |
