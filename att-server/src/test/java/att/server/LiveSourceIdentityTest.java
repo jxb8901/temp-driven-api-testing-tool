@@ -8,9 +8,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermission;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,6 +41,8 @@ class LiveSourceIdentityTest {
         assertEquals(before, approval.handoffView().get("sourceDigest"));
         assertEquals(Boolean.FALSE, approval.handoffView().get("dispatchable"));
         assertFalse(approval.handoffView().containsKey("definition"));
+        assertEquals(PACKAGE_PATHS.stream().sorted().toList(), approval.handoffView().get("packageLogicalPaths"));
+        assertEquals(CONFIG_PATHS.stream().sorted().toList(), approval.handoffView().get("configLogicalPaths"));
         LiveSourceIdentity.verifyCaptured(approval, captured.packageRoot, captured.globalConfigRoot,
                 Instant.parse("2026-12-11T00:00:00Z"));
     }
@@ -56,6 +61,23 @@ class LiveSourceIdentityTest {
         String nonExecutable = digest(context(mode));
         assumeTrue(script.toFile().setExecutable(true, false), "fixture must support executable-mode changes");
         assertNotEquals(nonExecutable, digest(context(mode)));
+
+        Fixture permissions = fixture(temp.resolve("permissions"));
+        Path permissionOnly = permissions.packageRoot.resolve("files/payload.bin");
+        Set<PosixFilePermission> originalPermissions;
+        try { originalPermissions=Files.getPosixFilePermissions(permissionOnly); }
+        catch(UnsupportedOperationException unsupported) {
+            assumeTrue(false,"fixture filesystem must expose stable POSIX mode bits");return;
+        }
+        String beforePermissionChange=digest(context(permissions));
+        Set<PosixFilePermission> changedPermissions=new HashSet<>(originalPermissions);
+        if(changedPermissions.remove(PosixFilePermission.OWNER_WRITE))changedPermissions.add(PosixFilePermission.OWNER_READ);
+        else changedPermissions.add(PosixFilePermission.OWNER_WRITE);
+        try {
+            Files.setPosixFilePermissions(permissionOnly,changedPermissions);
+            assertNotEquals(beforePermissionChange,digest(context(permissions)),
+                    "A permission-only change must affect the source identity");
+        } finally { Files.setPosixFilePermissions(permissionOnly,originalPermissions); }
 
         Fixture manifest = fixture(temp.resolve("manifest"));
         String manifestBefore = digest(context(manifest));
@@ -151,6 +173,32 @@ class LiveSourceIdentityTest {
         assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
                 () -> LiveSourceIdentity.verifyCaptured(modeApproval, capturedMode.packageRoot,
                         capturedMode.globalConfigRoot, Instant.parse("2026-12-11T00:00:00Z")));
+
+        Fixture capturedPermission = fixture(temp.resolve("captured-permission"));
+        Path permissionFile = capturedPermission.packageRoot.resolve("files/payload.bin");
+        Set<PosixFilePermission> capturedPermissions;
+        try { capturedPermissions=Files.getPosixFilePermissions(permissionFile); }
+        catch(UnsupportedOperationException unsupported) {
+            assumeTrue(false,"fixture filesystem must expose stable POSIX mode bits");return;
+        }
+        Set<PosixFilePermission> changedPermissions=new HashSet<>(capturedPermissions);
+        if(changedPermissions.remove(PosixFilePermission.OWNER_WRITE))changedPermissions.add(PosixFilePermission.OWNER_READ);
+        else changedPermissions.add(PosixFilePermission.OWNER_WRITE);
+        try {
+            Files.setPosixFilePermissions(permissionFile,changedPermissions);
+            assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                    () -> LiveSourceIdentity.verifyCaptured(approval, capturedPermission.packageRoot,
+                            capturedPermission.globalConfigRoot,Instant.parse("2026-12-11T00:00:00Z")),
+                    "A mode change unrelated to executable status must invalidate the selected capture");
+        } finally { Files.setPosixFilePermissions(permissionFile,capturedPermissions); }
+
+        Fixture capturedExtra = fixture(temp.resolve("captured-extra"));
+        Files.writeString(capturedExtra.packageRoot.resolve("templates/alternate.yaml"),
+                "name: alternate resolution candidate\n",StandardCharsets.UTF_8);
+        assertThrows(java.io.IOException.class,
+                () -> LiveSourceIdentity.verifyCaptured(approval, capturedExtra.packageRoot,
+                        capturedExtra.globalConfigRoot,Instant.parse("2026-12-11T00:00:00Z")),
+                "An unapproved alternate resolution candidate must not enter the captured namespace");
     }
 
     @Test void executionDefinitionHasABoundedCanonicalEncoding() throws Exception {
@@ -203,7 +251,14 @@ class LiveSourceIdentityTest {
         assertThrows(java.io.IOException.class, () -> digest(context(source),
                 List.of("package.yaml", "../outside"), CONFIG_PATHS));
         assertThrows(java.io.IOException.class, () -> digest(context(source),
+                List.of("package.yaml", "templates/../templates/run.yaml"), CONFIG_PATHS));
+        assertThrows(java.io.IOException.class, () -> digest(context(source),
                 List.of("package.yaml", "package.yaml"), CONFIG_PATHS));
+
+        Fixture missing = fixture(temp.resolve("missing-selected"));
+        Files.delete(missing.packageRoot.resolve("testdata/users.csv"));
+        assertThrows(java.io.IOException.class, () -> digest(context(missing)),
+                "A selected dependency missing from the live source must fail closed");
 
         Fixture nestedLink = fixture(temp.resolve("nested-link"));
         Path scripts = nestedLink.packageRoot.resolve("tools/scripts");

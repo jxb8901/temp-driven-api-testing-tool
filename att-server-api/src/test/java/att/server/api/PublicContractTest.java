@@ -20,12 +20,20 @@ class PublicContractTest {
         assertFalse(json.contains("packageRoot"));assertFalse(json.contains("outputDirectory"));assertFalse(json.contains("SERVER_DATA_DIR"));
     }
     @Test void debugAndLoadDraftResponsesPreserveTheNonDispatchableLiveSourceHandoff() throws Exception {
-        Map<String,Object> handoff=Map.of("schemaVersion","att-live-source-approval/v1",
-                "status","unavailable","dispatchable",Boolean.FALSE,
-                "diagnostic",Map.of("code","ATT-SOURCE-EXECUTION-REVISION-STALE"));
+        Map<String,Object> diagnostic=new LinkedHashMap<>();
+        diagnostic.put("code","ATT-SOURCE-EXECUTION-REVISION-STALE");
+        Map<String,Object> handoff=new LinkedHashMap<>();
+        handoff.put("schemaVersion","att-live-source-approval/v1");
+        handoff.put("status","unavailable");
+        handoff.put("dispatchable",Boolean.FALSE);
+        handoff.put("diagnostic",diagnostic);
         ObjectMapper mapper=new ObjectMapper();
-        DebugDraft debug=mapper.convertValue(Map.of("draftId","D1","liveSourceApproval",handoff),DebugDraft.class);
-        LoadDraft load=mapper.convertValue(Map.of("draftId","L1","liveSourceApproval",handoff),LoadDraft.class);
+        Map<String,Object> debugValues=new LinkedHashMap<>();
+        debugValues.put("draftId","D1");debugValues.put("liveSourceApproval",handoff);
+        Map<String,Object> loadValues=new LinkedHashMap<>();
+        loadValues.put("draftId","L1");loadValues.put("liveSourceApproval",handoff);
+        DebugDraft debug=mapper.convertValue(debugValues,DebugDraft.class);
+        LoadDraft load=mapper.convertValue(loadValues,LoadDraft.class);
         assertEquals(handoff,debug.liveSourceApproval);assertEquals(handoff,load.liveSourceApproval);
         assertEquals(Boolean.FALSE,mapper.readTree(mapper.writeValueAsBytes(debug)).path("liveSourceApproval").path("dispatchable").booleanValue());
         assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",mapper.readTree(mapper.writeValueAsBytes(load))

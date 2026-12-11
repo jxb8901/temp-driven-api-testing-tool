@@ -120,6 +120,11 @@ final class SutMetricsService implements AutoCloseable {
     interface BusinessCallExecutor {
         BusinessCallSession open(String jobId, Map<String, Object> snapshot) throws Exception;
     }
+
+    @FunctionalInterface
+    interface SourceConnectionProbe {
+        void test(String sourceId, Map<String, Object> source) throws Exception;
+    }
     static final class BusinessCallNativeTimeoutException extends Exception {
         BusinessCallNativeTimeoutException() { super("The configured business metric call timed out."); }
     }
@@ -184,6 +189,7 @@ final class SutMetricsService implements AutoCloseable {
     private final Consumer<String> beforeThresholdEvidenceRead;
     private final Consumer<String> beforeRuntimeConfigActivation;
     private volatile BusinessCallExecutor businessCallExecutor;
+    private volatile SourceConnectionProbe sourceConnectionProbe;
     private volatile BusinessCallLimits businessCallLimits = new BusinessCallLimits(MAX_BUSINESS_CALLS_PER_JOB,
             MAX_BUSINESS_CALL_TOTAL_MILLIS, MAX_BUSINESS_CALL_MILLIS);
     private final Object catalogLock = new Object();
@@ -1427,17 +1433,32 @@ final class SutMetricsService implements AutoCloseable {
     }
 
     Map<String, Object> testSource(String id) throws Exception {
-        Map<String, Object> source = source(id);
+        return testSource(id, source(id));
+    }
+
+    Map<String, Object> testSource(String id, Path configPath, Path runtimeRoot) throws Exception {
+        return testSource(id, loadLiveConfiguredCatalog(configPath, runtimeRoot));
+    }
+
+    private Map<String, Object> testSource(String id, CatalogView catalog) throws Exception {
+        return testSource(id,catalog.sources.get(id));
+    }
+
+    private Map<String, Object> testSource(String id, Map<String,Object> source) throws Exception {
+        if (source == null) throw new IllegalArgumentException("Data Source not found: " + id + ".");
         Instant end = Instant.now(), start = end.minusSeconds(60);
         long began = System.nanoTime();
         String provider = String.valueOf(source.getOrDefault("provider", "PROMETHEUS"));
         String grafanaVersion = "";
-        if ("GRAFANA".equals(provider)) grafanaVersion = verifyGrafanaVersion(source, false);
-        queryRange(source, "up", start, end, Duration.ofSeconds(30), nullableText(source.get("defaultTenant")));
+        SourceConnectionProbe probe=sourceConnectionProbe;
+        if(probe==null) {
+            if ("GRAFANA".equals(provider)) grafanaVersion = verifyGrafanaVersion(source, false);
+            queryRange(source, "up", start, end, Duration.ofSeconds(30), nullableText(source.get("defaultTenant")));
+        } else probe.test(id,Collections.unmodifiableMap(source));
         return fields("ok", Boolean.TRUE, "sourceId", id, "testedAt", end.toString(),
                 "latencyMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began),
                 "provider", provider, "grafanaVersion", grafanaVersion,
-                "message", "GRAFANA".equals(provider) ? "The pinned Grafana data source query succeeded." : "Prometheus query_range responded successfully.");
+                "message", "GRAFANA".equals(provider) ? "The configured Grafana data source query succeeded." : "Prometheus query_range responded successfully.");
     }
 
     Map<String, Object> resolveScenario(Map<String, Object> observability, String principal) {
@@ -1973,6 +1994,15 @@ final class SutMetricsService implements AutoCloseable {
         return previewSnapshot(snapshot);
     }
 
+    Map<String, Object> previewResolution(Map<String, Object> observability, String principal, boolean admin,
+                                          Path configPath, Path runtimeRoot) throws Exception {
+        CatalogView liveCatalog = loadLiveConfiguredCatalog(configPath, runtimeRoot);
+        Map<String, Object> snapshot = resolveScenarioWithCatalog(observability, principal, admin,
+                null, liveCatalog, null);
+        if (snapshot == null) return fields("configured", Boolean.FALSE, "items", List.of());
+        return previewSnapshot(snapshot);
+    }
+
     Map<String, Object> previewSnapshot(Map<String, Object> snapshot) {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (Map<String, Object> query : listOfMaps(snapshot.get("queries"))) {
@@ -2067,6 +2097,11 @@ final class SutMetricsService implements AutoCloseable {
 
     void setBusinessCallExecutor(BusinessCallExecutor executor) {
         businessCallExecutor = executor;
+    }
+
+    /** Injects a normal-response local transport stub for source selection tests; production leaves it unset. */
+    void setSourceConnectionProbeForTesting(SourceConnectionProbe probe) {
+        sourceConnectionProbe=probe;
     }
 
     void setBusinessCallLimitsForTesting(int maxCalls, long totalMillis, long callMillis) {
