@@ -363,7 +363,12 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const clearLiveSourceStatus = () => {
     lastValidatedLiveSourceApproval.current = null;
     liveSourceRefreshAckScope.current = null;
-    setLiveSourceStatus({ scopeKey: liveSourceIdentityScopeKey, status: 'unknown' });
+    setLiveSourceStatus(previous => {
+      if (previous?.scopeKey === liveSourceIdentityScopeKey && previous.status === 'unknown'
+        && previous.lastValidatedApproval === undefined && previous.diagnosticApproval === undefined
+        && previous.statusExpiresAt === undefined) return previous;
+      return { scopeKey: liveSourceIdentityScopeKey, status: 'unknown' };
+    });
   };
 
   useEffect(() => {
