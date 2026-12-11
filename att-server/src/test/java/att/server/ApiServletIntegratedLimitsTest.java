@@ -575,7 +575,7 @@ class ApiServletIntegratedLimitsTest {
 
     @Test void asynchronousValidationRecordIsDurableOwnerScopedAndCreatesNoJob() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("validation-record-packages"));
-        createPackage(packages.resolve("payments"));
+        Path packageRoot=createPackage(packages.resolve("payments"));
         Path runtimeConfig=sharedRuntimeConfig();
         Path sharedHelper=Files.createDirectories(runtimeConfig.getParent().resolve("dbhelpers/sit")).resolve("orders.yaml");
         Files.writeString(sharedHelper,sharedDbHelper("initial helper"));
@@ -636,13 +636,13 @@ class ApiServletIntegratedLimitsTest {
 
             Files.writeString(runtimeConfig,Files.readString(runtimeConfig)+"\n# changed after validation\n");
             Captured mirrorEdit=invokeAs(servlet,"GET","/validations/"+id,Map.of(),new byte[0],"alice");
-            assertEquals("CURRENT",ServerRuntime.JSON.readTree(mirrorEdit.body()).path("applicability").asText(),
-                    "Unpublished edits to the deployment mirror do not change the active Config used by validation");
+            assertEquals("STALE",ServerRuntime.JSON.readTree(mirrorEdit.body()).path("applicability").asText(),
+                    "A live Global Config edit after validation changes its source applicability");
 
             Files.writeString(sharedHelper,sharedDbHelper("edited external child helper"));
             Captured sharedHelperStale=invokeAs(servlet,"GET","/validations/"+id,Map.of(),new byte[0],"alice");
-            assertEquals("CURRENT",ServerRuntime.JSON.readTree(sharedHelperStale.body()).path("applicability").asText(),
-                    "Unpublished helper edits do not change the active Config used by validation");
+            assertEquals("STALE",ServerRuntime.JSON.readTree(sharedHelperStale.body()).path("applicability").asText(),
+                    "A live Global Config helper edit after validation changes its source applicability");
 
             long packageAdmissionDeadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
             while(validationAdmission.availablePermits()==0&&System.nanoTime()<packageAdmissionDeadline)Thread.sleep(5);
@@ -664,12 +664,21 @@ class ApiServletIntegratedLimitsTest {
             assertEquals("CURRENT",packageCompleted.path("applicability").asText());
             Files.writeString(sharedHelper,sharedDbHelper("edited again for Package validation"));
             Captured packageHelperStale=invokeAs(servlet,"GET","/validations/"+packageValidationId,Map.of(),new byte[0],"alice");
-            assertEquals("CURRENT",ServerRuntime.JSON.readTree(packageHelperStale.body()).path("applicability").asText(),
-                    "Package validation also remains bound to the active central Config revision");
+            assertEquals("STALE",ServerRuntime.JSON.readTree(packageHelperStale.body()).path("applicability").asText(),
+                    "A live helper edit after Package validation changes its source applicability");
 
-            // The publication transaction imports the deployment mirror only after a caller has
-            // reviewed it. Restore the accepted mirror bytes so this test can publish an explicit,
-            // independently staged Config revision after proving the unreviewed edits stayed inert.
+            String retainedPackageRevisionState=revisionStoreState(packageRoot);
+            Files.writeString(packageRoot.resolve("package.yaml"),Files.readString(packageRoot.resolve("package.yaml"))
+                    +"# edited after live validation\n");
+            Captured packageSourceStale=invokeAs(servlet,"GET","/validations/"+packageValidationId,Map.of(),new byte[0],"alice");
+            assertEquals("STALE",ServerRuntime.JSON.readTree(packageSourceStale.body()).path("applicability").asText(),
+                    "A live Package manifest edit after validation changes its source applicability");
+            assertEquals(retainedPackageRevisionState,revisionStoreState(packageRoot),
+                    "Reading validation applicability after a live Package edit must not import the Package into a new revision");
+
+            // Restore the configured mirror to the accepted bytes before staging an explicit,
+            // independently reviewed Config revision. Earlier edits were visible to live validation
+            // and did not import or move the retained source revision pointer.
             Path activeRoot=runtime.executionCentralSourceRoot();
             Path activeConfig=activeRoot.resolve("config/config.yaml");
             Files.writeString(runtimeConfig,Files.readString(activeConfig));

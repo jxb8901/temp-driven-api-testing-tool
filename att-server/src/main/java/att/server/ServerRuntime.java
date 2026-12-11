@@ -2779,7 +2779,9 @@ final class ServerRuntime implements AutoCloseable {
             String packageSourceRevision=requiredDigest(source.get("packageSourceRevision"),"Package source revision");
             String executionRevision=requiredDigest(source.get("executionRevisionDigest"),"Package execution revision");
             afterRevisionObserved.run();
-            Map<String,Object> configuration=resolveLiveExecutionConfiguration(context,null,executionRevision);
+            Map<String,Object> configuration;
+            try { configuration=resolveLiveExecutionConfiguration(context,null,executionRevision); }
+            catch(StaleCursorException changed) { throw new StaleDraftException(); }
             context=context.withEnvironment((String)configuration.get("environment"));
             // Configuration is resolved by a separate Worker inspection. If package
             // source, Manifest or Central Runtime Config changed between the two,
@@ -4962,13 +4964,11 @@ final class ServerRuntime implements AutoCloseable {
     String captureValidationSourceRevision(ValidationPlan plan) {
         if(plan==null||plan.all)return null;
         try {
-            Path root=plan.packageId==null?centralSourceRoot():packageRoot(plan.packageId);
-            if(root==null)return null;
-            if(plan.packageId!=null)validatePackageRoot(root);
-            WorkerRequest request=inspectionRequest(plan.packageId,root,plan.environment);
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(plan.packageId,plan.environment);
+            WorkerRequest request=liveInspectionRequest(context);
             request.inspectionAction="validation-revision";
-            request.inspectionSharedConfiguration=Boolean.valueOf(plan.packageId==null);
-            Object revision=executeInspection(root,request).get("sourceRevision");
+            request.inspectionSharedConfiguration=Boolean.valueOf(context.sharedConfiguration());
+            Object revision=executeLiveInspection(context,request).get("sourceRevision");
             return revision instanceof String&&((String)revision).matches("[a-f0-9]{64}")?(String)revision:null;
         } catch(Exception unavailable) { return null; }
     }
@@ -5081,7 +5081,7 @@ final class ServerRuntime implements AutoCloseable {
     private static void validateValidationId(String id) {if(id==null||!VALIDATION_ID.matcher(id).matches())throw new NotFoundException();}
     private void verifyValidationRecordAccess(Map<String,Object> record) throws Exception {
         String packageId=(String)record.get("packageId"),environment=(String)record.get("environment");
-        if(packageId!=null) {Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);}
+        if(packageId!=null)validateLiveSourceContext(resolveLiveSourceContext(packageId,environment));
         if(packageId!=null&&environment!=null)config.packageConfiguration.authorizeEnvironment(environment,true);
     }
 
@@ -6808,11 +6808,12 @@ final class ServerRuntime implements AutoCloseable {
                     packageRegistry.markWarming(key.packageId(),registry.revision);
                     boolean ready=false;
                     try {
-                        Path root=packageRoot(key.packageId());
-                        if(root==null)continue; // Missing packages never affect Server startup.
-                        WorkerRequest request=inspectionRequest(key.packageId(),root,key.environment());
+                        ResolvedLiveSourceContext context=resolveLiveSourceContext(registry,key.packageId(),key.environment());
+                        Path root=context.workerRoot();
+                        WorkerRequest request=liveInspectionRequest(context);
                         request.inspectionAction="list";request.inspectionType="template";request.inspectionLimit=1;request.inspectionOffset=0;
                         Map<String,Object> response=worker.request(root,request);
+                        validateLiveSourceContext(context);
                         if(!response.containsKey("errorCode")){worker.warmed.add(stateKey);ready=true;}
                     } catch(Exception ignored) { /* No package contents or paths in background failure logs. */ }
                     finally {
