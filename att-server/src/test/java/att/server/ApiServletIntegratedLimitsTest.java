@@ -52,6 +52,104 @@ class ApiServletIntegratedLimitsTest {
     private static final int DEFAULT_INSPECTION_TIMEOUT_MS=30_000;
     @TempDir Path temp;
 
+    @Test void debugDraftRouteReturnsNonDispatchableLiveIdentityWithoutCreatingWork() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("live-approval-api-packages"));
+        Path packageRoot=createPackage(packages.resolve("p"));
+        Path templateRoot=Files.createDirectories(packageRoot.resolve("templates/FORM"));
+        Files.writeString(templateRoot.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\n"
+                +"description: HTTP debug approval fixture\nactions:\n  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
+        Files.writeString(templateRoot.resolve("debug.yaml"),"schemaVersion: att-debug/v1.2\ninputs: {value: default}\n");
+        Path runtimeConfig=sharedRuntimeConfig("live-approval-api-runtime");
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"live-approval-api-data",
+                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("live-approval-api-libs"))) {
+            ApiServlet servlet=servlet(runtime);
+            com.fasterxml.jackson.databind.node.ObjectNode request=ServerRuntime.JSON.createObjectNode();
+            request.put("packageId","p");
+            request.set("target",ServerRuntime.JSON.createObjectNode().put("type","template").put("id","FORM"));
+            com.fasterxml.jackson.databind.node.ObjectNode debugInput=ServerRuntime.JSON.createObjectNode();
+            debugInput.put("schemaVersion","att-debug/v1.2");
+            debugInput.set("inputs",ServerRuntime.JSON.createObjectNode().put("value","stable"));
+            request.set("input",debugInput);
+
+            Captured response=invoke(servlet,"POST","/drafts/debug",Collections.emptyMap(),
+                    ServerRuntime.JSON.writeValueAsBytes(request));
+            JsonNode draft=ServerRuntime.JSON.readTree(response.body());
+            assertEquals(201,response.status,draft.toString());
+            assertTrue(draft.path("draftId").isTextual(),draft.toString());
+            JsonNode approval=draft.path("liveSourceApproval");
+            assertEquals("validated",approval.path("status").asText(),approval.toString());
+            assertFalse(approval.path("dispatchable").asBoolean(true));
+            JsonNode identity=approval.path("identity");
+            assertTrue(identity.path("sourceDigest").asText().matches("[a-f0-9]{64}"),identity.toString());
+            assertFalse(identity.has("packageLogicalPaths"));
+            assertFalse(identity.has("configLogicalPaths"));
+            assertFalse(identity.has("draftId"));
+            assertFalse(draft.toString().contains(packageRoot.toString()),"The HTTP response must not expose the trusted Package root");
+            assertFalse(draft.toString().contains(runtimeConfig.toString()),"The HTTP response must not expose the configured Global Config path");
+            assertTrue(runtime.store.jobIds(10).isEmpty(),"Posting a draft must not create a Job");
+            assertTrue(runtime.store.schedules().isEmpty(),"Posting a draft must not create a Schedule");
+        }
+    }
+
+    @Test void debugDraftApprovalTracksRelativeFileExpressionAndKeepsBrowsingPolicy() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("live-file-expression-api-packages"));
+        Path packageRoot=createPackage(packages.resolve("p"));
+        Path templateRoot=Files.createDirectories(packageRoot.resolve("templates/FORM"));
+        Files.writeString(templateRoot.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\n"
+                +"description: HTTP Debug approval File Expression fixture\nactions:\n"
+                +"  readFixture:\n    type: assign\n    name: fixtureRequest\n    expression: \"&{./request.txt}\"\n");
+        Path referencedFile=templateRoot.resolve("request.txt");
+        Files.writeString(referencedFile,"phase2d-relative-file-v1\n");
+        Files.writeString(templateRoot.resolve("debug.yaml"),"schemaVersion: att-debug/v1.2\n"
+                +"inputs:\n  fixtureId: LIVE-SELECTED-DEFAULT\n");
+        Path runtimeConfig=sharedRuntimeConfig("live-file-expression-runtime");
+        Path libs=workerLibraries("live-file-expression-libs");
+
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"live-file-expression-data",
+                DEFAULT_INSPECTION_TIMEOUT_MS,null,libs,true)) {
+            ApiServlet servlet=servlet(runtime);
+            JsonNode first=postRelativeFileDebugDraft(servlet);
+            JsonNode firstIdentity=assertValidatedNonDispatchableDebugDraft(first);
+            assertNoJobsOrSchedules(runtime);
+
+            JsonNode repeated=postRelativeFileDebugDraft(servlet);
+            JsonNode repeatedIdentity=assertValidatedNonDispatchableDebugDraft(repeated);
+            assertEquals(firstIdentity.path("sourceDigest").asText(),repeatedIdentity.path("sourceDigest").asText(),
+                    "An unchanged selected File Expression closure must produce a stable source digest");
+            assertEquals(firstIdentity.path("definitionDigest").asText(),repeatedIdentity.path("definitionDigest").asText());
+            // The execution fingerprint binds each approval's owner and expiry; source and definition digests are the comparable inputs.
+            assertNoJobsOrSchedules(runtime);
+
+            Files.writeString(referencedFile,"phase2d-relative-file-v2\n");
+            JsonNode changed=postRelativeFileDebugDraft(servlet);
+            JsonNode changedIdentity=assertValidatedNonDispatchableDebugDraft(changed);
+            assertNotEquals(firstIdentity.path("sourceDigest").asText(),changedIdentity.path("sourceDigest").asText(),
+                    "Changing only the referenced File Expression source must change the live source digest");
+            assertEquals(firstIdentity.path("definitionDigest").asText(),changedIdentity.path("definitionDigest").asText(),
+                    "The selected Debug definition is unchanged when only its referenced file changes");
+            assertNoJobsOrSchedules(runtime);
+        }
+
+        try(ServerRuntime runtime=runtimeWithDisabledSourceBrowsing(packages,runtimeConfig,
+                "live-file-expression-disabled-browsing-data",libs)) {
+            ApiServlet servlet=servlet(runtime);
+            JsonNode disabled=postRelativeFileDebugDraft(servlet);
+            assertValidatedNonDispatchableDebugDraft(disabled);
+            assertNoJobsOrSchedules(runtime);
+
+            Captured resourceList=invoke(servlet,"GET","/packages/p/resources",Map.of("type","template"),new byte[0]);
+            JsonNode items=ServerRuntime.JSON.readTree(resourceList.body()).path("items");
+            assertEquals(1,items.size());
+            String resourceId=items.path(0).path("resourceId").asText();
+            Captured source=invoke(servlet,"GET","/packages/p/resources/template/"+resourceId+"/source",
+                    Collections.emptyMap(),new byte[0]);
+            JsonNode sourceView=ServerRuntime.JSON.readTree(source.body());
+            assertFalse(sourceView.path("available").asBoolean(true),"A Debug approval must not enable disabled source browsing");
+            assertEquals("source-disabled",sourceView.path("reason").asText());
+            assertNoJobsOrSchedules(runtime);
+        }
+    }
+
     @Test void nativeArtifactStatusSurvivesNonLoadJobsAndCorruptOptionalLoadMetadata() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("artifact-status-packages"));
         createPackage(packages.resolve("p"));
@@ -2260,6 +2358,57 @@ class ApiServletIntegratedLimitsTest {
         ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
         return libs;
+    }
+
+    private ServerRuntime runtimeWithDisabledSourceBrowsing(Path packages,Path runtimeConfig,String dataName,Path libs) throws Exception {
+        Path packageRoot=packages.resolve("p");
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        String config="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve(dataName))
+                +"\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  maxRequestBytes: 1024\n  authenticationRequired: true\n"
+                +"  authorization:\n    allowAnonymousOperations: false\n"
+                +"  inspection:\n    enabled: true\n    maxConcurrent: 1\n    queuedLimit: 2\n"
+                +"    timeoutMs: "+DEFAULT_INSPECTION_TIMEOUT_MS+"\n    heapMaxMb: 256\n"
+                +"    sourceBrowsing:\n      enabled: false\n"
+                +"workers:\n  maxConcurrent: 1\n  queuedLimit: 0\n"
+                +"packages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(packages)
+                +"\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n";
+        Path serverConfigFile=Files.writeString(temp.resolve(dataName+".yaml"),config);
+        return new ServerRuntime(ServerConfig.load(serverConfigFile),libs.toString());
+    }
+
+    private JsonNode postRelativeFileDebugDraft(ApiServlet servlet) throws Exception {
+        com.fasterxml.jackson.databind.node.ObjectNode request=ServerRuntime.JSON.createObjectNode();
+        request.put("packageId","p");
+        request.set("target",ServerRuntime.JSON.createObjectNode().put("type","template").put("id","FORM"));
+        com.fasterxml.jackson.databind.node.ObjectNode debugInput=ServerRuntime.JSON.createObjectNode();
+        debugInput.put("schemaVersion","att-debug/v1.2");
+        debugInput.set("inputs",ServerRuntime.JSON.createObjectNode().put("fixtureId","LIVE-SELECTED-DEFAULT"));
+        request.set("input",debugInput);
+        Captured response=invoke(servlet,"POST","/drafts/debug",Collections.emptyMap(),
+                ServerRuntime.JSON.writeValueAsBytes(request));
+        JsonNode draft=ServerRuntime.JSON.readTree(response.body());
+        assertEquals(201,response.status,draft.toString());
+        return draft;
+    }
+
+    private JsonNode assertValidatedNonDispatchableDebugDraft(JsonNode draft) {
+        JsonNode approval=draft.path("liveSourceApproval");
+        assertEquals("validated",approval.path("status").asText(),approval.toString());
+        assertFalse(approval.path("dispatchable").asBoolean(true),approval.toString());
+        JsonNode identity=approval.path("identity");
+        assertTrue(identity.path("sourceDigest").asText().matches("[a-f0-9]{64}"),identity.toString());
+        assertTrue(identity.path("definitionDigest").asText().matches("[a-f0-9]{64}"),identity.toString());
+        assertTrue(identity.path("executionFingerprint").asText().matches("[a-f0-9]{64}"),identity.toString());
+        assertEquals("alice",identity.path("principal").asText(),"The approval owner must come from the authenticated request identity");
+        return identity;
+    }
+
+    private void assertNoJobsOrSchedules(ServerRuntime runtime) throws Exception {
+        assertTrue(runtime.store.jobIds(10).isEmpty(),"Draft validation must not create a Job");
+        assertTrue(runtime.store.schedules().isEmpty(),"Draft validation must not create a Schedule");
     }
 
     private ApiServlet servlet(ServerRuntime runtime) throws Exception {

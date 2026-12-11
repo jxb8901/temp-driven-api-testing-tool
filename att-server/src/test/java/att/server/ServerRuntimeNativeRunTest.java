@@ -61,6 +61,25 @@ class ServerRuntimeNativeRunTest {
         try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString())) {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
             Map<String,Object> draft=runtime.createRunDraft(nativeRun("first"),"alice");
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval);assertEquals("validated",approval.get("status"),approval.toString());
+            assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> identity=(Map<String,Object>)approval.get("identity");
+            assertNotNull(identity,approval.toString());
+            assertTrue(String.valueOf(identity.get("sourceDigest")).matches("[a-f0-9]{64}"));
+            assertTrue(String.valueOf(identity.get("executionFingerprint")).matches("[a-f0-9]{64}"));
+            assertTrue(runtime.store.jobIds(10).isEmpty(),"Approval validation does not create a Job");
+            assertTrue(runtime.store.schedules().isEmpty(),"Approval validation does not create a schedule");
+            JsonNode approvalOnlySchedule=ServerRuntime.JSON.valueToTree(Map.of(
+                    "name","Non-dispatchable approval","packageId","p","executionType","run",
+                    "liveSourceApproval",approval,"timezone","UTC","cron","0 2 * * *","enabled",false));
+            assertThrows(IllegalArgumentException.class,()->runtime.createLoadSchedule(approvalOnlySchedule,"alice"),
+                    "A live-source approval object is not a schedule definition");
+            assertTrue(runtime.store.jobIds(10).isEmpty());assertTrue(runtime.store.schedules().isEmpty());
+            JsonNode approvalOnlySubmit=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","liveSourceApproval",approval));
+            assertThrows(IllegalArgumentException.class,()->runtime.submitRunDraft(approvalOnlySubmit,"alice","alice"),
+                    "Legacy RUN admission must reject the non-dispatchable approval object");
+            assertTrue(runtime.store.jobIds(10).isEmpty());assertTrue(runtime.store.schedules().isEmpty());
             LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
                     "name","Native Case preflight","packageId","p","executionType","run",
                     "draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
