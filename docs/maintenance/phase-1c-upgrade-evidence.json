@@ -1,0 +1,64 @@
+{
+  "schema": "att-466-upgrade-review/v1",
+  "comparison": {
+    "m0Commit": "780a422c1a2fa3399a790aa7f3de912312cb35c5",
+    "studioPr469Head": "0b17c20df9baac0cedc16681e82ce89f228be81a",
+    "serverPr471Head": "75531f455b22246d902a53625af59361637d844a",
+    "combinedCandidateCommit": "9cba5f5ff75b4e99b45096c89a001fb45e32a23b",
+    "candidateWarSha256": "67974929acf98823f8948daf7ff0119f2f62479d482c24e90bd47af0a0f0b868",
+    "candidateLocalJarSha256": "d85e720402325e4569113ed39257216291f501a657991ad84fc2a4beac32f582"
+  },
+  "fixture": {
+    "id": "5e749ca0-122e-4072-a1f9-8e221fafdfb9",
+    "authMode": "container",
+    "legacyEditingFlag": "package-only",
+    "authorizedM0Editor": "shared-editor",
+    "pendingChangeSetId": "C0675263005C04F24A74B175775AB3919",
+    "pendingContentSha256": "e3a5398721defc7277518f5b12b5afd6883361cc33836e765734d3ed89bb7a89",
+    "pendingTargetWasPublished": false,
+    "historicalTransactionId": "T9F398860B05B4F40A77C4C8994D47866",
+    "preUpgradeDatabaseSha256": "f585582ba175724d7fa2d6fc16c8fb72918ba2d49c28dfd776892e7ea6efbb96",
+    "preUpgradeActiveRevisionStoreCount": 3,
+    "preUpgradeActivePointerSha256": [
+      "00658fca2ec8b22d2e96b3c73755daf4c5bd6bc3881c0a7fbe6b99203acaed43",
+      "61622dfeb0ddea32cdcffa0d3f74959fadb4246a07377a384b221317aa8efaac",
+      "97180b0d675270f71be724eb7b788db80a21e30c77f41eec86e3939bf8141a47"
+    ]
+  },
+  "candidateRun": {
+    "entryPoint": "Packaged WAR on non-root stock Tomcat 10.1.24",
+    "javaMajor": 17,
+    "candidateBrowserObservations": 108,
+    "operationalSmoke": [
+      "prior Jobs and Schedule history",
+      "Validate",
+      "Run",
+      "Debug",
+      "short Load and report/artifacts",
+      "Quick Load and report/artifacts",
+      "Schedule edit and occurrence history"
+    ],
+    "exitCode": 0,
+    "studioStderrBytes": 0,
+    "tomcatStopped": true
+  },
+  "postUpgradeAssertions": {
+    "activeRevisionStorePreserved": true,
+    "historicalPublicationPreserved": true,
+    "historicalRecordFieldsStable": true,
+    "candidateHistoryRouteStatus": 410,
+    "candidateHistoryRouteCode": "ATT-SOURCE-AUTHORING-RETIRED",
+    "retiredMutationRouteStatus": 410,
+    "retiredMutationRouteCode": "ATT-SOURCE-AUTHORING-RETIRED",
+    "noUnintendedPublish": true,
+    "noPendingFileInPublishedPackageRevisions": true,
+    "pendingDraftRetainedAcrossProcessUpgrade": false,
+    "pendingDraftClassification": "EXPECTED REMOVAL",
+    "pendingDraftDisposition": "M0 ChangeSetPublisher stores drafts in a process-local map, which is cleared on Server restart. The candidate retires the authoring route; the ephemeral draft was not a durable record or Package file. No publication or durable deletion occurred."
+  },
+  "sanitizedEvidenceSha256": {
+    "studioJsonl": "ccf2a1f0af1b6f2cfeb0122c3c3239b426f843026333cc484a842b9679a40b60",
+    "upgradeObservation": "831d504aa3acade37b5b3f1d1ef9eaf21606f322ae6ba22f9d7be55d462c134e",
+    "upgradePreservation": "f3aacac7708643555e438120b7f01ffc29e04bac4d20915eb09ba5006c985d73"
+  }
+}

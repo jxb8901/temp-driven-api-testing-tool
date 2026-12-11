@@ -1,0 +1,103 @@
+{
+  "afterOrdinaryM0Restart": {
+    "activePointersAndIdentitiesPreserved": true,
+    "appHealthStatus": 200,
+    "historyListUnchanged": true,
+    "historyReadStatus": 200,
+    "historyRecordPreserved": true,
+    "historyRequestId": "c0657984-832e-4a5b-8887-754acb29608c",
+    "pendingDraftStillAddressable": false,
+    "pendingDraftValidateProbeCode": "ATT-SERVER-NOT-FOUND",
+    "pendingDraftValidateProbeRequestId": "825f75fe-f241-4166-8be4-6adabc7f20b2",
+    "pendingDraftValidateProbeStatus": 404,
+    "publishedResourceBytesPreserved": true,
+    "publishedResourceSha256After": "53ab2ed32a9ea661e65e8fae9d77ad311e1b2b39ff6d20cf7dbad71eec6d0fa5",
+    "sourceRevisionStoreFileSha256After": {
+      ".att.att-source-revisions-dd2dd032d1ba56d238e0/active": "86709f8c19c456cb6075d3a80e5c569ee5cf20899b2b0ef179b430cf0a4cdd26",
+      ".att.att-source-revisions-dd2dd032d1ba56d238e0/identity": "eacebf10f0bd3c8bf009e01462acaac62ece7d6d3ab13bbd2c93ecdbf1799a6e",
+      "packages/.default.att-source-revisions-5860f18e29789127aac1/active": "255190ca0cb68d8868925619b46799b9380235c1f0189359fe732dd8305d9045",
+      "packages/.default.att-source-revisions-5860f18e29789127aac1/identity": "b1dd34015bcf70cc36112c00fc89071020683a7741ee4ae6615664b47f1c7a5c",
+      "packages/.payments.att-source-revisions-d51bd84fb17ae0967e6a/active": "50916b91a442ab2032fb69b4355ffd3023771f5b13725eaf5ecbc51525ad79c7",
+      "packages/.payments.att-source-revisions-d51bd84fb17ae0967e6a/identity": "308acf1ac387663b9ed54cd59ff7160ee4394eb6b77f468f27c12723406c6a19"
+    },
+    "sourceRevisionStoreFileSha256Before": {
+      ".att.att-source-revisions-dd2dd032d1ba56d238e0/active": "86709f8c19c456cb6075d3a80e5c569ee5cf20899b2b0ef179b430cf0a4cdd26",
+      ".att.att-source-revisions-dd2dd032d1ba56d238e0/identity": "eacebf10f0bd3c8bf009e01462acaac62ece7d6d3ab13bbd2c93ecdbf1799a6e",
+      "packages/.default.att-source-revisions-5860f18e29789127aac1/active": "255190ca0cb68d8868925619b46799b9380235c1f0189359fe732dd8305d9045",
+      "packages/.default.att-source-revisions-5860f18e29789127aac1/identity": "b1dd34015bcf70cc36112c00fc89071020683a7741ee4ae6615664b47f1c7a5c",
+      "packages/.payments.att-source-revisions-d51bd84fb17ae0967e6a/active": "50916b91a442ab2032fb69b4355ffd3023771f5b13725eaf5ecbc51525ad79c7",
+      "packages/.payments.att-source-revisions-d51bd84fb17ae0967e6a/identity": "308acf1ac387663b9ed54cd59ff7160ee4394eb6b77f468f27c12723406c6a19"
+    },
+    "tomcatStoppedAfterRun": true,
+    "unpublishedPackageTargetPresent": false,
+    "versionCommit": "780a422c",
+    "versionStatus": 200
+  },
+  "candidateComparison": {
+    "candidateHistoricalRecordFieldsStable": true,
+    "candidatePendingDraftRetainedAcrossProcessUpgrade": false,
+    "candidatePendingTargetPublished": false,
+    "candidateRetiredHistoryRouteStatus": 410,
+    "candidateRetiredMutationRouteStatus": 410,
+    "combinedLocalCandidate": "9cba5f5ff75b4e99b45096c89a001fb45e32a23b",
+    "serverCiRun": 48682850758,
+    "serverPr471Head": "75531f455b22246d902a53625af59361637d844a",
+    "studioCiRun": 48686805769,
+    "studioPr469Head": "0b17c20df9baac0cedc16681e82ce89f228be81a"
+  },
+  "classification": "EXPECTED M0 EPHEMERAL DRAFT LOSS; candidate has the same no-persisted-draft outcome, with its legacy authoring endpoints retired.",
+  "database": {
+    "auditRowTransactionId": "T22860C12DD144C528380531AC00AE850",
+    "interpretation": "The physical H2 file hash changed across restart. The stable source publication record fields, history IDs, published bytes and SourceRevisionStore files were checked independently; no whole-database byte-identity claim is made.",
+    "mvStoreSha256AfterCleanStopAndReadOnlyAuditQuery": "cad75b492dbaf0b5d93b28b47f47fb415b1eaa8137df12ab9dec5551796c2be3",
+    "mvStoreSha256BeforeRestart": "39d96c917022dd22322618c6205491e63e4d7525a1dd1f27c8b3b621cacdc16e",
+    "sourcePublicationAuditRowReadOnlyVerified": true,
+    "wholeFileBytesIdentical": false
+  },
+  "fixture": {
+    "authMode": "container",
+    "authorizedRole": "shared-editor",
+    "id": "35a556c4-cbfb-47a3-9ae3-b4d7de177c82",
+    "legacyEditingFlag": "package-only",
+    "tomcatStoppedBeforeAndAfter": true
+  },
+  "operatorGuidance": "Do not promise that unpublished in-memory source edits survive a Server restart. Complete or otherwise preserve source work before restarting or upgrading; no pending in-memory ChangeSet is carried across the process boundary.",
+  "schema": "att-466-m0-restart-control-evidence/v1",
+  "seededSourceAuthoring": {
+    "pendingChangeSetId": "CF6080F3BC2E9479487223AE6FB1051FA",
+    "pendingContentSha256": "e3a5398721defc7277518f5b12b5afd6883361cc33836e765734d3ed89bb7a89",
+    "pendingOperationPath": "tools/demo/att466-unpublished-draft.md",
+    "pendingPackageTargetPresentBeforeRestart": false,
+    "pendingState": "draft",
+    "publishedHistoryRecord": {
+      "action": "SOURCE_CHANGE_SET_PUBLISH",
+      "afterRevision": "6ef738e19a02b21e2eb3b35f436f7fb83c8199696a2d45eae768153d68a3ca17",
+      "afterSnapshotId": "R92379F3F94B44BD0952C91AF51129F24",
+      "beforeRevision": "f708cd56852e9e17c84198372f3574e595d0746137798afb77caf1e5ff618af1",
+      "beforeSnapshotId": "R1C2168D2C80D42B8976764841E383524",
+      "changedResources": [
+        "tools/demo/att466-publication-history.md"
+      ],
+      "outcome": "COMMITTED",
+      "transactionId": "T22860C12DD144C528380531AC00AE850"
+    },
+    "publishedHistoryTransactionId": "T22860C12DD144C528380531AC00AE850",
+    "publishedResourceSha256Before": "53ab2ed32a9ea661e65e8fae9d77ad311e1b2b39ff6d20cf7dbad71eec6d0fa5"
+  },
+  "sourceEvidence": {
+    "changeSetPublisherClearOnClose": "att-server/src/main/java/att/server/ChangeSetPublisher.java:1040-1041",
+    "changeSetPublisherDraftMap": "att-server/src/main/java/att/server/ChangeSetPublisher.java:381",
+    "packageManifestAndSutMetricDraftMap": "att-server/src/main/java/att/server/PackageManifestPublisher.java:75",
+    "packageManifestClearOnClose": "att-server/src/main/java/att/server/PackageManifestPublisher.java:690-691",
+    "packageManifestHistoryRoot": "att-server/src/main/java/att/server/PackageManifestPublisher.java:97",
+    "scopeNote": "No separate durable pending source ChangeSet, Package Manifest or Package SUT Metrics draft store was found in these publishers. Durable publication/history snapshots and SourceRevisionStore pointers are distinct; process-local operational Run/Debug/Load drafts are outside this source-authoring control and were not touched.",
+    "serverRuntimeClosesPublishers": "att-server/src/main/java/att/server/ServerRuntime.java:9835-9842"
+  },
+  "tested": {
+    "entryPoint": "packaged WAR on loopback Tomcat as non-root user",
+    "javaMajor": 17,
+    "m0Commit": "780a422c1a2fa3399a790aa7f3de912312cb35c5",
+    "m0WarSha256": "5bee6ef196a55fb2a95a746bcbad352620bfbe0de138416587d46420451e5beb",
+    "tomcat": "Apache Tomcat 10.1.24"
+  }
+}
