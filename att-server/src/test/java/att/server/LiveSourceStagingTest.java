@@ -9,7 +9,11 @@ import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -42,9 +46,10 @@ class LiveSourceStagingTest {
 
         LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
         Path stagingParent=Files.createDirectories(temp.resolve("staging-normal"));
+        AdvancingClock clock=new AdvancingClock(NOW,Duration.ofSeconds(5));
         Path stagedDirectory;
         try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
-                approval,fixture.context,stagingParent,NOW)) {
+                approval,fixture.context,stagingParent,clock)) {
             stagedDirectory=staged.directory;
             assertEquals("name: approved\n",Files.readString(staged.packageRoot.resolve("templates/use.yaml")));
             assertEquals("#!/bin/sh\nexit 0\n",Files.readString(staged.packageRoot.resolve("tools/runner.sh")));
@@ -53,10 +58,31 @@ class LiveSourceStagingTest {
             assertFalse(Files.exists(staged.packageRoot.resolve("unselected.txt")));
             assertFalse(Files.exists(staged.configRoot.resolve("private/unused.txt")));
             assertEquals(sourceMode,Files.getPosixFilePermissions(staged.packageRoot.resolve("tools/runner.sh")));
+            Set<PosixFilePermission> privateDirectoryMode=Set.of(PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,PosixFilePermission.OWNER_EXECUTE);
+            assertEquals(privateDirectoryMode,Files.getPosixFilePermissions(staged.directory));
+            assertEquals(privateDirectoryMode,Files.getPosixFilePermissions(staged.packageRoot));
             assertDoesNotThrow(()->LiveSourceIdentity.verifyCaptured(approval,staged.packageRoot,
                     staged.configRoot,NOW));
+            assertEquals(3,clock.readCount(),"Staging checks the trusted clock before copying, during verification, and before return");
         }
         assertFalse(Files.exists(stagedDirectory),"Closing the disposable capture removes its staging tree");
+    }
+
+    @Test void rejectsApprovalThatExpiresDuringCopyAndRemovesFreshStagingTree() throws Exception {
+        Fixture fixture=fixture(temp.resolve("expires-during-copy"));
+        Instant expiresAt=NOW.plusSeconds(2);
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,expiresAt);
+        Path stagingParent=Files.createDirectories(temp.resolve("staging-expires-during-copy"));
+        Path unrelated=stagingParent.resolve("keep.txt");
+        Files.writeString(unrelated,"leave this sibling alone");
+        AdvancingClock clock=new AdvancingClock(NOW,Duration.ofSeconds(1));
+
+        assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                ()->JobSourceClosureStore.stageApprovedSourceForVerification(approval,fixture.context,stagingParent,clock));
+        assertEquals(3,clock.readCount(),"A fresh expiry check runs after final verification and before return");
+        assertEquals("leave this sibling alone",Files.readString(unrelated));
+        try(var remaining=Files.list(stagingParent)) { assertEquals(1,remaining.count()); }
     }
 
     @Test void rejectsChangedApprovedModeAndRemovesPartialStaging() throws Exception {
@@ -70,7 +96,7 @@ class LiveSourceStagingTest {
         Path stagingParent=Files.createDirectories(temp.resolve("staging-mode-change"));
 
         assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
-                ()->JobSourceClosureStore.stageApprovedSourceForVerification(approval,fixture.context,stagingParent,NOW));
+                ()->JobSourceClosureStore.stageApprovedSourceForVerification(approval,fixture.context,stagingParent,fixedClock()));
         assertDirectoryEmpty(stagingParent);
     }
 
@@ -87,7 +113,7 @@ class LiveSourceStagingTest {
         Path stagingParent=Files.createDirectories(temp.resolve("staging-oversized"));
 
         assertThrows(IOException.class,
-                ()->JobSourceClosureStore.stageApprovedSourceForVerification(approval,fixture.context,stagingParent,NOW));
+                ()->JobSourceClosureStore.stageApprovedSourceForVerification(approval,fixture.context,stagingParent,fixedClock()));
         assertDirectoryEmpty(stagingParent);
     }
 
@@ -98,7 +124,7 @@ class LiveSourceStagingTest {
         Path stagingParent=Files.createDirectories(temp.resolve("staging-missing"));
 
         assertThrows(IOException.class,
-                ()->JobSourceClosureStore.stageApprovedSourceForVerification(approval,fixture.context,stagingParent,NOW));
+                ()->JobSourceClosureStore.stageApprovedSourceForVerification(approval,fixture.context,stagingParent,fixedClock()));
         assertDirectoryEmpty(stagingParent);
     }
 
@@ -127,6 +153,36 @@ class LiveSourceStagingTest {
 
     private static void assertDirectoryEmpty(Path directory) throws IOException {
         try(var children=Files.list(directory)) { assertFalse(children.findAny().isPresent()); }
+    }
+
+    private static Clock fixedClock() { return Clock.fixed(NOW,ZoneOffset.UTC); }
+
+    private static final class AdvancingClock extends Clock {
+        private Instant next;
+        private final Duration step;
+        private final ZoneId zone;
+        private int reads;
+
+        AdvancingClock(Instant first,Duration step) { this(first,step,ZoneOffset.UTC); }
+
+        private AdvancingClock(Instant first,Duration step,ZoneId zone) {
+            this.next=first;
+            this.step=step;
+            this.zone=zone;
+        }
+
+        @Override public ZoneId getZone() { return zone; }
+
+        @Override public Clock withZone(ZoneId zone) { return new AdvancingClock(next,step,zone); }
+
+        @Override public Instant instant() {
+            Instant value=next;
+            next=next.plus(step);
+            reads++;
+            return value;
+        }
+
+        int readCount() { return reads; }
     }
 
     private record Fixture(Path packageRoot,Path configRoot,Path config,ResolvedLiveSourceContext context) { }

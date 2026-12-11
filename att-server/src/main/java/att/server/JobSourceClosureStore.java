@@ -28,8 +28,11 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -39,6 +42,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -522,11 +526,16 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         throw new StaleSourceException();
     }
 
-    /** Disposable, unowned candidate capture. This is intentionally not called by admission or dispatch. */
+    /**
+     * Disposable, unowned candidate capture. The clock is supplied by trusted server code and
+     * can be controlled by deterministic tests. This is intentionally not called by admission
+     * or dispatch.
+     */
     static StagedSourceTrees stageApprovedSourceForVerification(
             LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
-            Path stagingParent, Instant now) throws IOException {
-        LiveSourceIdentity.requireNotExpired(approval,now);
+            Path stagingParent, Clock clock) throws IOException {
+        Objects.requireNonNull(clock,"clock");
+        LiveSourceIdentity.requireNotExpired(approval,clock.instant());
         LiveSourceIdentity.verifyContextBinding(approval,context);
         List<String> packagePaths=LiveSourceIdentity.validateLogicalPaths(approval.packageLogicalPaths(),false);
         List<String> configPaths=LiveSourceIdentity.validateLogicalPaths(approval.configLogicalPaths(),false);
@@ -537,7 +546,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         Path parent=LiveSourceIdentity.canonicalDirectory(stagingParent,"Private staging parent");
         Path staged=null;
         try {
-            staged=Files.createTempDirectory(parent,".att-live-source-");
+            staged=Files.createTempDirectory(parent,".att-live-source-",privateStagingDirectoryAttribute());
             createPrivateStagingDirectory(staged);
             Path packageRoot=staged.resolve("package"),configRoot=staged.resolve("config");
             createPrivateStagingDirectory(packageRoot);
@@ -545,7 +554,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             long[] totalBytes={0L};
             copySelectedFilesToStaging(packageSource,packageRoot,packagePaths,totalBytes);
             copySelectedFilesToStaging(configSource,configRoot,configPaths,totalBytes);
-            LiveSourceIdentity.verifyCaptured(approval,packageRoot,configRoot,now);
+            LiveSourceIdentity.verifyCaptured(approval,packageRoot,configRoot,clock.instant());
+            LiveSourceIdentity.requireNotExpired(approval,clock.instant());
             return new StagedSourceTrees(staged);
         } catch(IOException|RuntimeException failure) {
             if(staged!=null)try { deleteTreeStrict(staged); }
@@ -1144,11 +1154,19 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         if(Files.exists(path,LinkOption.NOFOLLOW_LINKS)) {
             if(Files.isSymbolicLink(path)||!Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS))
                 throw new IOException("The private source staging directory is unsafe");
-        } else Files.createDirectory(path);
+        } else Files.createDirectory(path,privateStagingDirectoryAttribute());
+        verifyPrivateStagingDirectory(path);
+    }
+
+    private static FileAttribute<Set<PosixFilePermission>> privateStagingDirectoryAttribute() {
+        return PosixFilePermissions.asFileAttribute(EnumSet.of(PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE,PosixFilePermission.OWNER_EXECUTE));
+    }
+
+    private static void verifyPrivateStagingDirectory(Path path) throws IOException {
         Set<PosixFilePermission> expected=EnumSet.of(PosixFilePermission.OWNER_READ,
                 PosixFilePermission.OWNER_WRITE,PosixFilePermission.OWNER_EXECUTE);
         try {
-            Files.setPosixFilePermissions(path,expected);
             if(!Files.getPosixFilePermissions(path,LinkOption.NOFOLLOW_LINKS).equals(expected))
                 throw new IOException("Private source staging permissions could not be enforced");
         } catch(UnsupportedOperationException unsupported) {
