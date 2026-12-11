@@ -59,4 +59,6 @@ Jobs 以 Target 為主要連結，次行顯示 Package/Environment，並提供�
 
 上述 policy 屬於 Schedule execution，不會控制 Job 的手動 **Rerun with same settings**。每次手動 Rerun 都會選擇 **Use current Package** 或 **Require original revision (strict)**，建立新的獲授權 draft，並於提交前重新驗證。不可使用 `ignore` 繞過手動 Job replay 驗證。
 
+手動 replay 使用每個 draft 自己的 policy。**Require original revision (strict)** 是預設值，會將目前驗證的執行 revision 與來源 Job 保留的 revision 比較；revision 不符或無法取得時，回傳 `ATT-SERVER-REPLAY-REVISION-CONFLICT`，不會自動改成 current-package review。建立 replay draft 時必須明確選擇 **Use current Package**；Server 會以目前註冊的 Package 驗證保留輸入，並回傳兩個 revision 供審閱。確認時會再次檢查已審閱的 revision；若驗證後來源改變，回傳 `ATT-SERVER-REPLAY-DRAFT-STALE`，要求重新建立 draft。Draft 與確認流程保留既有 replay intent 及相同 intent 去重行為。
+
 Server 擁有有界的 event-compaction executor，供新建、恢復及之後讀取的 journal 使用。關閉時拒絕新 Job，停止排程及 retention producer，結束 Worker／inspection／SSE 活動，再排空 artifact writer 及 compaction queue，最後釋放資料庫。每個 executor 等待都有時間上限；中斷 compaction 後仍可從 append journal 恢復。重複關閉安全。共用 ATT classloader 的 runtime 以引用計數管理 H2 註冊，最後關閉時只移除該 classloader 擁有的 H2 driver；container 擁有的 JDBC driver 保留。測試在同一 Tomcat JVM 部署三次，執行 compaction 並於重新部署後讀回排程及 journal；CI 亦在 Tomcat 11 執行此案例。
