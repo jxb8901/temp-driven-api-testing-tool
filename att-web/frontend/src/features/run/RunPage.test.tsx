@@ -8,15 +8,28 @@ import { NavigationGuardContext, type NavigationGuardApi } from '../../router';
 import { ApiError } from '../../types';
 import type { DebugFormResponse, JsonObject, ResourceIdentity } from '../explorer/types';
 import type { ValidatedScheduleIntent } from '../schedules/types';
-vi.mock('../../api', () => ({ api: { previewRun: vi.fn(), submitRun: vi.fn(), getDeclaredConfiguration: vi.fn(), getPackageManifest: vi.fn(), getDebugForm: vi.fn(), getJobReplayEditorDraft: vi.fn(), createJobReplayDraft: vi.fn(), rerunJob: vi.fn() } }));
+vi.mock('../../api', () => ({ api: { previewRun: vi.fn(), submitRun: vi.fn(), listResources: vi.fn(), getDeclaredConfiguration: vi.fn(), getPackageManifest: vi.fn(), getDebugForm: vi.fn(), getJobReplayEditorDraft: vi.fn(), createJobReplayDraft: vi.fn(), rerunJob: vi.fn() } }));
 vi.mock('../code/CodeEditor', () => ({ CodeEditor: ({ label, value, readOnly, onChange }: { label: string; value: string; readOnly?: boolean; onChange?: (value: string) => void }) => <textarea aria-label={label} value={value} readOnly={readOnly} onChange={e => onChange?.(e.target.value)} /> }));
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement; let root: Root;
 const onAccepted = vi.fn(); const onSchedule = vi.fn((_intent: ValidatedScheduleIntent) => true); const release = vi.fn();
 const guard = { registerUnsavedChanges: vi.fn(() => release) } as unknown as NavigationGuardApi;
+function liveSourceApproval(sourceDigest = 'a'.repeat(64)) {
+  return {
+    schemaVersion: 'att-live-source-approval/v1', status: 'validated', dispatchable: false,
+    identity: {
+      schemaVersion: 'att-live-execution-identity/v1', sourceDigest, definitionDigest: 'b'.repeat(64),
+      packageId: 'payments', packageRegistryRevision: 'revision-1', packageRegistryGeneration: 1,
+      globalConfigPath: '/srv/att/global-config.json', environment: 'SIT', serverVersion: '4.7.0',
+      serverCommit: 'commit-1', workerSchemaRegistryDigest: 'c'.repeat(64), principal: 'jeffrey',
+      executionFingerprint: 'd'.repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    },
+  };
+}
 beforeEach(async () => {
   vi.clearAllMocks(); vi.mocked(api.previewRun).mockResolvedValue({ draftId: 'R123', preview: { selectedCaseIds: ['cases.default.C1'] },
     expiresAt: new Date(Date.now() + 60_000).toISOString() });
+  vi.mocked(api.listResources).mockResolvedValue({ items: [], total: 0, nextCursor: null });
   vi.mocked(api.submitRun).mockResolvedValue({ jobId: 'J123' });
   vi.mocked(api.getJobReplayEditorDraft).mockReset();
   vi.mocked(api.createJobReplayDraft).mockReset();
@@ -60,6 +73,40 @@ it('validates before submit and clears review when the environment changes', asy
   await click('Validate'); await click('Run Now');
   expect(api.submitRun).toHaveBeenCalledTimes(1); expect(api.submitRun).toHaveBeenCalledWith({ packageId: 'payments', draftId: 'R123' });
   expect(onAccepted).toHaveBeenCalledWith({ packageId: 'payments', jobId: 'J123' });
+});
+it('compares RUN identity only after explicit Package refresh and a separate same-context validation', async () => {
+  vi.mocked(api.previewRun)
+    .mockResolvedValueOnce({ draftId: 'R1', preview: {}, liveSourceApproval: liveSourceApproval() })
+    .mockResolvedValueOnce({ draftId: 'R2', preview: {}, liveSourceApproval: liveSourceApproval() })
+    .mockResolvedValueOnce({ draftId: 'R3', preview: {}, liveSourceApproval: liveSourceApproval('e'.repeat(64)) })
+    .mockResolvedValueOnce({ draftId: 'R4', preview: {}, liveSourceApproval: liveSourceApproval('e'.repeat(64)) });
+
+  await click('Validate');
+  expect(host.textContent).toContain('Unknown outside this validation');
+  expect(api.previewRun).toHaveBeenCalledTimes(1);
+
+  await click('Refresh Package for status');
+  expect(api.listResources).toHaveBeenCalledWith('payments', { limit: 1, refresh: true }, expect.any(AbortSignal));
+  expect(api.previewRun).toHaveBeenCalledTimes(1);
+  expect(api.submitRun).not.toHaveBeenCalled();
+
+  await click('Validate');
+  expect(host.textContent).toContain('Current source identity');
+  expect(host.textContent).toContain('Current');
+  expect(api.previewRun).toHaveBeenCalledTimes(2);
+
+  await click('Refresh Package for status');
+  expect(api.previewRun).toHaveBeenCalledTimes(2);
+  await click('Validate');
+  expect(host.textContent).toContain('Stale');
+  expect(api.previewRun).toHaveBeenCalledTimes(3);
+
+  await change('Target ID', 'cases.other');
+  await click('Validate');
+  expect(host.textContent).toContain('Unknown outside this validation');
+  expect(api.previewRun).toHaveBeenCalledTimes(4);
+  expect(api.submitRun).not.toHaveBeenCalled();
+  expect(onSchedule).not.toHaveBeenCalled();
 });
 it('clears package-specific environment and target when changing the RUN package', async () => {
   await change('Environment', 'UAT');

@@ -1,10 +1,12 @@
 import { EnvironmentResolutionNotice } from '../explorer/EnvironmentResolutionNotice';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, type SavedLoadScenario } from '../../api';
 import { useNavigationGuard } from '../../router';
+import { useInspectionSessionEpoch } from '../../useInspectionRefresh';
 import { LoadDialog } from './LoadDialog';
 import { CodeEditor } from '../code/CodeEditor';
 import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
+import { useLiveSourceApprovalStatus } from '../explorer/useLiveSourceApprovalStatus';
 import { DurationField, initialTiming, JsonArrayField, JsonObjectField, makeScenario, newTarget, newWorkload, TargetEditor, ThinkTimeField,
   type TargetDraft, type TimingDraft, type WorkloadDraft } from './LoadPage';
 import type { LoadDraftResponse, LoadFeatureProps, LoadModel } from './types';
@@ -43,6 +45,13 @@ export function LoadTemplateBuilder(props: LoadFeatureProps & { templateId: stri
   const [reload, setReload] = useState(0);
   const sequence = useRef(0), loadSequence = useRef(0), slots = useRef(100);
   const [mixTarget, setMixTarget] = useState<{ slot: number; value: TargetDraft } | null>(null);
+  const inspectionSessionEpoch = useInspectionSessionEpoch();
+  const liveSourceScopeKey = JSON.stringify([window.location.hash, 'load-template', packageId, environment, templateId,
+    revision, workloads, timing, advanced, props.savedScenario?.id || '', props.savedScenario?.revision || 0, inspectionSessionEpoch]);
+  const refreshTemplatePackage = useCallback((id: string, signal: AbortSignal) =>
+    props.api.listResources!(id, { limit: 1, refresh: true }, signal), [props.api]);
+  const liveSource = useLiveSourceApprovalStatus(liveSourceScopeKey, packageId,
+    typeof props.api.listResources === 'function' ? refreshTemplatePackage : undefined);
   const model: LoadModel = definition?.mode.endsWith('tps') ? 'arrivalRate' : 'virtualUsers';
   const effectiveWorkloadEnvelopes=workloads.map(workload=>{
     const phases=['rampUp','warmup','duration','rampDown'].map(field=>String(workload.loadPolicy?.[field]??timing[field as keyof TimingDraft]??''));
@@ -121,7 +130,7 @@ export function LoadTemplateBuilder(props: LoadFeatureProps & { templateId: stri
     const timer = setTimeout(() => { setDraft(null); setMessage('Validated draft expired. Validate again.'); }, Math.max(0,Date.parse(draft.expiresAt)-Date.now()));
     return () => clearTimeout(timer);
   }, [draft]);
-  function change(next: WorkloadDraft[]) { setWorkloads(next); setDirty(true); setDraft(null); }
+  function change(next: WorkloadDraft[]) { liveSource.invalidate(); setWorkloads(next); setDirty(true); setDraft(null); }
   function nextId(prefix: string, existing: string[]) {
     let id: string;
     do { id = `${prefix}-${++slots.current}`; } while (existing.includes(id));
@@ -159,9 +168,9 @@ export function LoadTemplateBuilder(props: LoadFeatureProps & { templateId: stri
     return { templateId, revision, definition: { ...definition, policy, workloads: slots }, bindings: { schemaVersion: 'att-load-bindings/v1', bindings } };
   }
   async function validate() {
-    const version = ++sequence.current; setBusy(true); setDraft(null);
-    try { const result = await api.createLoadTemplateDraft(packageId, environment, composition()); if (version === sequence.current) { setDraft(result); setMessage('Validation passed. Review YAML before Run or Schedule.'); } }
-    catch (error) { if (version === sequence.current) setMessage(error instanceof Error ? error.message : 'Validation failed.'); }
+    const version = ++sequence.current; const statusTicket = liveSource.beginValidation(); setBusy(true); setDraft(null);
+    try { const result = await api.createLoadTemplateDraft(packageId, environment, composition()); if (version === sequence.current) { liveSource.completeValidation(statusTicket, result.liveSourceApproval); setDraft(result); setMessage('Validation passed. Review YAML before Run or Schedule.'); } }
+    catch (error) { if (version === sequence.current) { liveSource.failValidation(statusTicket); setMessage(error instanceof Error ? error.message : 'Validation failed.'); } }
     finally { setBusy(false); }
   }
   async function run() {
@@ -225,10 +234,16 @@ export function LoadTemplateBuilder(props: LoadFeatureProps & { templateId: stri
             <button className="button button-quiet" type="button" disabled={workloads.length <= 2} onClick={() => change(workloads.filter((_,i) => i !== index))}>− Remove</button><button className="button button-quiet" type="button" disabled={index === 0} onClick={() => { const next = [...workloads]; [next[index-1],next[index]] = [next[index],next[index-1]]; change(next); }}>↑ Move up</button><button className="button button-quiet" type="button" disabled={workloads.length >= Math.min(128,limits.maxWorkloads) || targets.length + (mixed ? workloads[0]?.mix.length || 2 : 1) > limits.maxTargets} onClick={() => change([...workloads,{ ...clone(row),id: nextId("workload", workloads.map(item => item.id)) }])}>⧉ Duplicate</button></td>
         </tr>)}</tbody></table></div>}
       {multiple && <button className="button button-quiet" type="button" disabled={workloads.length >= Math.min(128,limits.maxWorkloads) || targets.length + (mixed ? workloads[0]?.mix.length || 2 : 1) > limits.maxTargets} onClick={() => { const row = clone(workloads[0]); row.id = nextId("workload", workloads.map(item => item.id)); row.target = newTarget(); row.mix = row.mix.map(slot => ({ ...slot, ...newTarget() })); change([...workloads,row]); }}>＋ Add Workload</button>}
-      <footer className="att-load-actions"><button className="button button-quiet" type="button" onClick={() => void validate()} disabled={busy || !props.inlineLoadEnabled}>✓ Validate</button><button className="button button-quiet" type="button" disabled={!valid} onClick={() => setEdit({ kind: 'review' })}>▤ Review YAML</button><button className="button button-quiet" type="button" disabled={!valid || busy} onClick={() => setSaveOpen(true)}>Save Scenario…</button><button className="button button-quiet" type="button" disabled={!valid || busy || Boolean(savedId)} onClick={() => void run()}>▶ Run Now</button><button className="button button-quiet" type="button" disabled={!valid || !props.schedulingEnabled || !props.onSchedule || busy || Boolean(savedId)} onClick={schedule}>◷ Schedule…</button></footer>
+      <footer className="att-load-actions"><button className="button button-quiet" type="button" onClick={() => void validate()} disabled={busy || liveSource.refreshState === 'refreshing' || !props.inlineLoadEnabled}>✓ Validate</button><button className="button button-quiet" type="button" disabled={!valid} onClick={() => setEdit({ kind: 'review' })}>▤ Review YAML</button><button className="button button-quiet" type="button" disabled={!valid || busy} onClick={() => setSaveOpen(true)}>Save Scenario…</button><button className="button button-quiet" type="button" disabled={!valid || busy || Boolean(savedId)} onClick={() => void run()}>▶ Run Now</button><button className="button button-quiet" type="button" disabled={!valid || !props.schedulingEnabled || !props.onSchedule || busy || Boolean(savedId)} onClick={schedule}>◷ Schedule…</button></footer>
     </>}
     {edit && <LoadDialog title={edit.kind === 'review' ? 'Review Scenario' : edit.kind === 'settings' ? 'Common Settings' : edit.kind === 'mix' ? 'Edit Mix' : edit.kind === 'target' ? 'Configure Target' : 'Configure Workload'} onCancel={close} onSave={edit.kind === 'review' ? undefined : save}>
-      {edit.kind === 'review' && <><LiveSourceApprovalStatus approval={draft?.liveSourceApproval} /><CodeEditor label="Validated scenario YAML" language="yaml" value={draft?.previewYaml || ''} readOnly /></>}
+      {edit.kind === 'review' && <><LiveSourceApprovalStatus approval={draft?.liveSourceApproval ?? liveSource.diagnosticApproval}
+        lastValidatedApproval={liveSource.lastValidatedApproval} currentStatus={liveSource.status}
+        onRefresh={typeof props.api.listResources === 'function' && !busy ? () => { void liveSource.refresh(); } : undefined}
+        refreshing={liveSource.refreshState === 'refreshing'} refreshMessage={liveSource.refreshState === 'acknowledged'
+          ? 'Package refresh acknowledged. Validate again manually to compare this LOAD template.'
+          : liveSource.refreshState === 'error' ? 'Package refresh failed. Current source identity remains Unknown.' : undefined} />
+        <CodeEditor label="Validated scenario YAML" language="yaml" value={draft?.previewYaml || ''} readOnly /></>}
       {edit.kind === 'target' && <TargetEditor api={props.api} target={edit.value} packageId={packageId} environment={environment} model={model} inlineLoadEnabled={props.inlineLoadEnabled} onChange={value => setEdit({ ...edit, value })} />}
       {edit.kind === 'workload' && <>
         {model === 'virtualUsers' ? <><label>Users <input type="number" min="1" value={edit.value.users} onChange={event => setEdit({ ...edit, value: { ...edit.value, users: event.target.value } })} /></label><ThinkTimeField value={edit.value.thinkTime} disabled={false} onChange={thinkTime => setEdit({ ...edit, value: { ...edit.value, thinkTime } })} /></> : <><label>Target arrivals/sec or /m <input value={edit.value.arrivalRate} onChange={event => setEdit({ ...edit, value: { ...edit.value, arrivalRate: event.target.value } })} /></label><label>Max Concurrent <input type="number" min="1" value={edit.value.maxConcurrent} onChange={event => setEdit({ ...edit, value: { ...edit.value, maxConcurrent: event.target.value } })} /></label><p>Configured arrivals are targets; actual throughput and generator drops are reported separately.</p></>}

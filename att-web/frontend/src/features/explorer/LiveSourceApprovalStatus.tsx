@@ -2,6 +2,9 @@ interface LiveSourceApprovalStatusProps {
   approval?: unknown;
   lastValidatedApproval?: unknown;
   currentStatus?: 'current' | 'stale' | 'unknown';
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  refreshMessage?: string;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -61,6 +64,14 @@ function comparableIdentity(rawApproval: unknown, now: number): ComparableIdenti
   };
 }
 
+export function liveSourceApprovalExpiresAt(rawApproval: unknown): number | undefined {
+  const approval = record(rawApproval);
+  const identity = record(approval?.identity);
+  const expiresAt = stringField(identity || {}, 'expiresAt');
+  const parsed = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 /** Compare only two complete, unexpired, non-dispatchable validation identities. */
 export function compareLiveSourceApprovals(previous: unknown, current: unknown, now = Date.now()): 'current' | 'stale' | 'unknown' {
   const before = comparableIdentity(previous, now);
@@ -83,7 +94,8 @@ export function isCompleteLiveSourceApproval(approval: unknown, now = Date.now()
 }
 
 /** Displays only the safe digest from the non-dispatchable Phase 2B handoff. */
-export function LiveSourceApprovalStatus({ approval: rawApproval, lastValidatedApproval, currentStatus = 'unknown' }: LiveSourceApprovalStatusProps) {
+export function LiveSourceApprovalStatus({ approval: rawApproval, lastValidatedApproval, currentStatus = 'unknown',
+  onRefresh, refreshing = false, refreshMessage }: LiveSourceApprovalStatusProps) {
   const approval = record(rawApproval);
   const lastApproval = record(lastValidatedApproval === undefined ? rawApproval : lastValidatedApproval);
   const lastIdentity = record(lastApproval?.identity);
@@ -106,6 +118,10 @@ export function LiveSourceApprovalStatus({ approval: rawApproval, lastValidatedA
       <div><dt>Approval dispatchability</dt><dd>{approval?.dispatchable === false ? 'Not dispatchable' : approval?.dispatchable === true ? 'Dispatchable' : 'Unknown'}</dd></div>
     </dl>
     <p>The digest identifies the selected live-source closure checked by the last validation. Current or Stale requires an acknowledged scoped Package refresh followed by a separate successful revalidation of the same request and selection. This status does not monitor changes continuously or authorize legacy Run Now.</p>
+    {onRefresh && <button className="button button-quiet" type="button" onClick={onRefresh} disabled={refreshing}>
+      {refreshing ? 'Refreshing Package…' : 'Refresh Package for status'}
+    </button>}
+    {refreshMessage && <p role="status">{refreshMessage}</p>}
     {diagnosticCode && <p role="note">Live-source identity unavailable: <code>{diagnosticCode}</code></p>}
   </details>;
 }

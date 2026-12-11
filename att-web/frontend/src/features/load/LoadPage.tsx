@@ -4,6 +4,8 @@ import './load.css';
 import { api as serverApi } from '../../api';
 import { TypedSidecarForm, type SidecarGroup } from '../explorer/TypedSidecarForm';
 import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
+import { useLiveSourceApprovalStatus } from '../explorer/useLiveSourceApprovalStatus';
+import { useInspectionSessionEpoch } from '../../useInspectionRefresh';
 import { ThresholdEvidenceEditor } from './ThresholdEvidenceEditor';
 import { LoadDialog } from './LoadDialog';
 import { CodeEditor } from '../code/CodeEditor';
@@ -486,6 +488,16 @@ export function LoadPage(props: LoadFeatureProps): React.JSX.Element {
   const savedSeeded = useRef(false);
   const replayEnvironmentOrigin = useRef('');
   const replayPackageDefaultEnvironment = useRef('');
+  const inspectionSessionEpoch = useInspectionSessionEpoch();
+  const liveSourceScopeKey = JSON.stringify([
+    window.location.hash, 'load-scenario', selectedPackage, selectedEnvironment, model, timing,
+    workloads, advanced, principal || '', replayDraftId || '', replaySourceJobId || '',
+    savedScenario?.id || '', savedScenario?.revision || 0, inspectionSessionEpoch,
+  ]);
+  const refreshLoadPackage = useCallback((id: string, signal: AbortSignal) =>
+    api.listResources!(id, { limit: 1, refresh: true }, signal), [api]);
+  const liveSource = useLiveSourceApprovalStatus(liveSourceScopeKey, selectedPackage,
+    typeof api.listResources === 'function' ? refreshLoadPackage : undefined);
   useEffect(() => {
     const controller = new AbortController();
     setSutMetricsProfiles([]);
@@ -530,6 +542,7 @@ export function LoadPage(props: LoadFeatureProps): React.JSX.Element {
     return()=>{release();if(releaseReplayNavigationGuard.current===release)releaseReplayNavigationGuard.current=()=>{};};
   },[navigation.registerUnsavedChanges,replayDirty,replaySourceJobId,savedDirty,savedScenario]);
   function markReplayDirty(){
+    liveSource.invalidate();
     if(replaySourceJobId){replayValidationGeneration.current++;setReplayDirty(true);setReplayReview(null);setDraft(null);setDraftState('idle');}
     if(savedScenario){setSavedDirty(true);setDraft(null);setDraftState('idle');}
   }
@@ -681,6 +694,7 @@ export function LoadPage(props: LoadFeatureProps): React.JSX.Element {
     const packageId = selectedPackage;
     const sequence = ++requestSequence.current;
     const validationGeneration = ++replayValidationGeneration.current;
+    const statusTicket = replaySourceJobId ? undefined : liveSource.beginValidation();
     setDraft(null);
     setDraftState('validating');
     setDraftMessage('Validating the complete scenario on the Server…');
@@ -721,6 +735,7 @@ export function LoadPage(props: LoadFeatureProps): React.JSX.Element {
         });
       }
       if (validationGeneration!==replayValidationGeneration.current||sequence !== requestSequence.current || packageId !== selectedPackage) return;
+      if (statusTicket) liveSource.completeValidation(statusTicket, response.liveSourceApproval);
       setDraft(response);
       setDiagnostics(response.diagnostics || []);
       setDraftState('valid');
@@ -729,6 +744,7 @@ export function LoadPage(props: LoadFeatureProps): React.JSX.Element {
         : 'Server validation passed. Review the complete normalized scenario before starting.');
     } catch (error) {
       if (validationGeneration!==replayValidationGeneration.current||sequence !== requestSequence.current) return;
+      if (statusTicket) liveSource.failValidation(statusTicket);
       const details = error as Error & { diagnostics?: unknown };
       const serverDiagnostics = Array.isArray(details.diagnostics) ? details.diagnostics as ServerDiagnostic[] : [];
       setDiagnostics(serverDiagnostics);
@@ -909,6 +925,10 @@ export function LoadPage(props: LoadFeatureProps): React.JSX.Element {
   const hasLiveDraft = Boolean(draft && Date.parse(draft.expiresAt) > Date.now());
   const packageSutMetricProfileRows = useMemo(() => sutMetricsProfiles.map(definitionFromCatalogRow), [sutMetricsProfiles]);
   const effectiveMetricEnvironment = packageSutMetricsEnvironment || selectedEnvironment;
+  const liveRefreshMessage = liveSource.refreshState === 'acknowledged'
+    ? 'Package refresh acknowledged. Validate scenario manually to compare this LOAD definition.'
+    : liveSource.refreshState === 'error' ? 'Package refresh failed. Current source identity remains Unknown.' : undefined;
+  const canRefreshLiveSource = !replaySourceJobId && typeof api.listResources === 'function';
   const packageOwnedMetricProfiles = useMemo(() => packageSutMetricProfileRows.filter(profile =>
     profile.packageOwned === true && String(profile.schemaVersion || '') === 'att-sut-metrics-profile/v2'), [packageSutMetricProfileRows]);
   const legacyMetricProfiles = useMemo(() => packageSutMetricProfileRows.filter(profile => profile.packageOwned !== true), [packageSutMetricProfileRows]);
@@ -1135,11 +1155,17 @@ export function LoadPage(props: LoadFeatureProps): React.JSX.Element {
         </div>
         {requestError && <p className="att-inline-error" role="alert">{requestError}</p>}
         {requestErrorCode === 'ATT-SERVER-REPLAY-DRAFT-STALE' && <button type="button" onClick={() => void validateScenario()}>Validate again</button>}
+        {!draft && Boolean(liveSource.lastValidatedApproval) && <LiveSourceApprovalStatus approval={liveSource.diagnosticApproval}
+          lastValidatedApproval={liveSource.lastValidatedApproval} currentStatus={liveSource.status}
+          onRefresh={canRefreshLiveSource && draftState !== 'validating' && draftState !== 'submitting' ? () => { void liveSource.refresh(); } : undefined}
+          refreshing={liveSource.refreshState === 'refreshing'} refreshMessage={liveRefreshMessage} />}
         {draft && <p className="att-draft-expiry">Draft expires {new Date(draft.expiresAt).toLocaleString()}.</p>}
         {preview && <CodeEditor value={preview} language="yaml" label="Server-validated scenario preview" readOnly />}
-        {draft && <LiveSourceApprovalStatus approval={draft.liveSourceApproval} />}
+        {draft && <LiveSourceApprovalStatus approval={draft.liveSourceApproval} lastValidatedApproval={liveSource.lastValidatedApproval}
+          currentStatus={liveSource.status} onRefresh={canRefreshLiveSource && draftState !== 'validating' && draftState !== 'submitting' ? () => { void liveSource.refresh(); } : undefined}
+          refreshing={liveSource.refreshState === 'refreshing'} refreshMessage={liveRefreshMessage} />}
         <div className="att-review-actions">
-          <button type="button" onClick={() => void validateScenario()} disabled={replayDraftLoading || !policy || (!inlineLoadEnabled&&!replaySourceJobId) || draftState === 'validating' || draftState === 'submitting' || requiredPackageProfileIssues.length > 0}>Validate scenario</button>
+          <button type="button" onClick={() => void validateScenario()} disabled={replayDraftLoading || !policy || (!inlineLoadEnabled&&!replaySourceJobId) || draftState === 'validating' || draftState === 'submitting' || liveSource.refreshState === 'refreshing' || requiredPackageProfileIssues.length > 0}>Validate scenario</button>
           {savedScenario&&<button type="button" onClick={() => setSaveOpen(true)} disabled={!hasLiveDraft || draftState !== 'valid'}>Save Scenario…</button>}
           {!replaySourceJobId&&!savedScenario&&<button type="button" onClick={() => draft?.draftId && onSchedule?.({ packageId: selectedPackage, environment: selectedEnvironment || undefined, draftId: draft.draftId, previewYaml: draft.previewYaml })}
             disabled={!schedulingEnabled || !draft?.draftId || draftState !== 'valid' || !onSchedule}

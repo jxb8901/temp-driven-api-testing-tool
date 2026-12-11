@@ -34,6 +34,58 @@ async function flush() {
 }
 
 describe('QuickLoadPage', () => {
+  it('compares Quick LOAD identity only after explicit Package refresh and manual revalidation', async () => {
+    const approval = (sourceDigest = 'a'.repeat(64)) => ({
+      schemaVersion: 'att-live-source-approval/v1', status: 'validated', dispatchable: false,
+      identity: {
+        schemaVersion: 'att-live-execution-identity/v1', sourceDigest, definitionDigest: 'b'.repeat(64),
+        packageId: 'payments', packageRegistryRevision: 'revision-1', packageRegistryGeneration: 1,
+        globalConfigPath: '/srv/att/global-config.json', environment: 'SIT', serverVersion: '4.7.0',
+        serverCommit: 'commit-1', workerSchemaRegistryDigest: 'c'.repeat(64), principal: 'jeffrey',
+        executionFingerprint: 'd'.repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    });
+    const api = {
+      getLoadPolicy: vi.fn(async () => ({ model: 'virtualUsers' as const, policy: { schemaVersion: 'att-load/v1.6', load: { users: 2, duration: '30s' } } })),
+      getTargetLoadForm: vi.fn(async () => ({ target: { type: 'template' as const, id: 'Payments.create' }, model: 'virtualUsers' as const, input: { inputs: {}, vars: {} } })),
+      listResources: vi.fn(async () => ({ items: [], total: 0, nextCursor: null })),
+      createLoadDraft: vi.fn()
+        .mockResolvedValueOnce({ draftId: 'L1', packageId: 'payments', model: 'virtualUsers' as const, previewYaml: 'first', expiresAt: new Date(Date.now() + 60_000).toISOString(), liveSourceApproval: approval() })
+        .mockResolvedValueOnce({ draftId: 'L2', packageId: 'payments', model: 'virtualUsers' as const, previewYaml: 'second', expiresAt: new Date(Date.now() + 60_000).toISOString(), liveSourceApproval: approval() })
+        .mockResolvedValueOnce({ draftId: 'L3', packageId: 'payments', model: 'virtualUsers' as const, previewYaml: 'third', expiresAt: new Date(Date.now() + 60_000).toISOString(), liveSourceApproval: approval('e'.repeat(64)) }),
+      submitLoadDraft: vi.fn(async () => ({ jobId: 'JOB-QUICK' })),
+    } as unknown as LoadJobsApi;
+    await act(async () => root.render(<QuickLoadPage api={api} packageId="payments"
+      target={{ type: 'template', resourceId: 'opaque-payments-create', logicalId: 'Payments.create' }}
+      environment="" environments={[]} environmentState="ready" inlineLoadEnabled
+      onEnvironmentChange={vi.fn()} onJobAccepted={vi.fn()} onCancel={vi.fn()}
+      registerUnsavedChanges={() => () => {}} />));
+    await flush();
+    const click = async (label: string) => act(async () => {
+      const button = [...host.querySelectorAll('button')].find(item => item.textContent === label);
+      if (!button) throw new Error(`Missing ${label}`);
+      button.click();
+    });
+
+    await click('Validate');
+    expect(host.textContent).toContain('Unknown outside this validation');
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(1);
+    await click('Refresh Package for status');
+    expect(api.listResources).toHaveBeenCalledWith('payments', { limit: 1, refresh: true }, expect.any(AbortSignal));
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(1);
+    expect(api.submitLoadDraft).not.toHaveBeenCalled();
+
+    await click('Validate');
+    expect(host.textContent).toContain('Current');
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(2);
+    await click('Refresh Package for status');
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(2);
+    await click('Validate');
+    expect(host.textContent).toContain('Stale');
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(3);
+    expect(api.submitLoadDraft).not.toHaveBeenCalled();
+  });
+
   it('reloads policy and sidecar defaults for an accepted pristine environment switch', async () => {
     let environment = 'SIT';
     const api = {

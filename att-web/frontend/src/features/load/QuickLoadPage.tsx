@@ -1,7 +1,9 @@
 import { EnvironmentResolutionNotice } from '../explorer/EnvironmentResolutionNotice';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TypedSidecarForm } from '../explorer/TypedSidecarForm';
 import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
+import { useLiveSourceApprovalStatus } from '../explorer/useLiveSourceApprovalStatus';
+import { useInspectionSessionEpoch } from '../../useInspectionRefresh';
 import type { JsonObject as SidecarObject, JsonValue } from '../explorer/types';
 import { CodeEditor } from '../code/CodeEditor';
 import type { LoadDraftResponse, LoadJobsApi, LoadModel, LoadPolicyTemplate, LoadServerLimits, LoadTargetType, ServerDiagnostic } from './types';
@@ -178,6 +180,12 @@ export function QuickLoadPage({ api, packageId, target, initialTemplateId = '', 
   const scenarioFingerprintRef = useRef(scenarioFingerprint);
   scenarioFingerprintRef.current = scenarioFingerprint;
   const [validatedFingerprint, setValidatedFingerprint] = useState<string | null>(null);
+  const inspectionSessionEpoch = useInspectionSessionEpoch();
+  const liveSourceScopeKey = JSON.stringify([window.location.hash, 'quick-load', scenarioFingerprint, businessValid, inspectionSessionEpoch]);
+  const refreshQuickLoadPackage = useCallback((id: string, signal: AbortSignal) =>
+    api.listResources!(id, { limit: 1, refresh: true }, signal), [api]);
+  const liveSource = useLiveSourceApprovalStatus(liveSourceScopeKey, packageId,
+    typeof api.listResources === 'function' ? refreshQuickLoadPackage : undefined);
 
   useEffect(() => {
     if (target || !inlineLoadEnabled) return;
@@ -191,6 +199,7 @@ export function QuickLoadPage({ api, packageId, target, initialTemplateId = '', 
 
   function invalidateDraft() {
     validationSequence.current++;
+    liveSource.invalidate();
     validationController.current?.abort();
     validationController.current = null;
     setDraft(null); setValidatedFingerprint(null); setDraftState('idle'); setError(''); setDiagnostics([]); setRequestId('');
@@ -321,16 +330,19 @@ export function QuickLoadPage({ api, packageId, target, initialTemplateId = '', 
     catch (reason) { setDraftState('error'); setError(reason instanceof Error ? reason.message : 'Correct the Quick Load fields.'); return; }
     const controller = new AbortController();
     validationController.current = controller;
+    const statusTicket = liveSource.beginValidation();
     setDraftState('validating'); setMessage('Validating the single-target scenario on the Server…');
     try {
       const result = await api.createLoadDraft({ packageId, ...(environment ? { environment } : {}), scenario: nextScenario }, controller.signal);
       if (controller.signal.aborted || request !== validationSequence.current || fingerprint !== scenarioFingerprintRef.current) return;
+      liveSource.completeValidation(statusTicket, result.liveSourceApproval);
       setDraft(result); setDiagnostics(result.diagnostics || []); setDraftState('valid'); dirtyRef.current = false; setDirty(false);
       setRequestId(result.requestId || '');
       setValidatedFingerprint(fingerprint);
       setMessage(result.diagnostics?.length ? 'The Server returned validation diagnostics. Review them before running.' : 'The Server accepted this draft for review.');
     } catch (reason) {
       if (controller.signal.aborted || request !== validationSequence.current || fingerprint !== scenarioFingerprintRef.current) return;
+      liveSource.failValidation(statusTicket);
       setDraftState('error'); setError(reason instanceof Error ? reason.message : 'Quick Load validation failed.');
       if (reason instanceof ApiError) {
         setRequestId(reason.requestId || '');
@@ -437,7 +449,7 @@ export function QuickLoadPage({ api, packageId, target, initialTemplateId = '', 
     </section>
     <section className="att-load-section" aria-labelledby="quick-load-review">
       <div className="att-section-heading"><div><h2 id="quick-load-review" tabIndex={-1}>Validate and run</h2><p>Changing a preset or model never starts a job.</p></div>
-        <div className="att-quick-load-actions"><button type="button" onClick={() => void validate()} disabled={!policy || policyState !== 'ready' || !inlineLoadEnabled || draftState === 'validating' || draftState === 'submitting'}>Validate</button>
+        <div className="att-quick-load-actions"><button type="button" onClick={() => void validate()} disabled={!policy || policyState !== 'ready' || !inlineLoadEnabled || draftState === 'validating' || draftState === 'submitting' || liveSource.refreshState === 'refreshing'}>Validate</button>
           <button type="button" className="att-primary-action" onClick={() => void runNow()} disabled={!draft || draftState !== 'valid' || validatedFingerprint !== scenarioFingerprint || confirming}>{confirming ? 'Starting…' : 'Run Now'}</button></div>
       </div>
       <div className={`att-validation-state att-state-${draftState}`} role="status" aria-live="polite" aria-busy={draftState === 'validating' || draftState === 'submitting'}><p>{message}</p>{error && <p className="att-inline-error" role="alert">{error}</p>}
@@ -452,7 +464,17 @@ export function QuickLoadPage({ api, packageId, target, initialTemplateId = '', 
         </li>)}</ul>}
       </div>
       {draft?.previewYaml && <CodeEditor value={draft.previewYaml} language="yaml" label="Server validated Quick Load preview" readOnly />}
-      {draft && <LiveSourceApprovalStatus approval={draft.liveSourceApproval} />}
+      {!draft && Boolean(liveSource.lastValidatedApproval) && <LiveSourceApprovalStatus approval={liveSource.diagnosticApproval}
+        lastValidatedApproval={liveSource.lastValidatedApproval} currentStatus={liveSource.status}
+        onRefresh={typeof api.listResources === 'function' && draftState !== 'validating' && draftState !== 'submitting' ? () => { void liveSource.refresh(); } : undefined}
+        refreshing={liveSource.refreshState === 'refreshing'} refreshMessage={liveSource.refreshState === 'acknowledged'
+          ? 'Package refresh acknowledged. Validate again to compare this Quick LOAD scenario.'
+          : liveSource.refreshState === 'error' ? 'Package refresh failed. Current source identity remains Unknown.' : undefined} />}
+      {draft && <LiveSourceApprovalStatus approval={draft.liveSourceApproval} lastValidatedApproval={liveSource.lastValidatedApproval}
+        currentStatus={liveSource.status} onRefresh={typeof api.listResources === 'function' && draftState !== 'validating' && draftState !== 'submitting' ? () => { void liveSource.refresh(); } : undefined}
+        refreshing={liveSource.refreshState === 'refreshing'} refreshMessage={liveSource.refreshState === 'acknowledged'
+          ? 'Package refresh acknowledged. Validate again to compare this Quick LOAD scenario.'
+          : liveSource.refreshState === 'error' ? 'Package refresh failed. Current source identity remains Unknown.' : undefined} />}
       {draft?.expiresAt && <p className="att-help">Validated draft expires {new Date(draft.expiresAt).toLocaleString()}.</p>}
     </section>
     {draftState === 'valid' && draft?.draftId && <p className="att-help">Scheduling creates a recurring job from this validated immutable scenario snapshot.</p>}
