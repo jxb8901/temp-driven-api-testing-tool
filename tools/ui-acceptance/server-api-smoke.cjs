@@ -297,6 +297,11 @@ async function main() {
       'Copy must reproduce the complete authorized Source text, including authored CRLF separators');
     await page.getByRole('button', { name: 'Switch to dark theme' }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    // Wait for the active Source panel and its editor box to be laid out before
+    // sampling computed colors. Keep the content, geometry, and contrast checks
+    // below so a persistently hidden or unreadable editor still fails this test.
+    await page.locator('#att-explorer-panel-source').waitFor({ state: 'visible' });
+    await editor.waitFor({ state: 'visible' });
     const yamlDark = await inspectEditor(editor, '.att-token-property');
     assert.ok(yamlDark.text.includes('&{../../SCHEDULED/payload/request.xml}') && yamlDark.height > 0,
       `YAML Source text and layout must remain visible in the dark theme: ${JSON.stringify(yamlDark)}`);
