@@ -6,6 +6,12 @@ It contains no production data, credentials, or usable network endpoint. The
 `.example.invalid` hostnames are inert placeholders. The shell files
 are digest inputs only; do not execute them.
 
+This PR publishes the reviewable plan and fixture guide only. The fixture has
+not been exercised through a combined Phase 2 packaged WAR, and no positive
+approval/status runtime result is claimed. Those checks remain pending until
+the Phase 1 baseline is accepted and the #448/#449/#467 candidate is integrated.
+Do not merge before integrated Phase 2 acceptance.
+
 ## Copy isolated fixture trees
 
 Use a new, private temporary directory for every baseline/candidate run. Copy
