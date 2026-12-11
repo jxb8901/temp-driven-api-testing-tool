@@ -106,7 +106,7 @@ class LiveSourceIdentityTest {
         Files.copy(selectedConfig.globalConfigPath, alternateConfig);
         ResolvedLiveSourceContext alternateContext = new ResolvedLiveSourceContext("demo",
                 selectedConfig.packageRoot, "registry-1", 7, selectedConfig.globalConfigRoot,
-                alternateConfig, "qa", "4.7.0", "commit-a", "schema-a");
+                alternateConfig, "qa", null, "4.7.0", "commit-a", "schema-a");
         List<String> alternateConfigPaths = List.of("config/alternate.yaml", "config/dbhelpers/query.sql");
         assertNotEquals(selectedBefore, digest(alternateContext, PACKAGE_PATHS, alternateConfigPaths));
     }
@@ -338,7 +338,7 @@ class LiveSourceIdentityTest {
                                               long registryGeneration, String serverVersion,
                                               String serverCommit, String schemaDigest) {
         return new ResolvedLiveSourceContext("demo", fixture.packageRoot, registryRevision, registryGeneration,
-                fixture.globalConfigRoot, fixture.globalConfigPath, environment, serverVersion,
+                fixture.globalConfigRoot, fixture.globalConfigPath, environment, null, serverVersion,
                 serverCommit, schemaDigest);
     }
 
