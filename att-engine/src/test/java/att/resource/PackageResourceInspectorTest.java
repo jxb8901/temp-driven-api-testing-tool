@@ -1747,6 +1747,33 @@ class PackageResourceInspectorTest {
                 ()->inspector.inspect("list","template",null,null,1,1,revision));
     }
 
+    @Test void cachedCursorRevalidatesKnownFilesAndDirectoriesWithoutAWatcherVersionChange() throws Exception {
+        Path root=packageWithTemplate("cached-cursor-freshness", "PAYMENT", "description: first");
+        try (PackageResourceInspector inspector=new PackageResourceInspector(root,Paths.get("config/config.yaml"),"SIT",
+                Collections.<String>emptyList(),65536,262144,true)) {
+            Map<String,Object> first=inspector.inspect("list","template",null,null,0,1);
+            String firstRevision=String.valueOf(first.get("revisionDigest"));
+            long initialBuilds=inspector.indexBuildCount();
+            assertTrue(cachedSnapshotIsFresh(inspector));
+
+            writeUtf8(root.resolve("templates/PAYMENT/template.yaml"),templateYaml("PAYMENT","description: changed"));
+            alignCachedIndexVersionWithWatcher(inspector);
+            assertFalse(cachedSnapshotIsFresh(inspector),"A content edit must invalidate a cache hit even if the watcher version matches");
+            assertThrows(PackageResourceInspector.StaleResourceCursorException.class,
+                    ()->inspector.inspect("list","template",null,null,1,1,firstRevision));
+            assertTrue(inspector.indexBuildCount()>initialBuilds);
+
+            Map<String,Object> refreshed=inspector.inspect("list","template",null,null,0,1);
+            String refreshedRevision=String.valueOf(refreshed.get("revisionDigest"));
+            Path added=Files.createDirectories(root.resolve("templates/OTHER")).resolve("template.yaml");
+            writeUtf8(added,templateYaml("OTHER","description: new inventory entry"));
+            alignCachedIndexVersionWithWatcher(inspector);
+            assertFalse(cachedSnapshotIsFresh(inspector),"A directory change must invalidate cached inventory even if the watcher version matches");
+            assertThrows(PackageResourceInspector.StaleResourceCursorException.class,
+                    ()->inspector.inspect("list","template",null,null,1,1,refreshedRevision));
+        }
+    }
+
     @Test void watcherOverflowForcesACompleteAtomicRebuild() throws Exception {
         Path root=packageWithTemplate("overflow-index","PAYMENT","description: first");
         PackageResourceInspector inspector=new PackageResourceInspector(root,Paths.get("config/config.yaml"),"SIT",Collections.<String>emptyList(),65536,262144,true);
@@ -1996,6 +2023,22 @@ class PackageResourceInspectorTest {
         writeUtf8(template,templateYaml(name,extraField));
         att.TestSchemas.install(root);
         return root;
+    }
+
+    private boolean cachedSnapshotIsFresh(PackageResourceInspector inspector) throws Exception {
+        java.lang.reflect.Field cachedField=PackageResourceInspector.class.getDeclaredField("cachedIndex");cachedField.setAccessible(true);
+        Object cached=cachedField.get(inspector);
+        java.lang.reflect.Field watchField=PackageResourceInspector.class.getDeclaredField("packageWatch");watchField.setAccessible(true);
+        Object watch=watchField.get(inspector);
+        java.lang.reflect.Method method=PackageResourceInspector.class.getDeclaredMethod("cachedSnapshotIsFresh",cached.getClass(),watch.getClass());
+        method.setAccessible(true);
+        return (Boolean)method.invoke(inspector,cached,watch);
+    }
+
+    private void alignCachedIndexVersionWithWatcher(PackageResourceInspector inspector) throws Exception {
+        long version=inspector.packageChangeVersion();
+        java.lang.reflect.Field field=PackageResourceInspector.class.getDeclaredField("cachedIndexVersion");field.setAccessible(true);
+        field.setLong(inspector,version);
     }
 
     private Path packageWithQuickLoadTargets(String directory) throws Exception {

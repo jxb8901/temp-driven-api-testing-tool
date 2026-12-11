@@ -14,6 +14,8 @@ Studio uses existing read-only `GET` routes. A refresh runs the selected read wi
 
 The resource list refresh uses the existing bounded inspection path for that Package. The Worker receives a new internal cache identity and rebuilds the Package index on the next read, even if the filesystem watcher has not delivered its event yet. It does not enumerate other Packages or scan outside the selected source roots.
 
+For ordinary cache hits, the Worker also checks bounded file stamps for the indexed sources and directory stamps for the already known watched roots before reusing the parsed index. The watcher is an invalidation signal, not the only freshness check; cache hits do not start a new package-wide walk.
+
 The shared Configuration refresh is accepted only on the first unfiltered page of the existing bounded file-list route. Configuration snapshots are also reconciled against their dependency contents on every access. Directory-list pages retain their existing limits.
 
 Explicit refreshes are not reused through a short time-to-live window: a recent observation can miss an edit when a filesystem watcher delivers its event late. Each explicit request gets a fresh Worker cache identity, and the Worker retains its existing bounded inspector set. This preserves explicit-refresh freshness but repeated refreshes can rebuild the selected index. Safe coalescing is still open; a concurrent request must not receive an older observation than its own refresh begins after an intervening source change.
