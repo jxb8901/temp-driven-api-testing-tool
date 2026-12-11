@@ -1909,6 +1909,54 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void replayStrictNeverFallsBackAndCurrentRequiresAnExplicitDraftChoice() throws Exception {
+        Fixture fixture=fixture();
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            var definition=ServerRuntime.JSON.createObjectNode();definition.put("schemaVersion",RunDefinition.VERSION);
+            definition.put("executionType","run");definition.put("packageId","p");definition.put("environment","SIT");
+            definition.putObject("target").put("type","template").put("id","SIMPLE");definition.putObject("input");
+            Map<String,Object> validated=runtime.createRunDraft(definition,"alice");
+            String recordedRevision=String.valueOf(validated.get("revisionDigest"));
+            assertTrue(recordedRevision.matches("[a-f0-9]{64}"));
+
+            // Seed a completed source Job so this test exercises review policy without Worker dispatch or capture.
+            String original="J0000000000000452";
+            Job source=new Job(original,"run","p","alice",new WorkerRequest(),new JobEvents(temp.resolve(original+".jsonl"),100));
+            source.executionSpec=new JobExecutionSpec(definition,recordedRevision,null).json();
+            source.submittedBy="alice";source.executionPrincipal="alice";source.status="PASS";
+            source.finishedAt=Instant.now();source.resultJson=ServerRuntime.JSON.writeValueAsString(Map.of("status","PASS","exitCode",0));
+            runtime.store.insert(source,"{}");runtime.store.update(source);
+            long jobsBefore=jobCount(runtime,"alice");int schedulesBefore=runtime.loadSchedules().size();
+
+            Map<String,Object> stable=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
+            assertEquals(201,stable.get("status"),stable.toString());
+            JsonNode stableDraft=ServerRuntime.JSON.valueToTree(stable.get("body"));
+            assertEquals("strict",stableDraft.path("sourcePolicy").asText());
+            assertEquals(recordedRevision,stableDraft.path("currentRevision").asText());
+            assertEquals(jobsBefore,jobCount(runtime,"alice"));
+            assertEquals(schedulesBefore,runtime.loadSchedules().size());
+
+            Path changedTemplate=fixture.root.resolve("templates/SIMPLE/template.yaml");
+            Files.writeString(changedTemplate,Files.readString(changedTemplate)+"# source changed after the recorded revision\n");
+            Map<String,Object> omittedPolicy=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
+            assertApiError(omittedPolicy,409,"ATT-SERVER-REPLAY-REVISION-CONFLICT");
+            Map<String,Object> explicitStrict=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
+            assertApiError(explicitStrict,409,"ATT-SERVER-REPLAY-REVISION-CONFLICT");
+            assertEquals(jobsBefore,jobCount(runtime,"alice"),"A strict mismatch must not silently create a current replay or Job");
+            assertEquals(schedulesBefore,runtime.loadSchedules().size());
+
+            Map<String,Object> explicitCurrent=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","current"));
+            assertEquals(201,explicitCurrent.get("status"),explicitCurrent.toString());
+            JsonNode currentDraft=ServerRuntime.JSON.valueToTree(explicitCurrent.get("body"));
+            assertEquals("current",currentDraft.path("sourcePolicy").asText());
+            assertEquals(recordedRevision,currentDraft.path("originalRevision").asText());
+            assertNotEquals(recordedRevision,currentDraft.path("currentRevision").asText());
+            assertEquals(jobsBefore,jobCount(runtime,"alice"),"Replay draft validation is non-dispatchable");
+            assertEquals(schedulesBefore,runtime.loadSchedules().size(),"Replay draft validation does not create a Schedule");
+        }
+    }
+
     @Test void historicalJobReplayRemainsOperationalWhenLegacySourceEditingFlagIsTrue() throws Exception {
         Fixture fixture=fixture();
         Files.writeString(fixture.root.resolve("load/smoke.yaml"),replayScenarioYaml());
