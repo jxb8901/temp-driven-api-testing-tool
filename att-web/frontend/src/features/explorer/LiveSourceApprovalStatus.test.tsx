@@ -27,4 +27,17 @@ describe('LiveSourceApprovalStatus', () => {
     expect(markup).toContain('ATT-SOURCE-APPROVAL-UNAVAILABLE');
     expect(markup).not.toContain('old-revision-id');
   });
+
+  it('does not treat legacy identity aliases as a current live identity', () => {
+    const legacyAlias = 'legacy-current-source-alias';
+    const markup = renderToStaticMarkup(<LiveSourceApprovalStatus approval={{
+      schemaVersion: 'att-live-source-approval/legacy', status: 'validated', dispatchable: false,
+      identity: { digest: legacyAlias, revision: legacyAlias, currentSourceDigest: legacyAlias },
+    }} />);
+
+    expect(markup).toContain('Current source identity</dt><dd>Unknown outside this validation');
+    expect(markup).toContain('Identity at last validation</dt><dd>Unknown');
+    expect(markup).not.toContain(legacyAlias);
+    expect(markup).toContain('does not monitor changes continuously');
+  });
 });

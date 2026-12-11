@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from 'react';
 import { AppShellContext } from '../../AppShell';
 import { inspectionCache } from '../../inspectionCache';
-import { useInspectionRefresh } from '../../useInspectionRefresh';
+import { useAcknowledgedInspectionRefresh, useInspectionRefresh, useInspectionSessionEpoch } from '../../useInspectionRefresh';
 import { ResourceTree, resourceKey } from './ResourceTree';
 import { PackageFileCatalog } from './PackageFileCatalog';
 import { SourceViewer } from './SourceViewer';
@@ -11,7 +11,7 @@ import { LiveSourceApprovalStatus } from './LiveSourceApprovalStatus';
 import { useAccessibleConfirmation } from './useAccessibleConfirmation';
 import { TypedSidecarForm } from './TypedSidecarForm';
 import type { DebugDraftRequest, Diagnostic, DraftResponse, ExplorerApi, ExplorerPageProps, JsonObject, PackageSutMetricsCatalog,
-  ResourceIdentity, ResourceReference, ResourceSortField, ResourceSummary } from './types';
+  ResourceIdentity, ResourcePage, ResourceReference, ResourceSortField, ResourceSummary } from './types';
 
 const MAX_DEFINITION_CHARACTERS = 100_000;
 const RESOURCE_PAGE_SIZE = 50;
@@ -294,8 +294,12 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const [dirty, setDirty] = useState(false);
   const [principal, setPrincipal] = useState(principalLabel);
   const [resourceRefresh, setResourceRefresh] = useState(0);
-  const refreshResourcesPending = useRef(false);
+  const refreshResourcesPending = useRef<string | null>(null);
   const inspectionRefresh = useInspectionRefresh();
+  const sessionEpoch = useInspectionSessionEpoch();
+  const refreshScope = JSON.stringify([window.location.hash, packageId, environment, resourceRouteKey(resourceRoute),
+    query, typeFilter, sortKey, sortDirection, sessionEpoch]);
+  const runAcknowledgedRefresh = useAcknowledgedInspectionRefresh(refreshScope);
   const resourceListRef = useRef<HTMLDivElement | null>(null);
   const pagesToRestore = useRef(Math.max(1, initialListState.pagesLoaded));
   const savedScrollTop = useRef(Math.max(0, initialListState.scrollTop));
@@ -307,6 +311,8 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const debugValidationGeneration = useRef(0);
   const unregisterDirtyRef = useRef<(() => void) | null>(null);
   const detailIdentityKey = useRef('');
+  const onRefreshRegistryRef = useRef(onRefreshRegistry);
+  onRefreshRegistryRef.current = onRefreshRegistry;
   const selectedRouteKey = resourceRouteKey(resourceRoute);
   const identity = useMemo<ResourceIdentity | null>(() => resourceRoute && isResourceType(resourceRoute.type)
     ? { packageId, type: resourceRoute.type, resourceId: resourceRoute.resourceId } : null,
@@ -358,7 +364,11 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   }, []);
 
   useEffect(() => {
-    setResources([]); setCursor(null); setResourceError(''); setResourceStatus('Loading package resources…');
+    const requestedRefreshScope = refreshResourcesPending.current;
+    const forceRefresh = requestedRefreshScope === refreshScope;
+    if (requestedRefreshScope) refreshResourcesPending.current = null;
+    if (!forceRefresh) { setResources([]); setCursor(null); }
+    setResourceError(''); setResourceStatus(forceRefresh ? 'Refreshing package resources…' : 'Loading package resources…');
     const controller = new AbortController();
     setLoadingResources(true);
     const requestedPages = Math.min(pagesToRestore.current, 1000);
@@ -371,13 +381,23 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
         let pagesFetched = 0;
         try {
           for (let index = 0; index < requestedPages; index++) {
-            const forceRefresh = index === 0 && refreshResourcesPending.current;
-            if (forceRefresh) refreshResourcesPending.current = false;
-            const page = await api.listResources(packageId, {
+            const queryPage = {
               query: query.trim() || undefined, type: typeFilter, sort: sortKey, direction: sortDirection,
-              ...(forceRefresh ? { refresh: true } : {}),
               ...(nextCursor ? { cursor: nextCursor } : {}), limit: RESOURCE_PAGE_SIZE,
-            }, controller.signal);
+            };
+            let page: ResourcePage;
+            if (forceRefresh && index === 0) {
+              const refresh = await runAcknowledgedRefresh(
+                signal => api.listResources(packageId, { ...queryPage, refresh: true }, signal),
+                () => inspectionCache.invalidatePackage(packageId),
+                controller.signal,
+              );
+              if (refresh.status !== 'acknowledged') return;
+              onRefreshRegistryRef.current?.();
+              page = refresh.value;
+            } else {
+              page = await api.listResources(packageId, queryPage, controller.signal);
+            }
             if (controller.signal.aborted) return;
             accumulated.push(...(page.items || []));
             total = Number(page.total || 0);
@@ -403,7 +423,8 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
       })();
     }, query ? 220 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [api, packageId, query, typeFilter, sortKey, sortDirection, resourceRefresh, inspectionRefresh]);
+  }, [api, packageId, query, typeFilter, sortKey, sortDirection, resourceRefresh, inspectionRefresh,
+    runAcknowledgedRefresh]);
 
   useEffect(() => {
     explorerListSnapshots.set(packageId, {
@@ -609,9 +630,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const detailRequestPending = Boolean(identity && (detailLoading || detailIdentityKey.current !== requestedDetailIdentityKey));
   const sourceIdentity = identity;
   const refreshResources = () => {
-    onRefreshRegistry?.();
-    refreshResourcesPending.current = true;
-    inspectionCache.invalidatePackage(packageId);
+    refreshResourcesPending.current = refreshScope;
     setResourceRefresh(value => value + 1);
   };
   const onTabsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

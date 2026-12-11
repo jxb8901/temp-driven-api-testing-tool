@@ -121,6 +121,10 @@ function isInspectionQuery(path: string, init: RequestInit): boolean {
     || /^packages\/[^/]+\/load-catalog(?:\/(?:source|detail))?$/.test(route)
     || /^packages\/[^/]+\/configuration(?:\/(?:effective|compare|files|source))?$/.test(route);
 }
+function isExplicitInspectionRefresh(path: string, init: RequestInit): boolean {
+  if (!isInspectionQuery(path, init)) return false;
+  return new URLSearchParams(path.split('?')[1] || '').get('refresh') === 'true';
+}
 let capabilitiesFlight: { epoch: number; promise: Promise<void> } | undefined;
 async function verifyInspectionContext() {
   const epoch = inspectionCache.epoch;
@@ -208,7 +212,10 @@ async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   const revision = response.headers.get('X-ATT-Inspection-Revision');
   const packageMatch = /^packages\/([^/]+)\//.exec(path);
-  if (revision && packageMatch && !init.signal?.aborted) inspectionCache.revision(decodeURIComponent(packageMatch[1]), revision, path);
+  // Explicit refresh callers coordinate Package subscriber invalidation after
+  // the cached response has resolved through their acknowledgement gate.
+  if (revision && packageMatch && !init.signal?.aborted && !isExplicitInspectionRefresh(path, init))
+    inspectionCache.revision(decodeURIComponent(packageMatch[1]), revision, path);
   return body as T;
 }
 

@@ -6,6 +6,13 @@ import { inspectionCache } from '../../inspectionCache';
 import { ConfigurationWorkspace } from './ConfigurationWorkspace';
 import type { ExplorerApi, ResourceSourceReference } from './types';
 
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+
 vi.mock('../code/CodeEditor', () => ({
   CodeEditor: ({ value, label, fileReferences, sourcePath, onFileReference }: {
     value: string; label: string; fileReferences?: Array<{ referenceId: string; logicalPath: string }>;
@@ -76,6 +83,41 @@ describe('ConfigurationWorkspace', () => {
     await act(async () => { button!.click(); await Promise.resolve(); await Promise.resolve(); });
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(vi.mocked(api.listConfigurationFiles!).mock.calls.some(call => call[5] === true)).toBe(true);
+  });
+
+  it('invalidates shared projections only after a successful scoped refresh and allows retry after failure', async () => {
+    const failedRefresh = deferred<{ items: []; total: number }>();
+    const retryRefresh = deferred<{ items: []; total: number }>();
+    let nextRefresh = failedRefresh;
+    const api = {
+      getDeclaredConfiguration: vi.fn(async () => ({ environments: [] })),
+      listConfigurationFiles: vi.fn((_packageId: string, _path?: string, _query?: string, _offset?: number,
+        _signal?: AbortSignal, refresh?: boolean) => refresh ? nextRefresh.promise : Promise.resolve({ items: [], total: 0 })),
+      getConfigurationFileSource: vi.fn(async () => ({ available: true, text: 'safe: true' })),
+    } as unknown as ExplorerApi;
+    const invalidateGlobalConfiguration = vi.spyOn(inspectionCache, 'invalidateGlobalConfiguration');
+    await act(async () => root.render(<ConfigurationWorkspace api={api} packageId="" environment="SIT"
+      filePath="config/global.yaml" tab="source" onEnvironmentChange={vi.fn()} onFileChange={vi.fn()} onTabChange={vi.fn()} />));
+    await flush();
+    const refresh = [...host.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent === 'Refresh configuration sources')!;
+
+    await act(async () => { refresh.click(); await Promise.resolve(); });
+    expect(vi.mocked(api.listConfigurationFiles!).mock.calls.at(-1)?.[5]).toBe(true);
+    expect(invalidateGlobalConfiguration).not.toHaveBeenCalled();
+    failedRefresh.reject({ status: 503 });
+    await flush();
+    expect(invalidateGlobalConfiguration).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('temporarily unavailable');
+
+    nextRefresh = retryRefresh;
+    const retry = [...host.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent === 'Refresh configuration sources')!;
+    await act(async () => { retry.click(); await Promise.resolve(); });
+    expect(invalidateGlobalConfiguration).not.toHaveBeenCalled();
+    retryRefresh.resolve({ items: [], total: 0 });
+    await flush();
+    expect(invalidateGlobalConfiguration).toHaveBeenCalledTimes(1);
   });
 
   it('loads shared views with All packages and does not reload them on package selection', async () => {

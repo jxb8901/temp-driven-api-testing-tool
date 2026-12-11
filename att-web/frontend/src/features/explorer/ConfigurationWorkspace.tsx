@@ -1,4 +1,4 @@
-import { useInspectionRefresh } from '../../useInspectionRefresh';
+import { useAcknowledgedInspectionRefresh, useInspectionRefresh, useInspectionSessionEpoch } from '../../useInspectionRefresh';
 import { inspectionCache } from '../../inspectionCache';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CodeEditor, detectCodeLanguage } from '../code/CodeEditor';
@@ -43,6 +43,12 @@ function errorText(error: unknown, action: string): string {
 }
 export function ConfigurationWorkspace({ api, packageId, environment, filePath, fileOrigin, sourceReference, configurationReferenceId, tab, onEnvironmentChange, onFileChange, onTabChange, onOpenResource, onValidate, validationLabel, validationHelp, onValidatePackage, packageValidationLabel, canRevealAdminFields = false, showActivationStatus = false }: ConfigurationWorkspaceProps) {
   const inspectionRefresh = useInspectionRefresh(true);
+  const sessionEpoch = useInspectionSessionEpoch();
+  const refreshScope = JSON.stringify([window.location.hash, packageId, environment, filePath || '', fileOrigin || '',
+    sourceReference?.type || '', sourceReference?.resourceId || '', sourceReference?.referenceId || '', configurationReferenceId || '', tab, sessionEpoch]);
+  const runAcknowledgedRefresh = useAcknowledgedInspectionRefresh(refreshScope);
+  const refreshRequestGeneration = useRef(0);
+  const [refreshingScope, setRefreshingScope] = useState<string | null>(null);
   const [declared, setDeclared] = useState<Awaited<ReturnType<ExplorerApi['getDeclaredConfiguration']>> | null>(null);
   const [directoryMap, setDirectoryMap] = useState<Record<string, DirectoryState>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
@@ -233,11 +239,25 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
   ];
   const refs = selectedFile?.references || [];
   const refreshConfiguration = async () => {
-    if (api.listConfigurationFiles) {
-      try { await api.listConfigurationFiles('', undefined, undefined, 0, undefined, true); }
-      catch (error) { setTreeError(errorText(error, 'refresh Configuration sources')); return; }
+    if (!api.listConfigurationFiles || refreshingScope === refreshScope) {
+      if (!api.listConfigurationFiles) setTreeError('This Server does not provide the scoped Configuration refresh yet.');
+      return;
     }
-    inspectionCache.invalidateGlobalConfiguration();
+    const generation = ++refreshRequestGeneration.current;
+    setRefreshingScope(refreshScope);
+    setTreeError('');
+    try {
+      const result = await runAcknowledgedRefresh(
+        signal => api.listConfigurationFiles!('', undefined, undefined, 0, signal, true),
+        () => inspectionCache.invalidateGlobalConfiguration(),
+      );
+      if (result.status !== 'acknowledged' || generation !== refreshRequestGeneration.current) return;
+      setTreeError('');
+    } catch (error) {
+      if (generation === refreshRequestGeneration.current) setTreeError(errorText(error, 'refresh Configuration sources'));
+    } finally {
+      if (generation === refreshRequestGeneration.current) setRefreshingScope(null);
+    }
   };
   const zh = readUiLocale() === 'zh-Hant';
 
@@ -247,7 +267,10 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
       <div className="att-configuration-context">
         {onValidate && <button className="button button-quiet" type="button" title={validationHelp} onClick={onValidate}>{validationLabel || 'Validate Shared Config'}</button>}
         {onValidatePackage && <button className="button button-quiet" type="button" title={validationHelp} onClick={onValidatePackage}>{packageValidationLabel || 'Validate Effective Config'}</button>}
-        <button className="button button-quiet" type="button" onClick={refreshConfiguration}>{zh ? '重新整理設定來源' : 'Refresh configuration sources'}</button>
+        <button className="button button-quiet" type="button" disabled={refreshingScope === refreshScope}
+          onClick={() => void refreshConfiguration()}>{refreshingScope === refreshScope
+            ? (zh ? '正在重新整理設定來源…' : 'Refreshing configuration sources…')
+            : zh ? '重新整理設定來源' : 'Refresh configuration sources'}</button>
         <label>Environment<select aria-label="Configuration environment" value={environment} onChange={event => onEnvironmentChange(event.currentTarget.value)}>
           <option value="">Runtime default</option>{profiles.map(item => <option key={item.name} value={item.name}>{item.name}{item.default ? ' · default' : ''}</option>)}
         </select></label>

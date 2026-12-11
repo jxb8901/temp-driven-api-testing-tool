@@ -9,7 +9,14 @@ import { ConfigurationExplorer } from './ConfigurationExplorer';
 import { TypedSidecarForm } from './TypedSidecarForm';
 import { inspectionCache } from '../../inspectionCache';
 import { ApiError } from '../../types';
-import type { ConfigurationResponse, ExplorerApi, JsonObject, ResourceDetail, ResourceIdentity, ResourceSummary } from './types';
+import type { ConfigurationResponse, ExplorerApi, JsonObject, ResourceDetail, ResourceIdentity, ResourcePage, ResourceSummary } from './types';
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
 
 vi.mock('../code/CodeEditor', () => ({
   CodeEditor: ({ value, label, readOnly = true, onChange, sourcePath, fileReferences, onFileReference }: {
@@ -138,7 +145,31 @@ describe('Explorer source viewer', () => {
     expect(invalidatePackage).toHaveBeenCalledWith('payments');
     expect(onRefreshRegistry).toHaveBeenCalledTimes(1);
     expect(vi.mocked(api.listResources).mock.calls.length).toBeGreaterThan(reads);
+    expect(vi.mocked(api.listResources).mock.calls.some(call => call[1].refresh)).toBe(true);
+  });
+
+  it('waits for the scoped resource-refresh response before invalidating Package subscribers', async () => {
+    const pending = deferred<ResourcePage>();
+    const api = apiWith({ listResources: vi.fn((_packageId, query) => query.refresh
+      ? pending.promise : Promise.resolve({ items: [], total: 0, nextCursor: null })) });
+    const invalidatePackage = vi.spyOn(inspectionCache, 'invalidatePackage');
+    const onRefreshRegistry = vi.fn();
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={null} environment="SIT"
+      onRefreshRegistry={onRefreshRegistry} registerUnsavedChanges={() => () => {}}
+      onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
+    invalidatePackage.mockClear();
+    onRefreshRegistry.mockClear();
+
+    click(button('Refresh resources'));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(vi.mocked(api.listResources).mock.calls.at(-1)?.[1].refresh).toBe(true);
+    expect(invalidatePackage).not.toHaveBeenCalled();
+    expect(onRefreshRegistry).not.toHaveBeenCalled();
+
+    pending.resolve({ items: [resource('template', 'refreshed')], total: 1, nextCursor: null });
+    await settle();
+    expect(invalidatePackage).toHaveBeenCalledWith('payments');
+    expect(onRefreshRegistry).toHaveBeenCalledTimes(1);
   });
 
   it('distinguishes browseable metadata from unresolved execution dependencies', async () => {
@@ -225,16 +256,18 @@ describe('Explorer source viewer', () => {
     expect(container.querySelector('.att-query-results-panel[aria-label="Resource results"]')).not.toBeNull();
     expect(container.querySelector('.att-explorer-table.att-data-table')).not.toBeNull();
     click(button('Templates'));
-    await new Promise(resolve => window.setTimeout(resolve, 10));
+    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)); });
     await settle();
     expect(vi.mocked(api.listResources).mock.calls.at(-1)?.[1].type).toBe('template');
     click(button('Clear filters'));
-    await new Promise(resolve => window.setTimeout(resolve, 10));
+    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)); });
     await settle();
     expect(container.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('All');
+    const readsBeforeRefresh = vi.mocked(api.listResources).mock.calls.length;
     click(button('Refresh resources'));
     await settle();
-    expect(api.listResources).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(api.listResources).mock.calls.length).toBeGreaterThan(readsBeforeRefresh);
+    expect(vi.mocked(api.listResources).mock.calls.filter(call => call[1].refresh)).toHaveLength(1);
   });
 
   it('exposes a discoverable Batch RUN entry from the package resource catalog', async () => {

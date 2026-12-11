@@ -161,6 +161,8 @@ describe('QuickLoadPage', () => {
       createLoadDraft: vi.fn(async () => ({
         draftId: 'L0123456789ABCDEF0123456789ABCDEF', packageId: 'payments', model: 'virtualUsers' as const,
         previewYaml: 'schemaVersion: att-load/v1.6\n', expiresAt,
+        liveSourceApproval: { schemaVersion: 'att-live-source-approval/v1', status: 'validated', dispatchable: false,
+          identity: { sourceDigest: 'a'.repeat(64) } },
       })),
       submitLoadDraft: vi.fn(async () => ({ jobId: 'JOB-QUICK' })),
     } as unknown as LoadJobsApi;
@@ -202,6 +204,8 @@ describe('QuickLoadPage', () => {
     expect(api.submitLoadDraft).not.toHaveBeenCalled();
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const run = [...host.querySelectorAll('button')].find(button => button.textContent === 'Run Now')!;
+    expect(host.textContent).toContain('Approval dispatchabilityNot dispatchable');
+    expect(run.disabled).toBe(false);
     await act(async () => run.click());
     expect(api.submitLoadDraft).toHaveBeenCalledWith({ packageId: 'payments', draftId: 'L0123456789ABCDEF0123456789ABCDEF' });
     expect(onJobAccepted).toHaveBeenCalledWith('JOB-QUICK');
