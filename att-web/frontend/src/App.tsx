@@ -439,6 +439,7 @@ function ConfigurationRouteView({ route, onValidateContext }: {
     sourceReference={route.sourceReference}
     configurationReferenceId={route.configurationReferenceId}
     canRevealAdminFields={workspace.canRevealConfigurationFields}
+    showActivationStatus={workspace.accessCapabilities.systemSettingsWrite}
     tab={route.tab || (route.filePath ? 'source' : 'declared')}
     onEnvironmentChange={onEnvironmentChange}
     onFileChange={onFileChange}

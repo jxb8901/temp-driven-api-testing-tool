@@ -15,7 +15,7 @@ it('uses only the safe Manifest projections even when the legacy server grants e
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  const getPackageManifest = vi.fn(async (packageId: string, view: ManifestView, environment?: string) => ({
+  const getPackageManifest = vi.fn(async (packageId: string, view: ManifestView, environment?: string, _signal?: AbortSignal, _refresh?: boolean) => ({
     packageId, manifestDigest: 'a'.repeat(64), present: true, environment, canEdit: true,
     available: true, text: 'password: [REDACTED]', redacted: true,
     fields: view === 'compare' ? { 'config.token': { value: '', masked: true, origin: 'package', authoredPath: 'package.yaml' } } : undefined,
@@ -39,6 +39,7 @@ it('uses only the safe Manifest projections even when the legacy server grants e
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(invalidatePackage).toHaveBeenCalledWith('payments');
     expect(getPackageManifest.mock.calls.length).toBeGreaterThan(readsBeforeRefresh);
+    expect(getPackageManifest.mock.calls.at(-1)?.[4]).toBe(true);
     await click('Source');
     expect(host.querySelector('[aria-label="Package Manifest source"]')?.textContent).toBe('password: [REDACTED]');
     expect(host.querySelector('textarea')).toBeNull();

@@ -73,8 +73,9 @@ describe('ConfigurationWorkspace', () => {
     const button = [...host.querySelectorAll<HTMLButtonElement>('button')]
       .find(item => item.textContent === 'Refresh configuration sources');
     expect(button).toBeDefined();
-    await act(async () => { button!.click(); await Promise.resolve(); });
+    await act(async () => { button!.click(); await Promise.resolve(); await Promise.resolve(); });
     expect(refresh).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.listConfigurationFiles!).mock.calls.some(call => call[5] === true)).toBe(true);
   });
 
   it('loads shared views with All packages and does not reload them on package selection', async () => {

@@ -22,6 +22,26 @@ describe('inspection transport caching', () => {
     expect(reads).toHaveBeenCalledTimes(6);
   });
 
+  it('sends explicit refresh through the existing authenticated read routes', async () => {
+    const reads = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (url: URL, init: RequestInit) => {
+      expect(init.method || 'GET').toBe('GET');
+      expect(init.cache).toBe('no-store');
+      if (url.pathname.endsWith('/auth/capabilities')) return json({ inspectionCacheContext: 'alice:USER:policy-1' });
+      reads(url.toString()); return json({ items: [], total: 0, fields: {} });
+    }));
+    await api.listResources('payments', { type: 'all', refresh: true });
+    await api.getPackageManifest('payments', 'effective', 'SIT', undefined, true);
+    await api.listConfigurationFiles!('', undefined, undefined, 0, undefined, true);
+    const urls = reads.mock.calls.map(([value]) => new URL(String(value)));
+    expect(urls[0].pathname).toBe('/api/v1/packages/payments/resources');
+    expect(urls[0].searchParams.get('refresh')).toBe('true');
+    expect(urls[1].pathname).toBe('/api/v1/packages/payments/package-configuration/effective');
+    expect(urls[1].searchParams.get('refresh')).toBe('true');
+    expect(urls[2].pathname).toBe('/api/v1/configuration/files');
+    expect(urls[2].searchParams.get('refresh')).toBe('true');
+  });
+
   it('reuses pages, detail, safe source and ordinary configuration after a live context check', async () => {
     const reads = vi.fn();
     vi.stubGlobal('fetch', vi.fn(async (url: URL, init: RequestInit) => {

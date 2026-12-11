@@ -138,6 +138,7 @@ describe('Explorer source viewer', () => {
     expect(invalidatePackage).toHaveBeenCalledWith('payments');
     expect(onRefreshRegistry).toHaveBeenCalledTimes(1);
     expect(vi.mocked(api.listResources).mock.calls.length).toBeGreaterThan(reads);
+    expect(vi.mocked(api.listResources).mock.calls.at(-1)?.[1].refresh).toBe(true);
   });
 
   it('distinguishes browseable metadata from unresolved execution dependencies', async () => {

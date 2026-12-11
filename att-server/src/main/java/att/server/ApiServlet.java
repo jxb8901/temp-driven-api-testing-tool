@@ -196,7 +196,7 @@ public final class ApiServlet extends HttpServlet {
             if(resourceRequest){resourceGet(req,res,path,requestId,principal);return;}
             if(loadCatalogRequest){loadCatalogGet(req,res,path,requestId,principal);return;}
             if(path.matches("/packages/[^/]+/package-configuration(?:/(?:declared|effective|compare|source))?")) {
-                manifestGet(req,res,path,requestId,principalExact(req));return;
+                manifestGet(req,res,path,requestId,principal(req));return;
             }
             if("/registry".equals(path)) {
                 Map<String,Object> response=runtime.packageRegistryView();response.put("requestId",requestId);
@@ -1007,6 +1007,8 @@ public final class ApiServlet extends HttpServlet {
             else if(parts.length==7&&"quick-load-form".equals(parts[6])){action="quick-load-form";kind=parts[4];resourceId=parts[5];}
             else if(parts.length==6){action="detail";kind=parts[4];resourceId=parts[5];}
             else throw new ServerRuntime.NotFoundException();
+            boolean refresh=parseOptionalBoolean(req.getParameter("refresh"),"refresh");
+            if(refresh&&!"list".equals(action))throw new IllegalArgumentException("refresh is available only for resource list requests");
             if("list".equals(action)){kind=req.getParameter("type");resourceId=null;}
             if(resourceId!=null&&(resourceId.isEmpty()||resourceId.length()>512))throw new IllegalArgumentException("resourceId is invalid");
             String sourceOrigin="source-file".equals(action)?req.getParameter("origin"):null;
@@ -1015,7 +1017,7 @@ public final class ApiServlet extends HttpServlet {
             Map<String,Object> result="debug-form".equals(action)
                     ?runtime.inspectDebugForm(packageId,kind,resourceId,req.getParameter("environment"),principal)
                     :"quick-load-form".equals(action)?runtime.inspectQuickLoadForm(packageId,kind,resourceId,req.getParameter("model"),req.getParameter("environment"),principal)
-                    :runtime.inspectResource(packageId,action,kind,resourceId,query,limit,cursor,sort,direction,sourceOrigin,principal);
+                    :runtime.inspectResource(packageId,action,kind,resourceId,query,limit,cursor,sort,direction,sourceOrigin,refresh,principal);
             Object cacheRevision=result.remove("_cacheRevision");
             if(cacheRevision instanceof String)res.setHeader("X-ATT-Inspection-Revision",(String)cacheRevision);
             res.setHeader("Cache-Control","no-store");
@@ -1098,6 +1100,11 @@ public final class ApiServlet extends HttpServlet {
             else if(parts.length==5&&"files".equals(parts[4])) action="files";
             else if(parts.length==5&&"source".equals(parts[4])) action="source";
             else throw new ServerRuntime.NotFoundException();
+            boolean refresh=parseOptionalBoolean(req.getParameter("refresh"),"refresh");
+            if(refresh) {
+                if(!"files".equals(action))throw new IllegalArgumentException("refresh is available only for Configuration file reads");
+                runtime.refreshLiveSourceCache(packageId,principal);
+            }
             String environment="effective".equals(action)||"testdata-records".equals(action)?req.getParameter("environment"):"compare".equals(action)?req.getParameter("left"):null;
             String otherEnvironment="compare".equals(action)?req.getParameter("right"):null;
             String section="effective".equals(action)||"compare".equals(action)?req.getParameter("section"):
@@ -1180,6 +1187,7 @@ public final class ApiServlet extends HttpServlet {
     private void manifestGet(HttpServletRequest req,HttpServletResponse res,String path,String requestId,String actor) throws IOException {
         String[] parts=path.split("/");String action=parts.length==4?"effective":parts[4];
         try {
+            if(parseOptionalBoolean(req.getParameter("refresh"),"refresh"))runtime.refreshLiveSourceCache(segment(path,2),actor);
             Map<String,Object> result=runtime.inspectPackageConfiguration(segment(path,2),action,req.getParameter("environment"),actor);
             result.put("requestId",requestId);res.setHeader("Cache-Control","no-store");json(res,200,result);
         } catch(ServerRuntime.NotFoundException e){error(res,404,"ATT-SERVER-NOT-FOUND","Package source was not found",requestId);}

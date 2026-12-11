@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CodeEditor } from '../code/CodeEditor';
 import { inspectionCache } from '../../inspectionCache';
 import type { ManifestProjection, ManifestView, PackageManifestApi } from './packageManifest';
@@ -18,12 +18,18 @@ export function PackageManifestWorkspace({ api, packageId, environment, onEnviro
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [revision, refresh] = useState(0);
+  const refreshPending = useRef(false);
 
   useEffect(() => { setSelection(environment); }, [environment]);
   useEffect(() => {
     const controller = new AbortController();
     setBusy(true); setError(''); setProjection(null);
-    api.getPackageManifest(packageId, view, environment || undefined, controller.signal).then(result => {
+    const forceRefresh = refreshPending.current;
+    refreshPending.current = false;
+    const request = forceRefresh
+      ? api.getPackageManifest(packageId, view, environment || undefined, controller.signal, true)
+      : api.getPackageManifest(packageId, view, environment || undefined, controller.signal);
+    request.then(result => {
       if (!controller.signal.aborted) setProjection(result);
     }).catch(failure => {
       if (controller.signal.aborted) return;
@@ -39,7 +45,7 @@ export function PackageManifestWorkspace({ api, packageId, environment, onEnviro
   return <section className="att-manifest-workspace" aria-label="Package Configuration">
     <header><h2>Package Configuration · {packageId}</h2>
       <p>Inspect the Package defaults and Testdata declared in <code>package.yaml</code>.</p>
-      <button type="button" disabled={busy} onClick={() => { inspectionCache.invalidatePackage(packageId); refresh(value => value + 1); }}>Refresh Package Configuration</button>
+      <button type="button" disabled={busy} onClick={() => { refreshPending.current = true; inspectionCache.invalidatePackage(packageId); refresh(value => value + 1); }}>Refresh Package Configuration</button>
     </header>
     <nav aria-label="Package Configuration views">{(['source', 'declared', 'effective', 'compare'] as const).map(item =>
       <button key={item} type="button" aria-pressed={view === item} onClick={() => setView(item)}>

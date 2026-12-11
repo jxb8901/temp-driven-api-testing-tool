@@ -293,6 +293,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const [dirty, setDirty] = useState(false);
   const [principal, setPrincipal] = useState(principalLabel);
   const [resourceRefresh, setResourceRefresh] = useState(0);
+  const refreshResourcesPending = useRef(false);
   const inspectionRefresh = useInspectionRefresh();
   const resourceListRef = useRef<HTMLDivElement | null>(null);
   const pagesToRestore = useRef(Math.max(1, initialListState.pagesLoaded));
@@ -369,8 +370,11 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
         let pagesFetched = 0;
         try {
           for (let index = 0; index < requestedPages; index++) {
+            const forceRefresh = index === 0 && refreshResourcesPending.current;
+            if (forceRefresh) refreshResourcesPending.current = false;
             const page = await api.listResources(packageId, {
               query: query.trim() || undefined, type: typeFilter, sort: sortKey, direction: sortDirection,
+              ...(forceRefresh ? { refresh: true } : {}),
               ...(nextCursor ? { cursor: nextCursor } : {}), limit: RESOURCE_PAGE_SIZE,
             }, controller.signal);
             if (controller.signal.aborted) return;
@@ -605,6 +609,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const sourceIdentity = identity;
   const refreshResources = () => {
     onRefreshRegistry?.();
+    refreshResourcesPending.current = true;
     inspectionCache.invalidatePackage(packageId);
     setResourceRefresh(value => value + 1);
   };

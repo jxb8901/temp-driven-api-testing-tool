@@ -543,6 +543,7 @@ export const api = {
       limit: query.limit,
       sort: query.sort,
       direction: query.direction,
+      refresh: query.refresh || undefined,
     }), { signal });
   },
   listPackageFileIndex(packageId: string, query: { query?: string; cursor?: string; limit?: number }, signal?: AbortSignal): Promise<PackageFileIndexPage> {
@@ -559,8 +560,8 @@ export const api = {
   getResourceSourceFile(identity: ResourceIdentity, referenceId: string, signal?: AbortSignal, origin?: string): Promise<SourceProjection> {
     return request<SourceProjection>(resourceSourceFilePath(identity, referenceId, origin), { signal });
   },
-  getPackageManifest(packageId: string, view: ManifestView, environment?: string, signal?: AbortSignal): Promise<ManifestProjection> {
-    return request('packages/' + encodeURIComponent(packageId) + '/package-configuration/' + view + queryString({ environment }), { signal });
+  getPackageManifest(packageId: string, view: ManifestView, environment?: string, signal?: AbortSignal, refresh = false): Promise<ManifestProjection> {
+    return request('packages/' + encodeURIComponent(packageId) + '/package-configuration/' + view + queryString({ environment, refresh: refresh || undefined }), { signal });
   },
   getConfigurationActivationStatus(signal?: AbortSignal): Promise<ConfigurationActivationStatus> {
     return request('configuration/activation-status', { signal });
@@ -589,8 +590,8 @@ export const api = {
       includeAllFields: query.includeAllFields || undefined,
     }), { signal });
   },
-  listConfigurationFiles(packageId: string, path?: string, search?: string, offset = 0, signal?: AbortSignal): Promise<ConfigurationFilePage> {
-    return request<ConfigurationFilePage>((packageId ? 'packages/' + encodeURIComponent(packageId) + '/configuration/files' : 'configuration/files') + queryString({ path, query: search, offset, limit: 100 }), { signal });
+  listConfigurationFiles(packageId: string, path?: string, search?: string, offset = 0, signal?: AbortSignal, refresh = false): Promise<ConfigurationFilePage> {
+    return request<ConfigurationFilePage>((packageId ? 'packages/' + encodeURIComponent(packageId) + '/configuration/files' : 'configuration/files') + queryString({ path, query: search, offset, limit: 100, refresh: refresh || undefined }), { signal });
   },
   getConfigurationFileSource(packageId: string, path: string, origin?: string, signal?: AbortSignal, referenceId?: string): Promise<SourceProjection> {
     return request<SourceProjection>((packageId ? 'packages/' + encodeURIComponent(packageId) + '/configuration/source' : 'configuration/source') + queryString({ path, origin, referenceId }), { signal });

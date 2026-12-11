@@ -501,7 +501,7 @@ class ApiServletIntegratedLimitsTest {
             packageSourceRevisionBeforeEdit=initialScopeBody.path("packageSourceRevision").asText();
             executionRevisionBeforeEdit=initialScopeBody.path("executionRevisionDigest").asText();
 
-            Files.writeString(template,"schemaVersion: att-template/v3.6\nname: SAMPLE\ndescription: External edit is live\nactions:\n"
+            Files.writeString(template,"schemaVersion: att-template/v3.6\nname: UPDATED SAMPLE\ndescription: External edit is live\nactions:\n"
                     +"  log:\n    type: log\n    message: safe\n");
             Files.writeString(runtimeConfig,Files.readString(runtimeConfig).replace("environment: SIT\n","environment: UAT\n")
                     .replace("  SIT: {}\n","  SIT: {}\n  UAT: {}\n"));
@@ -521,6 +521,22 @@ class ApiServletIntegratedLimitsTest {
             assertEquals(200,source.status,new String(source.body(),StandardCharsets.UTF_8));
             assertTrue(sourceBody.path("available").asBoolean(),sourceBody.toString());
             assertTrue(sourceBody.path("text").asText().contains("External edit is live"),sourceBody.toString());
+
+            Captured refreshedResources=invokeAs(servlet,"alice","GET","/packages/p/resources",
+                    Map.of("type","template","refresh","true"),new byte[0]);
+            JsonNode refreshedPage=ServerRuntime.JSON.readTree(refreshedResources.body());
+            assertEquals(200,refreshedResources.status,refreshedResources.bodyText());
+            assertEquals("UPDATED SAMPLE",refreshedPage.path("items").get(0).path("name").asText(),refreshedPage.toString());
+            Captured cursorRefresh=invokeAs(servlet,"alice","GET","/packages/p/resources",
+                    Map.of("type","template","refresh","true","cursor","ignored"),new byte[0]);
+            assertEquals(400,cursorRefresh.status,"a refresh cannot continue a previous resource page");
+
+            Captured refreshedGlobalConfig=invokeAs(servlet,"alice","GET","/configuration/files",
+                    Map.of("refresh","true"),new byte[0]);
+            assertEquals(200,refreshedGlobalConfig.status,refreshedGlobalConfig.bodyText());
+            Captured refreshedPackageConfig=invokeAs(servlet,"alice","GET","/packages/p/package-configuration/effective",
+                    Map.of("refresh","true"),new byte[0]);
+            assertEquals(200,refreshedPackageConfig.status,refreshedPackageConfig.bodyText());
 
             Captured configuration=invokeAs(servlet,"alice","GET","/packages/p/configuration",
                     Collections.emptyMap(),new byte[0]);
