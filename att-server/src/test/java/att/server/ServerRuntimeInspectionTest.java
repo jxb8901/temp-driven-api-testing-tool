@@ -216,6 +216,21 @@ class ServerRuntimeInspectionTest {
             body.set("input",ServerRuntime.JSON.valueToTree(form.get("input")));
             Map<String,Object> draft=runtime.createDebugDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
             assertFalse(draft.toString().contains("123456789"));assertFalse(draft.toString().contains("violet-123"));
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval);assertEquals("att-live-source-approval/v1",approval.get("schemaVersion"));
+            assertEquals("unavailable",approval.get("status"),approval.toString());assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> diagnostic=(Map<String,Object>)approval.get("diagnostic");
+            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",diagnostic.get("code"),diagnostic.toString());
+            assertTrue(String.valueOf(diagnostic.get("summary")).contains("Live Package source differs"),diagnostic.toString());
+            assertFalse(approval.toString().contains(packageRoot.toString()),"The handoff does not expose trusted absolute roots");
+            assertFalse(approval.containsKey("draftId"));assertFalse(approval.containsKey("jobId"));
+            assertTrue(runtime.store.jobIds(10).isEmpty(),"Approval validation does not create a Job");
+            assertTrue(runtime.store.schedules().isEmpty(),"Approval validation does not create a schedule");
+            com.fasterxml.jackson.databind.node.ObjectNode approvalOnly=ServerRuntime.JSON.createObjectNode();
+            approvalOnly.put("packageId","p");approvalOnly.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(approval));
+            assertThrows(IllegalArgumentException.class,()->runtime.submitDebugDraft(approvalOnly,"alice"),
+                    "Legacy Debug admission must reject the non-dispatchable approval object");
+            assertTrue(runtime.store.jobIds(10).isEmpty());assertTrue(runtime.store.schedules().isEmpty());
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getDebugDraft(draftId,"bob"));
             assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar),"Draft creation must not modify the package sidecar");
 

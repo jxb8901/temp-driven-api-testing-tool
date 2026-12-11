@@ -19,6 +19,18 @@ class PublicContractTest {
         assertTrue(json.contains("\"packageId\":\"payments\""));
         assertFalse(json.contains("packageRoot"));assertFalse(json.contains("outputDirectory"));assertFalse(json.contains("SERVER_DATA_DIR"));
     }
+    @Test void debugAndLoadDraftResponsesPreserveTheNonDispatchableLiveSourceHandoff() throws Exception {
+        Map<String,Object> handoff=Map.of("schemaVersion","att-live-source-approval/v1",
+                "status","unavailable","dispatchable",Boolean.FALSE,
+                "diagnostic",Map.of("code","ATT-SOURCE-EXECUTION-REVISION-STALE"));
+        ObjectMapper mapper=new ObjectMapper();
+        DebugDraft debug=mapper.convertValue(Map.of("draftId","D1","liveSourceApproval",handoff),DebugDraft.class);
+        LoadDraft load=mapper.convertValue(Map.of("draftId","L1","liveSourceApproval",handoff),LoadDraft.class);
+        assertEquals(handoff,debug.liveSourceApproval);assertEquals(handoff,load.liveSourceApproval);
+        assertEquals(Boolean.FALSE,mapper.readTree(mapper.writeValueAsBytes(debug)).path("liveSourceApproval").path("dispatchable").booleanValue());
+        assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",mapper.readTree(mapper.writeValueAsBytes(load))
+                .path("liveSourceApproval").path("diagnostic").path("code").asText());
+    }
     @Test void onlyDeclaredStatusesAreAccepted() {
         assertTrue(ApiStatus.parse("PASS").isTerminal());assertFalse(ApiStatus.parse("RUNNING").isTerminal());
         assertThrows(IllegalArgumentException.class,()->ApiStatus.parse("FUTURE_SUCCESS"));

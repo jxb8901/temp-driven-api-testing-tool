@@ -21,6 +21,77 @@ import static org.junit.jupiter.api.Assertions.*;
 class ServerRuntimeQuickLoadTest {
     @TempDir Path temp;
 
+    @Test void quickAndAdvancedLoadApprovalHandoffsRemainNonDispatchableWithoutCreatingWork() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("approval-load-packages"));
+        Path packageRoot=Files.createDirectories(allowed.resolve("p"));
+        Path templateRoot=Files.createDirectories(packageRoot.resolve("templates/FORM"));
+        Files.createDirectories(packageRoot.resolve("testcase"));
+        Files.writeString(templateRoot.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\n"
+                +"description: Approval handoff fixture\nactions:\n  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
+        Path runtimeConfig=Files.createDirectories(temp.resolve("approval-load-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path serverConfig=temp.resolve("approval-load-server.yaml");
+        Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("approval-load-data"))
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  inlineLoad: {enabled: true}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
+                +"  scheduling: {enabled: true}\nworkers: {maxConcurrent: 1, queuedLimit: 2, maxConcurrentLoad: 1}\n"
+                +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
+                +"  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+        Path libs=Files.createDirectories(temp.resolve("approval-load-libs"));
+        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
+            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString())) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            com.fasterxml.jackson.databind.node.ObjectNode quick=ServerRuntime.JSON.createObjectNode();
+            quick.put("packageId","p");quick.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));
+            quick.put("model","virtualUsers");quick.set("input",ServerRuntime.JSON.valueToTree(Map.of("inputs",Map.of("value","draft"))));
+            quick.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","1s")));
+            Map<String,Object> quickDraft=runtime.createQuickLoadDraft(quick,"alice");
+            assertNonDispatchableLoadApproval(quickDraft);
+            @SuppressWarnings("unchecked") Map<String,Object> quickApproval=(Map<String,Object>)quickDraft.get("liveSourceApproval");
+            com.fasterxml.jackson.databind.node.ObjectNode quickSubmit=ServerRuntime.JSON.createObjectNode();
+            quickSubmit.put("packageId","p");quickSubmit.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(quickApproval));
+            assertThrows(IllegalArgumentException.class,()->runtime.submitQuickLoadDraft(quickSubmit,"alice"));
+
+            Map<String,Object> scenario=Map.of("schemaVersion","att-load/v1.6",
+                    "load",Map.of("users",1,"duration","1s"),
+                    "workloads",List.of(Map.of("id","form","load",Map.of("users",1),
+                            "target",Map.of("type","template","id","FORM"),"inputs",Map.of("value","draft"))));
+            com.fasterxml.jackson.databind.node.ObjectNode advanced=ServerRuntime.JSON.createObjectNode();
+            advanced.put("packageId","p");advanced.set("scenario",ServerRuntime.JSON.valueToTree(scenario));
+            Map<String,Object> advancedDraft=runtime.createAdvancedLoadDraft(advanced,"alice");
+            assertNonDispatchableLoadApproval(advancedDraft);
+            @SuppressWarnings("unchecked") Map<String,Object> advancedApproval=(Map<String,Object>)advancedDraft.get("liveSourceApproval");
+            com.fasterxml.jackson.databind.node.ObjectNode advancedSubmit=ServerRuntime.JSON.createObjectNode();
+            advancedSubmit.put("packageId","p");advancedSubmit.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(advancedApproval));
+            assertThrows(IllegalArgumentException.class,()->runtime.submitAdvancedLoadDraft(advancedSubmit,"alice"));
+
+            com.fasterxml.jackson.databind.node.ObjectNode schedule=ServerRuntime.JSON.createObjectNode();
+            schedule.put("name","Approval only");schedule.put("packageId","p");schedule.put("executionType","load");
+            schedule.put("timezone","UTC");schedule.put("cron","0 2 * * *");schedule.put("enabled",false);
+            schedule.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(quickApproval));
+            assertThrows(IllegalArgumentException.class,()->runtime.createLoadSchedule(schedule,"alice"));
+            assertTrue(runtime.store.jobIds(10).isEmpty());assertTrue(runtime.store.schedules().isEmpty());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assertNonDispatchableLoadApproval(Map<String,Object> draft) {
+        Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+        assertNotNull(approval);assertEquals("att-live-source-approval/v1",approval.get("schemaVersion"));
+        assertEquals("unavailable",approval.get("status"),approval.toString());
+        assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+        Map<String,Object> diagnostic=(Map<String,Object>)approval.get("diagnostic");
+        assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",diagnostic.get("code"),diagnostic.toString());
+        assertTrue(String.valueOf(diagnostic.get("summary")).contains("Live Package source differs"),diagnostic.toString());
+    }
+
     @Test void quickLoadDraftOmitsDebugImportsAndRunsOnlyExplicitLoadTestdata() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("quick-load-packages"));Path packageRoot=Files.createDirectory(allowed.resolve("p"));
         Path templates=Files.createDirectories(packageRoot.resolve("templates/FORM"));Files.createDirectories(packageRoot.resolve("testcase"));
@@ -100,6 +171,19 @@ class ServerRuntimeQuickLoadTest {
             assertTrue(brokenFlowError.diagnostics.toString().contains("missing.inner.v1"),brokenFlowError.diagnostics.toString());
             assertTrue(brokenFlowError.diagnostics.toString().contains("suggestion"),brokenFlowError.diagnostics.toString());
             Map<String,Object> draft=runtime.createQuickLoadDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
+            @SuppressWarnings("unchecked") Map<String,Object> quickApproval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(quickApproval);assertEquals("unavailable",quickApproval.get("status"),quickApproval.toString());
+            assertEquals(Boolean.FALSE,quickApproval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> quickDiagnostic=(Map<String,Object>)quickApproval.get("diagnostic");
+            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",quickDiagnostic.get("code"),quickDiagnostic.toString());
+            assertTrue(String.valueOf(quickDiagnostic.get("summary")).contains("Live Package source differs"),quickDiagnostic.toString());
+            assertTrue(runtime.store.jobIds(10).isEmpty(),"Quick Load approval validation creates no Job");
+            assertTrue(runtime.store.schedules().isEmpty(),"Quick Load approval validation creates no schedule");
+            com.fasterxml.jackson.databind.node.ObjectNode approvalOnlyQuickSubmit=ServerRuntime.JSON.createObjectNode();
+            approvalOnlyQuickSubmit.put("packageId","p");approvalOnlyQuickSubmit.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(quickApproval));
+            assertThrows(IllegalArgumentException.class,()->runtime.submitQuickLoadDraft(approvalOnlyQuickSubmit,"alice"),
+                    "Legacy Quick Load admission must reject the non-dispatchable approval object");
+            assertTrue(runtime.store.jobIds(10).isEmpty());assertTrue(runtime.store.schedules().isEmpty());
             assertEquals(1,inspectorStarts.get(),"Quick Load inspection and draft validation should reuse one bounded Inspector Worker");
             assertFalse(hasToolInvocation(jobsDirectory),"Draft validation must not invoke package Tools");
             assertFalse(draft.toString().contains("debugAccounts"));assertFalse(draft.toString().contains("testdata/load.yaml"));
@@ -131,9 +215,23 @@ class ServerRuntimeQuickLoadTest {
             assertTrue(brokenAdvancedError.diagnostics.toString().contains("missing.inner.v1"),brokenAdvancedError.diagnostics.toString());
             assertEquals(1,inspectorStarts.get(),"Failed Advanced Load validation should stay on the existing Inspector");
             assertFalse(hasToolInvocation(jobsDirectory),"A rejected Advanced Load draft must not invoke package Tools");
+            List<String> jobsBeforeAdvancedDraft=runtime.store.jobIds(20);
             Map<String,Object> advancedDraft;
             try { advancedDraft=runtime.createAdvancedLoadDraft(advancedBody,"alice"); }
             catch(ServerRuntime.DraftValidationException invalid) { throw new AssertionError(invalid.diagnostics.toString(),invalid); }
+            @SuppressWarnings("unchecked") Map<String,Object> advancedApproval=(Map<String,Object>)advancedDraft.get("liveSourceApproval");
+            assertNotNull(advancedApproval);assertEquals("unavailable",advancedApproval.get("status"),advancedApproval.toString());
+            assertEquals(Boolean.FALSE,advancedApproval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> advancedDiagnostic=(Map<String,Object>)advancedApproval.get("diagnostic");
+            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",advancedDiagnostic.get("code"),advancedDiagnostic.toString());
+            assertTrue(String.valueOf(advancedDiagnostic.get("summary")).contains("Live Package source differs"),advancedDiagnostic.toString());
+            assertTrue(runtime.store.schedules().isEmpty(),"Advanced Load approval validation creates no schedule");
+            com.fasterxml.jackson.databind.node.ObjectNode approvalOnlyAdvancedSubmit=ServerRuntime.JSON.createObjectNode();
+            approvalOnlyAdvancedSubmit.put("packageId","p");approvalOnlyAdvancedSubmit.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(advancedApproval));
+            assertThrows(IllegalArgumentException.class,()->runtime.submitAdvancedLoadDraft(approvalOnlyAdvancedSubmit,"alice"),
+                    "Legacy Advanced Load admission must reject the non-dispatchable approval object");
+            assertEquals(jobsBeforeAdvancedDraft,runtime.store.jobIds(20),"Advanced Load approval validation creates no Job");
+            assertTrue(runtime.store.schedules().isEmpty());
             String advancedDraftId=String.valueOf(advancedDraft.get("draftId"));
             assertEquals(Boolean.FALSE,advancedDraft.get("redacted"));assertTrue(advancedDraft.toString().contains("CORR-176"));assertTrue(advancedDraft.toString().contains("ARG-176"));
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getAdvancedLoadDraft(advancedDraftId,"bob"));
