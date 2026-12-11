@@ -3515,7 +3515,7 @@ final class ServerRuntime implements AutoCloseable {
         DebugDraft draft=buildDebugDraft(input,principal);
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         draft.liveSourceApproval=liveSourceApproval(registry,draft.registryRevision,draft.packageId,draft.environment,
-                draft.revisionDigest,draft.preview.get("configuration"),principal,draft.expiresAt,
+                draft.preview.get("configuration"),principal,draft.expiresAt,
                 debugExecutionDefinition(draft),debugClosureRequest(draft));
         publishRegistryBoundDraft(draft.id,draft.registryRevision,()->{
             expireDrafts();
@@ -3607,7 +3607,7 @@ final class ServerRuntime implements AutoCloseable {
                 principal,packageId,environment,resolvedType,resolvedId,resourceId,model,(String)rawDigest,
                 scenario,((Boolean)rawSensitive).booleanValue(),inspected,clock.instant().plusMillis(DRAFT_TTL_MILLIS));
         draft.liveSourceApproval=liveSourceApproval(registry,registry.revision,packageId,environment,
-                draft.revisionDigest,inspected.get("configuration"),principal,draft.expiresAt,
+                inspected.get("configuration"),principal,draft.expiresAt,
                 quickLoadExecutionDefinition(draft),quickLoadClosureRequest(draft));
         publishRegistryBoundDraft(draft.id,registry.revision,()->{
             expireDrafts();
@@ -3681,7 +3681,7 @@ final class ServerRuntime implements AutoCloseable {
                 sutSnapshot,expiresAt, scenarioInput, input.has("templateComposition"), ((Boolean)rawAuthoredSensitive).booleanValue());
         if(includeLiveSourceApproval)
             draft.liveSourceApproval=liveSourceApproval(registry,registry.revision,packageId,environment,
-                    draft.revisionDigest,inspected.get("configuration"),principal,draft.expiresAt,
+                    inspected.get("configuration"),principal,draft.expiresAt,
                     loadExecutionDefinition(packageId,environment,scenario),advancedLoadClosureRequest(draft));
         publishRegistryBoundDraft(draft.id,registry.revision,()->{
             expireDrafts();
@@ -4006,7 +4006,7 @@ final class ServerRuntime implements AutoCloseable {
                 new LinkedHashMap<>(preview),expiresAt,resourceDebugDraft,null);
         if(includeLiveSourceApproval)
             draft=draft.withLiveSourceApproval(liveSourceApproval(registry,registry.revision,packageId,
-                    String.valueOf(configuration.get("environment")),revision,configuration,principal,
+                    String.valueOf(configuration.get("environment")),configuration,principal,
                     expiresAt,runExecutionDefinition(draft),runClosureRequest(draft)));
         RunDraft storedDraft=draft;
         publishRegistryBoundDraft(storedDraft.id,registry.revision,()->{
@@ -5882,7 +5882,7 @@ final class ServerRuntime implements AutoCloseable {
     private static final String LIVE_SOURCE_APPROVAL_SCHEMA="att-live-source-approval/v1";
 
     private Map<String,Object> liveSourceApproval(PackageRegistry.Snapshot registry,String expectedRegistryRevision,
-            String packageId,String environment,String executionRevision,Object validatedConfiguration,
+            String packageId,String environment,Object validatedConfiguration,
             String principal,Instant expiresAt,JsonNode normalizedDefinition,WorkerRequest executionRequest) {
         String stage="reading trusted source context";
         try {
@@ -5896,31 +5896,40 @@ final class ServerRuntime implements AutoCloseable {
                         "Package registry changed after the execution draft was validated.");
             stage="checking trusted source context";validateLiveSourceContext(context);
             stage="resolving the live effective configuration";
-            // Read the live identity first, then compare it explicitly with the legacy
-            // validated draft. This keeps mismatch reporting deterministic while closure
-            // capture below still fences the expected execution revision in Worker.
+            // The legacy draft revision is a preview freshness token, not an approval
+            // identity. Compare the semantic configuration inputs, then use #448's live
+            // execution revision only as the Worker read-freshness fence for the closure.
             Map<String,Object> liveConfiguration=resolveLiveExecutionConfiguration(context,environment,null);
-            requireSameLiveApprovalConfiguration(priorConfiguration,liveConfiguration,executionRevision);
+            requireSameLiveApprovalConfiguration(priorConfiguration,liveConfiguration);
+            if(!java.util.Objects.equals(context.packageId(),liveConfiguration.get("packageId"))
+                    ||!java.util.Objects.equals(context.environment(),liveConfiguration.get("environment")))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The live effective configuration does not match the trusted Package and Environment context.");
+            String liveExecutionRevision=requiredLiveApprovalDigest(liveConfiguration,"executionRevisionDigest");
             String schemaDigest=requiredLiveApprovalDigest(liveConfiguration,"schemaRegistryDigest");
             if(context.workerSchemaRegistryDigest()==null||!context.workerSchemaRegistryDigest().equals(schemaDigest))
                 throw new LiveSourceApprovalUnavailable("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
                         "The validation Worker schema does not match the trusted server context.");
-            RevisionSet revisions=liveApprovalRevisions(context,liveConfiguration,executionRevision);
+            RevisionSet revisions=liveApprovalRevisions(context,liveConfiguration,liveExecutionRevision);
 
             // The first closure supplies the exact selected path list. Digest it, then repeat
             // semantic closure validation between observations and require the same paths.
             stage="resolving the first selected dependency closure";
             LiveSourceClosure first=resolveLiveSourceClosure(context,revisions,liveConfiguration,
-                    executionRevision,executionRequest);
+                    liveExecutionRevision,executionRequest);
             stage="digesting the first selected dependency closure";
             SelectedLiveSourcePaths firstPaths=selectedLiveSourcePaths(first,context,executionRequest);
             String before=LiveSourceIdentity.sourceDigest(context,firstPaths.packagePaths(),firstPaths.configPaths());
             stage="resolving the repeated selected dependency closure";
             LiveSourceClosure verified=resolveLiveSourceClosure(context,revisions,liveConfiguration,
-                    executionRevision,executionRequest);
+                    liveExecutionRevision,executionRequest);
             stage="checking the repeated selected dependency closure";
             SelectedLiveSourcePaths verifiedPaths=selectedLiveSourcePaths(verified,context,executionRequest);
-            if(!firstPaths.equals(verifiedPaths))
+            if(!firstPaths.equals(verifiedPaths)
+                    ||!java.util.Objects.equals(first.resolution().effectiveFingerprint,
+                            verified.resolution().effectiveFingerprint)
+                    ||!sameRevisionIdentity(first.resolution().revisions.environment,
+                            verified.resolution().revisions.environment))
                 throw new LiveSourceIdentity.StaleLiveSourceException(
                         "Selected dependency closure changed while validating the execution draft");
             String after=LiveSourceIdentity.sourceDigest(context,verifiedPaths.packagePaths(),verifiedPaths.configPaths());
@@ -5959,8 +5968,8 @@ final class ServerRuntime implements AutoCloseable {
         return Collections.unmodifiableMap(result);
     }
 
-    private static void requireSameLiveApprovalConfiguration(Map<String,Object> validated,Map<String,Object> live,
-                                                              String executionRevision) throws LiveSourceApprovalUnavailable {
+    private static void requireSameLiveApprovalConfiguration(Map<String,Object> validated,Map<String,Object> live)
+            throws LiveSourceApprovalUnavailable {
         for(String key:List.of("packageId","environment","manifestDigest","globalDigest",
                 "configurationIdentity","schemaRegistryDigest")) {
             if(!validated.containsKey(key)||!live.containsKey(key)
@@ -5968,10 +5977,6 @@ final class ServerRuntime implements AutoCloseable {
                 throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
                         "Live Package or Config identity differs from the validated execution draft.");
         }
-        if(!executionRevision.equals(live.get("executionRevisionDigest"))
-                ||!executionRevision.equals(live.get("packageRevision")))
-            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
-                    "Live Package source differs from the validated execution draft.");
     }
 
     private static String requiredLiveApprovalDigest(Map<String,Object> configuration,String key)
@@ -5988,16 +5993,14 @@ final class ServerRuntime implements AutoCloseable {
         String packageId=context.packageId(),environment=context.environment();
         String manifest=requiredLiveApprovalDigest(configuration,"manifestDigest");
         String global=requiredLiveApprovalDigest(configuration,"globalDigest");
-        String effective=requiredLiveApprovalDigest(configuration,"configurationIdentity");
         String schema=requiredLiveApprovalDigest(configuration,"schemaRegistryDigest");
         return new RevisionSet(
                 RevisionIdentity.of(RevisionKind.PACKAGE_REGISTRATION,packageId,context.packageRegistryRevision()),
                 null,null,
                 RevisionIdentity.of(RevisionKind.PACKAGE_MANIFEST,packageId,manifest),
                 RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,ChangeSetPublisher.CENTRAL_SCOPE_ID,global),
-                RevisionIdentity.of(RevisionKind.EFFECTIVE_CONFIG,packageId+"@"+environment,effective),
-                new att.server.api.source.SourceManagementContracts.RevisionIdentity(
-                        RevisionKind.ENVIRONMENT,environment,packageId,effective),
+                null,
+                null,
                 RevisionIdentity.of(RevisionKind.ENGINE_SCHEMA,"embedded-engine-schema",schema),
                 null,null,
                 RevisionIdentity.of(RevisionKind.EXECUTION_REVISION,packageId+"@"+environment,executionRevision));
@@ -6042,25 +6045,47 @@ final class ServerRuntime implements AutoCloseable {
     private static void verifyLiveSourceClosure(ResolvedLiveSourceContext context,RevisionSet expected,
             att.server.api.source.SourceManagementContracts.EffectiveResolution closure,String executionRevision)
             throws LiveSourceApprovalUnavailable {
-        if(closure==null||!java.util.Objects.equals(context.packageId(),closure.packageId)
-                ||!java.util.Objects.equals(context.environment(),closure.environment)||closure.revisions==null
-                ||!closure.complete||closure.effectiveFingerprint==null
-                ||!sameRevisionIdentity(expected.packageRegistration,closure.revisions.packageRegistration)
-                ||!sameRevisionIdentity(expected.configSource,closure.revisions.configSource)
-                ||!sameRevisionIdentity(expected.manifest,closure.revisions.manifest)
-                ||!sameRevisionIdentity(expected.engineSchema,closure.revisions.engineSchema)
-                ||!sameRevisionIdentity(expected.environment,closure.revisions.environment)
-                ||closure.revisions.executionRevisionDigest==null
-                ||!executionRevision.equals(closure.revisions.executionRevisionDigest.revision)
-                ||closure.revisions.effectiveConfig==null
-                ||!sameRevisionIdentity(expected.effectiveConfig,closure.revisions.effectiveConfig)
+        if(closure==null||closure.revisions==null||!closure.complete
+                ||closure.effectiveFingerprint==null||!closure.effectiveFingerprint.matches("[a-f0-9]{64}"))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                    "The Worker did not return a complete selected execution dependency closure.");
+        if(!java.util.Objects.equals(context.packageId(),closure.packageId)
+                ||!java.util.Objects.equals(context.environment(),closure.environment))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The selected closure resolved a different Package or Environment than the trusted context.");
+        if(!sameRevisionIdentity(expected.packageRegistration,closure.revisions.packageRegistration))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-REGISTRY-STALE",
+                    "Package registration changed while resolving the selected dependency closure.");
+        if(!sameRevisionIdentity(expected.configSource,closure.revisions.configSource)
+                ||!sameRevisionIdentity(expected.manifest,closure.revisions.manifest))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Live Package or Config identity changed while resolving the selected dependency closure.");
+        if(!sameRevisionIdentity(expected.engineSchema,closure.revisions.engineSchema))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
+                    "The selected closure used a different Worker schema identity than the trusted context.");
+        if(!validLiveEnvironmentRevision(context,closure.revisions.environment))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                    "The selected closure did not return a valid Environment identity.");
+        if(closure.revisions.effectiveConfig==null
                 ||!closure.effectiveFingerprint.equals(closure.revisions.effectiveConfig.revision))
             throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
-                    "The selected execution dependency closure was incomplete or did not match the validated runtime identity.");
+                    "The selected closure returned inconsistent effective dependency identities.");
+        if(closure.revisions.executionRevisionDigest==null
+                ||!executionRevision.equals(closure.revisions.executionRevisionDigest.revision))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Live Package source changed while resolving the selected dependency closure.");
         if(closure.dependencies==null||closure.dependencies.stream().anyMatch(dependency->dependency==null
                 ||dependency.certainty==att.server.api.source.SourceManagementContracts.ReferenceCertainty.UNKNOWN))
             throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
                     "The selected execution closure contains unresolved dependencies.");
+    }
+
+    private static boolean validLiveEnvironmentRevision(ResolvedLiveSourceContext context,
+            att.server.api.source.SourceManagementContracts.RevisionIdentity revision) {
+        return revision!=null&&revision.kind==RevisionKind.ENVIRONMENT
+                &&java.util.Objects.equals(revision.scopeId,context.environment())
+                &&java.util.Objects.equals(revision.qualifier,context.packageId())
+                &&revision.revision!=null&&revision.revision.matches("[a-f0-9]{64}");
     }
 
     private SelectedLiveSourcePaths selectedLiveSourcePaths(LiveSourceClosure closure,

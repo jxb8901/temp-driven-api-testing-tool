@@ -62,11 +62,12 @@ class ServerRuntimeNativeRunTest {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
             Map<String,Object> draft=runtime.createRunDraft(nativeRun("first"),"alice");
             @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
-            assertNotNull(approval);assertEquals("unavailable",approval.get("status"),approval.toString());
+            assertNotNull(approval);assertEquals("validated",approval.get("status"),approval.toString());
             assertEquals(Boolean.FALSE,approval.get("dispatchable"));
-            @SuppressWarnings("unchecked") Map<String,Object> diagnostic=(Map<String,Object>)approval.get("diagnostic");
-            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",diagnostic.get("code"),diagnostic.toString());
-            assertTrue(String.valueOf(diagnostic.get("summary")).contains("Live Package source differs"),diagnostic.toString());
+            @SuppressWarnings("unchecked") Map<String,Object> identity=(Map<String,Object>)approval.get("identity");
+            assertNotNull(identity,approval.toString());
+            assertTrue(String.valueOf(identity.get("sourceDigest")).matches("[a-f0-9]{64}"));
+            assertTrue(String.valueOf(identity.get("executionFingerprint")).matches("[a-f0-9]{64}"));
             assertTrue(runtime.store.jobIds(10).isEmpty(),"Approval validation does not create a Job");
             assertTrue(runtime.store.schedules().isEmpty(),"Approval validation does not create a schedule");
             JsonNode approvalOnlySchedule=ServerRuntime.JSON.valueToTree(Map.of(

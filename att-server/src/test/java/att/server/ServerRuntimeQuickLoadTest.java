@@ -53,7 +53,11 @@ class ServerRuntimeQuickLoadTest {
             quick.put("model","virtualUsers");quick.set("input",ServerRuntime.JSON.valueToTree(Map.of("inputs",Map.of("value","draft"))));
             quick.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","1s")));
             Map<String,Object> quickDraft=runtime.createQuickLoadDraft(quick,"alice");
-            assertNonDispatchableLoadApproval(quickDraft);
+            Map<String,Object> quickIdentity=assertNonDispatchableLoadApproval(quickDraft);
+            Map<String,Object> repeatedQuickIdentity=assertNonDispatchableLoadApproval(
+                    runtime.createQuickLoadDraft(quick,"alice"));
+            assertEquals(quickIdentity.get("sourceDigest"),repeatedQuickIdentity.get("sourceDigest"),
+                    "An unchanged selected live closure has a stable logical digest");
             @SuppressWarnings("unchecked") Map<String,Object> quickApproval=(Map<String,Object>)quickDraft.get("liveSourceApproval");
             com.fasterxml.jackson.databind.node.ObjectNode quickSubmit=ServerRuntime.JSON.createObjectNode();
             quickSubmit.put("packageId","p");quickSubmit.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(quickApproval));
@@ -63,10 +67,14 @@ class ServerRuntimeQuickLoadTest {
                     "load",Map.of("users",1,"duration","1s"),
                     "workloads",List.of(Map.of("id","form","load",Map.of("users",1),
                             "target",Map.of("type","template","id","FORM"),"inputs",Map.of("value","draft"))));
+            Files.writeString(templateRoot.resolve("template.yaml"),Files.readString(templateRoot.resolve("template.yaml"))
+                    +"\n# selected source byte change\n");
             com.fasterxml.jackson.databind.node.ObjectNode advanced=ServerRuntime.JSON.createObjectNode();
             advanced.put("packageId","p");advanced.set("scenario",ServerRuntime.JSON.valueToTree(scenario));
             Map<String,Object> advancedDraft=runtime.createAdvancedLoadDraft(advanced,"alice");
-            assertNonDispatchableLoadApproval(advancedDraft);
+            Map<String,Object> advancedIdentity=assertNonDispatchableLoadApproval(advancedDraft);
+            assertNotEquals(quickIdentity.get("sourceDigest"),advancedIdentity.get("sourceDigest"),
+                    "A selected Package byte change changes the live approval source digest");
             @SuppressWarnings("unchecked") Map<String,Object> advancedApproval=(Map<String,Object>)advancedDraft.get("liveSourceApproval");
             com.fasterxml.jackson.databind.node.ObjectNode advancedSubmit=ServerRuntime.JSON.createObjectNode();
             advancedSubmit.put("packageId","p");advancedSubmit.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(advancedApproval));
@@ -82,14 +90,15 @@ class ServerRuntimeQuickLoadTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static void assertNonDispatchableLoadApproval(Map<String,Object> draft) {
+    private static Map<String,Object> assertNonDispatchableLoadApproval(Map<String,Object> draft) {
         Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
         assertNotNull(approval);assertEquals("att-live-source-approval/v1",approval.get("schemaVersion"));
-        assertEquals("unavailable",approval.get("status"),approval.toString());
+        assertEquals("validated",approval.get("status"),approval.toString());
         assertEquals(Boolean.FALSE,approval.get("dispatchable"));
-        Map<String,Object> diagnostic=(Map<String,Object>)approval.get("diagnostic");
-        assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",diagnostic.get("code"),diagnostic.toString());
-        assertTrue(String.valueOf(diagnostic.get("summary")).contains("Live Package source differs"),diagnostic.toString());
+        Map<String,Object> identity=(Map<String,Object>)approval.get("identity");
+        assertNotNull(identity,approval.toString());assertTrue(String.valueOf(identity.get("sourceDigest")).matches("[a-f0-9]{64}"));
+        assertTrue(String.valueOf(identity.get("executionFingerprint")).matches("[a-f0-9]{64}"));
+        return identity;
     }
 
     @Test void quickLoadDraftOmitsDebugImportsAndRunsOnlyExplicitLoadTestdata() throws Exception {
@@ -172,11 +181,10 @@ class ServerRuntimeQuickLoadTest {
             assertTrue(brokenFlowError.diagnostics.toString().contains("suggestion"),brokenFlowError.diagnostics.toString());
             Map<String,Object> draft=runtime.createQuickLoadDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
             @SuppressWarnings("unchecked") Map<String,Object> quickApproval=(Map<String,Object>)draft.get("liveSourceApproval");
-            assertNotNull(quickApproval);assertEquals("unavailable",quickApproval.get("status"),quickApproval.toString());
+            assertNotNull(quickApproval);assertEquals("validated",quickApproval.get("status"),quickApproval.toString());
             assertEquals(Boolean.FALSE,quickApproval.get("dispatchable"));
-            @SuppressWarnings("unchecked") Map<String,Object> quickDiagnostic=(Map<String,Object>)quickApproval.get("diagnostic");
-            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",quickDiagnostic.get("code"),quickDiagnostic.toString());
-            assertTrue(String.valueOf(quickDiagnostic.get("summary")).contains("Live Package source differs"),quickDiagnostic.toString());
+            @SuppressWarnings("unchecked") Map<String,Object> quickIdentity=(Map<String,Object>)quickApproval.get("identity");
+            assertNotNull(quickIdentity);assertTrue(String.valueOf(quickIdentity.get("sourceDigest")).matches("[a-f0-9]{64}"));
             assertTrue(runtime.store.jobIds(10).isEmpty(),"Quick Load approval validation creates no Job");
             assertTrue(runtime.store.schedules().isEmpty(),"Quick Load approval validation creates no schedule");
             com.fasterxml.jackson.databind.node.ObjectNode approvalOnlyQuickSubmit=ServerRuntime.JSON.createObjectNode();
@@ -220,11 +228,10 @@ class ServerRuntimeQuickLoadTest {
             try { advancedDraft=runtime.createAdvancedLoadDraft(advancedBody,"alice"); }
             catch(ServerRuntime.DraftValidationException invalid) { throw new AssertionError(invalid.diagnostics.toString(),invalid); }
             @SuppressWarnings("unchecked") Map<String,Object> advancedApproval=(Map<String,Object>)advancedDraft.get("liveSourceApproval");
-            assertNotNull(advancedApproval);assertEquals("unavailable",advancedApproval.get("status"),advancedApproval.toString());
+            assertNotNull(advancedApproval);assertEquals("validated",advancedApproval.get("status"),advancedApproval.toString());
             assertEquals(Boolean.FALSE,advancedApproval.get("dispatchable"));
-            @SuppressWarnings("unchecked") Map<String,Object> advancedDiagnostic=(Map<String,Object>)advancedApproval.get("diagnostic");
-            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",advancedDiagnostic.get("code"),advancedDiagnostic.toString());
-            assertTrue(String.valueOf(advancedDiagnostic.get("summary")).contains("Live Package source differs"),advancedDiagnostic.toString());
+            @SuppressWarnings("unchecked") Map<String,Object> advancedIdentity=(Map<String,Object>)advancedApproval.get("identity");
+            assertNotNull(advancedIdentity);assertTrue(String.valueOf(advancedIdentity.get("sourceDigest")).matches("[a-f0-9]{64}"));
             assertTrue(runtime.store.schedules().isEmpty(),"Advanced Load approval validation creates no schedule");
             com.fasterxml.jackson.databind.node.ObjectNode approvalOnlyAdvancedSubmit=ServerRuntime.JSON.createObjectNode();
             approvalOnlyAdvancedSubmit.put("packageId","p");approvalOnlyAdvancedSubmit.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(advancedApproval));

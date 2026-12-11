@@ -196,15 +196,19 @@ class ServerRuntimeInspectionTest {
         Path libs=Files.createDirectory(temp.resolve("debug-draft-WEB-INF-lib"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-server-api",Path.of("att-server-api/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
         String classpath=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
         for(String element:classpath.split(java.util.regex.Pattern.quote(System.getProperty("path.separator")))) {
             Path candidate=Path.of(element);if(Files.isRegularFile(candidate)&&candidate.toString().endsWith(".jar")
                     &&!candidate.getFileName().toString().startsWith("att-worker-")&&!candidate.getFileName().toString().startsWith("att-engine-")) {
-                Path target=libs.resolve(candidate.getFileName());try{Files.createSymbolicLink(target,candidate);}catch(Exception unsupported){Files.copy(candidate,target);}
+                Path target=libs.resolve(candidate.getFileName());if(!Files.exists(target))try{Files.createSymbolicLink(target,candidate);}catch(Exception unsupported){Files.copy(candidate,target);}
             }
         }
         ServerRuntime runtime=new ServerRuntime(ServerConfig.load(configFile),libs.toString());
         try {
+            Map<String,Object> liveEffective=runtime.inspectPackageConfiguration("p","effective","SIT","alice");
+            assertEquals(WorkerRuntimeClasspath.schemaRegistryDigestIfPresent(libs),liveEffective.get("schemaRegistryDigest"),
+                    "The trusted runtime Schema Registry identity must match the live Worker resolution");
             Map<String,Object> page=runtime.inspectResource("p","list","template",null,null,10,null,"alice");
             @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)page.get("items");
             String resourceId=String.valueOf(items.get(0).get("resourceId"));
@@ -218,10 +222,11 @@ class ServerRuntimeInspectionTest {
             assertFalse(draft.toString().contains("123456789"));assertFalse(draft.toString().contains("violet-123"));
             @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
             assertNotNull(approval);assertEquals("att-live-source-approval/v1",approval.get("schemaVersion"));
-            assertEquals("unavailable",approval.get("status"),approval.toString());assertEquals(Boolean.FALSE,approval.get("dispatchable"));
-            @SuppressWarnings("unchecked") Map<String,Object> diagnostic=(Map<String,Object>)approval.get("diagnostic");
-            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",diagnostic.get("code"),diagnostic.toString());
-            assertTrue(String.valueOf(diagnostic.get("summary")).contains("Live Package source differs"),diagnostic.toString());
+            assertEquals("validated",approval.get("status"),approval.toString());assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> identity=(Map<String,Object>)approval.get("identity");
+            assertNotNull(identity,approval.toString());
+            assertTrue(String.valueOf(identity.get("sourceDigest")).matches("[a-f0-9]{64}"));
+            assertTrue(String.valueOf(identity.get("executionFingerprint")).matches("[a-f0-9]{64}"));
             assertFalse(approval.toString().contains(packageRoot.toString()),"The handoff does not expose trusted absolute roots");
             assertFalse(approval.containsKey("draftId"));assertFalse(approval.containsKey("jobId"));
             assertTrue(runtime.store.jobIds(10).isEmpty(),"Approval validation does not create a Job");
