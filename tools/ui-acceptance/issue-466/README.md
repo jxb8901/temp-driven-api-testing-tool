@@ -55,6 +55,27 @@ ATT_466_ASSERT_CANDIDATE=1 \
 
 The script records `registry-before.json`, `registry-after.json`, and `registry-removal.jsonl` under the fixture directory. It checks the normal read-only package catalog after restart, unavailable-route text, preserved UAT context, no default-Package fallback, no authoring request, and no browser error. Registry and route data are disposable.
 
+## M0-only pending-draft restart control
+
+This control establishes whether the M0 draft loss is already caused by an ordinary Server restart. Use a fresh marked M0 fixture and evidence directory; do not reuse the candidate-upgrade fixture. The stock fixture first performs the safe role/browser probe and seeds one synthetic published history record plus one unpublished ChangeSet through the supported package-only M0 path as the authorized shared-editor. It stops Tomcat before the control step.
+
+Set the caller-supplied path variables as described above and run from the repository root. The fixture state and evidence paths must be fresh, private, outside the checkouts, and disjoint from each other and the Tomcat installation.
+
+    export ATT_466_TOMCAT_HOME
+    export JAVA_HOME="$JAVA_17_HOME"
+    ATT_466_STATE_DIR="$ATT_466_STATE_ROOT/m0-restart-control" \
+    ATT_466_EVIDENCE_DIR="$ATT_466_EVIDENCE_ROOT/m0-restart-seed" \
+    ATT_466_SEED_EXISTING_UPGRADE=1 \
+      sh tools/ui-acceptance/issue-466/run-stock.sh "$ATT_466_M0_CHECKOUT" container 24802 package-only
+    ATT_466_STATE_DIR="$ATT_466_STATE_ROOT/m0-restart-control" \
+    ATT_466_EVIDENCE_DIR="$ATT_466_EVIDENCE_ROOT/m0-restart-control" \
+    ATT_466_TOMCAT_HOME="$ATT_466_TOMCAT_HOME" JAVA_HOME="$JAVA_17_HOME" \
+      sh tools/ui-acceptance/issue-466/run-m0-restart-control.sh "$ATT_466_M0_CHECKOUT" 24803
+
+The restart harness requires a non-root user, the exact M0 commit and deployed WAR, a stopped disposable marker with container auth and package-only flag, separate fixture/evidence/checkouts/Tomcat paths, and an unused loopback port before it starts. It restarts the same WAR and data. The authorized editor reads source history, then the harness uses the supported Validate action to look up the pending ChangeSet ID. Validate cannot publish or discard; if the draft unexpectedly remains available, the probe records that fact and leaves it pending. The harness records before/after publication bytes, source-store active and identity hashes, H2 file hashes, route results and clean Tomcat shutdown in its evidence directory.
+
+The M0 control confirmed that the pending source ChangeSet is already lost on ordinary restart. The retained publication record, published bytes and active revision pointers remained stable. The entire H2 file hash may change when Tomcat reopens and closes it; compare the source publication audit row and source identities separately rather than treating the whole database file as a byte-stable artifact. No persisted pending source ChangeSet, Package Manifest or Package SUT Metrics draft store was found in the M0 publishers; durable publication history is separate. The sanitized result is in the QA report's phase-1c-m0-restart-control.json artifact.
+
 ## Upgrade disposable M0 data
 
 Use a dedicated M0 stock fixture that completed the operational smoke. Keep its package and data paths in place while replacing the WAR and matching Local runtime jar, so its on-disk Package and Central Runtime Config SourceRevisionStore identities remain valid. Before swapping artifacts, the script snapshots the complete fixture under `m0-before-upgrade/`, records the H2 checksum, and verifies both revision-store identities against their original paths. It changes only this disposable fixture, never the separate M0 comparison evidence or either checkout.
