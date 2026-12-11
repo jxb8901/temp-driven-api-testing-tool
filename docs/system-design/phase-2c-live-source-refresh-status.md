@@ -22,15 +22,11 @@ Package refresh invalidates only that Package's browser inspection projection. S
 
 ## Identity status
 
-The current source identity is **Unknown** on inspection and configuration views because those read routes do not return a comparable live-source digest. Validation status uses only explicit 64-character SHA-256 fields named `currentSourceDigest` and `validatedSourceDigest` when a route supplies them:
+Inspection and configuration projections remain **Unknown** for current live-source identity. Their cache epochs, package index, manifest revision, and activation status do not provide the selected-closure digest.
 
-- **Current**: both fields are present and match.
-- **Stale**: both fields are present and differ.
-- **Unknown**: either field is unavailable or invalid.
+RUN, DEBUG, and LOAD draft responses carry #449's selected-closure `liveSourceApproval`. Studio displays its validated logical digest and dispatchability. The digest belongs to that validation only. In the Explorer embedded Debug flow, the UI can compare identities only after the user receives a successful scoped Package refresh acknowledgement and then explicitly validates the same target and input again. No validation is started automatically by refresh. The comparison requires two complete, unexpired identities and matching Package, Environment, target definition, registry revision/generation, Global Config path, Server/runtime schema, and authenticated principal. The per-validation `executionFingerprint` is not compared because expiry changes for each validation. A matching source digest is **Current**; a changed source digest is **Stale**; a failed or unavailable refresh/revalidation, expired or incomplete identity, or changed selection/session remains **Unknown**. The last usable validation identity and the latest safe diagnostic are retained when revalidation is unavailable.
 
-Legacy `revisionDigest`, `sourceRevision`, package-manifest revision, and activation-status fields do not supply the current live-source identity. Prior validation records remain available as history.
-
-RUN, DEBUG, and LOAD draft responses carry #449's selected-closure `liveSourceApproval`. Studio displays only its validated logical digest and dispatchability flag. The digest is the identity verified at that validation; the current identity outside that check remains **Unknown** until another validation. Revalidate after external edits. The handoff has `dispatchable=false` and does not enable or change legacy Job admission. This slice does not infer a digest from older state or add dispatch.
+Other RUN and LOAD validation screens continue to report **Unknown** outside their individual validation until they are wired to the same acknowledged-refresh and explicit-revalidation comparison. Legacy `revisionDigest`, `sourceRevision`, package-manifest revision, refresh epoch, cached result, and activation-status fields never supply current live-source identity. The handoff has `dispatchable=false`; the comparison does not authorize legacy Run Now or change Job admission. No polling, automatic revalidation, new endpoint, or dispatch is added.
 
 ## Restart limits
 

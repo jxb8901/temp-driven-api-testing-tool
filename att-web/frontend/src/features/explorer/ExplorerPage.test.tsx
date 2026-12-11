@@ -9,7 +9,7 @@ import { ConfigurationExplorer } from './ConfigurationExplorer';
 import { TypedSidecarForm } from './TypedSidecarForm';
 import { inspectionCache } from '../../inspectionCache';
 import { ApiError } from '../../types';
-import type { ConfigurationResponse, ExplorerApi, JsonObject, ResourceDetail, ResourceIdentity, ResourcePage, ResourceSummary } from './types';
+import type { ConfigurationResponse, ExplorerApi, JsonObject, ResourceDetail, ResourceIdentity, ResourcePage, ResourceQuery, ResourceSummary } from './types';
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -170,6 +170,66 @@ describe('Explorer source viewer', () => {
     await settle();
     expect(invalidatePackage).toHaveBeenCalledWith('payments');
     expect(onRefreshRegistry).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps identity Unknown until the scoped refresh is acknowledged and the same Debug request is explicitly revalidated', async () => {
+    const template = resource('template', 'checkout');
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    let identitySequence = 0;
+    const approval = (sourceDigest: string) => ({
+      schemaVersion: 'att-live-source-approval/v1', status: 'validated', dispatchable: false,
+      identity: {
+        schemaVersion: 'att-live-execution-identity/v1', sourceDigest, definitionDigest: 'b'.repeat(64),
+        packageId: 'payments', packageRegistryRevision: 'registry-r1', packageRegistryGeneration: 7,
+        globalConfigPath: 'config/global.yaml', environment: 'UAT', serverVersion: '4.7.0',
+        serverCommit: 'server-commit', workerSchemaRegistryDigest: 'c'.repeat(64), principal: 'owner@example.test',
+        executionFingerprint: `opaque-per-validation-${++identitySequence}`, expiresAt,
+      },
+    });
+    const listResources = vi.fn(async (_packageId: string, _query: ResourceQuery) => ({ items: [template], total: 1, nextCursor: null }));
+    const previewRun = vi.fn()
+      .mockResolvedValueOnce({ draftId: 'draft-before-refresh', previewYaml: 'accepted: true', liveSourceApproval: approval('a'.repeat(64)) })
+      .mockResolvedValueOnce({ draftId: 'draft-after-refresh', previewYaml: 'accepted: true', liveSourceApproval: approval('d'.repeat(64)) })
+      .mockResolvedValueOnce({ draftId: 'draft-after-second-refresh', previewYaml: 'accepted: true', liveSourceApproval: approval('d'.repeat(64)) });
+    const submitRun = vi.fn(async () => ({ jobId: 'should-not-run' }));
+    const submitDebug = vi.fn(async () => ({ jobId: 'should-not-run' }));
+    const api = apiWith({
+      listResources,
+      getResource: vi.fn(async () => ({ resource: template, definition: { name: 'Checkout' } })),
+      getDebugForm: vi.fn(async () => ({ target: { type: 'template' as const, id: 'checkout' }, input: {} })),
+      previewRun,
+      submitRun,
+      submitDebug,
+    });
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'checkout' }} environment="UAT"
+      registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
+    await settle();
+
+    click(button('Run this target'));
+    await settle();
+    click(button('Validate and preview'));
+    await settle();
+    expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+    expect(container.textContent).toContain('a'.repeat(64));
+
+    click(button('Refresh resources'));
+    await settle();
+    expect(listResources.mock.calls.some(([, query]) => query.refresh === true)).toBe(true);
+    expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+
+    click(button('Validate and preview'));
+    await settle();
+    expect(container.textContent).toContain('Current source identityStale');
+    expect(container.textContent).toContain('d'.repeat(64));
+
+    click(button('Refresh resources'));
+    await settle();
+    click(button('Validate and preview'));
+    await settle();
+    expect(container.textContent).toContain('Current source identityCurrent');
+    expect(previewRun).toHaveBeenCalledTimes(3);
+    expect(submitRun).not.toHaveBeenCalled();
+    expect(submitDebug).not.toHaveBeenCalled();
   });
 
   it('distinguishes browseable metadata from unresolved execution dependencies', async () => {
