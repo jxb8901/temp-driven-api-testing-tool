@@ -2221,24 +2221,24 @@ final class ServerRuntime implements AutoCloseable {
         catch(Exception unavailable){return false;}
     }
     Map<String,Object> sutMetricSources(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=resolveLiveSourceContext(null,null);
+        ResolvedLiveSourceContext context=liveSutSourceContext();
         Map<String,Object> result=sutMetrics.listSources(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        validateLiveSourceContext(context);return result;
+        return withLiveSourceContext(result,context);
     }
     Map<String,Object> sutMetricProfiles(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=resolveLiveSourceContext(null,null);
+        ResolvedLiveSourceContext context=liveSutSourceContext();
         Map<String,Object> result=sutMetrics.listProfiles(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        validateLiveSourceContext(context);return result;
+        return withLiveSourceContext(result,context);
     }
     Map<String,Object> sutMetricSourcesV2(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=resolveLiveSourceContext(null,null);
+        ResolvedLiveSourceContext context=liveSutSourceContext();
         Map<String,Object> result=sutMetrics.listMetricSources(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        validateLiveSourceContext(context);return result;
+        return withLiveSourceContext(result,context);
     }
     Map<String,Object> sutMetricGroups(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=resolveLiveSourceContext(null,null);
+        ResolvedLiveSourceContext context=liveSutSourceContext();
         Map<String,Object> result=sutMetrics.listGroups(admin,context.globalConfigPath(),context.globalConfigRoot());
-        validateLiveSourceContext(context);return result;
+        return withLiveSourceContext(result,context);
     }
     Map<String,Object> packageSutMetricsCatalog(String packageId,String environment,String principal,boolean admin) throws Exception {
         ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
@@ -2254,13 +2254,53 @@ final class ServerRuntime implements AutoCloseable {
                 packageId,root,context.globalConfigPath(),context.globalConfigRoot(),selectedEnvironment,
                 null,null,Set.of(),List.of(),framework);
         Map<String,Object> catalog=sutMetrics.packageCatalog(root,packageId,selectedEnvironment,principal,admin,catalogContext);
-        validateLiveSourceContext(context);
         catalog.put("canEdit",false);
-        return catalog;
+        return withLiveSourceContext(catalog,context);
     }
-    Map<String,Object> testSutMetricSource(String id) throws Exception { return sutMetrics.testSource(id); }
-    Map<String,Object> previewSutMetrics(Map<String,Object> observability,String principal,boolean admin) {
-        return sutMetrics.previewResolution(observability,principal,admin);
+    Map<String,Object> testSutMetricSource(String id) throws Exception {
+        ResolvedLiveSourceContext context=liveSutSourceContext();
+        Map<String,Object> result=sutMetrics.testSource(id,context.globalConfigPath(),context.globalConfigRoot());
+        return withLiveSourceContext(result,context);
+    }
+    Map<String,Object> previewSutMetrics(Map<String,Object> observability,String principal,boolean admin) throws Exception {
+        ResolvedLiveSourceContext context=liveSutSourceContext();
+        Map<String,Object> result=sutMetrics.previewResolution(observability,principal,admin,
+                context.globalConfigPath(),context.globalConfigRoot());
+        return withLiveSourceContext(result,context);
+    }
+
+    private ResolvedLiveSourceContext liveSutSourceContext() throws Exception {
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(null,null);
+        String environment=new att.config.FrameworkConfigLoader().loadGlobalDiscovery(
+                context.globalConfigPath(),context.globalConfigRoot(),null).environment();
+        return context.withEnvironment(environment);
+    }
+
+    private Map<String,Object> withLiveSourceContext(Map<String,Object> result,ResolvedLiveSourceContext context) throws Exception {
+        List<Map<String,Object>> scopes=new ArrayList<>();
+        scopes.add(liveSourceMigrationScope("CENTRAL_RUNTIME_CONFIG",ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,context.globalConfigRoot()));
+        if(context.packageId()!=null)scopes.add(liveSourceMigrationScope("PACKAGE_SOURCE",context.packageId(),
+                ChangeSetPublisher.PACKAGE_SOURCE,context.packageRoot()));
+        boolean reconciliationRequired=scopes.stream().anyMatch(scope->!"MATCHED".equals(scope.get("state")));
+        result.put("sourceContext",sutFields("sourceRole","LIVE","packageId",context.packageId(),
+                "environment",context.environment(),"runtimeIdentity",sutFields("serverVersion",context.serverVersion(),
+                        "serverCommit",context.serverCommit(),"workerSchemaRegistryDigest",context.workerSchemaRegistryDigest()),
+                "migrationHandoff",sutFields("schemaVersion","att-live-source-migration-handoff/v1",
+                        "state",reconciliationRequired?"RECONCILIATION_REQUIRED":"NO_DIVERGENCE_DETECTED",
+                        "scopes",scopes,"executionCutover",sutFields("state","BLOCKED_PENDING_PHASE_3",
+                                "ownerIssue","#447","liveApprovalDispatchEnabled",Boolean.FALSE))));
+        validateLiveSourceContext(context);
+        return result;
+    }
+
+    private Map<String,Object> liveSourceMigrationScope(String scope,String id,String domain,Path root) {
+        try {
+            boolean matches=sourceFileTransaction.configuredSourceMatchesActive(domain,id,root);
+            return sutFields("scope",scope,"id",id,"state",matches?"MATCHED":"DIVERGED");
+        } catch(Exception unavailable) {
+            return sutFields("scope",scope,"id",id,"state","UNVERIFIED");
+        }
     }
     Map<String,Object> sutMetricsJob(String id,String principal,boolean admin,String range,String step,String targetId,
                                      String profilePath,int offset,int limit,String queryId,boolean live) throws Exception {
@@ -2784,7 +2824,9 @@ final class ServerRuntime implements AutoCloseable {
             String packageSourceRevision=requiredDigest(source.get("packageSourceRevision"),"Package source revision");
             String executionRevision=requiredDigest(source.get("executionRevisionDigest"),"Package execution revision");
             afterRevisionObserved.run();
-            Map<String,Object> configuration=resolveLiveExecutionConfiguration(context,null,executionRevision);
+            Map<String,Object> configuration;
+            try { configuration=resolveLiveExecutionConfiguration(context,null,executionRevision); }
+            catch(StaleCursorException changed) { throw new StaleDraftException(); }
             context=context.withEnvironment((String)configuration.get("environment"));
             // Configuration is resolved by a separate Worker inspection. If package
             // source, Manifest or Central Runtime Config changed between the two,
@@ -5000,13 +5042,11 @@ final class ServerRuntime implements AutoCloseable {
     String captureValidationSourceRevision(ValidationPlan plan) {
         if(plan==null||plan.all)return null;
         try {
-            Path root=plan.packageId==null?centralSourceRoot():packageRoot(plan.packageId);
-            if(root==null)return null;
-            if(plan.packageId!=null)validatePackageRoot(root);
-            WorkerRequest request=inspectionRequest(plan.packageId,root,plan.environment);
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(plan.packageId,plan.environment);
+            WorkerRequest request=liveInspectionRequest(context);
             request.inspectionAction="validation-revision";
-            request.inspectionSharedConfiguration=Boolean.valueOf(plan.packageId==null);
-            Object revision=executeInspection(root,request).get("sourceRevision");
+            request.inspectionSharedConfiguration=Boolean.valueOf(context.sharedConfiguration());
+            Object revision=executeLiveInspection(context,request).get("sourceRevision");
             return revision instanceof String&&((String)revision).matches("[a-f0-9]{64}")?(String)revision:null;
         } catch(Exception unavailable) { return null; }
     }
@@ -5119,7 +5159,7 @@ final class ServerRuntime implements AutoCloseable {
     private static void validateValidationId(String id) {if(id==null||!VALIDATION_ID.matcher(id).matches())throw new NotFoundException();}
     private void verifyValidationRecordAccess(Map<String,Object> record) throws Exception {
         String packageId=(String)record.get("packageId"),environment=(String)record.get("environment");
-        if(packageId!=null) {Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);}
+        if(packageId!=null)validateLiveSourceContext(resolveLiveSourceContext(packageId,environment));
         if(packageId!=null&&environment!=null)config.packageConfiguration.authorizeEnvironment(environment,true);
     }
 
@@ -6607,7 +6647,9 @@ final class ServerRuntime implements AutoCloseable {
         if(offset<0||limit<1||limit>TESTDATA_RECORD_MAX_PAGE_SIZE)
             throw new IllegalArgumentException("Testdata pagination is invalid");
         String selected=environment==null||environment.isBlank()?null:inspectionEnvironment(environment,"environment");
-        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,selected);Path root=context.packageRoot();
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,selected);
+        context=context.withEnvironment(resolveLiveEnvironment(context,environment));
+        Path root=context.packageRoot();
         WorkerRequest request=liveInspectionRequest(context);request.inspectionType="configuration";
         request.inspectionEnvironment=selected;
         request.inspectionAction="testdata-records";request.inspectionResourceId=descriptorId;request.inspectionSection=descriptorId;
@@ -6680,6 +6722,12 @@ final class ServerRuntime implements AutoCloseable {
             if(selected.equalsIgnoreCase(other))throw new IllegalArgumentException("left and right environments must differ");
         }
         ResolvedLiveSourceContext context=resolveLiveSourceContext(shared?null:packageId,selected);
+        if(!shared&&"compare".equals(action)) {
+            config.packageConfiguration.authorizeEnvironment(selected,true);
+            config.packageConfiguration.authorizeEnvironment(other,true);
+        } else if(!shared&&("effective".equals(action)||"testdata-records".equals(action))) {
+            context=context.withEnvironment(resolveLiveEnvironment(context,environment));
+        }
         Path root=context.workerRoot();
         WorkerRequest request=liveInspectionRequest(context);
         request.inspectionSharedConfiguration=shared;
@@ -7305,11 +7353,12 @@ final class ServerRuntime implements AutoCloseable {
                     packageRegistry.markWarming(key.packageId(),registry.revision);
                     boolean ready=false;
                     try {
-                        Path root=packageRoot(key.packageId());
-                        if(root==null)continue; // Missing packages never affect Server startup.
-                        WorkerRequest request=inspectionRequest(key.packageId(),root,key.environment());
+                        ResolvedLiveSourceContext context=resolveLiveSourceContext(registry,key.packageId(),key.environment());
+                        Path root=context.workerRoot();
+                        WorkerRequest request=liveInspectionRequest(context);
                         request.inspectionAction="list";request.inspectionType="template";request.inspectionLimit=1;request.inspectionOffset=0;
                         Map<String,Object> response=worker.request(root,request);
+                        validateLiveSourceContext(context);
                         if(!response.containsKey("errorCode")){worker.warmed.add(stateKey);ready=true;}
                     } catch(Exception ignored) { /* No package contents or paths in background failure logs. */ }
                     finally {
