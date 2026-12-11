@@ -178,6 +178,62 @@ class ServerRuntimeQuickLoadTest {
         }
     }
 
+    @Test void quickLoadApprovalRejectsLegacyPolicyNormalizationWhenLivePolicyChanged() throws Exception {
+        Path allowed=Files.createDirectory(temp.resolve("quick-divergence-packages"));
+        Path packageRoot=Files.createDirectory(allowed.resolve("p"));
+        Path templateRoot=Files.createDirectories(packageRoot.resolve("templates/FORM"));
+        Files.createDirectories(packageRoot.resolve("load"));Files.createDirectories(packageRoot.resolve("testcase"));
+        Files.writeString(templateRoot.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FORM\n"
+                +"description: Quick Load divergence fixture\nactions:\n  log:\n    type: log\n    message: '${EXEC.INPUT.value}'\n");
+        Path policy=packageRoot.resolve("load/load.visualuser.yaml");
+        Files.writeString(policy,"schemaVersion: att-load/v1.6\nload: {users: 1, duration: 1s}\n");
+        Path runtimeConfig=Files.createDirectories(temp.resolve("quick-divergence-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path data=temp.resolve("quick-divergence-data");
+        Path serverConfig=temp.resolve("quick-divergence-server.yaml");
+        Files.writeString(serverConfig,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  inlineLoad: {enabled: true}\n  inspection: {enabled: true, maxConcurrent: 1, timeoutMs: 30000}\n"
+                +"  scheduling: {enabled: true}\nworkers: {maxConcurrent: 1, queuedLimit: 2, maxConcurrentLoad: 1}\n"
+                +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
+                +"  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+        Path libs=Files.createDirectories(temp.resolve("quick-divergence-libs"));
+        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
+            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString())) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            Path legacyPin=runtime.packageRoot("p");
+            assertTrue(Files.readString(legacyPin.resolve("load/load.visualuser.yaml")).contains("users: 1"));
+            com.fasterxml.jackson.databind.node.ObjectNode request=ServerRuntime.JSON.createObjectNode();
+            request.put("packageId","p");request.put("model","virtualUsers");
+            request.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));
+            request.set("input",ServerRuntime.JSON.valueToTree(Map.of("inputs",Map.of("value","stable"))));
+            SourceFileTransaction mirrorTransaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
+            Path registeredRoot=packageRoot.toRealPath();
+            mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);
+            Map<String,Object> draft;
+            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot)) {
+                Files.writeString(policy,"schemaVersion: att-load/v1.6\nload: {users: 2, duration: 1s}\n");
+                assertTrue(Files.readString(legacyPin.resolve("load/load.visualuser.yaml")).contains("users: 1"));
+                draft=runtime.createQuickLoadDraft(request,"alice");
+            }
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval,draft.toString());assertEquals("unavailable",approval.get("status"),draft.toString());
+            assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> diagnostic=(Map<String,Object>)approval.get("diagnostic");
+            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",diagnostic.get("code"),draft.toString());
+            assertTrue(draft.toString().contains("users=1")||draft.toString().contains("users: 1"),
+                    "The legacy preview remains tied to the pinned policy: "+draft);
+            assertTrue(runtime.store.jobIds(10).isEmpty());assertTrue(runtime.store.schedules().isEmpty());
+        }
+    }
+
     @Test void quickLoadDraftOmitsDebugImportsAndRunsOnlyExplicitLoadTestdata() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("quick-load-packages"));Path packageRoot=Files.createDirectory(allowed.resolve("p"));
         Path templates=Files.createDirectories(packageRoot.resolve("templates/FORM"));Files.createDirectories(packageRoot.resolve("testcase"));

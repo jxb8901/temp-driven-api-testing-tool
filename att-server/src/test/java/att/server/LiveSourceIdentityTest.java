@@ -13,12 +13,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LiveSourceIdentityTest {
@@ -137,6 +140,36 @@ class LiveSourceIdentityTest {
                 "operator", expiry.plusSeconds(1)).executionFingerprint());
         assertEquals(digest, digest(context(source, "prod", "registry-1", 7,
                 "4.7.0", "commit-a", "schema-a")));
+    }
+
+    @Test void publicSensitiveApprovalHidesDefinitionDigestsAndMalformedIdentityFailsClosed() throws Exception {
+        Fixture source=fixture(temp.resolve("public-handoff"));
+        String digest=digest(context(source));
+        LiveSourceIdentity.ValidatedExecutionIdentity identity=approval(context(source),definition(),digest,digest);
+        Map<String,Object> handoff=new LinkedHashMap<>();
+        handoff.put("schemaVersion","att-live-source-approval/v1");handoff.put("status","validated");
+        handoff.put("dispatchable",Boolean.FALSE);handoff.put("identity",identity.handoffView());
+
+        Map<String,Object> sensitive=ServerRuntime.publicLiveSourceApprovalView(handoff,true);
+        @SuppressWarnings("unchecked") Map<String,Object> sensitiveIdentity=(Map<String,Object>)sensitive.get("identity");
+        assertEquals(digest,sensitiveIdentity.get("sourceDigest"));
+        assertFalse(sensitiveIdentity.containsKey("definitionDigest"));
+        assertFalse(sensitiveIdentity.containsKey("executionFingerprint"));
+        assertFalse(sensitiveIdentity.containsKey("packageLogicalPaths"));
+        assertFalse(sensitiveIdentity.containsKey("configLogicalPaths"));
+
+        Map<String,Object> ordinary=ServerRuntime.publicLiveSourceApprovalView(handoff,false);
+        @SuppressWarnings("unchecked") Map<String,Object> ordinaryIdentity=(Map<String,Object>)ordinary.get("identity");
+        assertTrue(String.valueOf(ordinaryIdentity.get("definitionDigest")).matches("[a-f0-9]{64}"));
+        assertTrue(String.valueOf(ordinaryIdentity.get("executionFingerprint")).matches("[a-f0-9]{64}"));
+
+        Map<String,Object> malformed=new LinkedHashMap<>(handoff);
+        malformed.put("identity",List.of("not an identity map"));malformed.put("unexpected","must not escape");
+        Map<String,Object> safe=ServerRuntime.publicLiveSourceApprovalView(malformed,false);
+        assertEquals("unavailable",safe.get("status"));
+        assertEquals(Boolean.FALSE,safe.get("dispatchable"));
+        assertFalse(safe.containsKey("identity"));
+        assertFalse(safe.containsKey("unexpected"));
     }
 
     @Test void approvalRejectsUnstableObservationsAndVerifierRejectsChangedOrExpiredCapture() throws Exception {

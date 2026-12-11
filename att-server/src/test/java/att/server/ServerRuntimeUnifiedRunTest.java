@@ -137,6 +137,82 @@ class ServerRuntimeUnifiedRunTest {
         }
     }
 
+    @Test void runApprovalRejectsChangedLiveCaseSelectionAgainstLegacyPreview() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
+        Path root=Files.createDirectories(allowed.resolve("p"));
+        Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
+        Path runtimeConfig=Files.createDirectories(temp.resolve("run-divergence-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),"schemaVersion: att-template/v3.6\nname: SIMPLE\n"
+                +"description: RUN divergence fixture\nactions:\n  show: {type: log, message: once}\n");
+        Path workbook=root.resolve("testcase/cases.xlsx");
+        writeCaseWorkbook(workbook,List.of("C1"));
+        Files.writeString(root.resolve("testcase/cases.yaml"),"schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n"
+                +"  sheet: default=Cases\n  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n    template: Template\n    required: true\n");
+        new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",
+                List.of(workbook),null,java.util.Set.of(),false));
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path data=temp.resolve("run-divergence-data");
+        Path server=temp.resolve("run-divergence-server.yaml");
+        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  auth: {mode: local}\n  inspection: {enabled: true, timeoutMs: 30000}\n"
+                +"  scheduling: {enabled: true}\nworkers: {maxConcurrent: 1, queuedLimit: 2}\n"
+                +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
+                +"  entries: {p: "+ServerRuntimeTestSupport.yaml(root)+"}\n");
+        Path libs=Files.createDirectory(temp.resolve("run-divergence-libs"));
+        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
+            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString())) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            Path legacyPin=runtime.packageRoot("p");
+            assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+            JsonNode definition=ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                    +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"all\":true}}");
+            SourceFileTransaction mirrorTransaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
+            Path registeredRoot=root.toRealPath();
+            mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);
+            Map<String,Object> draft;
+            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot)) {
+                writeCaseWorkbook(workbook,List.of("C2"));
+                assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")),
+                        "The legacy revision remains pinned while the live registered source changes");
+                draft=runtime.createRunDraft(definition,"alice");
+            }
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval,draft.toString());assertEquals("unavailable",approval.get("status"),draft.toString());
+            assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> diagnostic=(Map<String,Object>)approval.get("diagnostic");
+            assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",diagnostic.get("code"),draft.toString());
+            assertEquals(List.of("cases.default.C1"),draft.get("selectedCaseIds"),
+                    "The visible RUN draft remains tied to the legacy normalized preview");
+            assertTrue(runtime.store.jobIds(10).isEmpty());assertTrue(runtime.store.schedules().isEmpty());
+        }
+    }
+
+    private static void writeCaseWorkbook(Path workbook,List<String> ids) throws Exception {
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(workbook)) {
+            var sheet=book.createSheet("Cases");String[] columns={"ID","Tags","Template"};var header=sheet.createRow(0);
+            for(int index=0;index<columns.length;index++)header.createCell(index).setCellValue(columns[index]);
+            for(int index=0;index<ids.size();index++) {
+                var row=sheet.createRow(index+1);row.createCell(0).setCellValue(ids.get(index));
+                row.createCell(1).setCellValue("smoke");row.createCell(2).setCellValue("name: SIMPLE");
+            }
+            book.write(out);
+        }
+    }
+
+    private static int countWorkbookCases(Path workbook) throws Exception {
+        try(var input=Files.newInputStream(workbook);var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(input)) {
+            return Math.max(0,book.getSheet("Cases").getPhysicalNumberOfRows()-1);
+        }
+    }
+
     @Test void caseRunScheduleProjectsTopLevelFailFastAndAllowsDisable() throws Exception {
         Path root=Files.createDirectories(temp.resolve("failfast-package"));
         Files.createDirectories(root.resolve("testcase"));

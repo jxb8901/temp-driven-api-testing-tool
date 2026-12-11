@@ -220,13 +220,15 @@ class ServerRuntimeInspectionTest {
             body.set("input",ServerRuntime.JSON.valueToTree(form.get("input")));
             Map<String,Object> draft=runtime.createDebugDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
             assertFalse(draft.toString().contains("123456789"));assertFalse(draft.toString().contains("violet-123"));
+            assertEquals(Boolean.TRUE,draft.get("redacted"),"The fixture must exercise the redacted-draft response path");
             @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
             assertNotNull(approval);assertEquals("att-live-source-approval/v1",approval.get("schemaVersion"));
             assertEquals("validated",approval.get("status"),approval.toString());assertEquals(Boolean.FALSE,approval.get("dispatchable"));
             @SuppressWarnings("unchecked") Map<String,Object> identity=(Map<String,Object>)approval.get("identity");
             assertNotNull(identity,approval.toString());
             assertTrue(String.valueOf(identity.get("sourceDigest")).matches("[a-f0-9]{64}"));
-            assertTrue(String.valueOf(identity.get("executionFingerprint")).matches("[a-f0-9]{64}"));
+            assertFalse(identity.containsKey("definitionDigest"),"Sensitive normalized input must not expose an offline guessing digest");
+            assertFalse(identity.containsKey("executionFingerprint"),"Sensitive execution identity must not expose a definition-derived fingerprint");
             assertFalse(approval.toString().contains(packageRoot.toString()),"The handoff does not expose trusted absolute roots");
             assertFalse(approval.containsKey("draftId"));assertFalse(approval.containsKey("jobId"));
             assertTrue(runtime.store.jobIds(10).isEmpty(),"Approval validation does not create a Job");
