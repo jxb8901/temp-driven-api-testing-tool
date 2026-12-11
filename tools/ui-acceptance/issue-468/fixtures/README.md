@@ -48,6 +48,36 @@ approval/status, legacy submit, or dispatch. Those rows remain `NOT RUN` or
 `PENDING` in the acceptance matrix. Do not count documentation verification
 or local Package validation as product acceptance evidence.
 
+## Rerun and compare the preparation smoke
+
+The script is not wired into CI; the review checked `.github` for a call to
+`prepare-and-validate.py` on 2026-12-11 UTC and found none. Before a later
+comparison, run it from the intended clean checkout and preserve its stdout as
+a new, dated local artifact:
+
+```sh
+python3 -B tools/ui-acceptance/issue-468/fixtures/prepare-and-validate.py > /tmp/issue-468-fixture-preparation.json
+```
+
+Compare the recorded source commit and `workingTreeCleanAtCapture`, exact ATT
+version, six command exit codes and summaries, selected-target hashes, mode,
+and same-ID descriptor hashes against the previous artifact. Ignore only the
+timestamp. A dirty checkout must be corrected and rerun before treating its
+commit as a reproducible fixture reference. The script records that it creates
+only disposable copies and runs CLI `VALIDATE`; the network, endpoint, Tool,
+Job, and external-service counters are explicitly marked **not measured**.
+Their no-call scope is by construction of this script and the VALIDATE entry
+point, not instrumented traffic evidence. For actual endpoint counts, use
+receiving counters on the two disposable loopback mocks during the packaged
+API/UI test.
+
+The current six invocations are SIT-only and do not validate UAT, alternate
+Global Config roots, or each individual mutation. Add those as explicit
+matrix invocations in the isolated final comparison and record their own
+results; do not extrapolate coverage from the six SIT summaries. The final
+paired comparison still requires the explicitly accepted Phase 1 baseline and
+the exact integrated Phase 2 candidate.
+
 ## Copy isolated fixture trees
 
 Use a new, private temporary directory for every baseline/candidate run. Copy

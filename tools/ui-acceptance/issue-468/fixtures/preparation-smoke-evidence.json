@@ -1,6 +1,19 @@
 {
-  "externalServicesStarted": false,
-  "networkRequestsMadeByThisScript": false,
+  "evidenceSchemaVersion": 2,
+  "executionEvidence": {
+    "externalServicesStarted": {
+      "basis": "By construction: the preparation script has no service-start operation.",
+      "measured": false
+    },
+    "networkRequestsMade": {
+      "basis": "By construction: the script invokes only local CLI VALIDATE; it has no network client or transport counter. This is not host-wide network instrumentation.",
+      "measured": false
+    },
+    "toolsOrJobsExecuted": {
+      "basis": "By construction: the script invokes only CLI VALIDATE and does not submit Server Jobs; there is no Tool or Job execution counter.",
+      "measured": false
+    }
+  },
   "packageValidationRunCount": 6,
   "packageValidationRuns": [
     {
@@ -121,7 +134,9 @@
   "recordedAtUtc": "2026-12-11T10:51:15+00:00",
   "sameIdSutBinding": {
     "bothEndpointsAreExampleInvalid": true,
-    "endpointRequestsMade": 0,
+    "endpointRequestCount": null,
+    "endpointRequestCountBasis": "By construction: VALIDATE parses inert descriptors; the prep script performs no SUT transport call. This count is not instrumented.",
+    "endpointRequestCountMeasured": false,
     "id": "phase2d-prometheus",
     "legacyDescriptorSha256": "7574d394deed042a75470c9be6a4f76cfb06f88243f2c3c969b0cf546d9c0436",
     "legacyUrl": "https://prometheus-legacy-sit.example.invalid",
@@ -149,6 +164,7 @@
   },
   "source": "tools/ui-acceptance/issue-468/fixtures/live-source",
   "temporaryDataDeletedOnExit": true,
-  "toolsOrJobsExecuted": false,
-  "verifiedCodeCommit": "17888c51031c5aa30e63267c2de9f86a796faa8a"
+  "recordedCodeCommit": "17888c51031c5aa30e63267c2de9f86a796faa8a",
+  "workingTreeCleanAtCapture": null,
+  "workingTreeStatusEvidence": "not captured by the original smoke run"
 }

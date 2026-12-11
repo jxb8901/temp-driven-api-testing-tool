@@ -13,12 +13,13 @@ state, approval, or dispatch boundary was exercised.
 | Phase 1 reference | `4.7.0` commit `eb52c9fe5f13908c407530be5abcc2b9318a2760`; #466 withholds overall Phase 1 acceptance, so this is a reference pending acceptance. |
 | Candidate source | PR #477 exact head `b1f81a102e08267bf797527a787be0eea22474ec`, detached in `/Users/jeffrey/dev/att-468-debug-refresh-candidate`; source version is `4.6.2`. |
 | Candidate WAR | `/Users/jeffrey/dev/att-468-debug-refresh-evidence/tomcat/webapps/tools#att.war`, SHA-256 `d280a69cbf44c6464ee45dd14dd7f5ffb4f12d451414baf8c387c2af5c86a74f`. |
-| Hosted PR checks | #472 run `48773541974` succeeded; #475 run `48776060967` failed in Server unit/auth tests; #477 run `48780466161` failed in Server/full-distribution and Java 8 dependency jobs, cancelled the frontend job, and skipped UI browser acceptance; #476 run `48768124195` completed all eight jobs successfully. No reruns were started. |
-| Stack state | #472, #475, and #477 remain drafts; final #449 approval route and identity wiring are pending. The #476 review plan remains a draft. No integrated Phase 2 candidate exists. |
+| Hosted PR checks | #472 head `854262a0ce14d2a257630367840d94d9ac9afcb8`, run `48791736117`, completed all eight jobs successfully. #475 current head `e7c3492178c0e204115700fb92ea2a9d59b7cbfa`, run `48794700417`, failed only Java 17 Server unit/auth: `ApiServletIntegratedLimitsTest.packageFileIndexPagesCanonicalReferencesWithCallSitesAndRejectsStaleCursors` expected 409 but got 200; the other seven jobs passed. #477 head `b1f81a102e08267bf797527a787be0eea22474ec`, run `48780466161`, failed Server/full-distribution (`ServerWarUiIT.packagedWarServesAuthenticatedUiAssetsUnderNonRootContext`, Playwright exit 1) and Java 8 CLI/Engine/Worker (`StageTemplateRunnerTest.primitiveArrayElementsAreRedactedWhenEchoedAlone`, expected `false` but got `true` for value `5678`), cancelled frontend, and skipped UI browser acceptance; its other four jobs passed. #476 published head `4cda836ede87a0309184e5f3c0c870be6150221c`, run `48792312558`, completed with Server/full-distribution cancelled and the other seven jobs passing. No manual reruns were started. |
+| Stack state | #472, #475, and #477 remain drafts; final #449 approval route and identity wiring are pending. #477 still has merge base `05f535f833e8073bc1b6a30f1d3f3a7eb8e5f89e`, while current #475 is `e7c3492178c0e204115700fb92ea2a9d59b7cbfa`; GitHub compare reports 8 ahead / 6 behind. No integrated Phase 2 candidate exists. #476 remains a review-only draft. |
 
-The PR runs were read on 2026-12-11 UTC. A green #476 documentation/fixture
-run is not candidate product acceptance. The #472/#475/#477 results do not
-form a fully green stacked gate.
+The PR runs and exact refs were read on 2026-12-11 UTC. A green #476
+documentation/fixture run is not candidate product acceptance. The
+#472/#475/#477 refs do not form a fully green, current stacked gate; #477 must
+be restacked onto current #475 and all required checks must pass.
 
 ## Local setup and build evidence
 
@@ -70,13 +71,20 @@ epoch behavior, API result, SUT query, or bounded-workload measurement was
 captured. The manual unlock/sign-in handoff had already been sent, so no
 duplicate prompt was sent in this preflight.
 
-The Mac was locked at the computer-use boundary and automatic unlock failed.
-Manual unlock and local synthetic-account sign-in were requested. Until that
-entry point is available, the run remains blocked at authentication. The next
-step is to reuse the running disposable Tomcat and open
-`http://127.0.0.1:18080/tools/att/ui/`; do not rebuild or start Run Now or a
-Schedule. If authenticated Studio becomes available, create only a
-non-dispatchable Debug draft and capture redacted request/response evidence.
+After Jeffrey confirmed the Mac unlocked, the existing WAR was rechecked at
+SHA-256 `d280a69cbf44c6464ee45dd14dd7f5ffb4f12d451414baf8c387c2af5c86a74f`
+and the candidate source worktree remained at PR #477 head
+`b1f81a102e08267bf797527a787be0eea22474ec`; no rebuild was performed. On
+2026-12-11 at 21:50 local time, the existing disposable Tomcat was restarted
+with its explicit local `ATT_HOME` and `ATT_SERVER_CONFIG` and deployed that
+WAR successfully on `127.0.0.1:18080`. Chrome opened the isolated Studio URL,
+but returned `ERR_INVALID_AUTH_CREDENTIALS`; the Tomcat access log records a
+second `GET /tools/att/ui/` as HTTP `401` at 21:54 local time. There was no
+authenticated API request, Debug draft, or refresh. The Mac was locked again
+at the browser boundary despite the earlier unlock confirmation. No login
+bypass, auth-policy edit, or credential change was attempted. The UI portion
+remains blocked pending normal authentication through the synthetic fixture
+principal.
 
 ## Fixture preparation smoke — separate from the WAR attempt
 
@@ -92,8 +100,14 @@ that file was not counted in the CLI `cases` summary; do not label the fixture
 as having no case-definition files. These six validations are not six
 Testcase executions: their summaries report zero cases and suites, and the
 smoke ran no Testcase, Tool, or Job. The fixture descriptor hashes differ by
-side, both URLs are `.example.invalid`, and measured endpoint requests were
-zero. The script deleted its temporary data on exit.
+side and both URLs are `.example.invalid`. The previous evidence JSON's
+network, endpoint, Tool, Job, and service-start zero/false fields were
+hard-coded by the preparation harness, not instrumented counts. They now read
+as explicitly **not measured** with a by-construction basis: this script calls
+only local CLI `VALIDATE` and has no service-start operation, network client,
+transport counter, Tool caller, or Server Job submission. This does not
+establish host-wide network isolation or measure requests at a receiver. The
+script deletes its temporary data on exit.
 
 Covered by that smoke: fixture-pair shape, selected-default file/hash
 differences, executable-mode metadata, same-ID descriptor input differences,
@@ -126,22 +140,33 @@ The matrix additions in `phase-2d-qa.md` are planned checks, not test results:
 
 Still not covered in this checkpoint: actual Studio Debug draft, same-request
 refresh and revalidation, unchanged-source `Current`, changed-source `Stale`,
-missing/expired or changed auth/selection `Unknown`, redaction, failed-auth
-epoch behavior, bounded refresh coalescing, exact live digest, public status,
-legacy `draftId`-only submit and zero new-path dispatch trace, UAT, complete
-RUN/LOAD regressions, and any positive #449 approval/status verification.
-These remain pending and the final #449/#447 gates remain closed.
+missing/expired or changed auth/selection `Unknown`, public redaction and
+sensitive-digest behavior, failed-auth global epoch behavior, bounded refresh
+coalescing, exact live digest, legacy `draftId`-only submit and zero new-path
+dispatch trace, UAT/alternate Config, complete RUN/Quick/Advanced LOAD
+regressions, and any positive #449 approval/status verification. These remain
+pending and the final #449/#447 gates remain closed.
+
+The six prep invocations are SIT-only. No UAT, alternate Config root, or
+per-mutation validation was run. CI does not invoke the fixture smoke; use the
+documented rerun and hash/summary comparison procedure in the fixture README.
+`recordedCodeCommit` names the original checkout at
+`17888c51031c5aa30e63267c2de9f86a796faa8a`; the original capture did not
+record whether that checkout was clean, and it does not equal the current
+#476 head. New smoke output now records both the source commit and
+working-tree cleanliness.
 
 ## Checkpoint and rerun boundary
 
-Before this documentation-only follow-up, the #476 worktree was clean at
-published head `99b69cb8acd23e7d3afaea37a99490937aa4c793`. The candidate source
-worktree remains clean at detached head `b1f81a102e08267bf797527a787be0eea22474ec`;
-generated build outputs are ignored. The isolated evidence directory is
-outside both worktrees. This follow-up changes only QA documentation; no CI
-rerun was requested. The paired Phase 1 /
-Phase 2 comparison remains gated on explicit Phase 1 acceptance and the final
-integrated Phase 2 candidate.
+Before this docs-only follow-up, the #476 worktree was clean at published head
+`4cda836ede87a0309184e5f3c0c870be6150221c`. The candidate source worktree
+remains clean at detached head `b1f81a102e08267bf797527a787be0eea22474ec`;
+the deployed WAR hash is recorded above. The isolated evidence directory is
+outside both worktrees. This follow-up changes only QA docs, fixture evidence
+semantics, and a docs inventory generator; it changes no production code. No
+manual CI rerun was requested. The normal branch update will trigger its
+ordinary CI run. The paired Phase 1 / Phase 2 comparison remains gated on
+explicit Phase 1 acceptance and the final integrated Phase 2 candidate.
 
 When the entry point is available, continue in the existing isolated
 environment and record the exact request IDs, HTTP status, redacted principal,

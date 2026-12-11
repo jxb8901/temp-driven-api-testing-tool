@@ -104,15 +104,35 @@ def main() -> None:
         text=True,
         stdout=subprocess.PIPE,
     ).stdout.strip()
+    working_tree_status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=ROOT,
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE,
+    ).stdout
     evidence: dict[str, object] = {
+        "evidenceSchemaVersion": 2,
         "recordedAtUtc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "verifiedCodeCommit": revision,
+        "recordedCodeCommit": revision,
+        "workingTreeCleanAtCapture": working_tree_status == "",
         "scope": "local fixture preparation and read-only CLI Package validation",
         "source": "tools/ui-acceptance/issue-468/fixtures/live-source",
         "temporaryDataDeletedOnExit": True,
-        "externalServicesStarted": False,
-        "networkRequestsMadeByThisScript": False,
-        "toolsOrJobsExecuted": False,
+        "executionEvidence": {
+            "externalServicesStarted": {
+                "measured": False,
+                "basis": "By construction: this preparation script has no service-start operation.",
+            },
+            "networkRequestsMade": {
+                "measured": False,
+                "basis": "By construction: the script invokes only local CLI VALIDATE; it has no network client or transport counter. This is not host-wide network instrumentation.",
+            },
+            "toolsOrJobsExecuted": {
+                "measured": False,
+                "basis": "By construction: the script invokes only CLI VALIDATE and does not submit Server Jobs; there is no Tool or Job execution counter.",
+            },
+        },
         "placeholderEnvironmentVariables": list(PLACEHOLDER_NAMES),
         "packageValidationRuns": [],
     }
@@ -233,7 +253,9 @@ def main() -> None:
             "liveDescriptorSha256": sha256(binding_source_live),
             "legacyDescriptorSha256": sha256(binding_source_legacy),
             "bothEndpointsAreExampleInvalid": True,
-            "endpointRequestsMade": 0,
+            "endpointRequestCount": None,
+            "endpointRequestCountMeasured": False,
+            "endpointRequestCountBasis": "By construction: VALIDATE parses inert descriptors; the prep script performs no SUT transport call. This count is not instrumented.",
         }
     evidence["packageValidationRunCount"] = len(evidence["packageValidationRuns"])
     print(json.dumps(evidence, indent=2, sort_keys=True))
