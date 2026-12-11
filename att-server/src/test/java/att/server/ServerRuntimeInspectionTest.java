@@ -303,8 +303,8 @@ class ServerRuntimeInspectionTest {
             assertTrue(publicReport.contains("check=effective-executable"),publicReport);
             assertTrue(publicReport.contains("commandRole=MEMBER"),publicReport);
             assertTrue(publicReport.contains("resolvedPath=tools/exehelper.sh"),publicReport);
-            assertTrue(publicReport.contains("sourceRole=REVISION"),publicReport);
-            assertTrue(publicReport.contains("posixMode=r--r--r--"),publicReport);
+            assertTrue(publicReport.contains("sourceRole=LIVE"),publicReport);
+            assertTrue(publicReport.contains("posixMode=rw-r--r--"),publicReport);
             assertTrue(publicReport.contains("effectiveExecutable=false"),publicReport);
             assertTrue(publicReport.contains(requestId),publicReport);
             assertFalse(publicReport.contains(executableRoot.toRealPath().toString()),publicReport);
@@ -314,8 +314,8 @@ class ServerRuntimeInspectionTest {
             String protectedLog=protectedLogs.stream().filter(value->value.contains("requestId="+requestId))
                     .findFirst().orElseThrow(()->new AssertionError("No protected log correlated to "+requestId+": "+protectedLogs));
             assertTrue(protectedLog.contains("stage=validation.executable.effective-executable"),protectedLog);
-            assertTrue(protectedLog.contains("packageRoot="+nonExecutableRevision.toRealPath()),protectedLog);
-            assertTrue(protectedLog.contains("resolvedExecutable="+nonExecutableRevision.resolve("tools/exehelper.sh").toRealPath()),protectedLog);
+            assertTrue(protectedLog.contains("packageRoot="+nonExecutableRoot.toRealPath()),protectedLog);
+            assertTrue(protectedLog.contains("resolvedExecutable="+nonExecutable.toRealPath()),protectedLog);
             assertFalse(protectedLog.contains(decoy.toRealPath().toString()),protectedLog);
             assertTrue(protectedLog.contains("commandRole=MEMBER"),protectedLog);
             assertTrue(protectedLog.contains("workerIdentity="),protectedLog);
@@ -331,31 +331,31 @@ class ServerRuntimeInspectionTest {
             assertTrue(dispatcherReport.contains("commandRole=GROUP_DISPATCHER"),dispatcherReport);
             assertTrue(dispatcherReport.contains("field\":\"script[0]"),dispatcherReport);
             assertTrue(dispatcherReport.contains("resolvedPath=tools/dispatcher.sh"),dispatcherReport);
-            String dispatcherExecutablePath=nonExecutableDispatcherRevision.resolve("tools/dispatcher.sh").toRealPath().toString();
+            String dispatcherExecutablePath=nonExecutableDispatcher.toRealPath().toString();
             assertTrue(protectedLogs.stream().anyMatch(value->value.contains("requestId="+dispatcherRequestId)
                     &&value.contains("commandRole=GROUP_DISPATCHER")
                     &&value.contains("resolvedExecutable="+dispatcherExecutablePath)));
 
-            // Mode-only edits do not advance the retained source revision yet; record both directions for #447.
+            // Standalone Validate reads effective live permissions, while the retained legacy snapshot stays isolated.
             Files.setPosixFilePermissions(executable,nonExecutablePermissions);
             assertFalse(Files.isExecutable(executable));
-            assertTrue(Files.isExecutable(runtime.packageRoot("p").resolve("tools/exehelper.sh")));
-            Map<String,Object> retainedExecutable=runtime.validateVNext(executablePlan,"alice");
-            assertEquals("PASS",retainedExecutable.get("overallStatus"),retainedExecutable.toString());
+            assertTrue(Files.isExecutable(executableRevision.resolve("tools/exehelper.sh")));
+            Map<String,Object> liveNonExecutable=runtime.validateVNext(executablePlan,"alice");
+            assertEquals("INVALID",liveNonExecutable.get("overallStatus"),liveNonExecutable.toString());
+            assertTrue(ServerRuntime.JSON.writeValueAsString(liveNonExecutable).contains("sourceRole=LIVE"));
 
             Files.setPosixFilePermissions(nonExecutable,executablePermissions);
             assertTrue(Files.isExecutable(nonExecutable));
-            assertFalse(Files.isExecutable(runtime.packageRoot("n").resolve("tools/exehelper.sh")));
+            assertTrue(Files.isExecutable(executableRevision.resolve("tools/exehelper.sh")));
+            assertFalse(Files.isExecutable(nonExecutableRevision.resolve("tools/exehelper.sh")));
             runtime.close();
             runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString());
-            Map<String,Object> retainedNonExecutable=runtime.validateVNext(nonExecutablePlan,"alice");
-            String restartedRequestId=String.valueOf(retainedNonExecutable.get("requestId"));
-            assertEquals("INVALID",retainedNonExecutable.get("overallStatus"),retainedNonExecutable.toString());
-            assertEquals(sourceRevision,String.valueOf(((Map<?,?>)retainedNonExecutable.get("context")).get("sourceRevision")));
-            assertTrue(ServerRuntime.JSON.writeValueAsString(retainedNonExecutable).contains("sourceRole=REVISION"));
-            String retainedExecutablePath=nonExecutableRevision.resolve("tools/exehelper.sh").toRealPath().toString();
-            assertTrue(protectedLogs.stream().anyMatch(value->value.contains("requestId="+restartedRequestId)
-                    &&value.contains("resolvedExecutable="+retainedExecutablePath)));
+            Map<String,Object> liveExecutable=runtime.validateVNext(nonExecutablePlan,"alice");
+            String restartedRequestId=String.valueOf(liveExecutable.get("requestId"));
+            assertEquals("PASS",liveExecutable.get("overallStatus"),liveExecutable.toString());
+            assertEquals(sourceRevision,String.valueOf(((Map<?,?>)liveExecutable.get("context")).get("sourceRevision")));
+            assertFalse(protectedLogs.stream().anyMatch(value->value.contains("requestId="+restartedRequestId)),
+                    "A passing validation should not emit a protected failure log");
         } finally {
             logger.removeHandler(capture);
             runtime.close();

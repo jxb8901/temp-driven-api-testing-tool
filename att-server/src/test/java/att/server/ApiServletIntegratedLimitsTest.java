@@ -470,6 +470,98 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
+    @Test void liveReadApisObserveExternalPackageAndGlobalConfigEditsWithoutMovingRevisionPointers() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("live-read-packages"));
+        Path packageRoot=createPackage(packages.resolve("p"));
+        Path template=Files.createDirectories(packageRoot.resolve("templates/SAMPLE")).resolve("template.yaml");
+        Files.writeString(template,"schemaVersion: att-template/v3.6\nname: SAMPLE\ndescription: Initial live source\nactions:\n"
+                +"  log:\n    type: log\n    message: safe\n");
+        Path runtimeConfig=sharedRuntimeConfig("live-read-runtime");
+        Path libs=workerLibraries("live-read-libs");
+        String resourceId;
+        String packageSourceRevisionBeforeEdit;
+        String executionRevisionBeforeEdit;
+        String packageRevisionStateAfterReads;
+        String globalConfigRevisionStateAfterReads;
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"live-read-data",DEFAULT_INSPECTION_TIMEOUT_MS,null,
+                libs)) {
+            ApiServlet servlet=servlet(runtime);
+            String packageRevisionState=revisionStoreState(packageRoot);
+            String globalConfigRevisionState=revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig));
+
+            Captured resources=invokeAs(servlet,"alice","GET","/packages/p/resources",
+                    Map.of("type","template"),new byte[0]);
+            JsonNode resourcePage=ServerRuntime.JSON.readTree(resources.body());
+            assertEquals(200,resources.status,new String(resources.body(),StandardCharsets.UTF_8));
+            assertEquals(1,resourcePage.path("items").size(),resourcePage.toString());
+            resourceId=resourcePage.path("items").get(0).path("resourceId").asText();
+            Captured initialScope=invokeAs(servlet,"alice","GET","/packages/p/scope",Collections.emptyMap(),new byte[0]);
+            JsonNode initialScopeBody=ServerRuntime.JSON.readTree(initialScope.body());
+            assertEquals(200,initialScope.status,initialScope.bodyText());
+            packageSourceRevisionBeforeEdit=initialScopeBody.path("packageSourceRevision").asText();
+            executionRevisionBeforeEdit=initialScopeBody.path("executionRevisionDigest").asText();
+
+            Files.writeString(template,"schemaVersion: att-template/v3.6\nname: SAMPLE\ndescription: External edit is live\nactions:\n"
+                    +"  log:\n    type: log\n    message: safe\n");
+            Files.writeString(runtimeConfig,Files.readString(runtimeConfig).replace("environment: SIT\n","environment: UAT\n")
+                    .replace("  SIT: {}\n","  SIT: {}\n  UAT: {}\n"));
+
+            Captured liveScope=invokeAs(servlet,"alice","GET","/packages/p/scope",Collections.emptyMap(),new byte[0]);
+            JsonNode liveScopeBody=ServerRuntime.JSON.readTree(liveScope.body());
+            assertEquals(200,liveScope.status,liveScope.bodyText());
+            assertNotEquals(packageSourceRevisionBeforeEdit,liveScopeBody.path("packageSourceRevision").asText(),
+                    "The execution preview scope must resolve the edited Package from its registered live root");
+            assertNotEquals(executionRevisionBeforeEdit,liveScopeBody.path("executionRevisionDigest").asText(),
+                    "The execution preview scope must bind the edited Global Config context");
+            assertEquals("UAT",liveScopeBody.path("environment").asText(),liveScopeBody.toString());
+
+            Captured source=invokeAs(servlet,"alice","GET","/packages/p/resources/template/"+resourceId+"/source",
+                    Collections.emptyMap(),new byte[0]);
+            JsonNode sourceBody=ServerRuntime.JSON.readTree(source.body());
+            assertEquals(200,source.status,new String(source.body(),StandardCharsets.UTF_8));
+            assertTrue(sourceBody.path("available").asBoolean(),sourceBody.toString());
+            assertTrue(sourceBody.path("text").asText().contains("External edit is live"),sourceBody.toString());
+
+            Captured configuration=invokeAs(servlet,"alice","GET","/packages/p/configuration",
+                    Collections.emptyMap(),new byte[0]);
+            assertEquals(200,configuration.status,new String(configuration.body(),StandardCharsets.UTF_8));
+            assertTrue(new String(configuration.body(),StandardCharsets.UTF_8).contains("UAT"),
+                    new String(configuration.body(),StandardCharsets.UTF_8));
+
+            String liveConfig=Files.readString(runtimeConfig);
+            Files.delete(runtimeConfig);
+            Captured missingConfig=invokeAs(servlet,"alice","GET","/packages/p/configuration",
+                    Collections.emptyMap(),new byte[0]);
+            assertEquals(400,missingConfig.status,missingConfig.bodyText());
+            assertTrue(missingConfig.bodyText().contains("Configured Global Config is missing or unreadable"),
+                    missingConfig.bodyText());
+            assertFalse(missingConfig.bodyText().contains(runtimeConfig.toString()),missingConfig.bodyText());
+            Files.writeString(runtimeConfig,liveConfig);
+
+            assertEquals(packageRevisionState,revisionStoreState(packageRoot),
+                    "Package reads must not create or move SourceRevisionStore pointers after an external edit");
+            assertEquals(globalConfigRevisionState,revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig)),
+                    "Global Config reads must not create or move SourceRevisionStore pointers after an external edit");
+            packageRevisionStateAfterReads=revisionStoreState(packageRoot);
+            globalConfigRevisionStateAfterReads=revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig));
+        }
+
+        try(ServerRuntime restarted=runtime(packages,runtimeConfig,"live-read-data",DEFAULT_INSPECTION_TIMEOUT_MS,null,libs)) {
+            String packageRevisionStateAfterRestart=revisionStoreState(packageRoot);
+            assertEquals(packageRevisionStateAfterReads,packageRevisionStateAfterRestart,
+                    "Restart must not import the configured Package mirror into a persistent revision");
+            assertEquals(globalConfigRevisionStateAfterReads,revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig)),
+                    "Restart after an external Config edit must not move the legacy revision pointer");
+            Captured source=invokeAs(servlet(restarted),"alice","GET","/packages/p/resources/template/"+resourceId+"/source",
+                    Collections.emptyMap(),new byte[0]);
+            JsonNode sourceBody=ServerRuntime.JSON.readTree(source.body());
+            assertEquals(200,source.status,source.bodyText());
+            assertTrue(sourceBody.path("text").asText().contains("External edit is live"),sourceBody.toString());
+            assertEquals(packageRevisionStateAfterRestart,revisionStoreState(packageRoot),
+                    "A live Package source read after restart must not move the legacy revision pointer");
+        }
+    }
+
     @Test void asynchronousValidationRecordIsDurableOwnerScopedAndCreatesNoJob() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("validation-record-packages"));
         createPackage(packages.resolve("payments"));
@@ -890,6 +982,19 @@ class ApiServletIntegratedLimitsTest {
             assertTrue(readerItem.path("authConfigured").asBoolean());
             assertFalse(readerItem.has("url"),readerItem.toString());
             assertFalse(readerList.bodyText().contains("PROM_TOKEN"),readerList.bodyText());
+
+            String globalConfigRevisionState=revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig));
+            Files.writeString(runtimeConfig,Files.readString(runtimeConfig).replace(
+                    "\"name\":\"Local Prometheus\"","\"name\":\"External Prometheus edit\""));
+            Captured externallyEditedList=invokeAs(servlet,"GET","/sut-metrics/sources",Collections.emptyMap(),
+                    new byte[0],"alice",Set.of(userRole));
+            JsonNode externallyEdited=ServerRuntime.JSON.readTree(externallyEditedList.body());
+            assertEquals(200,externallyEditedList.status,externallyEditedList.bodyText());
+            assertEquals("External Prometheus edit",externallyEdited.path("items").path(0).path("name").asText(),
+                    externallyEdited.toString());
+            assertEquals("LIVE",externallyEdited.path("configuration").path("state").asText(),externallyEdited.toString());
+            assertEquals(globalConfigRevisionState,revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig)),
+                    "SUT Metrics source reads must not move Central Config revision pointers");
 
             Captured otherReader=invokeAs(servlet,"GET","/sut-metrics/sources",Collections.emptyMap(),new byte[0],"bob",Set.of(userRole));
             JsonNode roleItem=ServerRuntime.JSON.readTree(otherReader.body()).path("items").path(0);
@@ -1752,6 +1857,22 @@ class ApiServletIntegratedLimitsTest {
         Files.createDirectories(root.resolve("templates"));
         Files.writeString(root.resolve("package.yaml"),"schemaVersion: att-package/v1\n");
         return root;
+    }
+
+    private static String revisionStoreState(Path sourceRoot) throws Exception {
+        Path canonical=sourceRoot.toRealPath();
+        String prefix="."+canonical.getFileName()+".att-source-revisions-";
+        List<Path> stores;
+        try(var entries=Files.list(canonical.getParent())) {
+            stores=entries.filter(path->path.getFileName().toString().startsWith(prefix)).toList();
+        }
+        assertEquals(1,stores.size(),"Expected one registered SourceRevisionStore for "+canonical.getFileName());
+        Path store=stores.get(0);
+        List<String> revisionIds;
+        try(var revisions=Files.list(store.resolve("revisions"))) {
+            revisionIds=revisions.map(path->path.getFileName().toString()).sorted().toList();
+        }
+        return Files.readString(store.resolve("active"))+"\n"+String.join("\n",revisionIds);
     }
 
     private Path sharedRuntimeConfig() throws Exception {

@@ -100,6 +100,23 @@ class SourceFileTransactionTest {
         assertPair(root, "deployment-a", "deployment-b");
     }
 
+    @Test void startupRecoveryCanPreservePackagePointerForLiveSourceReads() throws Exception {
+        Path root=initialTree();
+        Path data=Files.createDirectories(temp.resolve("live-source-recovery-data"));
+        SourceFileTransaction initial=new SourceFileTransaction(data,new SourcePublicationBarrier());
+        Path active=initial.pin(PACKAGE,SCOPE,root);
+        Files.writeString(root.resolve("templates/a.yaml"),"external edit",StandardCharsets.UTF_8);
+
+        SourceFileTransaction restarted=new SourceFileTransaction(data,new SourcePublicationBarrier());
+        assertEquals(0,restarted.recover(Map.of(PACKAGE+":"+SCOPE,root),ignored->{},false));
+
+        assertEquals(active,restarted.activeRevisionRoot(PACKAGE,SCOPE,root),
+                "Live-source startup recovery must leave the legacy Package pointer unchanged");
+        assertFalse(restarted.configuredSourceMatchesActive(PACKAGE,SCOPE,root),
+                "The live/legacy divergence remains detectable for migration reconciliation");
+        assertEquals("external edit",Files.readString(root.resolve("templates/a.yaml")));
+    }
+
     @Test void centralRevisionCapturesOnlyApprovedConfigSourcesAndPreservesUnrelatedInstallationFiles() throws Exception {
         String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
         Path root = Files.createDirectories(temp.resolve("att-home-central")).toRealPath();
