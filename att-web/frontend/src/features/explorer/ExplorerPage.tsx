@@ -1,16 +1,17 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from 'react';
 import { AppShellContext } from '../../AppShell';
 import { inspectionCache } from '../../inspectionCache';
-import { useInspectionRefresh } from '../../useInspectionRefresh';
+import { useAcknowledgedInspectionRefresh, useInspectionRefresh, useInspectionSessionEpoch } from '../../useInspectionRefresh';
 import { ResourceTree, resourceKey } from './ResourceTree';
 import { PackageFileCatalog } from './PackageFileCatalog';
 import { SourceViewer } from './SourceViewer';
 import { ActionInspector } from './ActionInspector';
 import { CodeEditor } from '../code/CodeEditor';
+import { compareLiveSourceApprovals, isCompleteLiveSourceApproval, liveSourceApprovalExpiresAt, LiveSourceApprovalStatus } from './LiveSourceApprovalStatus';
 import { useAccessibleConfirmation } from './useAccessibleConfirmation';
 import { TypedSidecarForm } from './TypedSidecarForm';
 import type { DebugDraftRequest, Diagnostic, DraftResponse, ExplorerApi, ExplorerPageProps, JsonObject, PackageSutMetricsCatalog,
-  ResourceIdentity, ResourceReference, ResourceSortField, ResourceSummary } from './types';
+  ResourceIdentity, ResourcePage, ResourceReference, ResourceSortField, ResourceSummary } from './types';
 
 const MAX_DEFINITION_CHARACTERS = 100_000;
 const RESOURCE_PAGE_SIZE = 50;
@@ -21,6 +22,13 @@ interface ExplorerListSnapshot {
   sortDirection: 'asc' | 'desc';
   pagesLoaded: number;
   scrollTop: number;
+}
+interface LiveSourceStatusState {
+  scopeKey: string;
+  status: 'current' | 'stale' | 'unknown';
+  lastValidatedApproval?: unknown;
+  diagnosticApproval?: unknown;
+  statusExpiresAt?: number;
 }
 
 const explorerListSnapshots = {
@@ -253,6 +261,8 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   principalLabel = '', onResourceRouteChange, onJobAccepted, onPrincipalLabelChange, onOpenQuickLoad,
   onRunTarget, onValidateTarget, onValidatePackage, onRunBatch, onScheduleDebug, onOpenConfigurationFile, onOpenTestdata, onOpenPackageConfiguration, onRefreshRegistry, registerUnsavedChanges }: ExplorerPageProps) {
   const workspace = useContext(AppShellContext);
+  const authContextKey = workspace?.authContextKey || '';
+  const authContextTrusted = Boolean(authContextKey && !authContextKey.startsWith('auth:'));
   const locale = workspace?.uiLocale || 'en';
   const { confirm: confirmRun, dialog: runConfirmationDialog } = useAccessibleConfirmation();
   const validationText = workspace?.uiLocale === 'zh-Hant'
@@ -286,6 +296,9 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const [debugStatus, setDebugStatus] = useState('');
   const [debugError, setDebugError] = useState('');
   const [draft, setDraft] = useState<DraftResponse | null>(null);
+  const [liveSourceStatus, setLiveSourceStatus] = useState<LiveSourceStatusState | null>(null);
+  const lastValidatedLiveSourceApproval = useRef<{ scopeKey: string; approval: unknown } | null>(null);
+  const liveSourceRefreshAckScope = useRef<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [formValid, setFormValid] = useState(true);
@@ -293,7 +306,12 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const [dirty, setDirty] = useState(false);
   const [principal, setPrincipal] = useState(principalLabel);
   const [resourceRefresh, setResourceRefresh] = useState(0);
+  const refreshResourcesPending = useRef<string | null>(null);
   const inspectionRefresh = useInspectionRefresh();
+  const sessionEpoch = useInspectionSessionEpoch();
+  const refreshScope = JSON.stringify([window.location.hash, packageId, environment, resourceRouteKey(resourceRoute),
+    query, typeFilter, sortKey, sortDirection, sessionEpoch, authContextKey]);
+  const runAcknowledgedRefresh = useAcknowledgedInspectionRefresh(refreshScope);
   const resourceListRef = useRef<HTMLDivElement | null>(null);
   const pagesToRestore = useRef(Math.max(1, initialListState.pagesLoaded));
   const savedScrollTop = useRef(Math.max(0, initialListState.scrollTop));
@@ -305,7 +323,12 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const debugValidationGeneration = useRef(0);
   const unregisterDirtyRef = useRef<(() => void) | null>(null);
   const detailIdentityKey = useRef('');
+  const onRefreshRegistryRef = useRef(onRefreshRegistry);
+  onRefreshRegistryRef.current = onRefreshRegistry;
   const selectedRouteKey = resourceRouteKey(resourceRoute);
+  const liveSourceDraftRouteKind = api.previewRun ? 'run' : 'debug';
+  const liveSourceIdentityScopeKey = JSON.stringify([window.location.hash, packageId, environment, selectedRouteKey,
+    liveSourceDraftRouteKind, sessionEpoch, authContextKey]);
   const identity = useMemo<ResourceIdentity | null>(() => resourceRoute && isResourceType(resourceRoute.type)
     ? { packageId, type: resourceRoute.type, resourceId: resourceRoute.resourceId } : null,
   [packageId, resourceRoute?.type, resourceRoute?.resourceId]);
@@ -319,6 +342,29 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
     }
     setDirty(next);
   }, []);
+
+  useEffect(() => {
+    lastValidatedLiveSourceApproval.current = null;
+    liveSourceRefreshAckScope.current = null;
+    setLiveSourceStatus(null);
+  }, [liveSourceIdentityScopeKey]);
+
+  useEffect(() => {
+    const status = liveSourceStatus;
+    if (!status || (status.status !== 'current' && status.status !== 'stale') || status.statusExpiresAt === undefined) return;
+    const deadline = status.statusExpiresAt;
+    const timer = window.setTimeout(() => setLiveSourceStatus(previous =>
+      previous?.scopeKey === status.scopeKey && previous.statusExpiresAt === deadline
+        ? { ...previous, status: 'unknown', statusExpiresAt: undefined }
+        : previous), Math.min(Math.max(0, deadline - Date.now()), 2_147_000_000));
+    return () => window.clearTimeout(timer);
+  }, [liveSourceStatus?.scopeKey, liveSourceStatus?.status, liveSourceStatus?.statusExpiresAt]);
+
+  const clearLiveSourceStatus = () => {
+    lastValidatedLiveSourceApproval.current = null;
+    liveSourceRefreshAckScope.current = null;
+    setLiveSourceStatus({ scopeKey: liveSourceIdentityScopeKey, status: 'unknown' });
+  };
 
   useEffect(() => {
     const unregister = registerUnsavedChanges(dirty, 'Explorer Debug and Test Runner edits');
@@ -356,7 +402,11 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   }, []);
 
   useEffect(() => {
-    setResources([]); setCursor(null); setResourceError(''); setResourceStatus('Loading package resources…');
+    const requestedRefreshScope = refreshResourcesPending.current;
+    const forceRefresh = requestedRefreshScope === refreshScope;
+    if (requestedRefreshScope) refreshResourcesPending.current = null;
+    if (!forceRefresh) { setResources([]); setCursor(null); }
+    setResourceError(''); setResourceStatus(forceRefresh ? 'Refreshing package resources…' : 'Loading package resources…');
     const controller = new AbortController();
     setLoadingResources(true);
     const requestedPages = Math.min(pagesToRestore.current, 1000);
@@ -369,10 +419,27 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
         let pagesFetched = 0;
         try {
           for (let index = 0; index < requestedPages; index++) {
-            const page = await api.listResources(packageId, {
+            const queryPage = {
               query: query.trim() || undefined, type: typeFilter, sort: sortKey, direction: sortDirection,
               ...(nextCursor ? { cursor: nextCursor } : {}), limit: RESOURCE_PAGE_SIZE,
-            }, controller.signal);
+            };
+            let page: ResourcePage;
+            if (forceRefresh && index === 0) {
+              const refresh = await runAcknowledgedRefresh(
+                signal => api.listResources(packageId, { ...queryPage, refresh: true }, signal),
+                () => inspectionCache.invalidatePackage(packageId),
+                controller.signal,
+              );
+              if (refresh.status !== 'acknowledged') return;
+              liveSourceRefreshAckScope.current = liveSourceIdentityScopeKey;
+              setLiveSourceStatus(previous => previous?.scopeKey === liveSourceIdentityScopeKey
+                ? { ...previous, status: 'unknown' }
+                : { scopeKey: liveSourceIdentityScopeKey, status: 'unknown' });
+              onRefreshRegistryRef.current?.();
+              page = refresh.value;
+            } else {
+              page = await api.listResources(packageId, queryPage, controller.signal);
+            }
             if (controller.signal.aborted) return;
             accumulated.push(...(page.items || []));
             total = Number(page.total || 0);
@@ -398,7 +465,9 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
       })();
     }, query ? 220 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [api, packageId, query, typeFilter, sortKey, sortDirection, resourceRefresh, inspectionRefresh]);
+  }, [api, packageId, query, typeFilter, sortKey, sortDirection, resourceRefresh, inspectionRefresh,
+    liveSourceIdentityScopeKey,
+    runAcknowledgedRefresh]);
 
   useEffect(() => {
     explorerListSnapshots.set(packageId, {
@@ -515,6 +584,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
 
   const setBusinessInput = (value: JsonObject) => {
     debugValidationGeneration.current++;
+    clearLiveSourceStatus();
     setDebugInput(value); setDraft(null); updateDirty(true);
     setDebugStatus('Debug input changed. Validate it before starting.'); setDebugError('');
   };
@@ -523,12 +593,35 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
     if (!debugForm || !identity) { setDebugError('Open Debug for a Template, Flow, or Tool first.'); return null; }
     if (!formValid) { setDebugError('Correct the typed fields or Advanced JSON before validating.'); return null; }
     const generation = ++debugValidationGeneration.current;
+    const refreshWasAcknowledged = liveSourceRefreshAckScope.current === liveSourceIdentityScopeKey;
+    if (refreshWasAcknowledged) liveSourceRefreshAckScope.current = null;
+    const previousValidated = lastValidatedLiveSourceApproval.current?.scopeKey === liveSourceIdentityScopeKey
+      ? lastValidatedLiveSourceApproval.current.approval : undefined;
+    setLiveSourceStatus(previous => previous?.scopeKey === liveSourceIdentityScopeKey
+      ? { ...previous, status: 'unknown' }
+      : { scopeKey: liveSourceIdentityScopeKey, status: 'unknown' });
     const body: DebugDraftRequest = { packageId, target: debugForm.target, input: debugInput };
     if (environment) body.environment = environment;
     setPreviewLoading(true); setDebugError(''); setDebugStatus('Validating the effective Debug input…');
     try {
       const nextDraft = api.previewRun ? await api.previewRun({ ...body, schemaVersion: 'att-execution/v1', executionType: 'run', options: { debug: diagnosticMode } }) : await api.previewDebug(body);
       if (generation !== debugValidationGeneration.current) return null;
+      const nextApproval = nextDraft.liveSourceApproval;
+      const usableNextApproval = isCompleteLiveSourceApproval(nextApproval);
+      const retainedApproval = usableNextApproval ? nextApproval : previousValidated;
+      if (usableNextApproval) lastValidatedLiveSourceApproval.current = { scopeKey: liveSourceIdentityScopeKey, approval: nextApproval };
+      const status = refreshWasAcknowledged && authContextTrusted
+        ? compareLiveSourceApprovals(previousValidated, nextApproval) : 'unknown';
+      const previousExpiry = liveSourceApprovalExpiresAt(previousValidated);
+      const nextExpiry = liveSourceApprovalExpiresAt(nextApproval);
+      setLiveSourceStatus({
+        scopeKey: liveSourceIdentityScopeKey,
+        status,
+        lastValidatedApproval: retainedApproval,
+        diagnosticApproval: nextApproval,
+        statusExpiresAt: status !== 'unknown' && previousExpiry !== undefined && nextExpiry !== undefined
+          ? Math.min(previousExpiry, nextExpiry) : undefined,
+      });
       setDraft(nextDraft); setDebugStatus(nextDraft.redacted ? 'Validation passed. Sensitive preview values remain hidden.' : 'Validation passed.');
       return nextDraft;
     } catch (error) { setDebugError(userError(error, 'Debug preview')); setDebugStatus('Debug preview failed.'); return null; }
@@ -572,6 +665,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const resetDebug = () => {
     if (!debugForm) return;
     debugValidationGeneration.current++;
+    clearLiveSourceStatus();
     setDebugInput(JSON.parse(JSON.stringify(debugForm.input || {})) as JsonObject);
     setDraft(null); setDebugError(''); setDebugStatus('Defaults restored. Validate before starting Debug.');
     setFormValid(true); setResetKey(value => value + 1); updateDirty(false);
@@ -604,8 +698,11 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const detailRequestPending = Boolean(identity && (detailLoading || detailIdentityKey.current !== requestedDetailIdentityKey));
   const sourceIdentity = identity;
   const refreshResources = () => {
-    onRefreshRegistry?.();
-    inspectionCache.clear();
+    refreshResourcesPending.current = refreshScope;
+    liveSourceRefreshAckScope.current = null;
+    setLiveSourceStatus(previous => previous?.scopeKey === liveSourceIdentityScopeKey
+      ? { ...previous, status: 'unknown' }
+      : { scopeKey: liveSourceIdentityScopeKey, status: 'unknown' });
     setResourceRefresh(value => value + 1);
   };
   const onTabsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -795,9 +892,9 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
               <TypedSidecarForm key={`${selectedRouteKey}:${resetKey}`} value={debugInput} groups={groups} resetKey={resetKey}
                 onChange={setBusinessInput} onValidityChange={valid => {
                   setFormValid(valid);
-                  if (!valid) { debugValidationGeneration.current++; setDraft(null); }
+                  if (!valid) { debugValidationGeneration.current++; clearLiveSourceStatus(); setDraft(null); }
                 }} />
-              <label><input type="checkbox" checked={diagnosticMode} onChange={event => { setDiagnosticMode(event.target.checked); setDraft(null); debugValidationGeneration.current++; updateDirty(true); }} />Debug diagnostics</label>
+              <label><input type="checkbox" checked={diagnosticMode} onChange={event => { clearLiveSourceStatus(); setDiagnosticMode(event.target.checked); setDraft(null); debugValidationGeneration.current++; updateDirty(true); }} />Debug diagnostics</label>
               <div className="att-debug-actions">
                 <button type="button" onClick={resetDebug} disabled={previewLoading || submitLoading}>Reset defaults</button>
                 <button type="button" onClick={() => void previewDebug()} disabled={previewLoading || submitLoading || !formValid}>{previewLoading ? 'Validating…' : 'Validate and preview'}</button>
@@ -806,6 +903,10 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
               </div>
               <p className="att-help" role="note">Scheduling keeps this validated Debug target, environment and input snapshot. Protected package defaults remain server-managed and are not saved as schedule values.</p>
               {previewText && <section className="att-debug-preview"><h4>Safe effective Debug preview</h4><CodeEditor value={previewText} language={draft?.previewYaml ? 'yaml' : 'json'} label="Safe effective Debug preview" readOnly /></section>}
+              {draft && <LiveSourceApprovalStatus
+                approval={liveSourceStatus?.scopeKey === liveSourceIdentityScopeKey ? liveSourceStatus.diagnosticApproval : undefined}
+                lastValidatedApproval={liveSourceStatus?.scopeKey === liveSourceIdentityScopeKey ? liveSourceStatus.lastValidatedApproval : undefined}
+                currentStatus={liveSourceStatus?.scopeKey === liveSourceIdentityScopeKey ? liveSourceStatus.status : 'unknown'} />}
             </>}
           </section>}
         </>}

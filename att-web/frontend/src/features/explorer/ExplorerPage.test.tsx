@@ -3,13 +3,21 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExplorerPage } from './ExplorerPage';
+import { AppShellContext } from '../../AppShell';
 import { SourceViewer, sourceViewerLimits } from './SourceViewer';
 import { ResourceTree } from './ResourceTree';
 import { ConfigurationExplorer } from './ConfigurationExplorer';
 import { TypedSidecarForm } from './TypedSidecarForm';
 import { inspectionCache } from '../../inspectionCache';
 import { ApiError } from '../../types';
-import type { ConfigurationResponse, ExplorerApi, JsonObject, ResourceDetail, ResourceIdentity, ResourceSummary } from './types';
+import type { ConfigurationResponse, ExplorerApi, JsonObject, ResourceDetail, ResourceIdentity, ResourcePage, ResourceQuery, ResourceSummary } from './types';
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
 
 vi.mock('../code/CodeEditor', () => ({
   CodeEditor: ({ value, label, readOnly = true, onChange, sourcePath, fileReferences, onFileReference }: {
@@ -122,6 +130,109 @@ describe('Explorer source viewer', () => {
     expect(container.querySelector<HTMLElement>('.att-explorer-executable-resources')?.hidden).toBe(false);
   });
 
+  it('refreshes the selected Package through scoped inspection invalidation', async () => {
+    const invalidatePackage = vi.spyOn(inspectionCache, 'invalidatePackage');
+    const onRefreshRegistry = vi.fn();
+    const api = apiWith({});
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={null} environment="SIT"
+      onRefreshRegistry={onRefreshRegistry} registerUnsavedChanges={() => () => {}}
+      onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
+    invalidatePackage.mockClear();
+    const reads = vi.mocked(api.listResources).mock.calls.length;
+
+    click(button('Refresh resources'));
+    await settle();
+
+    expect(invalidatePackage).toHaveBeenCalledWith('payments');
+    expect(onRefreshRegistry).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.listResources).mock.calls.length).toBeGreaterThan(reads);
+    expect(vi.mocked(api.listResources).mock.calls.some(call => call[1].refresh)).toBe(true);
+  });
+
+  it('waits for the scoped resource-refresh response before invalidating Package subscribers', async () => {
+    const pending = deferred<ResourcePage>();
+    const api = apiWith({ listResources: vi.fn((_packageId, query) => query.refresh
+      ? pending.promise : Promise.resolve({ items: [], total: 0, nextCursor: null })) });
+    const invalidatePackage = vi.spyOn(inspectionCache, 'invalidatePackage');
+    const onRefreshRegistry = vi.fn();
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={null} environment="SIT"
+      onRefreshRegistry={onRefreshRegistry} registerUnsavedChanges={() => () => {}}
+      onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
+    invalidatePackage.mockClear();
+    onRefreshRegistry.mockClear();
+
+    click(button('Refresh resources'));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(vi.mocked(api.listResources).mock.calls.at(-1)?.[1].refresh).toBe(true);
+    expect(invalidatePackage).not.toHaveBeenCalled();
+    expect(onRefreshRegistry).not.toHaveBeenCalled();
+
+    pending.resolve({ items: [resource('template', 'refreshed')], total: 1, nextCursor: null });
+    await settle();
+    expect(invalidatePackage).toHaveBeenCalledWith('payments');
+    expect(onRefreshRegistry).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps identity Unknown until the scoped refresh is acknowledged and the same Debug request is explicitly revalidated', async () => {
+    const template = resource('template', 'checkout');
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    let identitySequence = 0;
+    const approval = (sourceDigest: string) => ({
+      schemaVersion: 'att-live-source-approval/v1', status: 'validated', dispatchable: false,
+      identity: {
+        schemaVersion: 'att-live-execution-identity/v1', sourceDigest, definitionDigest: 'b'.repeat(64),
+        packageId: 'payments', packageRegistryRevision: 'registry-r1', packageRegistryGeneration: 7,
+        globalConfigPath: 'config/global.yaml', environment: 'UAT', serverVersion: '4.7.0',
+        serverCommit: 'server-commit', workerSchemaRegistryDigest: 'c'.repeat(64), principal: 'owner@example.test',
+        executionFingerprint: `opaque-per-validation-${++identitySequence}`, expiresAt,
+      },
+    });
+    const listResources = vi.fn(async (_packageId: string, _query: ResourceQuery) => ({ items: [template], total: 1, nextCursor: null }));
+    const previewRun = vi.fn()
+      .mockResolvedValueOnce({ draftId: 'draft-before-refresh', previewYaml: 'accepted: true', liveSourceApproval: approval('a'.repeat(64)) })
+      .mockResolvedValueOnce({ draftId: 'draft-after-refresh', previewYaml: 'accepted: true', liveSourceApproval: approval('d'.repeat(64)) })
+      .mockResolvedValueOnce({ draftId: 'draft-after-second-refresh', previewYaml: 'accepted: true', liveSourceApproval: approval('d'.repeat(64)) });
+    const submitRun = vi.fn(async () => ({ jobId: 'should-not-run' }));
+    const submitDebug = vi.fn(async () => ({ jobId: 'should-not-run' }));
+    const api = apiWith({
+      listResources,
+      getResource: vi.fn(async () => ({ resource: template, definition: { name: 'Checkout' } })),
+      getDebugForm: vi.fn(async () => ({ target: { type: 'template' as const, id: 'checkout' }, input: {} })),
+      previewRun,
+      submitRun,
+      submitDebug,
+    });
+    await render(<AppShellContext.Provider value={{ authContextKey: 'alice:USER:session-1:policy-1' } as never}><ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'checkout' }} environment="UAT"
+      registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} /></AppShellContext.Provider>);
+    await settle();
+
+    click(button('Run this target'));
+    await settle();
+    click(button('Validate and preview'));
+    await settle();
+    expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+    expect(container.textContent).toContain('a'.repeat(64));
+
+    click(button('Refresh resources'));
+    await settle();
+    expect(listResources.mock.calls.some(([, query]) => query.refresh === true)).toBe(true);
+    expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+
+    click(button('Validate and preview'));
+    await settle();
+    expect(container.textContent).toContain('Current source identityStale');
+    expect(container.textContent).toContain('d'.repeat(64));
+
+    click(button('Refresh resources'));
+    await settle();
+    click(button('Validate and preview'));
+    await settle();
+    expect(container.textContent).toContain('Current source identityCurrent');
+    expect(previewRun).toHaveBeenCalledTimes(3);
+    expect(submitRun).not.toHaveBeenCalled();
+    expect(submitDebug).not.toHaveBeenCalled();
+  });
+
   it('distinguishes browseable metadata from unresolved execution dependencies', async () => {
     const target = resource('template', 'dependent', {
       metadataState: 'available',
@@ -206,16 +317,18 @@ describe('Explorer source viewer', () => {
     expect(container.querySelector('.att-query-results-panel[aria-label="Resource results"]')).not.toBeNull();
     expect(container.querySelector('.att-explorer-table.att-data-table')).not.toBeNull();
     click(button('Templates'));
-    await new Promise(resolve => window.setTimeout(resolve, 10));
+    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)); });
     await settle();
     expect(vi.mocked(api.listResources).mock.calls.at(-1)?.[1].type).toBe('template');
     click(button('Clear filters'));
-    await new Promise(resolve => window.setTimeout(resolve, 10));
+    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)); });
     await settle();
     expect(container.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('All');
+    const readsBeforeRefresh = vi.mocked(api.listResources).mock.calls.length;
     click(button('Refresh resources'));
     await settle();
-    expect(api.listResources).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(api.listResources).mock.calls.length).toBeGreaterThan(readsBeforeRefresh);
+    expect(vi.mocked(api.listResources).mock.calls.filter(call => call[1].refresh)).toHaveLength(1);
   });
 
   it('exposes a discoverable Batch RUN entry from the package resource catalog', async () => {

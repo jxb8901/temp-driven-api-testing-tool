@@ -1,10 +1,13 @@
 import { EnvironmentResolutionNotice } from '../explorer/EnvironmentResolutionNotice';
 import './run.css';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
+import { useInspectionSessionEpoch } from '../../useInspectionRefresh';
 import { useNavigationGuard } from '../../router';
 import type { ResourceRoute } from '../../router';
 import { CodeEditor } from '../code/CodeEditor';
+import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
+import { useLiveSourceApprovalStatus } from '../explorer/useLiveSourceApprovalStatus';
 import { TypedSidecarForm } from '../explorer/TypedSidecarForm';
 import type { DebugFormResponse, DebugResourceType, DraftResponse, JsonObject, ResourceIdentity } from '../explorer/types';
 import type { ValidatedScheduleIntent } from '../schedules/types';
@@ -69,6 +72,18 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
   environmentRef.current = environment;
   const replayEnvironmentOrigin = useRef('');
   const replayPackageDefaultEnvironment = useRef('');
+  const inspectionSessionEpoch = useInspectionSessionEpoch();
+  const liveSourceScopeKey = JSON.stringify([
+    window.location.hash, 'run', packageId.trim(), environment.trim(), targetType, targetId.trim(),
+    initialTarget?.type || '', initialTarget?.resourceId || '', businessInput, selection,
+    nativeSuiteDefinitionIds, nativeSuiteSelectionMode, nativeSuiteQualifiedCaseIds, nativeSuiteTags,
+    nativeSuiteExcludeTags, debug, failFast, formValid, replayDraftId || '', replaySourceJobId || '',
+    inspectionSessionEpoch,
+  ]);
+  const refreshRunPackage = useCallback((id: string, signal: AbortSignal) =>
+    api.listResources(id, { limit: 1, refresh: true }, signal), []);
+  const liveSource = useLiveSourceApprovalStatus(liveSourceScopeKey, packageId.trim(),
+    typeof api.listResources === 'function' ? refreshRunPackage : undefined);
   useEffect(() => {
     if (!replayDraftId || !replaySourceJobId) return;
     const controller=new AbortController();setReplayDraftLoading(true);setReplayDraftError('');
@@ -165,7 +180,7 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
     releaseNavigationGuard.current = release;
     return () => releaseNavigationGuard.current();
   }, [dirty, navigation.registerUnsavedChanges]);
-  function changed(action: () => void) { generation.current++; action(); setDraft(null); setDefinition(null); setReplayReview(null); setError(''); setDirty(true); }
+  function changed(action: () => void) { generation.current++; liveSource.invalidate(); action(); setDraft(null); setDefinition(null); setReplayReview(null); setError(''); setDirty(true); }
   function object(text: string): JsonObject {
     const value: unknown = JSON.parse(text);
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Enter a JSON object.');
@@ -173,6 +188,7 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
   }
   async function validate() {
     const current = ++generation.current;
+    let statusTicket: ReturnType<typeof liveSource.beginValidation> | undefined;
     setBusy(true); setError(''); setValidationDiagnostics([]); setDraft(null);
     try {
       if (isDebugTarget(targetType) && debugFormState === 'loading') throw new Error('Wait for the typed target defaults to load before validating.');
@@ -210,10 +226,15 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
           if(replay.intentId){setDraft((replay.preview as unknown as DraftResponse)||null);setDefinition(body);}
           else {setDraft(null);setDefinition(null);setError(replay.reason||'Resolve the current Package validation errors, then validate again.');}}
       } else {
+        statusTicket = liveSource.beginValidation();
         const validated = await api.previewRun(body);
-        if (current === generation.current) { setDraft(validated); setDefinition(body); }
+        if (current === generation.current) {
+          liveSource.completeValidation(statusTicket, validated.liveSourceApproval);
+          setDraft(validated); setDefinition(body);
+        }
       }
     } catch (failure) { if (current === generation.current) {
+      if (statusTicket) liveSource.failValidation(statusTicket);
       setError(failure instanceof Error ? failure.message : 'RUN validation failed.');
       const details=failure as Error&{diagnostics?:unknown};
       setValidationDiagnostics(Array.isArray(details.diagnostics)?details.diagnostics.filter(item=>item&&typeof item==='object') as Array<{code?: string; field?: string; summary?: string; detail?: string}>:[]);
@@ -238,6 +259,10 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
   const sidecarGroups = targetType === 'tool'
     ? [{ key: 'inputs', label: 'Inputs' }, { key: 'arguments', label: 'Tool arguments' }]
     : [{ key: 'inputs', label: 'Inputs' }, { key: 'vars', label: 'Variables' }];
+  const liveRefreshMessage = liveSource.refreshState === 'acknowledged'
+    ? 'Package refresh acknowledged. Validate again to compare this RUN definition.'
+    : liveSource.refreshState === 'error' ? 'Package refresh failed. Current source identity remains Unknown.' : undefined;
+  const canRefreshLiveSource = !replaySourceJobId && typeof api.listResources === 'function';
   return <section className="page-content att-run-page" aria-labelledby="run-heading">
     {(initialTarget || initialBatchMode) && <button className="button button-quiet" type="button" onClick={backToExplorer}>Back to Explorer</button>}
     {replaySourceJobId&&<button className="button button-quiet" type="button" onClick={()=>navigation.navigate({kind:'jobs',jobId:replaySourceJobId})}>Back to source Job</button>}
@@ -298,10 +323,14 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
         : targetType === 'case' && !initialTarget ? <p>Case inputs come from the package Excel and sidecar definitions.</p> : null}
       <label className="att-run-diagnostics"><input type="checkbox" checked={debug} onChange={e => changed(() => setDebug(e.target.checked))} />Debug diagnostics</label>
       <label><input type="checkbox" checked={failFast} onChange={e => changed(() => setFailFast(e.target.checked))} />Stop after the first failed Case</label>
-      <button className="button button-primary" type="button" onClick={() => void validate()}>Validate</button>
+      <button className="button button-primary" type="button" onClick={() => void validate()} disabled={busy || liveSource.refreshState === 'refreshing'}>Validate</button>
     </fieldset>
     {error && <p role="alert">{error}</p>}
     {validationDiagnostics.length>0&&<ul className="att-run-validation-diagnostics" aria-label="RUN validation details">{validationDiagnostics.map((item,index)=><li key={`${item.code||item.field||item.path||'diagnostic'}-${index}`}>{[item.field||item.path,item.code].filter(Boolean).join(' · ')}{item.summary||item.detail?`: ${item.summary||item.detail}`:''}</li>)}</ul>}
+    {!draft && Boolean(liveSource.lastValidatedApproval) && <LiveSourceApprovalStatus
+      approval={liveSource.diagnosticApproval} lastValidatedApproval={liveSource.lastValidatedApproval} currentStatus={liveSource.status}
+      onRefresh={canRefreshLiveSource && !busy ? () => { void liveSource.refresh(); } : undefined}
+      refreshing={liveSource.refreshState === 'refreshing'} refreshMessage={liveRefreshMessage} />}
     {busy && <p role="status">Processing…</p>}
     {draft && definition && <section className="att-run-review" aria-label="Review RUN"><h2>Review</h2>
       <p>Validation passed. Package changes require validation again.</p>
@@ -310,6 +339,9 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
         <p>Configuration provenance: original environment {String(replayReview.originalConfiguration?.environment||replaySourceDefinition.environment||'Package default recorded for the Job')}; current environment {String(replayReview.configuration?.environment||definition.environment||'Package default resolved now')}.</p>
         <details><summary>Review changes from the source Job</summary><p>Before → after</p><pre>{JSON.stringify({before:replaySourceDefinition,after:replayReview.definition||definition},null,2)}</pre></details></>}
       <CodeEditor label="Validated RUN preview" language={draft.previewYaml ? 'yaml' : 'json'} value={draft.previewYaml || JSON.stringify(draft.preview || draft, null, 2)} readOnly />
+      <LiveSourceApprovalStatus approval={draft.liveSourceApproval} lastValidatedApproval={liveSource.lastValidatedApproval}
+        currentStatus={liveSource.status} onRefresh={canRefreshLiveSource && !busy ? () => { void liveSource.refresh(); } : undefined}
+        refreshing={liveSource.refreshState === 'refreshing'} refreshMessage={liveRefreshMessage} />
       <button className="button button-primary" type="button" disabled={busy||Boolean(replaySourceJobId&&(!replayReview?.intentId||replayReview.missingFields?.length))} onClick={() => void submit()}>{replaySourceJobId?'Run new Job':'Run Now'}</button>
       {schedulingEnabled&&!replaySourceJobId && definition.target?.type !== 'nativeCase' && <button className="button button-primary" type="button" disabled={busy} onClick={() => {
         releaseNavigationGuard.current();

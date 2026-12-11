@@ -1,4 +1,5 @@
-import { useInspectionRefresh } from '../../useInspectionRefresh';
+import { useAcknowledgedInspectionRefresh, useInspectionRefresh, useInspectionSessionEpoch } from '../../useInspectionRefresh';
+import { inspectionCache } from '../../inspectionCache';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CodeEditor, detectCodeLanguage } from '../code/CodeEditor';
 import { ConfigurationExplorer } from './ConfigurationExplorer';
@@ -42,6 +43,12 @@ function errorText(error: unknown, action: string): string {
 }
 export function ConfigurationWorkspace({ api, packageId, environment, filePath, fileOrigin, sourceReference, configurationReferenceId, tab, onEnvironmentChange, onFileChange, onTabChange, onOpenResource, onValidate, validationLabel, validationHelp, onValidatePackage, packageValidationLabel, canRevealAdminFields = false, showActivationStatus = false }: ConfigurationWorkspaceProps) {
   const inspectionRefresh = useInspectionRefresh(true);
+  const sessionEpoch = useInspectionSessionEpoch();
+  const refreshScope = JSON.stringify([window.location.hash, packageId, environment, filePath || '', fileOrigin || '',
+    sourceReference?.type || '', sourceReference?.resourceId || '', sourceReference?.referenceId || '', configurationReferenceId || '', tab, sessionEpoch]);
+  const runAcknowledgedRefresh = useAcknowledgedInspectionRefresh(refreshScope);
+  const refreshRequestGeneration = useRef(0);
+  const [refreshingScope, setRefreshingScope] = useState<string | null>(null);
   const [declared, setDeclared] = useState<Awaited<ReturnType<ExplorerApi['getDeclaredConfiguration']>> | null>(null);
   const [directoryMap, setDirectoryMap] = useState<Record<string, DirectoryState>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
@@ -231,6 +238,28 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
     { id: 'compare', label: 'Compare' },
   ];
   const refs = selectedFile?.references || [];
+  const refreshConfiguration = async () => {
+    if (!api.listConfigurationFiles || refreshingScope === refreshScope) {
+      if (!api.listConfigurationFiles) setTreeError('This Server does not provide the scoped Configuration refresh yet.');
+      return;
+    }
+    const generation = ++refreshRequestGeneration.current;
+    setRefreshingScope(refreshScope);
+    setTreeError('');
+    try {
+      const result = await runAcknowledgedRefresh(
+        signal => api.listConfigurationFiles!('', undefined, undefined, 0, signal, true),
+        () => inspectionCache.invalidateGlobalConfiguration(),
+      );
+      if (result.status !== 'acknowledged' || generation !== refreshRequestGeneration.current) return;
+      setTreeError('');
+    } catch (error) {
+      if (generation === refreshRequestGeneration.current) setTreeError(errorText(error, 'refresh Configuration sources'));
+    } finally {
+      if (generation === refreshRequestGeneration.current) setRefreshingScope(null);
+    }
+  };
+  const zh = readUiLocale() === 'zh-Hant';
 
   return <div className="page-content att-configuration-page">
     <header className="att-configuration-page-heading">
@@ -238,6 +267,10 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
       <div className="att-configuration-context">
         {onValidate && <button className="button button-quiet" type="button" title={validationHelp} onClick={onValidate}>{validationLabel || 'Validate Shared Config'}</button>}
         {onValidatePackage && <button className="button button-quiet" type="button" title={validationHelp} onClick={onValidatePackage}>{packageValidationLabel || 'Validate Effective Config'}</button>}
+        <button className="button button-quiet" type="button" disabled={refreshingScope === refreshScope}
+          onClick={() => void refreshConfiguration()}>{refreshingScope === refreshScope
+            ? (zh ? '正在重新整理設定來源…' : 'Refreshing configuration sources…')
+            : zh ? '重新整理設定來源' : 'Refresh configuration sources'}</button>
         <label>Environment<select aria-label="Configuration environment" value={environment} onChange={event => onEnvironmentChange(event.currentTarget.value)}>
           <option value="">Runtime default</option>{profiles.map(item => <option key={item.name} value={item.name}>{item.name}{item.default ? ' · default' : ''}</option>)}
         </select></label>
@@ -248,16 +281,27 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
       </div>
     </header>
     {showActivationStatus && <details className="att-resource-meta">
-      <summary>Runtime Config revision status</summary>
+      <summary>Runtime Config activation status (legacy)</summary>
       <dl>
         <div><dt>Activation</dt><dd>{activationStatus?.state || 'Unavailable'}</dd></div>
         <div><dt>Active revision</dt><dd><code>{activationStatus?.activeRevision?.revision || 'Unavailable'}</code></dd></div>
         <div><dt>Published revision</dt><dd><code>{activationStatus?.publishedRevision?.revision || 'Unavailable'}</code></dd></div>
         {activationStatus?.failureCode && <div><dt>Failure code</dt><dd>{activationStatus.failureCode}</dd></div>}
       </dl>
-      <p>The inspector shows the Server’s legacy revision-backed projection, not the current external Runtime Config directory. The response does not identify the revision inspected, so this view cannot establish which Runtime Config revision the running process successfully activated.</p>
-      {activationStatus?.state !== 'ACTIVE' && <p>Check the server diagnostics and deployment configuration before admitting new work.</p>}
+      <p>This legacy activation record is separate from the current live-source identity, which remains unknown until the identity verifier is wired to this route.</p>
     </details>}
+    <details className="att-resource-meta">
+      <summary>{zh ? '即時來源情境' : 'Live source context'}</summary>
+      <dl>
+        <div><dt>{zh ? '註冊套件' : 'Registered Package'}</dt><dd>{packageId || (zh ? '全域 Server Runtime Config' : 'Global Server Runtime Config')}</dd></div>
+        <div><dt>{zh ? '環境' : 'Environment'}</dt><dd>{environment || (zh ? 'Runtime 預設值' : 'Runtime default')}</dd></div>
+        <div><dt>{zh ? '目前來源身分' : 'Current source identity'}</dt><dd>{zh ? '未知' : 'Unknown'}</dd></div>
+        <div><dt>{zh ? '已驗證身分' : 'Validated identity'}</dt><dd>{zh ? '未知' : 'Unknown'}</dd></div>
+      </dl>
+      <p>{zh
+        ? '來源檢視與設定驗證會讀取目前已設定的檔案。刷新只會重新讀取顯示資料，不會發布來源、建立快照或執行工作。此驗證路由尚未提供可比較的即時來源身分。'
+        : 'Source inspection and validation read the currently configured files. Refresh re-reads display data; it does not publish sources, create snapshots, or run Jobs. This validation route does not yet provide a comparable live-source identity.'}</p>
+    </details>
     <div className={`att-configuration-layout${inspectorOpen ? '' : ' inspector-collapsed'}`}>
       <aside className="att-configuration-tree" aria-label="Shared configuration files">
         <h2>Configuration files</h2>

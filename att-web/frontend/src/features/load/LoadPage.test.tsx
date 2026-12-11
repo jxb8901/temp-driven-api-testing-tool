@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoadPage, retainedScenarioToEditor } from './LoadPage';
+import { AppShellContext } from '../../AppShell';
 import type { LoadJobsApi } from './types';
 import { NavigationGuardContext } from '../../router';
 import { ApiError } from '../../types';
@@ -33,6 +34,19 @@ function makeApi(): LoadJobsApi {
   };
 }
 
+function liveSourceApproval(sourceDigest = 'a'.repeat(64)) {
+  return {
+    schemaVersion: 'att-live-source-approval/v1', status: 'validated', dispatchable: false,
+    identity: {
+      schemaVersion: 'att-live-execution-identity/v1', sourceDigest, definitionDigest: 'b'.repeat(64),
+      packageId: 'payments', packageRegistryRevision: 'revision-1', packageRegistryGeneration: 1,
+      globalConfigPath: '/srv/att/global-config.json', environment: 'SIT', serverVersion: '4.7.0',
+      serverCommit: 'commit-1', workerSchemaRegistryDigest: 'c'.repeat(64), principal: 'jeffrey',
+      executionFingerprint: 'd'.repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    },
+  };
+}
+
 let host: HTMLDivElement;
 let root: Root;
 
@@ -57,6 +71,53 @@ async function click(element: Element) {
 }
 
 describe('LoadPage React feature', () => {
+  it('compares advanced LOAD identity only after explicit Package refresh and manual revalidation', async () => {
+    const api = makeApi();
+    api.listResources = vi.fn(async () => ({ items: [], total: 0, nextCursor: null }));
+    const draft = (draftId: string, sourceDigest = 'a'.repeat(64)) => ({
+      draftId, packageId: 'payments', model: 'virtualUsers' as const, previewYaml: `${draftId}: true`,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), liveSourceApproval: liveSourceApproval(sourceDigest),
+    });
+    api.createLoadDraft = vi.fn()
+      .mockResolvedValueOnce(draft('A1'))
+      .mockResolvedValueOnce(draft('A2'))
+      .mockResolvedValueOnce(draft('A3', 'e'.repeat(64)));
+    await act(async () => root.render(<AppShellContext.Provider value={{ authContextKey: 'alice:USER:session-1:policy-1' } as never}><NavigationGuardContext.Provider value={{navigate:vi.fn(),registerUnsavedChanges:vi.fn(()=>vi.fn())} as never}><LoadPage
+      api={api} packages={[{packageId:'payments',displayName:'Payments'}]} selectedPackage="payments" selectedEnvironment="SIT" environments={['SIT']} inlineLoadEnabled
+      onPackageChange={vi.fn()} onEnvironmentChange={vi.fn()} onJobAccepted={vi.fn()}
+    /></NavigationGuardContext.Provider></AppShellContext.Provider>));
+    await flush();
+    const targetInput = host.querySelector('.att-target-editor input[list]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(targetInput, 'Payments.create');
+      targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flush();
+    const clickButton = async (label: string) => {
+      const button = [...host.querySelectorAll('button')].find(item => item.textContent === label);
+      if (!button) throw new Error(`Missing ${label}`);
+      await click(button);
+      await flush();
+    };
+
+    await clickButton('Validate scenario');
+    expect(host.textContent).toContain('Unknown outside this validation');
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(1);
+    await clickButton('Refresh Package for status');
+    expect(api.listResources).toHaveBeenCalledWith('payments', { limit: 1, refresh: true }, expect.any(AbortSignal));
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(1);
+    expect(api.submitLoadDraft).not.toHaveBeenCalled();
+
+    await clickButton('Validate scenario');
+    expect(host.textContent).toContain('Current');
+    await clickButton('Refresh Package for status');
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(2);
+    await clickButton('Validate scenario');
+    expect(host.textContent).toContain('Stale');
+    expect(api.createLoadDraft).toHaveBeenCalledTimes(3);
+    expect(api.submitLoadDraft).not.toHaveBeenCalled();
+  });
+
   it('builds flat Profile threshold choices from the Package catalog projection and filters by Environment', async () => {
     const api = makeApi();
     api.getLoadPolicy = vi.fn(async () => ({
