@@ -86,8 +86,84 @@ class ApiServletIntegratedLimitsTest {
             assertFalse(identity.has("draftId"));
             assertFalse(draft.toString().contains(packageRoot.toString()),"The HTTP response must not expose the trusted Package root");
             assertFalse(draft.toString().contains(runtimeConfig.toString()),"The HTTP response must not expose the configured Global Config path");
+
+            String firstSourceDigest=identity.path("sourceDigest").asText();
+            Captured unchanged=invoke(servlet,"POST","/drafts/debug",Collections.emptyMap(),
+                    ServerRuntime.JSON.writeValueAsBytes(request));
+            JsonNode unchangedApproval=ServerRuntime.JSON.readTree(unchanged.body()).path("liveSourceApproval");
+            assertEquals(201,unchanged.status,unchanged.bodyText());
+            assertEquals(firstSourceDigest,unchangedApproval.path("identity").path("sourceDigest").asText(),
+                    "Repeated explicit validation over unchanged selected source should retain the logical digest");
+
+            Path templateFile=templateRoot.resolve("template.yaml");
+            String templateBefore=Files.readString(templateFile);
+            Files.writeString(templateFile,templateBefore.replace("HTTP debug approval fixture","edited Package source fixture"));
+            Captured changedPackage=invoke(servlet,"POST","/drafts/debug",Collections.emptyMap(),
+                    ServerRuntime.JSON.writeValueAsBytes(request));
+            JsonNode changedPackageIdentity=ServerRuntime.JSON.readTree(changedPackage.body())
+                    .path("liveSourceApproval").path("identity");
+            assertEquals(201,changedPackage.status,changedPackage.bodyText());
+            assertNotEquals(firstSourceDigest,changedPackageIdentity.path("sourceDigest").asText(),
+                    "A selected Package source edit must affect the real API approval identity");
+
+            String configBefore=Files.readString(runtimeConfig);
+            Files.writeString(runtimeConfig,configBefore.replace("timeoutMs: 10000","timeoutMs: 20000"));
+            Captured changedConfig=invoke(servlet,"POST","/drafts/debug",Collections.emptyMap(),
+                    ServerRuntime.JSON.writeValueAsBytes(request));
+            JsonNode changedConfigIdentity=ServerRuntime.JSON.readTree(changedConfig.body())
+                    .path("liveSourceApproval").path("identity");
+            assertEquals(201,changedConfig.status,changedConfig.bodyText());
+            assertNotEquals(changedPackageIdentity.path("sourceDigest").asText(),changedConfigIdentity.path("sourceDigest").asText(),
+                    "A selected Global Config edit must affect the real API approval identity");
+
+            Set<java.nio.file.attribute.PosixFilePermission> originalMode=Files.getPosixFilePermissions(
+                    templateRoot.resolve("template.yaml"));
+            Set<java.nio.file.attribute.PosixFilePermission> changedMode=new java.util.HashSet<>(originalMode);
+            changedMode.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE);
+            try {
+                Files.setPosixFilePermissions(templateRoot.resolve("template.yaml"),changedMode);
+                Captured changedModeResponse=invoke(servlet,"POST","/drafts/debug",Collections.emptyMap(),
+                        ServerRuntime.JSON.writeValueAsBytes(request));
+                JsonNode changedModeIdentity=ServerRuntime.JSON.readTree(changedModeResponse.body())
+                        .path("liveSourceApproval");
+                assertEquals(201,changedModeResponse.status,changedModeResponse.bodyText());
+                assertEquals("unavailable",changedModeIdentity.path("status").asText(),changedModeResponse.bodyText());
+                assertEquals("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        changedModeIdentity.path("diagnostic").path("code").asText(),changedModeResponse.bodyText());
+            } finally { Files.setPosixFilePermissions(templateRoot.resolve("template.yaml"),originalMode); }
+
             assertTrue(runtime.store.jobIds(10).isEmpty(),"Posting a draft must not create a Job");
             assertTrue(runtime.store.schedules().isEmpty(),"Posting a draft must not create a Schedule");
+        }
+    }
+
+    @Test void rejectedScopedRefreshDoesNotAdvancePackageEpochButSuccessfulReadDoes() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("refresh-authority-packages"));
+        createPackage(packages.resolve("p"));
+        Path runtimeConfig=sharedRuntimeConfig("refresh-authority-runtime-config");
+        String packagePolicy="    allowedEnvironments: [SIT]\n";
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"refresh-authority-data",DEFAULT_INSPECTION_TIMEOUT_MS,
+                null,workerLibraries("refresh-authority-libs"),true,0,
+                ref->System.getenv("ATT_SECRET_"+ref),false,packagePolicy,List.of())) {
+            runtime.auth.createUser("alice","Alice","refresh authority fixture password","USER");
+            ApiServlet servlet=servlet(runtime);
+            assertEquals(0,packageRefreshEpoch(runtime,"p"));
+
+            Captured denied=invokeAs(servlet,"alice","GET","/packages/p/package-configuration/effective",
+                    Map.of("refresh","true","environment","PROD"),new byte[0]);
+            assertEquals(403,denied.status,denied.bodyText());
+            assertEquals("ATT-PACKAGE-ENVIRONMENT-DENIED",
+                    ServerRuntime.JSON.readTree(denied.body()).path("error").path("code").asText());
+            assertEquals(0,packageRefreshEpoch(runtime,"p"),
+                    "A rejected environment must not invalidate other readers' scoped Worker cache");
+
+            Captured accepted=invokeAs(servlet,"alice","GET","/packages/p/package-configuration/effective",
+                    Map.of("refresh","true","environment","SIT"),new byte[0]);
+            assertEquals(200,accepted.status,accepted.bodyText());
+            assertEquals(1,packageRefreshEpoch(runtime,"p"),
+                    "An authorized successful read advances only its Package refresh epoch");
+            assertTrue(runtime.store.jobIds(10).isEmpty());
+            assertTrue(runtime.store.schedules().isEmpty());
         }
     }
 
@@ -2393,6 +2469,14 @@ class ApiServletIntegratedLimitsTest {
 
     private static Semaphore semaphore(ServerRuntime runtime,String fieldName) throws Exception {
         Field field=ServerRuntime.class.getDeclaredField(fieldName);field.setAccessible(true);return (Semaphore)field.get(runtime);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static long packageRefreshEpoch(ServerRuntime runtime,String packageId) throws Exception {
+        Field field=ServerRuntime.class.getDeclaredField("packageLiveInspectionCacheEpochs");field.setAccessible(true);
+        Map<String,java.util.concurrent.atomic.AtomicLong> epochs=(Map<String,java.util.concurrent.atomic.AtomicLong>)field.get(runtime);
+        java.util.concurrent.atomic.AtomicLong epoch=epochs.get(packageId);
+        return epoch==null?0:epoch.get();
     }
 
     private static java.util.List<?> inspectionWorkers(ServerRuntime runtime) throws Exception {
