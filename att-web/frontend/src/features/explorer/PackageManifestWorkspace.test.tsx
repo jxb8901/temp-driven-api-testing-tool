@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { inspectionCache } from '../../inspectionCache';
 import { PackageManifestWorkspace } from './PackageManifestWorkspace';
 import type { ManifestView } from './packageManifest';
 
@@ -32,6 +33,12 @@ it('uses only the safe Manifest projections even when the legacy server grants e
   try {
     await act(async () => root.render(render('UAT')));
     expect(getPackageManifest).toHaveBeenLastCalledWith('payments', 'effective', 'UAT', expect.any(AbortSignal));
+    const invalidatePackage = vi.spyOn(inspectionCache, 'invalidatePackage');
+    const readsBeforeRefresh = getPackageManifest.mock.calls.length;
+    await click('Refresh Package Configuration');
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(invalidatePackage).toHaveBeenCalledWith('payments');
+    expect(getPackageManifest.mock.calls.length).toBeGreaterThan(readsBeforeRefresh);
     await click('Source');
     expect(host.querySelector('[aria-label="Package Manifest source"]')?.textContent).toBe('password: [REDACTED]');
     expect(host.querySelector('textarea')).toBeNull();

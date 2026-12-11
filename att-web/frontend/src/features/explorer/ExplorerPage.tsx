@@ -605,7 +605,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const sourceIdentity = identity;
   const refreshResources = () => {
     onRefreshRegistry?.();
-    inspectionCache.clear();
+    inspectionCache.invalidatePackage(packageId);
     setResourceRefresh(value => value + 1);
   };
   const onTabsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

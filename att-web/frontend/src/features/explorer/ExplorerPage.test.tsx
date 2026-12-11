@@ -122,6 +122,24 @@ describe('Explorer source viewer', () => {
     expect(container.querySelector<HTMLElement>('.att-explorer-executable-resources')?.hidden).toBe(false);
   });
 
+  it('refreshes the selected Package through scoped inspection invalidation', async () => {
+    const invalidatePackage = vi.spyOn(inspectionCache, 'invalidatePackage');
+    const onRefreshRegistry = vi.fn();
+    const api = apiWith({});
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={null} environment="SIT"
+      onRefreshRegistry={onRefreshRegistry} registerUnsavedChanges={() => () => {}}
+      onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
+    invalidatePackage.mockClear();
+    const reads = vi.mocked(api.listResources).mock.calls.length;
+
+    click(button('Refresh resources'));
+    await settle();
+
+    expect(invalidatePackage).toHaveBeenCalledWith('payments');
+    expect(onRefreshRegistry).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.listResources).mock.calls.length).toBeGreaterThan(reads);
+  });
+
   it('distinguishes browseable metadata from unresolved execution dependencies', async () => {
     const target = resource('template', 'dependent', {
       metadataState: 'available',

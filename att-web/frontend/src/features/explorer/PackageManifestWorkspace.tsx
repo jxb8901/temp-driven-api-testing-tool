@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CodeEditor } from '../code/CodeEditor';
+import { inspectionCache } from '../../inspectionCache';
 import type { ManifestProjection, ManifestView, PackageManifestApi } from './packageManifest';
 import './configuration-workspace.css';
 
@@ -38,7 +39,7 @@ export function PackageManifestWorkspace({ api, packageId, environment, onEnviro
   return <section className="att-manifest-workspace" aria-label="Package Configuration">
     <header><h2>Package Configuration · {packageId}</h2>
       <p>Inspect the Package defaults and Testdata declared in <code>package.yaml</code>.</p>
-      <button type="button" disabled={busy} onClick={() => refresh(value => value + 1)}>Refresh Package Configuration</button>
+      <button type="button" disabled={busy} onClick={() => { inspectionCache.invalidatePackage(packageId); refresh(value => value + 1); }}>Refresh Package Configuration</button>
     </header>
     <nav aria-label="Package Configuration views">{(['source', 'declared', 'effective', 'compare'] as const).map(item =>
       <button key={item} type="button" aria-pressed={view === item} onClick={() => setView(item)}>

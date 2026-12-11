@@ -134,6 +134,46 @@ describe('inspection session memory', () => {
     expect(mountedReader).toHaveBeenCalledTimes(1);
   });
 
+  it('refreshes only the selected Package while preserving other projections and session state', async () => {
+    const cache = new InspectionQueryCache(); cache.setContext('session-a'); cache.select('payments', 'SIT');
+    const sessionEpoch = cache.sessionEpoch;
+    await cache.query('packages/payments/resources', async () => 'payments-before');
+    await cache.query('packages/other/resources', async () => 'other-before');
+    cache.setView('explorer:payments', { query: 'before' });
+    cache.setView('explorer:other', { query: 'retained' });
+
+    cache.invalidatePackage('payments');
+
+    const paymentReload = vi.fn(async () => 'payments-after');
+    const otherReload = vi.fn(async () => 'unexpected');
+    expect(await cache.query('packages/payments/resources', paymentReload)).toBe('payments-after');
+    expect(await cache.query('packages/other/resources', otherReload)).toBe('other-before');
+    expect(paymentReload).toHaveBeenCalledTimes(1);
+    expect(otherReload).not.toHaveBeenCalled();
+    expect(cache.getView('explorer:payments')).toBeUndefined();
+    expect(cache.getView('explorer:other')).toEqual({ query: 'retained' });
+    expect(cache.sessionEpoch).toBe(sessionEpoch);
+  });
+
+  it('refreshes all dependent projections without changing the active auth session', async () => {
+    const cache = new InspectionQueryCache(); cache.setContext('session-a'); cache.select('payments', 'SIT');
+    const sessionEpoch = cache.sessionEpoch;
+    await cache.query('packages/payments/configuration/effective', async () => 'payments-old');
+    await cache.query('packages/other/configuration/effective', async () => 'other-old');
+    const sharedEpoch = cache.sharedEpoch;
+
+    cache.invalidateGlobalConfiguration();
+
+    expect(cache.sessionEpoch).toBe(sessionEpoch);
+    expect(cache.sharedEpoch).toBe(sharedEpoch + 1);
+    const paymentsReload = vi.fn(async () => 'payments-current');
+    const otherReload = vi.fn(async () => 'other-current');
+    expect(await cache.query('packages/payments/configuration/effective', paymentsReload)).toBe('payments-current');
+    expect(await cache.query('packages/other/configuration/effective', otherReload)).toBe('other-current');
+    expect(paymentsReload).toHaveBeenCalledTimes(1);
+    expect(otherReload).toHaveBeenCalledTimes(1);
+  });
+
   it('invalidates old pages and outstanding reads on a package revision change', async () => {
     const cache = new InspectionQueryCache();
     cache.revision('demo', 'v1');

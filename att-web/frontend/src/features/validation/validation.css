@@ -11,6 +11,14 @@
 .att-validation-context-summary > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem; min-width: 0; padding: .22rem .42rem; border: 1px solid var(--att-color-border); border-radius: .4rem; background: var(--att-color-canvas); }
 .att-validation-context-summary dt { color: var(--att-color-muted); font-size: .72rem; }
 .att-validation-context-summary dd { margin: 0; overflow-wrap: anywhere; font-size: .82rem; font-weight: 600; }
+.att-validation-source-identity { margin-block: .75rem; padding: .7rem .85rem; border: 1px solid var(--att-color-border); border-radius: .5rem; background: var(--att-color-canvas); }
+.att-validation-source-identity h3 { margin: 0 0 .45rem; font-size: .95rem; }
+.att-validation-source-identity dl { display: flex; flex-wrap: wrap; gap: .4rem .9rem; margin: 0; }
+.att-validation-source-identity dl > div { min-width: min(100%, 17rem); }
+.att-validation-source-identity dt { color: var(--att-color-muted); font-size: .75rem; }
+.att-validation-source-identity dd { margin: 0; overflow-wrap: anywhere; font-family: var(--att-font-mono, monospace); font-size: .8rem; }
+.att-validation-source-identity p { margin: .5rem 0 0; }
+.att-validation-source-identity[data-state="STALE"] { border-color: var(--att-color-warning, #b66b00); }
 .att-validation-record-details { margin-block: .4rem; }
 .att-validation-record-details > summary { cursor: pointer; color: var(--att-color-muted); font-size: .82rem; }
 .att-validation-context-panel .att-validation-submit-row { margin-block-start: .6rem; }

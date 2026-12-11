@@ -1,8 +1,9 @@
 import { useInspectionRefresh } from '../../useInspectionRefresh';
+import { inspectionCache } from '../../inspectionCache';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CodeEditor, detectCodeLanguage } from '../code/CodeEditor';
 import { ConfigurationExplorer } from './ConfigurationExplorer';
-import type { ConfigurationActivationStatus, ConfigurationFileNode, ExplorerApi, ResourceReference, ResourceSourceReference, SourceProjection } from './types';
+import type { ConfigurationFileNode, ExplorerApi, ResourceReference, ResourceSourceReference, SourceProjection } from './types';
 import { readUiLocale } from '../../uiLocale';
 import './configuration-workspace.css';
 
@@ -26,7 +27,6 @@ interface ConfigurationWorkspaceProps {
   onValidatePackage?(): void;
   packageValidationLabel?: string;
   canRevealAdminFields?: boolean;
-  showActivationStatus?: boolean;
 }
 interface DirectoryState { items: ConfigurationFileNode[]; loading: boolean; error: string; truncated?: boolean; nextOffset?: number | null }
 
@@ -40,7 +40,7 @@ function errorText(error: unknown, action: string): string {
   if (status) return `${action} failed (HTTP ${status}).`;
   return `Could not ${action}. Check the connection and retry.`;
 }
-export function ConfigurationWorkspace({ api, packageId, environment, filePath, fileOrigin, sourceReference, configurationReferenceId, tab, onEnvironmentChange, onFileChange, onTabChange, onOpenResource, onValidate, validationLabel, validationHelp, onValidatePackage, packageValidationLabel, canRevealAdminFields = false, showActivationStatus = false }: ConfigurationWorkspaceProps) {
+export function ConfigurationWorkspace({ api, packageId, environment, filePath, fileOrigin, sourceReference, configurationReferenceId, tab, onEnvironmentChange, onFileChange, onTabChange, onOpenResource, onValidate, validationLabel, validationHelp, onValidatePackage, packageValidationLabel, canRevealAdminFields = false }: ConfigurationWorkspaceProps) {
   const inspectionRefresh = useInspectionRefresh(true);
   const [declared, setDeclared] = useState<Awaited<ReturnType<ExplorerApi['getDeclaredConfiguration']>> | null>(null);
   const [directoryMap, setDirectoryMap] = useState<Record<string, DirectoryState>>({});
@@ -55,7 +55,6 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
   const [sourceLoading, setSourceLoading] = useState(false);
   const [sourceRefresh, setSourceRefresh] = useState(0);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [activationStatus, setActivationStatus] = useState<ConfigurationActivationStatus | null>(null);
   const [includeAllFields, setIncludeAllFields] = useState(false);
   const requestRefs = useRef(new Map<string, AbortController>());
   const sourceFlight = useRef<Promise<void>>(Promise.resolve());
@@ -68,16 +67,6 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
     return { name: resolved.split('/').pop() || resolved, path: resolved, kind: 'file' as const,
       format: source?.format, sourceAvailable: source?.available, reason: source?.reason };
   }, [directoryMap, filePath, source]);
-
-  useEffect(() => {
-    setActivationStatus(null);
-    if (!showActivationStatus || !api.getConfigurationActivationStatus) return;
-    const controller = new AbortController();
-    api.getConfigurationActivationStatus(controller.signal).then(status => {
-      if (!controller.signal.aborted) setActivationStatus(status);
-    }).catch(() => { if (!controller.signal.aborted) setActivationStatus(null); });
-    return () => controller.abort();
-  }, [api, showActivationStatus, inspectionRefresh]);
 
   const loadDirectory = useCallback(async (path = '', query?: string, offset = 0) => {
     if (!api.listConfigurationFiles) { setTreeError('This Server does not provide the bounded Configuration file tree yet.'); return; }
@@ -231,6 +220,8 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
     { id: 'compare', label: 'Compare' },
   ];
   const refs = selectedFile?.references || [];
+  const refreshConfiguration = () => inspectionCache.invalidateGlobalConfiguration();
+  const zh = readUiLocale() === 'zh-Hant';
 
   return <div className="page-content att-configuration-page">
     <header className="att-configuration-page-heading">
@@ -238,6 +229,7 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
       <div className="att-configuration-context">
         {onValidate && <button className="button button-quiet" type="button" title={validationHelp} onClick={onValidate}>{validationLabel || 'Validate Shared Config'}</button>}
         {onValidatePackage && <button className="button button-quiet" type="button" title={validationHelp} onClick={onValidatePackage}>{packageValidationLabel || 'Validate Effective Config'}</button>}
+        <button className="button button-quiet" type="button" onClick={refreshConfiguration}>{zh ? '重新整理設定來源' : 'Refresh configuration sources'}</button>
         <label>Environment<select aria-label="Configuration environment" value={environment} onChange={event => onEnvironmentChange(event.currentTarget.value)}>
           <option value="">Runtime default</option>{profiles.map(item => <option key={item.name} value={item.name}>{item.name}{item.default ? ' · default' : ''}</option>)}
         </select></label>
@@ -247,17 +239,18 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
         {canRevealAdminFields && (tab === 'effective' || tab === 'compare') && <label className="att-config-all-fields-toggle"><input type="checkbox" checked={includeAllFields} onChange={event => setIncludeAllFields(event.currentTarget.checked)} /> Show more DB fields (sensitive values stay hidden)</label>}
       </div>
     </header>
-    {showActivationStatus && <details className="att-resource-meta">
-      <summary>Runtime Config revision status</summary>
+    <details className="att-resource-meta">
+      <summary>{zh ? '即時來源情境' : 'Live source context'}</summary>
       <dl>
-        <div><dt>Activation</dt><dd>{activationStatus?.state || 'Unavailable'}</dd></div>
-        <div><dt>Active revision</dt><dd><code>{activationStatus?.activeRevision?.revision || 'Unavailable'}</code></dd></div>
-        <div><dt>Published revision</dt><dd><code>{activationStatus?.publishedRevision?.revision || 'Unavailable'}</code></dd></div>
-        {activationStatus?.failureCode && <div><dt>Failure code</dt><dd>{activationStatus.failureCode}</dd></div>}
+        <div><dt>{zh ? '註冊套件' : 'Registered Package'}</dt><dd>{packageId || (zh ? '全域 Server Runtime Config' : 'Global Server Runtime Config')}</dd></div>
+        <div><dt>{zh ? '環境' : 'Environment'}</dt><dd>{environment || (zh ? 'Runtime 預設值' : 'Runtime default')}</dd></div>
+        <div><dt>{zh ? '目前來源身分' : 'Current source identity'}</dt><dd>{zh ? '未知' : 'Unknown'}</dd></div>
+        <div><dt>{zh ? '已驗證身分' : 'Validated identity'}</dt><dd>{zh ? '未知' : 'Unknown'}</dd></div>
       </dl>
-      <p>The inspector shows the Server’s legacy revision-backed projection, not the current external Runtime Config directory. The response does not identify the revision inspected, so this view cannot establish which Runtime Config revision the running process successfully activated.</p>
-      {activationStatus?.state !== 'ACTIVE' && <p>Check the server diagnostics and deployment configuration before admitting new work.</p>}
-    </details>}
+      <p>{zh
+        ? '來源檢視與設定驗證會讀取目前已設定的檔案。刷新只會重新讀取顯示資料，不會發布來源、建立快照或執行工作。此驗證路由尚未提供可比較的即時來源身分。'
+        : 'Source inspection and validation read the currently configured files. Refresh re-reads display data; it does not publish sources, create snapshots, or run Jobs. This validation route does not yet provide a comparable live-source identity.'}</p>
+    </details>
     <div className={`att-configuration-layout${inspectorOpen ? '' : ' inspector-collapsed'}`}>
       <aside className="att-configuration-tree" aria-label="Shared configuration files">
         <h2>Configuration files</h2>
