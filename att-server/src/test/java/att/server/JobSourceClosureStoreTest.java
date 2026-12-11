@@ -338,6 +338,57 @@ class JobSourceClosureStoreTest {
         assertEquals("#!/bin/sh\nexit 0\n",Files.readString(recoveredTool));
     }
 
+    @Test void managedTreeVerificationReusesProvenanceAndExistingContentAndModeDigests() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("win"));
+        Path data=Files.createDirectories(temp.resolve("managed-verification-data"));
+        Path packageRoot=sourceTree("R36000000000000000000000000000001","Approved Package",true);
+        Path configRoot=sourceTree("R36000000000000000000000000000002","Approved Config",false);
+        Path executable=packageRoot.resolve("tools/local-tool.sh");Files.createDirectories(executable.getParent());
+        Files.writeString(executable,"#!/bin/sh\nexit 0\n");
+        Files.setPosixFilePermissions(executable,java.util.EnumSet.of(java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+
+        RevisionSet revisions=revisions(packageRoot,configRoot);String owner="job:J0000000000000006";
+        List<String> packagePaths=List.of("templates/use.yaml","tools/local-tool.sh");
+        List<String> configPaths=List.of();
+        byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences();
+        JobSourceClosureStore store=new JobSourceClosureStore(data);
+        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
+                packagePaths,configPaths,owner),configRoot.resolve("config.yaml"),List.of(),plans);
+        JobSourceClosureStore.SourceProvenance approved=store.provenance(revisions,null,List.of(),
+                packagePaths,List.of("config.yaml"),plans,null);
+        JobSourceClosureStore.SourceSnapshot captured=store.snapshotForOwner(owner);
+
+        assertTrue(store.matchesManagedTree(owner,approved,"config.yaml"),"The unchanged managed tree matches its existing provenance");
+        assertFalse(store.matchesManagedTree(owner,approved,"other-config.yaml"),
+                "The selected Config entry point is part of the existing source identity");
+        JobSourceClosureStore.SourceProvenance wrongPaths=store.provenance(revisions,null,List.of(),
+                List.of("templates/use.yaml","tools/not-selected.sh"),List.of("config.yaml"),plans,null);
+        assertFalse(store.matchesManagedTree(owner,wrongPaths,"config.yaml"),"A different logical path closure must not match");
+        RevisionSet wrongRevision=new RevisionSet(revisions.packageRegistration,revisions.businessSource,
+                revisions.changeSet,revisions.manifest,revisions.configSource,revisions.effectiveConfig,
+                revisions.environment,revisions.engineSchema,revisions.scheduleSnapshot,
+                revisions.packageSourceRevision,RevisionIdentity.of(RevisionKind.EXECUTION_REVISION,
+                        "p@SIT","e".repeat(64)));
+        JobSourceClosureStore.SourceProvenance wrongIdentity=store.provenance(wrongRevision,null,List.of(),
+                packagePaths,List.of("config.yaml"),plans,null);
+        assertFalse(store.matchesManagedTree(owner,wrongIdentity,"config.yaml"),"A different approved revision identity must not match");
+
+        Path capturedFile=captured.packageRoot.resolve("templates/use.yaml");
+        Files.writeString(capturedFile,"Changed after capture");
+        assertFalse(store.matchesManagedTree(owner,approved,"config.yaml"),"The existing content digest detects changed bytes");
+        assertEquals("Changed after capture",Files.readString(capturedFile),
+                "This verifier checks the existing tree and must not restore or rewrite it");
+        Files.writeString(capturedFile,"Approved Package");
+
+        Files.setPosixFilePermissions(captured.packageRoot.resolve("tools/local-tool.sh"),
+                java.util.EnumSet.of(java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                        java.nio.file.attribute.PosixFilePermission.OWNER_WRITE));
+        assertFalse(store.matchesManagedTree(owner,approved,"config.yaml"),"The existing executable-mode digest detects mode changes");
+    }
+
     @Test void provenanceRestorationReadsCanonicalRevisionsAndLegacyAliases() {
         RevisionSet revisions=new RevisionSet(
                 RevisionIdentity.of(RevisionKind.PACKAGE_REGISTRATION,PACKAGE_ID,"registry-1"),

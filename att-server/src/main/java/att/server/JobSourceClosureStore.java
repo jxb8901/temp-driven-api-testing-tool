@@ -506,6 +506,41 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         throw new StaleSourceException();
     }
 
+    /**
+     * Read-only compatibility seam for checking an already materialized legacy closure against
+     * its existing SourceProvenance. It reuses the stored logical paths, revision identities,
+     * content digests and executable-mode verifier; it neither restores the tree nor creates a
+     * new approval/ownership format. This is intentionally not wired to admission or dispatch.
+     * Phase 3 must bind the Phase 2B approved identity before using this seam for live capture.
+     */
+    synchronized boolean matchesManagedTree(String ownerReference, SourceProvenance approved,
+                                            String approvedConfigPath) {
+        if(ownerReference==null||ownerReference.isBlank()||approved==null)return false;
+        LeaseRecord owned=null;
+        for(LeaseRecord record:leases.values())if(record.owners!=null&&record.owners.contains(ownerReference)) {
+            if(owned!=null)return false;
+            owned=record;
+        }
+        if(owned==null)return false;
+        try {
+            String configPath=safeLogicalPath(approvedConfigPath);
+            RevisionSet recorded=revisionSet(owned.revisions);
+            if(!ServerRuntime.JSON.valueToTree(recorded).equals(ServerRuntime.JSON.valueToTree(approved.revisions))
+                    ||!java.util.Objects.equals(owned.packageId,
+                        approved.revisions.packageSourceRevision==null?null:approved.revisions.packageSourceRevision.scopeId)
+                    ||!java.util.Objects.equals(owned.configPath,configPath)
+                    ||!java.util.Objects.equals(owned.environment,
+                        approved.revisions.environment==null?null:approved.revisions.environment.scopeId)
+                    ||!java.util.Objects.equals(owned.packageLogicalPaths,approved.packageLogicalPaths)
+                    ||!java.util.Objects.equals(owned.configLogicalPaths,approved.configLogicalPaths)
+                    ||!java.util.Objects.equals(owned.logicalPaths,approved.logicalPaths)
+                    ||!java.util.Objects.equals(owned.dependencies,approved.dependencies)
+                    ||!java.util.Objects.equals(owned.compiledFilePlansSha256,
+                        approved.compiledFilePlans==null?null:digest(approved.compiledFilePlans)))return false;
+            return materializedMatches(owned,materializedDirectory.resolve(owned.id));
+        } catch(Exception unavailable) { return false; }
+    }
+
     static RevisionSet revisionsFromProvenance(Map<String,Object> provenance) {
         if(provenance==null||!PROVENANCE_VERSION.equals(provenance.get("schemaVersion"))
                 ||!(provenance.get("revisions") instanceof Map<?,?> revisions))
