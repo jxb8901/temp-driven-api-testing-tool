@@ -1,0 +1,27 @@
+schemaVersion: att-sut-metrics-metric-source/v1
+id: phase2d-app
+name: Phase 2D synthetic application metric
+connection:
+  kind: DATA_SOURCE
+  id: phase2d-prometheus
+fetch:
+  id: fixture-range
+  mode: prometheus-range
+  query: phase2d_fixture_metric
+  parameters: {}
+  sampling: range
+  step: 30s
+mapping:
+  labels:
+    retain: [instance]
+  outputs:
+    - id: phase2d-fixture-metric
+      title: Phase 2D fixture metric
+      unit: count
+      kind: gauge
+      metricName: phase2d_fixture_metric
+limits:
+  maxRows: 16
+  maxSeries: 4
+  maxSamples: 32
+  maxArtifactBytes: 1024

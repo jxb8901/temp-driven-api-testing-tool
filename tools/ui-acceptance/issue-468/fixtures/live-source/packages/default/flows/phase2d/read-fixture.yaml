@@ -1,0 +1,8 @@
+schemaVersion: att-flow/v3.6
+id: phase2d.default.read
+name: Phase 2D Default read fixture
+actions:
+  readFixture:
+    type: assign
+    name: fixtureRequest
+    expression: "&{templates/phase2d/request.txt}"

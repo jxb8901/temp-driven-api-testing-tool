@@ -1,0 +1,8 @@
+schemaVersion: att-template/v3.6
+name: PHASE2D_DEFAULT
+description: Synthetic Template for source inspection and selected validation.
+actions:
+  readFixture:
+    type: assign
+    name: fixtureRequest
+    expression: "&{./request.txt}"

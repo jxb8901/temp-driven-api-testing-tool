@@ -1,0 +1,16 @@
+schemaVersion: att-sut-metrics-profile/v2
+id: phase2d-profile
+name: Phase 2D synthetic profile
+metricSourceIds: [phase2d-app]
+groupIds: []
+allowedBindings:
+  environments: [SIT, UAT]
+  targets:
+    - type: template
+      id: PHASE2D_PAYMENTS
+  tenants: []
+  parameters: {}
+budgets:
+  maxFetches: 1
+  maxObservations: 16
+  maxArtifactBytes: 1024

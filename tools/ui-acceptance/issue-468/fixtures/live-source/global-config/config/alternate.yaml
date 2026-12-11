@@ -1,0 +1,16 @@
+schemaVersion: att-config/v2.15
+environment: SIT
+
+environments:
+  SIT:
+    dbhelpers:
+      - config/dbhelpers/sit/orders.yaml
+    sutMetrics:
+      dataSources:
+        - config/sut-metrics/prometheus-sit.yaml
+  UAT:
+    dbhelpers:
+      - config/dbhelpers/uat/orders.yaml
+    sutMetrics:
+      dataSources:
+        - config/sut-metrics/prometheus-uat.yaml
