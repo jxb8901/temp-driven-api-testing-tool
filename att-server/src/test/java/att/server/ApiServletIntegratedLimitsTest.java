@@ -1116,6 +1116,187 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
+    @Test void sutMetricsReadsUseLiveCatalogAndSurfaceTransactionBackedMigrationHandoff() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("live-sut-catalog-packages"));
+        Path packageRoot=createPackage(packages.resolve("p"));
+        Path testdata=Files.createDirectories(packageRoot.resolve("testdata")).resolve("accounts.yaml");
+        Files.writeString(testdata,"schemaVersion: att-testdata/v1.0\nid: accounts\nrecords: [{accountId: A-1001}]\n");
+        String packageManifest="schemaVersion: att-package/v1\ndefaultEnvironment: SIT\ntestdata: {descriptors: [testdata/accounts.yaml]}\n";
+        Files.writeString(packageRoot.resolve("package.yaml"),packageManifest);
+        String legacyEndpoint="http://127.0.0.1:45101",liveEndpoint="http://127.0.0.1:45102";
+        AtomicInteger legacyProbeCalls=new AtomicInteger(),liveProbeCalls=new AtomicInteger();
+        Path runtimeConfig=writeSutMetricsConfig(sharedRuntimeConfig("live-sut-catalog-config"),
+                    List.of(prometheusSource("prom","Legacy endpoint",legacyEndpoint,List.of("alice"),List.of(),List.of(),null,Map.of(),Map.of()),
+                            prometheusSource("legacy-only","Legacy only",legacyEndpoint,List.of("alice"),List.of(),List.of(),null,Map.of(),Map.of())),
+                    List.of(),List.of(),List.of(baseProfile("legacy-profile","Legacy profile",List.of(
+                            Map.of("id","requests","title","Requests","unit","count","kind","gauge","query","up{instance=\"legacy-a\"}")))),false);
+            String packagePolicy="    allowedEnvironments: [SIT, UAT]\n    requireExplicitEnvironments: [UAT]\n";
+            try(ServerRuntime runtime=runtime(packages,runtimeConfig,"live-sut-catalog-data",DEFAULT_INSPECTION_TIMEOUT_MS,
+                    null,workerLibraries("live-sut-catalog-libs"),true,0,ref->System.getenv("ATT_SECRET_"+ref),false,
+                    packagePolicy,List.of("config/config.yaml"))) {
+                runtime.auth.createUser("alice","Alice","live source read test password","USER");
+                runtime.auth.createUser("admin","Admin","live source admin test password","ADMIN");
+                runtime.sutMetrics.setSourceConnectionProbeForTesting((sourceId,source)->{
+                    String url=String.valueOf(source.get("url"));
+                    if(legacyEndpoint.equals(url))legacyProbeCalls.incrementAndGet();
+                    else if(liveEndpoint.equals(url))liveProbeCalls.incrementAndGet();
+                    else throw new AssertionError("Unexpected non-stub SUT endpoint: "+url);
+                });
+                ApiServlet servlet=servlet(runtime);
+                String packageState=revisionStoreState(packageRoot);
+                Path centralRoot=ServerConfig.runtimeConfigRoot(runtimeConfig);
+                String centralState=revisionStoreState(centralRoot);
+                Map<String,Object> legacyScenario=Map.of("schemaVersion","att-load-observability/v1",
+                        "collections",List.of(Map.of("profile","legacy-profile","source","prom",
+                                "targets",List.of(Map.of("id","sut-1","type","target")))),
+                        "collection",Map.of("mode","post-run","before","1m","after","1m","step","30s"),
+                        "livePreview",Map.of("enabled",false));
+                Map<String,Object> legacySnapshot=runtime.sutMetrics.resolveScenario(legacyScenario,"alice",false);
+                String legacyJobId="J0000000000000851";
+                seedLoadJob(runtime,legacyJobId,"alice",legacySnapshot);
+                WorkerRequest acceptedRequest=new WorkerRequest();
+                acceptedRequest.packageRoot=activePackageRevisionRoot(packageRoot).toString();
+                Job acceptedJob=new Job(legacyJobId,"load","p","alice",acceptedRequest,
+                        new JobEvents(runtime.config.dataDir.resolve("jobs").resolve(legacyJobId).resolve("events.jsonl"),100));
+                acceptedJob.status="PASS";acceptedJob.exitCode=0;acceptedJob.finishedAt=Instant.now();
+                runtime.jobs.put(legacyJobId,acceptedJob);
+                JsonNode acceptedLegacyJobSnapshot=ServerRuntime.JSON.valueToTree(runtime.sutMetrics.snapshotForJob(legacyJobId));
+                String acceptedLegacySnapshotId=acceptedLegacyJobSnapshot.path("snapshotId").asText();
+
+                Captured defaultPackageCatalog=invokeAsAdmin(servlet,"admin","GET","/packages/p/sut-metrics/catalog",Collections.emptyMap(),null);
+                assertEquals(200,defaultPackageCatalog.status,defaultPackageCatalog.bodyText());
+                assertEquals("SIT",ServerRuntime.JSON.readTree(defaultPackageCatalog.body()).path("sourceContext").path("environment").asText());
+                Captured defaultEffective=invokeAs(servlet,"GET","/packages/p/configuration/effective",Collections.emptyMap(),
+                        new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(200,defaultEffective.status,defaultEffective.bodyText());
+                Captured defaultTestdata=invokeAs(servlet,"GET","/packages/p/configuration/testdata/accounts/records",
+                        Map.of("offset","0","limit","1"),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(200,defaultTestdata.status,defaultTestdata.bodyText());
+                JsonNode defaultRecords=ServerRuntime.JSON.readTree(defaultTestdata.body());
+                assertEquals("testdata/accounts.yaml",defaultRecords.path("source").asText());
+                assertEquals("A-1001",defaultRecords.path("records").get(0).path("value").path("accountId").asText());
+                Captured safeConfigSource=invokeAs(servlet,"GET","/packages/p/configuration/source",
+                        Map.of("path","config/config.yaml"),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(200,safeConfigSource.status,safeConfigSource.bodyText());
+                JsonNode safeConfig=ServerRuntime.JSON.readTree(safeConfigSource.body());
+                assertTrue(safeConfig.path("available").asBoolean(),safeConfig.toString());
+                assertEquals("config/config.yaml",safeConfig.path("logicalPath").asText());
+                Captured unsafeConfigSource=invokeAs(servlet,"GET","/packages/p/configuration/source",
+                        Map.of("path","config/../../outside.yaml"),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(404,unsafeConfigSource.status,unsafeConfigSource.bodyText());
+                Captured unsafeTestdata=invokeAs(servlet,"GET","/packages/p/configuration/testdata/../records",
+                        Map.of("offset","0","limit","1"),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(404,unsafeTestdata.status,unsafeTestdata.bodyText());
+
+                writeSutMetricsConfig(runtimeConfig,
+                        List.of(prometheusSource("prom","Live endpoint B",liveEndpoint,List.of("alice"),List.of(),List.of(),null,Map.of(),Map.of()),
+                                prometheusSource("live-only","New live source",liveEndpoint,List.of("alice"),List.of(),List.of(),null,Map.of(),Map.of())),
+                        List.of(),List.of(),List.of(baseProfile("live-profile","Live profile",List.of(
+                                Map.of("id","requests","title","Requests","unit","count","kind","gauge","query","up{instance=\"live-b\"}")))),false);
+                String editedManifest=packageManifest.replace("defaultEnvironment: SIT","defaultEnvironment: UAT");
+                Files.writeString(packageRoot.resolve("package.yaml"),editedManifest);
+                assertFalse(configuredPackageMatchesActive(packageRoot),
+                        "The migration handoff must detect Package mirror edits against the transaction-backed active revision.");
+                String editedPackage=Files.readString(packageRoot.resolve("package.yaml"));
+                String editedConfig=Files.readString(runtimeConfig);
+                JsonNode retainedJobSnapshot=ServerRuntime.JSON.valueToTree(runtime.sutMetrics.snapshotForJob(legacyJobId));
+                assertEquals(acceptedLegacyJobSnapshot,retainedJobSnapshot,"Accepted Job SUT source remains exactly pinned after live Config edits.");
+
+                Captured catalogResponse=invokeAsAdmin(servlet,"admin","GET","/sut-metrics/sources",Collections.emptyMap(),null);
+                JsonNode catalog=ServerRuntime.JSON.readTree(catalogResponse.body());
+                assertEquals(200,catalogResponse.status,catalogResponse.bodyText());
+                JsonNode sharedSource=catalog.path("items").get(1);
+                assertEquals("prom",sharedSource.path("id").asText());
+                assertEquals("Live endpoint B",sharedSource.path("name").asText());
+                assertEquals("LIVE",catalog.path("sourceContext").path("sourceRole").asText());
+                assertEquals("RECONCILIATION_REQUIRED",catalog.path("sourceContext").path("migrationHandoff").path("state").asText());
+                assertEquals("DIVERGED",catalog.path("sourceContext").path("migrationHandoff").path("scopes").get(0).path("state").asText());
+                assertEquals("BLOCKED_PENDING_PHASE_3",catalog.path("sourceContext").path("migrationHandoff").path("executionCutover").path("state").asText());
+                assertFalse(catalog.path("sourceContext").path("migrationHandoff").path("executionCutover").path("liveApprovalDispatchEnabled").asBoolean());
+                assertEquals(packageState,revisionStoreState(packageRoot),"Central SUT catalog must not import Package mirror edits.");
+                Captured retainedJobRead=invokeAs(servlet,"GET","/jobs/"+legacyJobId+"/sut-metrics",Collections.emptyMap(),
+                        new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(200,retainedJobRead.status,retainedJobRead.bodyText());
+                assertEquals(acceptedLegacySnapshotId,ServerRuntime.JSON.readTree(retainedJobRead.body()).path("snapshotId").asText());
+                assertEquals(packageState,revisionStoreState(packageRoot),"Accepted Job reads must keep their existing pinned snapshot without importing mirror edits.");
+
+                Captured sameIdTest=invokeAsAdmin(servlet,"admin","POST","/admin/sut-metrics/sources/prom/test",Collections.emptyMap(),new byte[0]);
+                assertEquals(200,sameIdTest.status,sameIdTest.bodyText());
+                assertEquals("LIVE",ServerRuntime.JSON.readTree(sameIdTest.body()).path("sourceContext").path("sourceRole").asText());
+                assertEquals(packageState,revisionStoreState(packageRoot),"Live SUT source tests must not import Package mirror edits.");
+                Captured newIdTest=invokeAsAdmin(servlet,"admin","POST","/admin/sut-metrics/sources/live-only/test",Collections.emptyMap(),new byte[0]);
+                assertEquals(200,newIdTest.status,newIdTest.bodyText());
+                assertEquals(packageState,revisionStoreState(packageRoot),"New live SUT source tests must not import Package mirror edits.");
+                assertEquals(2,liveProbeCalls.get(),"Both same-ID updates and newly introduced IDs must test the configured live endpoint.");
+                assertEquals(0,legacyProbeCalls.get(),"No read action may contact the retained legacy endpoint.");
+                Captured removedIdTest=invokeAsAdmin(servlet,"admin","POST","/admin/sut-metrics/sources/legacy-only/test",Collections.emptyMap(),new byte[0]);
+                assertEquals(400,removedIdTest.status,removedIdTest.bodyText());
+                assertEquals(0,legacyProbeCalls.get());
+                assertEquals(packageState,revisionStoreState(packageRoot),"Missing live SUT source tests must not import Package mirror edits.");
+
+                Map<String,Object> previewScenario=Map.of("schemaVersion","att-load-observability/v1",
+                        "collections",List.of(Map.of("profile","live-profile","source","live-only",
+                                "targets",List.of(Map.of("id","sut-1","type","target")))),
+                        "collection",Map.of("mode","post-run","before","1m","after","1m","step","30s"),
+                        "livePreview",Map.of("enabled",false));
+                Captured previewResponse=invokeAsAdmin(servlet,"admin","POST","/admin/sut-metrics/profiles/preview",
+                        Collections.emptyMap(),ServerRuntime.JSON.writeValueAsBytes(Map.of("observability",previewScenario)));
+                JsonNode preview=ServerRuntime.JSON.readTree(previewResponse.body());
+                assertEquals(200,previewResponse.status,previewResponse.bodyText());
+                assertTrue(preview.path("items").get(0).path("queryPreview").asText().contains("live-b"),preview.toString());
+                assertEquals("LIVE",preview.path("sourceContext").path("sourceRole").asText());
+                assertEquals(2,liveProbeCalls.get(),"Preview resolves the same live catalog and performs no external query.");
+                assertEquals(packageState,revisionStoreState(packageRoot),
+                        "Central SUT catalog, test, and preview reads must leave the Package active pointer unchanged.");
+
+                Captured implicitPackageCatalog=invokeAsAdmin(servlet,"admin","GET","/packages/p/sut-metrics/catalog",Collections.emptyMap(),null);
+                assertEquals(403,implicitPackageCatalog.status,
+                        "A default UAT selection requiring explicit authorization must be denied: "+implicitPackageCatalog.bodyText());
+                assertEquals(packageState,revisionStoreState(packageRoot),
+                        "A denied Package catalog read must leave the Package active pointer unchanged.");
+                Captured explicitPackageCatalog=invokeAsAdmin(servlet,"admin","GET","/packages/p/sut-metrics/catalog",
+                        Map.of("environment","UAT"),null);
+                JsonNode packageCatalog=ServerRuntime.JSON.readTree(explicitPackageCatalog.body());
+                assertEquals(200,explicitPackageCatalog.status,explicitPackageCatalog.bodyText());
+                assertEquals("UAT",packageCatalog.path("sourceContext").path("environment").asText());
+                JsonNode packageScope=packageCatalog.path("sourceContext").path("migrationHandoff").path("scopes").get(1);
+                assertEquals("p",packageScope.path("id").asText(),packageCatalog.toString());
+                assertEquals("DIVERGED",packageScope.path("state").asText(),packageCatalog.toString());
+                Captured deniedEnvironment=invokeAsAdmin(servlet,"admin","GET","/packages/p/sut-metrics/catalog",
+                        Map.of("environment","PROD"),null);
+                assertEquals(403,deniedEnvironment.status,deniedEnvironment.bodyText());
+
+                Captured implicitEffective=invokeAs(servlet,"GET","/packages/p/configuration/effective",Collections.emptyMap(),
+                        new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(403,implicitEffective.status,implicitEffective.bodyText());
+                Captured explicitEffective=invokeAs(servlet,"GET","/packages/p/configuration/effective",
+                        Map.of("environment","UAT"),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(200,explicitEffective.status,explicitEffective.bodyText());
+                Captured comparedEnvironments=invokeAs(servlet,"GET","/packages/p/configuration/compare",
+                        Map.of("left","UAT","right","SIT","section","globals"),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(200,comparedEnvironments.status,comparedEnvironments.bodyText());
+                Captured implicitTestdata=invokeAs(servlet,"GET","/packages/p/configuration/testdata/accounts/records",
+                        Map.of("offset","0","limit","1"),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(403,implicitTestdata.status,implicitTestdata.bodyText());
+                Captured explicitTestdata=invokeAs(servlet,"GET","/packages/p/configuration/testdata/accounts/records",
+                        Map.of("environment","UAT","offset","0","limit","1"),new byte[0],"alice",Set.of(runtime.config.authorization.userRole));
+                assertEquals(200,explicitTestdata.status,explicitTestdata.bodyText());
+                assertEquals("A-1001",ServerRuntime.JSON.readTree(explicitTestdata.body()).path("records").get(0)
+                        .path("value").path("accountId").asText());
+
+                Captured blockedRun=invokeAs(servlet,"POST","/jobs/run",Collections.emptyMap(),
+                        ServerRuntime.JSON.writeValueAsBytes(Map.of("packageId","p","all",true)),"alice",
+                        Set.of(runtime.config.authorization.userRole));
+                assertEquals(409,blockedRun.status,blockedRun.bodyText());
+                assertEquals("ATT-CONFIG-ACTIVATION-FAILED",ServerRuntime.JSON.readTree(blockedRun.body()).path("error").path("code").asText());
+                assertEquals("ATT-CONFIG-EXTERNAL-SOURCE-DRIFT",runtime.configurationActivationStatus().failureCode);
+                assertEquals(packageState,revisionStoreState(packageRoot),"Live read and blocked cutover checks must leave Package pointers and revisions unchanged.");
+                assertEquals(centralState,revisionStoreState(centralRoot),"Live read and blocked cutover checks must leave Central Config pointers and revisions unchanged.");
+                assertEquals(editedPackage,Files.readString(packageRoot.resolve("package.yaml")));
+                assertEquals(editedConfig,Files.readString(runtimeConfig));
+            }
+    }
+
     @Test void sutMetricsJobRouteRequiresJobOwnershipAndAuthorizedSourceReaders() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("sut-metrics-job-packages"));
         createPackage(packages.resolve("p"));
@@ -1850,6 +2031,23 @@ class ApiServletIntegratedLimitsTest {
                                   ServerRuntime.WorkerProcessLauncher launcher,Path libs,boolean authenticationRequired,
                                   int inspectionQueuedLimit,java.util.function.Function<String,String> secretResolver,
                                   boolean centralConfigurationEditingEnabled) throws Exception {
+        return runtime(packages,runtimeConfig,dataName,timeout,launcher,libs,authenticationRequired,
+                inspectionQueuedLimit,secretResolver,centralConfigurationEditingEnabled,"");
+    }
+
+    private ServerRuntime runtime(Path packages,Path runtimeConfig,String dataName,int timeout,
+                                  ServerRuntime.WorkerProcessLauncher launcher,Path libs,boolean authenticationRequired,
+                                  int inspectionQueuedLimit,java.util.function.Function<String,String> secretResolver,
+                                  boolean centralConfigurationEditingEnabled,String packageConfigurationPolicy) throws Exception {
+        return runtime(packages,runtimeConfig,dataName,timeout,launcher,libs,authenticationRequired,inspectionQueuedLimit,
+                secretResolver,centralConfigurationEditingEnabled,packageConfigurationPolicy,List.of());
+    }
+
+    private ServerRuntime runtime(Path packages,Path runtimeConfig,String dataName,int timeout,
+                                  ServerRuntime.WorkerProcessLauncher launcher,Path libs,boolean authenticationRequired,
+                                  int inspectionQueuedLimit,java.util.function.Function<String,String> secretResolver,
+                                  boolean centralConfigurationEditingEnabled,String packageConfigurationPolicy,
+                                  List<String> safePackageConfigPaths) throws Exception {
         Path yaml=temp.resolve(dataName+".yaml");
         StringBuilder entries=new StringBuilder();
         try(java.util.stream.Stream<Path> children=Files.list(packages)) {
@@ -1862,8 +2060,12 @@ class ApiServletIntegratedLimitsTest {
                 +"\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  maxRequestBytes: 1024\n  authenticationRequired: "+authenticationRequired
                 +"\n  centralConfigurationEditingEnabled: "+centralConfigurationEditingEnabled
+                +(packageConfigurationPolicy==null||packageConfigurationPolicy.isBlank()?"":"\n  packageConfiguration:\n"+packageConfigurationPolicy)
                 +"\n  authorization:\n    allowAnonymousOperations: "+(!authenticationRequired)+"\n"
                 +"  inspection:\n    enabled: true\n    maxConcurrent: 1\n    queuedLimit: "+inspectionQueuedLimit+"\n    timeoutMs: "+timeout
+                +(safePackageConfigPaths==null||safePackageConfigPaths.isEmpty()?"":"\n    safeTextSources:\n      p:\n"+safePackageConfigPaths.stream()
+                        .map(path->"        - \""+path.replace("\\","\\\\").replace("\"","\\\"")+"\"\n")
+                        .collect(java.util.stream.Collectors.joining()))
                 +"\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 0\npackages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(packages)
                 +"\n  entries:\n"+entries;
         ServerConfig serverConfig=ServerConfig.load(Files.writeString(yaml,config));
@@ -1893,6 +2095,35 @@ class ApiServletIntegratedLimitsTest {
             revisionIds=revisions.map(path->path.getFileName().toString()).sorted().toList();
         }
         return Files.readString(store.resolve("active"))+"\n"+String.join("\n",revisionIds);
+    }
+
+    private static boolean configuredPackageMatchesActive(Path sourceRoot) throws Exception {
+        Path canonical=sourceRoot.toRealPath();
+        String prefix="."+canonical.getFileName()+".att-source-revisions-";
+        List<Path> stores;
+        try(var entries=Files.list(canonical.getParent())) {
+            stores=entries.filter(path->path.getFileName().toString().startsWith(prefix)).toList();
+        }
+        assertEquals(1,stores.size(),"Expected one registered Package SourceRevisionStore for "+canonical.getFileName());
+        Path store=stores.get(0);
+        String[] pointer=Files.readString(store.resolve("active")).strip().split("\\t",-1);
+        assertTrue(pointer.length>=2&&pointer[1].matches("R[A-F0-9]{32}"),"Active Package source pointer is malformed.");
+        Path activeRoot=store.resolve("revisions").resolve(pointer[1]);
+        return SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,canonical)
+                .equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,activeRoot));
+    }
+
+    private static Path activePackageRevisionRoot(Path sourceRoot) throws Exception {
+        Path canonical=sourceRoot.toRealPath();
+        String prefix="."+canonical.getFileName()+".att-source-revisions-";
+        List<Path> stores;
+        try(var entries=Files.list(canonical.getParent())) {
+            stores=entries.filter(path->path.getFileName().toString().startsWith(prefix)).toList();
+        }
+        assertEquals(1,stores.size(),"Expected one registered Package SourceRevisionStore for "+canonical.getFileName());
+        String[] pointer=Files.readString(stores.get(0).resolve("active")).strip().split("\\t",-1);
+        assertTrue(pointer.length>=2&&pointer[1].matches("R[A-F0-9]{32}"),"Active Package source pointer is malformed.");
+        return stores.get(0).resolve("revisions").resolve(pointer[1]);
     }
 
     private Path sharedRuntimeConfig() throws Exception {
