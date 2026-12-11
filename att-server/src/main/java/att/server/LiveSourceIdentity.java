@@ -87,7 +87,9 @@ final class LiveSourceIdentity {
 
     /**
      * Binds a normalized execution definition to two matching source observations. The caller
-     * brackets read-only validation with sourceDigest() over the same immutable path lists.
+     * hashes the same selected paths before and after canonical validation; this method compares
+     * those observations, then performs one final read to ensure no selected file changed between
+     * the caller's last observation and the identity bind.
      */
     static ValidatedExecutionIdentity bind(ResolvedLiveSourceContext context, String principal,
                                            JsonNode normalizedDefinition, Instant expiresAt,
@@ -256,14 +258,14 @@ final class LiveSourceIdentity {
             DosFileAttributeView view = Files.getFileAttributeView(file, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
             if (view == null) throw new IOException("Reliable selected-file mode metadata is unavailable", unsupportedPosix);
             var attrs = view.readAttributes();
+            // DOS attributes are the portable metadata available on Windows. They do not expose
+            // POSIX permission bits or ACL identity; never mix them with process-specific access
+            // checks, which would make the fingerprint depend on the verifying account.
             long bits = 0x200L;
             if (attrs.isReadOnly()) bits |= 1L;
             if (attrs.isHidden()) bits |= 1L << 1;
             if (attrs.isSystem()) bits |= 1L << 2;
             if (attrs.isArchive()) bits |= 1L << 3;
-            if (Files.isReadable(file)) bits |= 1L << 4;
-            if (Files.isWritable(file)) bits |= 1L << 5;
-            if (Files.isExecutable(file)) bits |= 1L << 6;
             return bits;
         }
     }

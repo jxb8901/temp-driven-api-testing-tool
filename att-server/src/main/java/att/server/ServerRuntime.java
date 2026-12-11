@@ -274,6 +274,8 @@ final class ServerRuntime implements AutoCloseable {
             sourceRecoveryRoots.put(ChangeSetPublisher.PACKAGE_SOURCE+":"+entry.getKey(),entry.getValue().toRealPath());
         Path centralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
         sourceRecoveryRoots.put(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG+":"+ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot);
+        // registerRoot creates the initial baseline only when this source has never had a store;
+        // subsequent live reads observe divergence without importing it or moving that pointer.
         sourceFileTransaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                 ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot,config.runtimeConfigPath);
         sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit,false);
@@ -2225,24 +2227,24 @@ final class ServerRuntime implements AutoCloseable {
         catch(Exception unavailable){return false;}
     }
     Map<String,Object> sutMetricSources(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.listSources(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listSources(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> sutMetricProfiles(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.listProfiles(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listProfiles(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> sutMetricSourcesV2(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.listMetricSources(principal,admin,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listMetricSources(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> sutMetricGroups(String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.listGroups(admin,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listGroups(admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> packageSutMetricsCatalog(String packageId,String environment,String principal,boolean admin) throws Exception {
         ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
@@ -2262,39 +2264,57 @@ final class ServerRuntime implements AutoCloseable {
         return withLiveSourceContext(catalog,context);
     }
     Map<String,Object> testSutMetricSource(String id) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
-        Map<String,Object> result=sutMetrics.testSource(id,context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        // The Servlet authorizes the ADMIN-only connection-test route before this method.
+        // Recheck the trusted registry binding and observed Config digest immediately before any probe.
+        validateLiveSourceContext(operation.context());
+        sutMetrics.validateLiveConfiguredCatalog(operation.catalog());
+        Map<String,Object> result=sutMetrics.testSource(id,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
     Map<String,Object> previewSutMetrics(Map<String,Object> observability,String principal,boolean admin) throws Exception {
-        ResolvedLiveSourceContext context=liveSutSourceContext();
+        LiveSutSourceOperation operation=liveSutSourceOperation();
         Map<String,Object> result=sutMetrics.previewResolution(observability,principal,admin,
-                context.globalConfigPath(),context.globalConfigRoot());
-        return withLiveSourceContext(result,context);
+                operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
 
-    private ResolvedLiveSourceContext liveSutSourceContext() throws Exception {
+    private record LiveSutSourceOperation(ResolvedLiveSourceContext context,
+                                          SutMetricsService.LiveConfiguredCatalog catalog) { }
+
+    private LiveSutSourceOperation liveSutSourceOperation() throws Exception {
         ResolvedLiveSourceContext context=resolveLiveSourceContext(null,null);
-        String environment=new att.config.FrameworkConfigLoader().loadGlobalDiscovery(
-                context.globalConfigPath(),context.globalConfigRoot(),null).environment();
-        return context.withEnvironment(environment);
+        SutMetricsService.LiveConfiguredCatalog catalog=sutMetrics.loadLiveConfiguredCatalog(
+                context.globalConfigPath(),context.globalConfigRoot());
+        context=context.withEnvironment(catalog.environment()).withGlobalConfigSha256(catalog.configSha256());
+        validateLiveSourceContext(context);
+        sutMetrics.validateLiveConfiguredCatalog(catalog);
+        return new LiveSutSourceOperation(context,catalog);
     }
 
     private Map<String,Object> withLiveSourceContext(Map<String,Object> result,ResolvedLiveSourceContext context) throws Exception {
+        return withLiveSourceContext(result,context,null);
+    }
+
+    private Map<String,Object> withLiveSourceContext(Map<String,Object> result,ResolvedLiveSourceContext context,
+                                                     SutMetricsService.LiveConfiguredCatalog catalog) throws Exception {
         List<Map<String,Object>> scopes=new ArrayList<>();
         scopes.add(liveSourceMigrationScope("CENTRAL_RUNTIME_CONFIG",ChangeSetPublisher.CENTRAL_SCOPE_ID,
                 ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,context.globalConfigRoot()));
         if(context.packageId()!=null)scopes.add(liveSourceMigrationScope("PACKAGE_SOURCE",context.packageId(),
                 ChangeSetPublisher.PACKAGE_SOURCE,context.packageRoot()));
         boolean reconciliationRequired=scopes.stream().anyMatch(scope->!"MATCHED".equals(scope.get("state")));
-        result.put("sourceContext",sutFields("sourceRole","LIVE","packageId",context.packageId(),
+        Map<String,Object> sourceContext=sutFields("sourceRole","LIVE","packageId",context.packageId(),
                 "environment",context.environment(),"runtimeIdentity",sutFields("serverVersion",context.serverVersion(),
                         "serverCommit",context.serverCommit(),"workerSchemaRegistryDigest",context.workerSchemaRegistryDigest()),
                 "migrationHandoff",sutFields("schemaVersion","att-live-source-migration-handoff/v1",
                         "state",reconciliationRequired?"RECONCILIATION_REQUIRED":"NO_DIVERGENCE_DETECTED",
                         "scopes",scopes,"executionCutover",sutFields("state","BLOCKED_PENDING_PHASE_3",
-                                "ownerIssue","#447","liveApprovalDispatchEnabled",Boolean.FALSE))));
+                                "ownerIssue","#447","liveApprovalDispatchEnabled",Boolean.FALSE)));
+        if(context.globalConfigSha256()!=null)sourceContext.put("globalConfigSha256",context.globalConfigSha256());
+        result.put("sourceContext",sourceContext);
         validateLiveSourceContext(context);
+        if(catalog!=null)sutMetrics.validateLiveConfiguredCatalog(catalog);
         return result;
     }
 
@@ -3088,7 +3108,7 @@ final class ServerRuntime implements AutoCloseable {
                 ||!globalConfigPath.startsWith(globalConfigRoot)||globalConfigPath.equals(globalConfigRoot))
             throw new IllegalArgumentException("Configured Global Config path is outside its registered source root");
         return new ResolvedLiveSourceContext(packageId,packageRoot,registry.revision,registry.generation,
-                globalConfigRoot,globalConfigPath,environment,ServerBuildInfo.PRODUCT,ServerBuildInfo.GIT_COMMIT,
+                globalConfigRoot,globalConfigPath,environment,null,ServerBuildInfo.PRODUCT,ServerBuildInfo.GIT_COMMIT,
                 workerSchemaRegistryDigest);
     }
 
@@ -4391,7 +4411,9 @@ final class ServerRuntime implements AutoCloseable {
         if(draft.workerInput.path("failFast").isBoolean())options.put("failFast",draft.workerInput.path("failFast").booleanValue());
         if(draft.workerInput.path("runId").isTextual())options.put("runId",draft.workerInput.path("runId").asText());
         view.put("options",options);
-        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval));
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(
+                draft.liveSourceApproval,Boolean.TRUE.equals(draft.preview.get("redacted"))
+                        ||draft.resourceDebugDraft!=null&&draft.resourceDebugDraft.containsSensitiveValues));
         return view;
     }
     private RunDraft runDraft(String id,String principal,String packageId) {
@@ -5419,7 +5441,8 @@ final class ServerRuntime implements AutoCloseable {
         view.put("preview",draft.preview.get("input"));view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));
         try {DumperOptions options=new DumperOptions();options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);options.setPrettyFlow(true);options.setWidth(120);view.put("previewYaml",new Yaml(options).dump(draft.preview.get("input")));}catch(Exception ignored){view.put("previewYaml","{}");}
         view.put("diagnostics",Collections.emptyList());view.put("expiresAt",draft.expiresAt.toString());
-        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval));return view;
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(
+                draft.liveSourceApproval,draft.containsSensitiveValues||Boolean.TRUE.equals(draft.preview.get("redacted"))));return view;
     }
     private Map<String,Object> quickLoadDraftView(QuickLoadDraft draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
@@ -5427,7 +5450,8 @@ final class ServerRuntime implements AutoCloseable {
         view.put("model",draft.model);view.put("preview",draft.preview.get("preview"));view.put("previewYaml",draft.preview.get("previewYaml"));
         view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));view.put("diagnostics",Collections.emptyList());
         view.put("expiresAt",draft.expiresAt.toString());
-        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval));return view;
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(
+                draft.liveSourceApproval,draft.containsSensitiveValues||Boolean.TRUE.equals(draft.preview.get("redacted"))));return view;
     }
     private Map<String,Object> advancedLoadDraftView(AdvancedLoadDraftState draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
@@ -5436,7 +5460,9 @@ final class ServerRuntime implements AutoCloseable {
         if(draft.sutMetricsSnapshot!=null)view.put("sutMetrics",sutMetrics.previewSnapshot(draft.sutMetricsSnapshot));
         view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));view.put("diagnostics",Collections.emptyList());
         view.put("expiresAt",draft.expiresAt.toString());
-        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval));return view;
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(
+                draft.liveSourceApproval,draft.containsSensitiveValues||draft.containsSensitiveAuthoredValues
+                        ||Boolean.TRUE.equals(draft.preview.get("redacted"))));return view;
     }
     private Map<String,Object> catalogLoadDraftView(CatalogLoadDraftState draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
@@ -5969,15 +5995,54 @@ final class ServerRuntime implements AutoCloseable {
      * Public draft views omit those path lists so validation does not reveal selected Testdata,
      * Debug sidecar, or other source names through the preview response.
      */
-    @SuppressWarnings("unchecked")
-    private static Map<String,Object> publicLiveSourceApprovalView(Map<String,Object> handoff) {
+    static Map<String,Object> publicLiveSourceApprovalView(Map<String,Object> handoff,boolean sensitive) {
         if(handoff==null)return null;
-        Object rawIdentity=handoff.get("identity");
-        if(!(rawIdentity instanceof Map<?,?>))return handoff;
-        Map<String,Object> identity=new LinkedHashMap<>((Map<String,Object>)rawIdentity);
+        if(!LIVE_SOURCE_APPROVAL_SCHEMA.equals(handoff.get("schemaVersion"))
+                ||!Boolean.FALSE.equals(handoff.get("dispatchable")))
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The live-source approval identity is unavailable.");
+        Object rawStatus=handoff.get("status");
+        if("unavailable".equals(rawStatus)) {
+            Map<String,Object> view=new LinkedHashMap<>();view.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);
+            view.put("status","unavailable");view.put("dispatchable",Boolean.FALSE);
+            view.put("diagnostic",publicLiveApprovalDiagnostic(handoff.get("diagnostic")));
+            return Collections.unmodifiableMap(view);
+        }
+        if(!"validated".equals(rawStatus)||!(handoff.get("identity") instanceof Map<?,?> rawIdentity))
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The live-source approval identity is unavailable.");
+        Map<String,Object> identity=new LinkedHashMap<>();
+        rawIdentity.forEach((key,value)->{if(key instanceof String name)identity.put(name,value);});
+        if(!LiveSourceIdentity.VERSION.equals(identity.get("schemaVersion"))
+                ||!(identity.get("sourceDigest") instanceof String sourceDigest)
+                ||!sourceDigest.matches("[a-f0-9]{64}")
+                ||!(identity.get("definitionDigest") instanceof String definitionDigest)
+                ||!definitionDigest.matches("[a-f0-9]{64}")
+                ||!(identity.get("executionFingerprint") instanceof String executionFingerprint)
+                ||!executionFingerprint.matches("[a-f0-9]{64}"))
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The live-source approval identity is unavailable.");
         identity.remove("packageLogicalPaths");identity.remove("configLogicalPaths");
-        Map<String,Object> view=new LinkedHashMap<>(handoff);view.put("identity",Collections.unmodifiableMap(identity));
+        if(sensitive) {
+            identity.remove("definitionDigest");
+            identity.remove("executionFingerprint");
+        }
+        Map<String,Object> view=new LinkedHashMap<>();view.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);
+        view.put("status","validated");view.put("dispatchable",Boolean.FALSE);
+        view.put("identity",Collections.unmodifiableMap(identity));
         return Collections.unmodifiableMap(view);
+    }
+
+    private static Map<String,Object> publicLiveApprovalDiagnostic(Object rawDiagnostic) {
+        if(!(rawDiagnostic instanceof Map<?,?> diagnostic))
+            return Map.of("code","ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "summary","Live-source approval is unavailable; retry validation.");
+        Object rawCode=diagnostic.get("code"),rawSummary=diagnostic.get("summary");
+        String code=rawCode instanceof String value&&value.matches("[A-Z0-9-]{1,128}")
+                ?value:"ATT-SOURCE-APPROVAL-UNAVAILABLE";
+        String summary=rawSummary instanceof String value&&value.length()<=512
+                ?value:"Live-source approval is unavailable; retry validation.";
+        return Map.of("code",code,"summary",summary);
     }
 
     private Map<String,Object> liveSourceApproval(PackageRegistry.Snapshot registry,String expectedRegistryRevision,
@@ -6048,16 +6113,22 @@ final class ServerRuntime implements AutoCloseable {
             validateLiveSourceContext(context);
             LiveSourceIdentity.ValidatedExecutionIdentity identity=LiveSourceIdentity.bind(context,principal,
                     normalizedDefinition,expiresAt,verifiedPaths.packagePaths(),verifiedPaths.configPaths(),before,after);
+            if(!expiresAt.isAfter(clock.instant()))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                        "The draft expired during live-source validation; validate it again.");
             Map<String,Object> handoff=new LinkedHashMap<>();
             handoff.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);handoff.put("status","validated");
             handoff.put("dispatchable",Boolean.FALSE);handoff.put("identity",identity.handoffView());
             return Collections.unmodifiableMap(handoff);
         } catch(LiveSourceApprovalUnavailable unavailable) {
+            logLiveSourceApprovalUnavailable(stage,unavailable);
             return unavailableLiveSourceApproval(unavailable.code,unavailable.getMessage());
         } catch(StaleCursorException stale) {
+            logLiveSourceApprovalUnavailable(stage,stale);
             return unavailableLiveSourceApproval("ATT-SOURCE-EXECUTION-REVISION-STALE",
                     "Trusted Package registration or Global Config roots changed while "+stage+".");
         } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
+            logLiveSourceApprovalUnavailable(stage,stale);
             return unavailableLiveSourceApproval("ATT-SOURCE-EXECUTION-REVISION-STALE",
                     "Selected live source changed during validation: "+stale.getMessage());
         } catch(InspectionCapacityException unavailable) {
@@ -6066,10 +6137,26 @@ final class ServerRuntime implements AutoCloseable {
         } catch(InspectionTimeoutException unavailable) {
             return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
                     "Selected dependency validation timed out; retry validation.");
+        } catch(DraftValidationException rejected) {
+            logLiveSourceApprovalUnavailable(stage,rejected);
+            return unavailableLiveSourceApproval("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Canonical live validation rejected the selected execution input under the current source.");
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            logLiveSourceApprovalUnavailable(stage,interrupted);
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "Live-source validation was interrupted; retry validation.");
         } catch(Exception unavailable) {
+            logLiveSourceApprovalUnavailable(stage,unavailable);
             return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
                     "The live-source approval could not be validated while "+stage+".");
         }
+    }
+
+    private static void logLiveSourceApprovalUnavailable(String stage,Throwable failure) {
+        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                "Live-source approval unavailable at stage="+stage+" cause="
+                        +(failure==null?"unknown":failure.getClass().getSimpleName()));
     }
 
     private static Map<String,Object> unavailableLiveSourceApproval(String code,String summary) {
@@ -6305,7 +6392,7 @@ final class ServerRuntime implements AutoCloseable {
         String canonicalRequestDigest=liveApprovalRequestDigest(request);
         Map<String,Object> livePreview;
         try { livePreview=executeLiveInspection(context,request); }
-        catch(InspectionValidationException|InspectionConfigurationException rejected) {
+        catch(InspectionValidationException|InspectionConfigurationException|DraftValidationException rejected) {
             throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
                     "Canonical live validation rejected the execution input under the current source.");
         }

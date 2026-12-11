@@ -121,10 +121,6 @@ final class SutMetricsService implements AutoCloseable {
         BusinessCallSession open(String jobId, Map<String, Object> snapshot) throws Exception;
     }
 
-    @FunctionalInterface
-    interface SourceConnectionProbe {
-        void test(String sourceId, Map<String, Object> source) throws Exception;
-    }
     static final class BusinessCallNativeTimeoutException extends Exception {
         BusinessCallNativeTimeoutException() { super("The configured business metric call timed out."); }
     }
@@ -189,7 +185,6 @@ final class SutMetricsService implements AutoCloseable {
     private final Consumer<String> beforeThresholdEvidenceRead;
     private final Consumer<String> beforeRuntimeConfigActivation;
     private volatile BusinessCallExecutor businessCallExecutor;
-    private volatile SourceConnectionProbe sourceConnectionProbe;
     private volatile BusinessCallLimits businessCallLimits = new BusinessCallLimits(MAX_BUSINESS_CALLS_PER_JOB,
             MAX_BUSINESS_CALL_TOTAL_MILLIS, MAX_BUSINESS_CALL_MILLIS);
     private final Object catalogLock = new Object();
@@ -583,6 +578,27 @@ final class SutMetricsService implements AutoCloseable {
             this.groups = groups;
             this.profiles = profiles;
         }
+    }
+
+    /** One bounded parse of the trusted live Global Config used by a read-side operation. */
+    static final class LiveConfiguredCatalog {
+        private final CatalogView catalog;
+        private final Path configPath;
+        private final Path runtimeRoot;
+        private final String environment;
+        private final String configSha256;
+
+        private LiveConfiguredCatalog(CatalogView catalog, Path configPath, Path runtimeRoot,
+                                      String environment, String configSha256) {
+            this.catalog = catalog;
+            this.configPath = configPath;
+            this.runtimeRoot = runtimeRoot;
+            this.environment = environment;
+            this.configSha256 = configSha256;
+        }
+
+        String environment() { return environment; }
+        String configSha256() { return configSha256; }
     }
 
     private static final class PackageCatalog {
@@ -1180,17 +1196,37 @@ final class SutMetricsService implements AutoCloseable {
         return response;
     }
 
-    private CatalogView loadLiveConfiguredCatalog(Path configPath,Path runtimeRoot) throws Exception {
-        RuntimeConfigSource source=new RuntimeConfigSource(configPath,runtimeRoot);
-        if(source.configPath==null||source.root==null||Files.isSymbolicLink(source.configPath)
-                ||!Files.isRegularFile(source.configPath,LinkOption.NOFOLLOW_LINKS))
-            throw new IllegalArgumentException("The configured Global Config is unavailable.");
+    LiveConfiguredCatalog loadLiveConfiguredCatalog(Path configPath,Path runtimeRoot) throws Exception {
+        RuntimeConfigSource source=checkedLiveConfigSource(configPath,runtimeRoot);
         byte[] bytes=readRuntimeConfigBytes(source.configPath);
         att.config.FrameworkConfigLoader.SutMetricsRuntimeConfiguration loaded=
                 new att.config.FrameworkConfigLoader().loadSutMetricsRuntimeConfiguration(source.configPath,
                         source.root,new String(bytes,StandardCharsets.UTF_8));
+        if (loaded.environments().isEmpty())
+            throw new IllegalArgumentException("The configured Global Config has no Environment.");
+        String environment=loaded.environments().values().iterator().next().environment();
         ConfiguredCatalog catalog=buildConfiguredCatalog(loaded);
-        return new CatalogView(catalog.sources,catalog.metricSources,catalog.groups,catalog.profiles);
+        CatalogView view=new CatalogView(catalog.sources,catalog.metricSources,catalog.groups,catalog.profiles);
+        return new LiveConfiguredCatalog(view,source.configPath,source.root,environment,loaded.configSha256());
+    }
+
+    void validateLiveConfiguredCatalog(LiveConfiguredCatalog observed) throws Exception {
+        if (observed == null) throw new IllegalArgumentException("A live SUT Metrics catalog observation is required.");
+        RuntimeConfigSource current=checkedLiveConfigSource(observed.configPath,observed.runtimeRoot);
+        byte[] bytes=readRuntimeConfigBytes(current.configPath);
+        if(!observed.configSha256.equals(sha256(bytes)))throw new LiveSourceChangedException();
+    }
+
+    private RuntimeConfigSource checkedLiveConfigSource(Path configPath,Path runtimeRoot) throws Exception {
+        RuntimeConfigSource source=new RuntimeConfigSource(configPath,runtimeRoot);
+        if(source.configPath==null||source.root==null||Files.isSymbolicLink(source.root)
+                ||!Files.isDirectory(source.root,LinkOption.NOFOLLOW_LINKS)||!Files.isReadable(source.root)
+                ||!Files.isExecutable(source.root)||Files.isSymbolicLink(source.configPath)
+                ||!Files.isRegularFile(source.configPath,LinkOption.NOFOLLOW_LINKS)
+                ||!Files.isReadable(source.configPath)||!source.configPath.startsWith(source.root)
+                ||source.configPath.equals(source.root))
+            throw new IllegalArgumentException("The configured Global Config is unavailable or outside its trusted root.");
+        return source;
     }
 
     private Map<String, Object> runtimeConfigStatus() {
@@ -1216,6 +1252,10 @@ final class SutMetricsService implements AutoCloseable {
         ReadOnlyCatalogException() { super("SUT Metrics definitions are read-only through this API and come from the selected Runtime Config source."); }
     }
 
+    static final class LiveSourceChangedException extends RuntimeException {
+        LiveSourceChangedException() { super("The configured Global Config changed during the live SUT Metrics operation."); }
+    }
+
     Map<String, Object> listSources(String principal, boolean admin) {
         refreshConfiguredCatalog(false);
         synchronized (catalogLock) {
@@ -1224,7 +1264,11 @@ final class SutMetricsService implements AutoCloseable {
     }
 
     Map<String,Object> listSources(String principal,boolean admin,Path configPath,Path runtimeRoot) throws Exception {
-        return listSources(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot),true);
+        return listSources(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String,Object> listSources(String principal,boolean admin,LiveConfiguredCatalog liveCatalog) {
+        return listSources(principal,admin,liveCatalog.catalog,true);
     }
 
     private Map<String,Object> listSources(String principal,boolean admin,CatalogView catalog,boolean live) {
@@ -1243,7 +1287,11 @@ final class SutMetricsService implements AutoCloseable {
     }
 
     Map<String,Object> listProfiles(String principal,boolean admin,Path configPath,Path runtimeRoot) throws Exception {
-        return listProfiles(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot),true);
+        return listProfiles(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String,Object> listProfiles(String principal,boolean admin,LiveConfiguredCatalog liveCatalog) {
+        return listProfiles(principal,admin,liveCatalog.catalog,true);
     }
 
     private Map<String,Object> listProfiles(String principal,boolean admin,CatalogView catalog,boolean live) {
@@ -1263,7 +1311,11 @@ final class SutMetricsService implements AutoCloseable {
     }
 
     Map<String,Object> listMetricSources(String principal,boolean admin,Path configPath,Path runtimeRoot) throws Exception {
-        return listMetricSources(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot),true);
+        return listMetricSources(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String,Object> listMetricSources(String principal,boolean admin,LiveConfiguredCatalog liveCatalog) {
+        return listMetricSources(principal,admin,liveCatalog.catalog,true);
     }
 
     private Map<String,Object> listMetricSources(String principal,boolean admin,CatalogView catalog,boolean live) {
@@ -1283,7 +1335,11 @@ final class SutMetricsService implements AutoCloseable {
     }
 
     Map<String,Object> listGroups(boolean admin,Path configPath,Path runtimeRoot) throws Exception {
-        return listGroups(admin,loadLiveConfiguredCatalog(configPath,runtimeRoot),true);
+        return listGroups(admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String,Object> listGroups(boolean admin,LiveConfiguredCatalog liveCatalog) {
+        return listGroups(admin,liveCatalog.catalog,true);
     }
 
     private Map<String,Object> listGroups(boolean admin,CatalogView catalog,boolean live) {
@@ -1440,6 +1496,11 @@ final class SutMetricsService implements AutoCloseable {
         return testSource(id, loadLiveConfiguredCatalog(configPath, runtimeRoot));
     }
 
+    Map<String, Object> testSource(String id, LiveConfiguredCatalog liveCatalog) throws Exception {
+        validateLiveConfiguredCatalog(liveCatalog);
+        return testSource(id, liveCatalog.catalog);
+    }
+
     private Map<String, Object> testSource(String id, CatalogView catalog) throws Exception {
         return testSource(id,catalog.sources.get(id));
     }
@@ -1450,11 +1511,8 @@ final class SutMetricsService implements AutoCloseable {
         long began = System.nanoTime();
         String provider = String.valueOf(source.getOrDefault("provider", "PROMETHEUS"));
         String grafanaVersion = "";
-        SourceConnectionProbe probe=sourceConnectionProbe;
-        if(probe==null) {
-            if ("GRAFANA".equals(provider)) grafanaVersion = verifyGrafanaVersion(source, false);
-            queryRange(source, "up", start, end, Duration.ofSeconds(30), nullableText(source.get("defaultTenant")));
-        } else probe.test(id,Collections.unmodifiableMap(source));
+        if ("GRAFANA".equals(provider)) grafanaVersion = verifyGrafanaVersion(source, false);
+        queryRange(source, "up", start, end, Duration.ofSeconds(30), nullableText(source.get("defaultTenant")));
         return fields("ok", Boolean.TRUE, "sourceId", id, "testedAt", end.toString(),
                 "latencyMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began),
                 "provider", provider, "grafanaVersion", grafanaVersion,
@@ -1996,7 +2054,13 @@ final class SutMetricsService implements AutoCloseable {
 
     Map<String, Object> previewResolution(Map<String, Object> observability, String principal, boolean admin,
                                           Path configPath, Path runtimeRoot) throws Exception {
-        CatalogView liveCatalog = loadLiveConfiguredCatalog(configPath, runtimeRoot);
+        return previewResolution(observability,principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String, Object> previewResolution(Map<String, Object> observability, String principal, boolean admin,
+                                          LiveConfiguredCatalog observed) throws Exception {
+        validateLiveConfiguredCatalog(observed);
+        CatalogView liveCatalog=observed.catalog;
         Map<String, Object> snapshot = resolveScenarioWithCatalog(observability, principal, admin,
                 null, liveCatalog, null);
         if (snapshot == null) return fields("configured", Boolean.FALSE, "items", List.of());
@@ -2097,11 +2161,6 @@ final class SutMetricsService implements AutoCloseable {
 
     void setBusinessCallExecutor(BusinessCallExecutor executor) {
         businessCallExecutor = executor;
-    }
-
-    /** Injects a normal-response local transport stub for source selection tests; production leaves it unset. */
-    void setSourceConnectionProbeForTesting(SourceConnectionProbe probe) {
-        sourceConnectionProbe=probe;
     }
 
     void setBusinessCallLimitsForTesting(int maxCalls, long totalMillis, long callMillis) {
