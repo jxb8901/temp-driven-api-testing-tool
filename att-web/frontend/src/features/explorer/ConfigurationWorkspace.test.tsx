@@ -48,7 +48,7 @@ describe('ConfigurationWorkspace', () => {
   it('shows a safe source projection and actual activation failure to ADMIN', async () => {
     const getConfigurationActivationStatus = vi.fn(async () => ({
       state: 'FAILED' as const, failureCode: 'ATT-CONFIG-ACTIVATION-FAILED',
-      activeRevision: { revision: 'active-revision' }, publishedRevision: { revision: 'different-revision' },
+      activeRevision: { revision: 'active-revision' }, publishedRevision: { revision: 'published-revision' },
     }));
     const getCentralAuthoringSource = vi.fn();
     const api = {
@@ -64,7 +64,10 @@ describe('ConfigurationWorkspace', () => {
     expect(host.textContent).toContain('password: [REDACTED]');
     expect(host.textContent).toContain('ATT-CONFIG-ACTIVATION-FAILED');
     expect(host.textContent).toContain('active-revision');
-    expect(host.textContent).toContain('different-revision');
+    expect(host.textContent).toContain('published-revision');
+    expect(host.textContent).toContain('legacy revision-backed projection, not the current external Runtime Config directory');
+    expect(host.textContent).toContain('The response does not identify the revision inspected');
+    expect(host.textContent).not.toContain('shows the configured source');
     expect(host.querySelector('textarea')).toBeNull();
     expect(getCentralAuthoringSource).not.toHaveBeenCalled();
   });

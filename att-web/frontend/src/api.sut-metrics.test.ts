@@ -69,4 +69,22 @@ describe('api.getJobSutMetricSeries', () => {
     expect(routes[1]?.endsWith('/admin/sut-metrics/groups')).toBe(true);
     expect(fetchMock.mock.calls.every(([, init]) => init?.method === 'POST')).toBe(true);
   });
+
+  it('keeps the config-backed connection Test and redacted binding preview routes', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ valid: true, queries: [] }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const observability = { schemaVersion: 'att-load-observability/v1', collections: [{ profile: 'runtime-profile', source: 'prom-main' }] };
+
+    await api.testSutMetricSource('prom-main');
+    await api.previewSutMetricBinding(observability);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const calls = fetchMock.mock.calls as unknown as Array<[URL, RequestInit]>;
+    expect(new URL(String(calls[0]?.[0])).pathname.endsWith('/admin/sut-metrics/sources/prom-main/test')).toBe(true);
+    expect(new URL(String(calls[1]?.[0])).pathname.endsWith('/admin/sut-metrics/profiles/preview')).toBe(true);
+    expect(calls.every(([, init]) => init.method === 'POST')).toBe(true);
+    expect(JSON.parse(String(calls[1]?.[1].body))).toEqual({ observability });
+  });
 });

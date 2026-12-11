@@ -255,7 +255,7 @@ export function ConfigurationWorkspace({ api, packageId, environment, filePath, 
         <div><dt>Published revision</dt><dd><code>{activationStatus?.publishedRevision?.revision || 'Unavailable'}</code></dd></div>
         {activationStatus?.failureCode && <div><dt>Failure code</dt><dd>{activationStatus.failureCode}</dd></div>}
       </dl>
-      <p>The file inspector shows the configured source. Consult the active revision to identify what the runtime uses.</p>
+      <p>The inspector shows the Server’s legacy revision-backed projection, not the current external Runtime Config directory. The response does not identify the revision inspected, so this view cannot establish which Runtime Config revision the running process successfully activated.</p>
       {activationStatus?.state !== 'ACTIVE' && <p>Check the server diagnostics and deployment configuration before admitting new work.</p>}
     </details>}
     <div className={`att-configuration-layout${inspectorOpen ? '' : ' inspector-collapsed'}`}>
