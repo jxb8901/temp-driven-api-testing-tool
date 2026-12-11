@@ -6316,14 +6316,22 @@ final class ServerRuntime implements AutoCloseable {
             throw new LiveSourceApprovalUnavailable("ATT-SOURCE-APPROVAL-UNAVAILABLE",
                     "The canonical live validation request is unavailable.");
         WorkerRequest request=JSON.convertValue(JSON.valueToTree(source),WorkerRequest.class);
+        WorkerRequest livePolicy=liveInspectionRequest(context);
         request.protocolVersion=WorkerRequest.PROTOCOL_V1;
         request.command="inspect";
         request.jobId="I"+UUID.randomUUID().toString().replace("-","");request.requestId=request.jobId;
-        request.packageRoot=context.workerRoot().toString();request.config=context.globalConfigPath().toString();
-        request.environment=context.environment();request.registeredPackageId=context.packageId();
-        request.packageRegistryRevision=context.packageRegistryRevision();request.inspectionSourceRole="LIVE";
+        request.packageRoot=livePolicy.packageRoot;request.config=livePolicy.config;
+        request.environment=livePolicy.environment;request.registeredPackageId=livePolicy.registeredPackageId;
+        request.packageRegistryRevision=livePolicy.packageRegistryRevision;request.inspectionSourceRole=livePolicy.inspectionSourceRole;
+        request.inspectionSharedConfiguration=livePolicy.inspectionSharedConfiguration;
+        request.maxResponseBytes=livePolicy.maxResponseBytes;request.maxSourceBytes=livePolicy.maxSourceBytes;
+        request.safeTextSources=livePolicy.safeTextSources;request.externalTextSources=livePolicy.externalTextSources;
+        request.externalSourceRoots=livePolicy.externalSourceRoots;
+        request.sourceBrowsingEnabled=livePolicy.sourceBrowsingEnabled;request.sourceBrowsingPolicy=livePolicy.sourceBrowsingPolicy;
+        request.sourceDenyGlobs=livePolicy.sourceDenyGlobs;request.redactionEnabled=livePolicy.redactionEnabled;
+        request.sensitivePaths=livePolicy.sensitivePaths;request.sensitiveFieldPatterns=livePolicy.sensitiveFieldPatterns;
         request.inspectionSourceRevision=executionRevision;
-        request.expectedSchemaRegistryDigest=context.workerSchemaRegistryDigest();
+        request.expectedSchemaRegistryDigest=livePolicy.expectedSchemaRegistryDigest;
         request.setExpectedExecutionRevisionDigest(executionRevision);
         request.configurationProvenance=null;
         request.sourceSnapshotArchivePath=null;request.sourceSnapshotArchiveSha256=null;
