@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const { setTimeout: delay } = require('node:timers/promises');
 
 async function operations(page, api, mode, report) {
+    const scheduleName = process.env.ATT_466_ASSERT_CANDIDATE === '1'
+        ? 'ATT466 Upgrade Candidate Schedule' : 'Fixture Schedule';
     const identity = await page.evaluate(async url => {
         const response = await fetch(url);
         const body = await response.json();
@@ -134,7 +136,7 @@ async function operations(page, api, mode, report) {
     completedJobs.load = await job('LOAD', await checked('LOAD-ADMISSION', '/jobs/load', 202, { packageId, scenario, environment }));
     await checked('SCHEDULE-PREVIEW', '/load-schedules/preview', 200, { timezone: 'UTC', cron: '0 2 * * *' });
     const schedule = await checked('SCHEDULE-CREATE', '/load-schedules', 201, {
-        name: 'Fixture Schedule', packageId, scenario, environment, timezone: 'UTC', cron: '0 2 * * *', maxConcurrentRuns: 1, enabled: false,
+        name: scheduleName, packageId, scenario, environment, timezone: 'UTC', cron: '0 2 * * *', maxConcurrentRuns: 1, enabled: false,
     });
     assert.ok(schedule.scheduleId);
     completedJobs.schedule = await job('SCHEDULE', await checked('SCHEDULE-TRIGGER', '/load-schedules/' + encodeURIComponent(schedule.scheduleId) + '/trigger', 202, {}));

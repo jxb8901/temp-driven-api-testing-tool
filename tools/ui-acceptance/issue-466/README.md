@@ -68,11 +68,11 @@ export ATT_M0_CHECKOUT="$ATT_466_M0_CHECKOUT"
 ATT_466_EVIDENCE_DIR="$ATT_466_EVIDENCE_ROOT/upgrade-m0" \
 ATT_466_STATE_DIR="$ATT_466_STATE_ROOT/upgrade-m0" \
 ATT_466_OPERATIONAL_SMOKE=1 ATT_466_SEED_EXISTING_UPGRADE=1 \
-  tools/ui-acceptance/issue-466/run-stock.sh "$ATT_466_M0_CHECKOUT" container 24800 false
+  tools/ui-acceptance/issue-466/run-stock.sh "$ATT_466_M0_CHECKOUT" container 24800 package-only
 ATT_466_EVIDENCE_DIR="$ATT_466_EVIDENCE_ROOT/upgrade-candidate" \
   tools/ui-acceptance/issue-466/run-existing-upgrade.sh \
     "$ATT_466_CANDIDATE_CHECKOUT" "$ATT_466_M0_CHECKOUT" \
     "$ATT_466_STATE_ROOT/upgrade-m0" 24801
 ```
 
-The in-place upgrade fixture has a representative M0 4.6.2 H2 store with successful RUN, DEBUG, LOAD, Schedule occurrence, user records and Packages. Candidate smoke requires prior Jobs and Schedules to remain visible alongside new operations after restart. It is a same-product-version code upgrade test and does not establish cross-version schema migration coverage. It exercises the existing data through the candidate's real non-root Tomcat and Studio entry point; it does not rewrite migrations or production source data.
+The M0 seed uses the documented `package-only` legacy flag so the fixture's legitimate `shared-editor` can create one synthetic unpublished ChangeSet and one retained historical publication through supported M0 operations. The in-place upgrade fixture has a representative M0 4.6.2 H2 store with successful RUN, DEBUG, LOAD, Schedule occurrence, user records and Packages. Candidate smoke requires prior Jobs and Schedules to remain visible alongside new operations after restart. M0 pending ChangeSets are process-local and are lost on Server restart; the candidate does not retain an unpublished draft, publish its target, or delete a durable Package file. The test verifies the historical H2 record and active source-revision pointers remain unchanged. This is a same-product-version code upgrade test and does not establish cross-version schema migration coverage. It exercises the existing data through the candidate's real non-root Tomcat and Studio entry point; it does not rewrite migrations or production source data.

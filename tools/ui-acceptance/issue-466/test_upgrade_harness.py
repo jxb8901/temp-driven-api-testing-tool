@@ -94,9 +94,7 @@ class UpgradeHarnessTests(unittest.TestCase):
 
     def _write_fixture(self):
         for relative in (
-            "data/db", "packages/default/.default.att-source-revisions-fixture/active",
-            "packages/default/.default.att-source-revisions-fixture/revisions",
-            ".att.att-source-revisions-fixture/active",
+            "data/db", "packages/default/.default.att-source-revisions-fixture/revisions",
             ".att.att-source-revisions-fixture/revisions",
             "tomcat/conf", "tomcat/webapps", "att/lib", "att/config",
         ):
@@ -136,8 +134,17 @@ class UpgradeHarnessTests(unittest.TestCase):
         ):
             fields = ["att-source-revision-store-v1", "fixture", "fixture", encode(str(root)), encode(logical)]
             (self.state / relative).write_text("\t".join(fields) + "\n")
-        (self.state / "packages/default/.default.att-source-revisions-fixture/active/source").write_text("pkg-revision\n")
-        (self.state / ".att.att-source-revisions-fixture/active/source").write_text("central-revision\n")
+        for store_relative, revision_id, source_revision, transaction_id, payload in (
+            ("packages/default/.default.att-source-revisions-fixture", "R" + "1" * 32, "-", "-", "package fixture\n"),
+            (".att.att-source-revisions-fixture", "R" + "2" * 32, "a" * 64, "-", "central fixture\n"),
+        ):
+            store = self.state / store_relative
+            revision = store / "revisions" / revision_id
+            revision.mkdir(parents=True)
+            (revision / "fixture.txt").write_text(payload)
+            tree_digest_value = "b" * 64
+            pointer = ["att-source-revision-pointer-v2", revision_id, source_revision, transaction_id, tree_digest_value]
+            (store / "active").write_text("\t".join(pointer) + "\n")
         (self.state / upgrade.fixture_safety.MARKER).write_text(json.dumps({
             "schema": upgrade.fixture_safety.SCHEMA,
             "disposable": True,
@@ -186,6 +193,15 @@ class UpgradeHarnessTests(unittest.TestCase):
         (self.state / upgrade.fixture_safety.MARKER).unlink()
         before = tree_digest(self.state)
         with self.assertRaisesRegex(SystemExit, "marker is missing"):
+            upgrade.validate_inputs(*self.args())
+        self.assertEqual(before, tree_digest(self.state))
+        self.assertFalse(self.evidence.exists())
+
+    def test_malformed_active_pointer_rejected_without_mutation(self):
+        pointer = self.state / "packages/default/.default.att-source-revisions-fixture/active"
+        pointer.write_text("not-a-source-revision-pointer\n")
+        before = tree_digest(self.state)
+        with self.assertRaisesRegex(ValueError, "active source revision pointer is malformed"):
             upgrade.validate_inputs(*self.args())
         self.assertEqual(before, tree_digest(self.state))
         self.assertFalse(self.evidence.exists())

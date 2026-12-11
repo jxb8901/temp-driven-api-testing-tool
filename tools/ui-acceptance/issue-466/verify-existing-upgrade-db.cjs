@@ -18,7 +18,7 @@ assert.ok(before, 'The M0 API snapshot must include the synthetic historical pub
 const runtimeJar = path.join(candidate, 'att-server/target/att-server-4.6.2/WEB-INF/lib/h2-2.2.224.jar');
 const javaHome = process.env.JAVA_HOME;
 assert.ok(javaHome, 'Set JAVA_HOME to Java 17 for the offline read-only H2 verification.');
-assert.ok(fs.isFileSync(runtimeJar), 'The packaged candidate must contain its version-matched H2 driver.');
+assert.ok(fs.statSync(runtimeJar).isFile(), 'The packaged candidate must contain its version-matched H2 driver.');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'att466-h2-readonly-'));
 try {
     const source = path.join(__dirname, 'Att466H2ReadOnlyAuditProbe.java');

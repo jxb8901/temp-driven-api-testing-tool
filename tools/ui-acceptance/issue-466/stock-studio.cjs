@@ -310,7 +310,9 @@ async function check(browser, loginId) {
         const listScope = page.locator('select[aria-label="Schedule list scope"]');
         if (candidate) assert.equal(await listScope.count(), 1, 'The Schedule page must expose its ordinary list-scope control');
         if (await listScope.count()) await listScope.selectOption('all');
-        const edit = page.getByRole('button', { name: 'Edit Fixture Schedule', exact: true });
+        const scheduleName = process.env.ATT_466_ASSERT_CANDIDATE === '1'
+            ? 'ATT466 Upgrade Candidate Schedule' : 'Fixture Schedule';
+        const edit = page.getByRole('button', { name: 'Edit ' + scheduleName, exact: true });
         await edit.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
         if (candidate) assert.equal(await edit.count(), 1, 'The ordinary operator must be able to find the disposable Schedule after selecting All');
         if (!(await edit.count())) return;

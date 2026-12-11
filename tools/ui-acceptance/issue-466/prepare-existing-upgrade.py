@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import subprocess
@@ -103,15 +104,38 @@ def revision_state(state):
     if not package or not central:
         fail("The disposable M0 fixture lacks the expected Package and Central Runtime Config revision identities.")
     active = []
-    for root in (state / "packages", state / "att"):
-        for active_dir in root.rglob("active"):
-            if active_dir.is_dir() and not active_dir.is_symlink():
-                for item in sorted(active_dir.iterdir()):
-                    if item.is_file() and not item.is_symlink():
-                        active.append({
-                            "fixtureRelativePath": item.relative_to(state).as_posix(),
-                            "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),
-                        })
+    for identity in sorted(package_identities + config_identities):
+        store = identity.parent
+        pointer = store / "active"
+        if pointer.is_symlink() or not pointer.is_file():
+            fail("A disposable source revision store has no safe active pointer file.")
+        fields = pointer.read_text().strip().split("\t")
+        if len(fields) == 5 and fields[0] == "att-source-revision-pointer-v2":
+            tree_digest = fields[4]
+            if not re.fullmatch(r"[a-f0-9]{64}", tree_digest):
+                fail("A disposable active source revision pointer has an invalid tree digest.")
+        elif len(fields) == 4 and fields[0] == "att-source-revision-pointer-v1":
+            tree_digest = None
+        else:
+            fail("A disposable active source revision pointer is malformed.")
+        revision_id, source_revision, transaction_id = fields[1:4]
+        if not re.fullmatch(r"R[A-F0-9]{32}", revision_id):
+            fail("A disposable active source revision pointer has an invalid revision ID.")
+        if source_revision != "-" and not re.fullmatch(r"[a-f0-9]{64}", source_revision):
+            fail("A disposable active source revision pointer has an invalid source revision.")
+        if transaction_id != "-" and not re.fullmatch(r"T[A-F0-9]{32}", transaction_id):
+            fail("A disposable active source revision pointer has an invalid transaction ID.")
+        revision = store / "revisions" / revision_id
+        if revision.is_symlink() or not revision.is_dir():
+            fail("A disposable active source revision snapshot is missing or unsafe.")
+        active.append({
+            "fixtureRelativePath": pointer.relative_to(state).as_posix(),
+            "sha256": hashlib.sha256(pointer.read_bytes()).hexdigest(),
+            "revisionId": revision_id,
+            "sourceRevision": source_revision,
+            "transactionId": transaction_id,
+            "treeDigest": tree_digest,
+        })
     if not active:
         fail("The disposable M0 fixture has no active source revision pointers.")
     identities = []
