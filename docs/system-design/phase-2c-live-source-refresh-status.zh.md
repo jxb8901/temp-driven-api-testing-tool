@@ -22,15 +22,11 @@ Package 重新整理只會使該 Package 的瀏覽器檢查投影失效。共用
 
 ## 身分狀態
 
-檢查及設定檢視路由不會回傳可比較的即時來源摘要，因此目前來源身分為 **未知**。只有在路由明確提供 64 字元 SHA-256 欄位 `currentSourceDigest` 和 `validatedSourceDigest` 時，驗證狀態才會使用這些欄位：
+檢查和設定投影仍無法提供目前的即時來源身分，因此顯示 **未知**。快取世代、Package 索引、Manifest 修訂版和啟用狀態都不是選取來源閉包摘要。
 
-- **目前**：兩個欄位都存在且相同。
-- **過期**：兩個欄位都存在但不同。
-- **未知**：任一欄位不可用或格式無效。
+RUN、DEBUG 和 LOAD 草稿回應會攜帶 #449 的選取閉包 `liveSourceApproval`。Studio 顯示該次驗證的邏輯摘要和派送狀態。在 Explorer 內嵌 Debug 流程中，只有使用者先收到具範圍的 Package 重新整理成功確認，再明確驗證相同目標和輸入後，UI 才會比較身分；重新整理不會自動啟動驗證。比較要求兩筆身分完整且未逾期，並且 Package、Environment、目標定義、Registry 修訂版/世代、Global Config 路徑、Server/Worker schema 及已驗證主體相同。每次驗證的 `executionFingerprint` 會隨逾期時間更新，因此不會跨驗證比較。來源摘要相同時顯示 **目前**；來源摘要改變時顯示 **過期**；重新整理/驗證失敗、身分缺漏或逾期，或選取/工作階段改變時顯示 **未知**。重新驗證無法取得身分時，保留最後可用的驗證身分和安全診斷。
 
-舊版 `revisionDigest`、`sourceRevision`、Package Manifest 修訂版和啟用狀態欄位，都不能代表目前即時來源身分。過去的驗證記錄仍可從歷史資料查看。
-
-RUN、DEBUG 和 LOAD 草稿回應會攜帶 #449 的選取閉包 `liveSourceApproval`。Studio 只顯示其已驗證邏輯摘要和派送狀態。摘要代表該次驗證已確認的身分；驗證以外的目前身分仍為 **未知**，直到再次驗證。外部檔案變更後請重新驗證。交接的 `dispatchable=false`，不會啟用或變更舊版 Job 准入。本切片不會從舊狀態推測摘要，也不會新增派送。
+其他 RUN 和 LOAD 驗證頁面在尚未接上相同的確認式重新整理及明確重新驗證比較前，仍會在單次驗證以外顯示 **未知**。舊版 `revisionDigest`、`sourceRevision`、Package Manifest 修訂版、重新整理世代、快取結果和啟用狀態都不會提供目前即時來源身分。交接維持 `dispatchable=false`，此比較不授權舊版 Run Now，也不改變 Job 准入。本切片沒有背景輪詢、自動重新驗證、新端點或派送。
 
 ## 重新啟動限制
 
@@ -40,4 +36,4 @@ Package Registry 每 250 毫秒輪詢已載入的 Server Config，並以 750 毫
 
 ## 驗證
 
-聚焦的 UI 測試會操作 Studio 重新整理控制項、確認請求使用具範圍的重新整理路由，並驗證只有可比較的已驗證摘要才會顯示。UI 建置和 60 個前端測試檔案均通過（572 個測試）。`InspectionRefreshIdentityTest` 驗證一般請求維持原有身分，明確世代值則產生不同的 Worker 快取身分。`ServerRuntimeInspectionTest`、`ServerRuntimeQuickLoadTest`、`ApiServletIntegratedLimitsTest` 和 `LiveSourceIdentityTest` 的指定案例使用一次性測試資料通過；Quick Load 案例確認選定範本的位元組變更會改變摘要，且不會建立 Job 或 Schedule；Debug 案例確認側邊檔變更後舊草稿失效，且不會建立 Job。較廣泛的舊版測試選擇也在一個舊 Quick Load 測試資料中發現 schema 身分不符；Worker 執行測試則被 Mac 的作業系統強制沙箱探測阻擋。由 UI 重新整理後比較核准身分，以及整合 #448/#449 的驗收仍待完成。
+此本機檢查點的 5 個來源身分元件測試和 1 個 Explorer 重新整理/重新驗證 UI 測試通過；測試使用受控 API 回應，不代表真實來源變更的端到端證據。前端型別檢查和 Vite 建置通過。#449 的 `ApiServletIntegratedLimitsTest.debugDraftRouteReturnsNonDispatchableLiveIdentityWithoutCreatingWork` 在合併檢查點上通過，確認 Debug 草稿路由回傳不可派送身分，且未建立 Job 或 Schedule。較廣泛的 Maven reactor 測試另有一項非本變更的失敗：`MultiWorkloadRuntimeTest.coordinatedRunKeepsPerWorkloadSuccessCapsIndependent`；這次未宣稱整套前端或 Server 測試通過。真實來源保持不變/變更的第二次 Server 身分觀察，以及整合 #448/#449 的驗收仍待完成。
