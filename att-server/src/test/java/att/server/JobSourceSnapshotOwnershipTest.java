@@ -51,6 +51,16 @@ class JobSourceSnapshotOwnershipTest {
                 JobSourceSnapshotOwnership.ProcessState.UNKNOWN));
         assertEquals(JobSourceSnapshotOwnership.Disposition.QUARANTINE, uncertainProcess.disposition());
         assertEquals(JobSourceSnapshotOwnership.Reason.PROCESS_STATE_UNKNOWN, uncertainProcess.reason());
+
+        var uncertainCommitWithTerminalJob = JobSourceSnapshotOwnership.reconcile(BINDING,
+                evidence(JobSourceSnapshotOwnership.AdmissionCommit.UNKNOWN,
+                        JobSourceSnapshotOwnership.JobState.TERMINAL,
+                        JobSourceSnapshotOwnership.ProcessState.QUIESCENT,
+                        JobSourceSnapshotOwnership.ResultFinalization.COMPLETE));
+        assertEquals(JobSourceSnapshotOwnership.Disposition.QUARANTINE,
+                uncertainCommitWithTerminalJob.disposition());
+        assertEquals(JobSourceSnapshotOwnership.Reason.COMMIT_UNKNOWN,
+                uncertainCommitWithTerminalJob.reason());
     }
 
     @Test void rejectedAdmissionReleasesOnlyAfterPositiveAbsenceAndQuiescence() {
@@ -104,10 +114,75 @@ class JobSourceSnapshotOwnershipTest {
                 JobSourceSnapshotOwnership.jobState(null, true));
     }
 
+    @Test void terminalOwnershipWaitsForResultAndArtifactFinalization() {
+        var readerStillActive = JobSourceSnapshotOwnership.reconcile(BINDING, evidence(
+                JobSourceSnapshotOwnership.AdmissionCommit.ACCEPTED,
+                JobSourceSnapshotOwnership.JobState.TERMINAL,
+                JobSourceSnapshotOwnership.ProcessState.ACTIVE,
+                JobSourceSnapshotOwnership.ResultFinalization.COMPLETE));
+        assertEquals(JobSourceSnapshotOwnership.Disposition.RETAIN, readerStillActive.disposition());
+        assertEquals(JobSourceSnapshotOwnership.Reason.ACTIVE_PROCESS, readerStillActive.reason());
+
+        var finalizationPending = JobSourceSnapshotOwnership.reconcile(BINDING, evidence(
+                JobSourceSnapshotOwnership.AdmissionCommit.ACCEPTED,
+                JobSourceSnapshotOwnership.JobState.TERMINAL,
+                JobSourceSnapshotOwnership.ProcessState.QUIESCENT,
+                JobSourceSnapshotOwnership.ResultFinalization.PENDING));
+        assertEquals(JobSourceSnapshotOwnership.Disposition.RETAIN, finalizationPending.disposition());
+        assertEquals(JobSourceSnapshotOwnership.Reason.RESULT_FINALIZATION_PENDING,
+                finalizationPending.reason());
+
+        var finalizationUnknown = JobSourceSnapshotOwnership.reconcile(BINDING, evidence(
+                JobSourceSnapshotOwnership.AdmissionCommit.ACCEPTED,
+                JobSourceSnapshotOwnership.JobState.TERMINAL,
+                JobSourceSnapshotOwnership.ProcessState.QUIESCENT,
+                JobSourceSnapshotOwnership.ResultFinalization.UNKNOWN));
+        assertEquals(JobSourceSnapshotOwnership.Disposition.QUARANTINE, finalizationUnknown.disposition());
+        assertEquals(JobSourceSnapshotOwnership.Reason.RESULT_FINALIZATION_UNKNOWN,
+                finalizationUnknown.reason());
+
+        var fullyFinalized = JobSourceSnapshotOwnership.reconcile(BINDING, evidence(
+                JobSourceSnapshotOwnership.AdmissionCommit.ACCEPTED,
+                JobSourceSnapshotOwnership.JobState.TERMINAL,
+                JobSourceSnapshotOwnership.ProcessState.QUIESCENT,
+                JobSourceSnapshotOwnership.ResultFinalization.COMPLETE));
+        assertEquals(JobSourceSnapshotOwnership.Disposition.RELEASE, fullyFinalized.disposition());
+    }
+
+    @Test void requestSummaryBindingRoundTripsAndCannotBeRetargeted() throws Exception {
+        String original = "{\"command\":\"run\",\"configuration\":{\"packageId\":\"payments\"}}";
+        String stored = JobSourceSnapshotOwnership.addBindingToRequestSummary(original, BINDING);
+        assertTrue(stored.contains("\"sourceDigest\""));
+        assertFalse(stored.contains("\"sha256\""));
+        assertEquals(BINDING, JobSourceSnapshotOwnership.fromRequestSummary(stored).binding());
+        assertEquals(stored, JobSourceSnapshotOwnership.addBindingToRequestSummary(stored, BINDING));
+        assertThrows(JobSourceSnapshotOwnership.OwnershipConflictException.class,
+                () -> JobSourceSnapshotOwnership.addBindingToRequestSummary(stored,
+                        new JobSourceSnapshotOwnership.Binding(JOB,
+                                new JobSourceSnapshotOwnership.FinalizedManagedSource("tree-other", "b".repeat(64)))));
+        assertEquals(JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING,
+                JobSourceSnapshotOwnership.fromRequestSummary("{}").state());
+        assertEquals(JobSourceSnapshotOwnership.LookupState.INVALID_METADATA,
+                JobSourceSnapshotOwnership.fromRequestSummary("{\"sourceSnapshotOwnership\":{}} ").state());
+        assertEquals(JobSourceSnapshotOwnership.LookupState.INVALID_METADATA,
+                JobSourceSnapshotOwnership.fromRequestSummary(" ").state());
+    }
+
     private static JobSourceSnapshotOwnership.Evidence evidence(
             JobSourceSnapshotOwnership.AdmissionCommit commit,
             JobSourceSnapshotOwnership.JobState job,
             JobSourceSnapshotOwnership.ProcessState process) {
-        return new JobSourceSnapshotOwnership.Evidence(commit, job, process);
+        JobSourceSnapshotOwnership.ResultFinalization finalization = commit == JobSourceSnapshotOwnership.AdmissionCommit.REJECTED
+                ? JobSourceSnapshotOwnership.ResultFinalization.NOT_APPLICABLE
+                : JobSourceSnapshotOwnership.ResultFinalization.COMPLETE;
+        return evidence(commit, job, process, finalization);
+    }
+
+    private static JobSourceSnapshotOwnership.Evidence evidence(
+            JobSourceSnapshotOwnership.AdmissionCommit commit,
+            JobSourceSnapshotOwnership.JobState job,
+            JobSourceSnapshotOwnership.ProcessState process,
+            JobSourceSnapshotOwnership.ResultFinalization finalization) {
+        return new JobSourceSnapshotOwnership.Evidence(commit, job, process, finalization);
     }
 }

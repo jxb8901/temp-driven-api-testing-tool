@@ -271,6 +271,60 @@ final class JobStore implements AutoCloseable {
         }
     }
 
+    /**
+     * Offline ownership handoff seam. It writes only opaque source metadata into the existing
+     * request_summary column, in the same transaction as the QUEUED Job row. ServerRuntime does
+     * not call this method: a future integration must first agree how a finalized managed handle
+     * is protected by the authoritative source store across this database commit.
+     */
+    synchronized void insertWithSourceOwnership(Job job, String summary, Set<Map<String,String>> targets,
+            JobSourceSnapshotOwnership.Binding binding) throws Exception {
+        if (job == null || binding == null || !binding.jobId().equals(job.id))
+            throw new IllegalArgumentException("Source ownership must identify the inserted Job");
+        String enrichedSummary = JobSourceSnapshotOwnership.addBindingToRequestSummary(summary, binding);
+        insert(job, enrichedSummary, targets);
+    }
+
+    /**
+     * Reads private source ownership metadata without adding it to public Job views. A missing row
+     * is positive absence at this database read; SQL failures propagate and must be treated as
+     * unknown by any future reconciliation caller.
+     */
+    synchronized JobSourceSnapshotOwnership.Lookup sourceOwnership(String jobId) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT request_summary FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);
+            try(ResultSet r=p.executeQuery()) {
+                if(!r.next()) return JobSourceSnapshotOwnership.absentJob();
+                JobSourceSnapshotOwnership.Lookup lookup =
+                        JobSourceSnapshotOwnership.fromRequestSummary(r.getString(1));
+                if(lookup.state()==JobSourceSnapshotOwnership.LookupState.BOUND
+                        && !jobId.equals(lookup.binding().jobId()))
+                    return new JobSourceSnapshotOwnership.Lookup(
+                            JobSourceSnapshotOwnership.LookupState.INVALID_METADATA, null);
+                return lookup;
+            }
+        }
+    }
+
+    /**
+     * Offline evidence adapter for the existing durable artifact/report recovery gates. Missing
+     * rows and SQL errors are not proof of completion; errors propagate for callers to quarantine.
+     */
+    synchronized JobSourceSnapshotOwnership.ResultFinalization sourceResultFinalization(String jobId) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "SELECT command,artifact_recovery,load_report_recovery,load_report_publication_pending FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);
+            try(ResultSet r=p.executeQuery()) {
+                if(!r.next()) return JobSourceSnapshotOwnership.ResultFinalization.UNKNOWN;
+                boolean pending = r.getBoolean(2);
+                if("load".equals(r.getString(1)))
+                    pending |= r.getBoolean(3) || r.getBoolean(4);
+                return pending ? JobSourceSnapshotOwnership.ResultFinalization.PENDING
+                        : JobSourceSnapshotOwnership.ResultFinalization.COMPLETE;
+            }
+        }
+    }
+
     /** Private execution metadata is never part of job list/result serialization. */
     synchronized Map<String,String> executionSpec(String id) throws Exception {
         try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT execution_spec,replay_unavailable,rerun_of_job_id,schedule_occurrence_id,COALESCE(replay_owner,principal),originating_schedule_id FROM jobs WHERE job_id=? AND (retention_state IS NULL OR retention_state<>'DELETING')")) {
