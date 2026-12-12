@@ -749,7 +749,7 @@ class ApiServletIntegratedLimitsTest {
             globalConfigRevisionStateAfterReads=revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig));
         }
 
-        assertNoReadOnlySideEffects(data);
+        assertNoReadOnlySideEffects(data,Map.of());
         try(ServerRuntime restarted=runtime(packages,runtimeConfig,"live-read-data",DEFAULT_INSPECTION_TIMEOUT_MS,null,libs)) {
             String packageRevisionStateAfterRestart=revisionStoreState(packageRoot);
             assertEquals(packageRevisionStateAfterReads,packageRevisionStateAfterRestart,
@@ -771,11 +771,11 @@ class ApiServletIntegratedLimitsTest {
                     revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig)),
                     "A Shared Config read after restart must not move the legacy Central Config revision pointer");
         }
-        assertNoReadOnlySideEffects(data);
+        assertNoReadOnlySideEffects(data,Map.of());
     }
 
     // Run only after close so the evidence query cannot initialize or change the scratch database.
-    private static void assertNoReadOnlySideEffects(Path data) throws Exception {
+    private static void assertNoReadOnlySideEffects(Path data,Map<String,String> expectedValidations) throws Exception {
         String url="jdbc:h2:file:"+data.resolve("db/att-server").toString().replace('\\','/')
                 +";IFEXISTS=TRUE;ACCESS_MODE_DATA=r";
         var database=new org.h2.jdbcx.JdbcDataSource();
@@ -783,12 +783,20 @@ class ApiServletIntegratedLimitsTest {
         try(var connection=database.getConnection("sa","");
             var query=connection.createStatement()) {
             for(String table:List.of("jobs","job_worker_processes","source_publication_audit",
-                    "load_schedules","load_schedule_executions","validation_records","saved_load_scenarios")) {
+                    "load_schedules","load_schedule_executions","saved_load_scenarios")) {
                 try(var rows=query.executeQuery("SELECT COUNT(*) FROM "+table)) {
                     assertTrue(rows.next());
                     assertEquals(0L,rows.getLong(1),table);
                 }
             }
+            Map<String,String> validations=new java.util.TreeMap<>();
+            try(var rows=query.executeQuery("SELECT validation_id,source_revision,state FROM validation_records")) {
+                while(rows.next()) {
+                    assertEquals("COMPLETED",rows.getString(3));
+                    validations.put(rows.getString(1),rows.getString(2));
+                }
+            }
+            assertEquals(expectedValidations,validations);
         }
         for(String name:List.of("source-transactions","package-source-history","job-source-closures")) {
             Path root=data.resolve(name);
@@ -799,6 +807,67 @@ class ApiServletIntegratedLimitsTest {
                         .map(root::relativize).toList(),name);
             }
         }
+    }
+
+    @Test void configValidationTracksLiveEditsWithoutPublishingOrReplacingHistory() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("validate-packages"));
+        Path pkg=createPackage(packages.resolve("p"));
+        Path config=sharedRuntimeConfig("validate-runtime");
+        Path configRoot=ServerConfig.runtimeConfigRoot(config);
+        Path libs=workerLibraries("validate-libs");
+        Path data=temp.resolve("validate-data");
+        Map<String,String> history=new java.util.TreeMap<>();
+        String packageState,configState;
+        try(ServerRuntime runtime=runtime(packages,config,"validate-data",DEFAULT_INSPECTION_TIMEOUT_MS,null,libs,true,1,ref->null,false)) {
+            ApiServlet api=servlet(runtime);
+            packageState=revisionStoreState(pkg);
+            configState=revisionStoreState(configRoot);
+            String first=validateConfig(api,history);
+            Files.writeString(config,Files.readString(config).replace("timeoutMs: 10000","timeoutMs: 12000"));
+            assertEquals("STALE",validationRecord(api,first).path("applicability").asText());
+            String next=validateConfig(api,history);
+            assertNotEquals(history.get(first),history.get(next));
+            assertEquals(packageState,revisionStoreState(pkg));
+            assertEquals(configState,revisionStoreState(configRoot));
+        }
+        assertNoReadOnlySideEffects(data,history);
+        try(ServerRuntime runtime=runtime(packages,config,"validate-data",DEFAULT_INSPECTION_TIMEOUT_MS,null,libs,true,1,ref->null,false)) {
+            ApiServlet api=servlet(runtime);
+            for(var entry:history.entrySet()) {
+                JsonNode saved=validationRecord(api,entry.getKey());
+                assertEquals(entry.getValue(),saved.path("sourceRevision").asText());
+            }
+            assertEquals(packageState,revisionStoreState(pkg));
+            assertEquals(configState,revisionStoreState(configRoot));
+        }
+        assertNoReadOnlySideEffects(data,history);
+    }
+
+    private String validateConfig(ApiServlet api,Map<String,String> history) throws Exception {
+        byte[] body=ServerRuntime.JSON.writeValueAsBytes(Map.of("command","validate","targetKind","config"));
+        Captured response=invokeAs(api,"POST","/validations",Map.of(),body,"alice");
+        assertEquals(202,response.status,response.bodyText());
+        String id=ServerRuntime.JSON.readTree(response.body()).path("validationId").asText();
+        assertTrue(id.matches("V[0-9A-F]{32}"));
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+        JsonNode record=validationRecord(api,id);
+        while(List.of("QUEUED","RUNNING").contains(record.path("status").asText()) && System.nanoTime()<deadline) {
+            Thread.sleep(25);
+            record=validationRecord(api,id);
+        }
+        assertEquals("COMPLETED",record.path("status").asText());
+        assertEquals("CURRENT",record.path("applicability").asText());
+        assertEquals(0,record.path("report").path("exitCode").asInt(-1),record.toString());
+        String digest=record.path("sourceRevision").asText();
+        assertTrue(digest.matches("[a-f0-9]{64}"));
+        assertNull(history.put(id,digest));
+        return id;
+    }
+
+    private JsonNode validationRecord(ApiServlet api,String id) throws Exception {
+        Captured response=invokeAs(api,"GET","/validations/"+id,Map.of(),new byte[0],"alice");
+        assertEquals(200,response.status,response.bodyText());
+        return ServerRuntime.JSON.readTree(response.body());
     }
 
     @Test void asynchronousValidationRecordIsDurableOwnerScopedAndCreatesNoJob() throws Exception {
