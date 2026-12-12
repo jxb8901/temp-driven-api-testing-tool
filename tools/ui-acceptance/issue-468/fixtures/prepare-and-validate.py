@@ -216,8 +216,8 @@ def main() -> None:
         payments = live_payments
         assert_target(
             payments,
-            "flows/phase2d/read-fixture.yaml",
-            b"phase2d.payments.read",
+            "flows/phase2d/flow.yaml",
+            b"phase2d.payments.read.v1",
         )
         assert_target(
             payments,
@@ -229,7 +229,7 @@ def main() -> None:
         if mode != 0o755:
             raise RuntimeError(f"Expected executable mode 0755, got {mode:04o}")
         evidence["selectedTargets"] = {
-            "flow": "phase2d.payments.read",
+            "flow": "phase2d.payments.read.v1",
             "template": "PHASE2D_PAYMENTS",
             "templateDebugSidecar": "templates/phase2d/debug.yaml",
             "fileExpression": "templates/phase2d/request.txt",

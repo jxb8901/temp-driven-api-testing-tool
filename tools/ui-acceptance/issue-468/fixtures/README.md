@@ -41,6 +41,12 @@ All temporary copies are removed when the command exits. The exact output,
 digests, command summary, and limitations are recorded in
 [`preparation-smoke-evidence.json`](preparation-smoke-evidence.json).
 
+The Flow and Test Case Definition fixtures use the canonical `flow.yaml` and
+`testcase.yaml` file names with `.vN` Flow IDs, so Package validation discovers
+them; each of the six summaries reports `cases=1`. Earlier fixture revisions
+named these files `read-fixture.yaml` and `case.yaml`, which Package validation
+never loaded, so their `cases=0` summaries did not exercise the Flow or Case.
+
 The local CLI reports ATT `4.6.2`. This smoke does not exercise the packaged
 WAR, the transaction-backed Package/Config update path, selected-target
 execution, catalog or Preview behavior, a SUT query, API/UI refresh ordering,
@@ -71,10 +77,28 @@ point, not instrumented traffic evidence. For actual endpoint counts, use
 receiving counters on the two disposable loopback mocks during the packaged
 API/UI test.
 
-The current six invocations are SIT-only and do not validate UAT, alternate
-Global Config roots, or each individual mutation. Add those as explicit
-matrix invocations in the isolated final comparison and record their own
-results; do not extrapolate coverage from the six SIT summaries. The final
+The six committed invocations are SIT-only. A separate extended local run on
+2026-12-12 is recorded in
+[`extended-validation-evidence-2026-12-12.json`](extended-validation-evidence-2026-12-12.json):
+payments Package validation for SIT, UAT, and the alternate Config path, plus
+each documented mutation applied alone to a fresh copy. Schema-valid mutations
+(Manifest, Flow, Template, File Expression, Testdata, Debug sidecar, DBHelper,
+SUT Metrics descriptor) stay valid, as expected; identity change is proven by
+the packaged refresh/revalidate rows, not by `VALIDATE`. The malformed Config
+fails with `ATT-CFG-001`, the unrelated invalid Flow fails full Package
+validation with `ATT-TPL-001`, and clearing the Tool script's executable bit
+fails with `ATT-TOOL-EXEC-005`.
+
+Selected CLI validation is **BLOCKED** for these fixtures: the documented
+`./att.sh validate --selected <path>` form returns `ATT-CLI-001` (unsupported
+option), and `validate --selected --case <path-or-id>` returns `ATT-TC-001`
+("No Excel suites selected") even on the unmodified valid fixture. The CLI
+exposes no Native Flow or Case closure selector, so the P2D-06 selected-target
+half must use the packaged Server validation API or be recorded `BLOCKED`.
+LOAD discovery on the payments fixture returns no scenarios, so P2D-24
+Quick/Advanced LOAD fixtures still need a `load/load.yaml` scenario.
+
+Do not extrapolate coverage beyond the recorded invocations. The final
 paired comparison still requires the explicitly accepted Phase 1 baseline and
 the exact integrated Phase 2 candidate.
 
@@ -112,7 +136,7 @@ normal Studio read, refresh, or validation entry point under test:
 | Same-ID SUT binding context | In a separate copy pair, retain `phase2d-prometheus` and use the live and legacy binding descriptors with different inert URLs. For the final UI Test-action check, replace only those URLs with separate loopback mock bindings in the isolated test environment; never call `.example.invalid` or a real service. |
 | Debug selected-default change | Copy `mutations/debug-sidecar-legacy.yaml` over `packages/payments/templates/phase2d/debug.yaml`; confirm the schema remains `att-debug/v1.2`. This mutation is only a fixture input; it does not start Debug. |
 | Package Manifest change | Copy `mutations/manifest-changed.yaml` over `packages/payments/package.yaml`. |
-| Flow change | Copy `mutations/flow-changed.yaml` over `packages/payments/flows/phase2d/read-fixture.yaml`. |
+| Flow change | Copy `mutations/flow-changed.yaml` over `packages/payments/flows/phase2d/flow.yaml`. |
 | Template change | Copy `mutations/template-changed.yaml` over `packages/payments/templates/phase2d/template.yaml`. |
 | File Expression content change | Copy `mutations/request-changed.txt` over `packages/payments/templates/phase2d/request.txt`. |
 | Package Testdata change | Copy `mutations/accounts-changed.yaml` over `packages/payments/testdata/accounts.yaml`. |
@@ -122,7 +146,7 @@ normal Studio read, refresh, or validation entry point under test:
 | Config logical path change | Point the disposable Server to `global-config/config/alternate.yaml` instead of `config/config.yaml`; the file contents match. Apply the restart rule for a configured Global Config path change. |
 | Executable-mode-only change | Record the mode and digest of `packages/payments/tools/phase2d-mode-only.sh`; toggle only its executable bit in the copied tree and recalculate identity. Do not invoke it. |
 | Invalid source | Copy `mutations/malformed-config.yaml` over `global-config/config/config.yaml`; verify the read or validation path reports the invalid live source instead of serving a hidden fallback. Restore from the original fixture before continuing. |
-| Unrelated semantic error | Copy `mutations/unrelated-invalid-flow.yaml` into an additional Flow under the copied `payments/flows/` tree, then run selected validation for the valid fixture target and full Package validation separately. |
+| Unrelated semantic error | Copy `mutations/unrelated-invalid-flow.yaml` to `packages/payments/flows/phase2d-unrelated/flow.yaml` in the copied tree (Package discovery loads only `flow.yaml` files), then run selected validation for the valid fixture target and full Package validation separately. |
 | Concurrent edit | Use two copied versions of `request.txt` (original and changed) and a deterministic test barrier between before/after identity observations. Do not use timing sleeps or edit the source tree during an uncontrolled real execution. |
 
 The mutations change only fixture bytes or the executable bit. They do not

@@ -1,6 +1,6 @@
 schemaVersion: att-testcase/v1
 id: phase2d.payments.case
 name: Phase 2D Payments fixture Case
-flow: phase2d.payments.read
+flow: phase2d.payments.read.v1
 inputs:
   fixtureId: PAYMENTS-001

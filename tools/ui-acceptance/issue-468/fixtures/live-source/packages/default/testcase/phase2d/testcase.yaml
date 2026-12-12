@@ -1,6 +1,6 @@
 schemaVersion: att-testcase/v1
 id: phase2d.default.case
 name: Phase 2D Default fixture Case
-flow: phase2d.default.read
+flow: phase2d.default.read.v1
 inputs:
   fixtureId: DEFAULT-001
