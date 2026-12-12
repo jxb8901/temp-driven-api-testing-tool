@@ -1890,6 +1890,24 @@ final class JobStore implements AutoCloseable {
                 String progress=r.getString(22);if(progress!=null)try{Map<?,?> state=ServerRuntime.JSON.readValue(progress,Map.class);for(String key:List.of("latest","recent","trend","checkpoints"))if(state.get(key)!=null)m.put(switch(key){case "latest"->"loadProgress";case "recent"->"loadProgressHistory";case "trend"->"loadProgressTrend";default->"loadCheckpointHistory";},state.get(key));}catch(Exception ignored){}
                 return m;}}
     }
+    /**
+     * Private ownership recovery read. A null result means the Job row is confirmed absent.
+     * A present row returns the stored summary and execution spec even when public projections
+     * hide private source-ownership metadata.
+     */
+    synchronized SourceOwnershipRow sourceOwnershipRow(String jobId) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "SELECT request_summary,execution_spec,package_id,principal,command,environment FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);
+            try(ResultSet r=p.executeQuery()) {
+                if(!r.next()) return null;
+                return new SourceOwnershipRow(r.getString(1), r.getString(2), r.getString(3),
+                        r.getString(4), r.getString(5), r.getString(6));
+            }
+        }
+    }
+    record SourceOwnershipRow(String requestSummary, String executionSpec, String packageId,
+                              String principal, String command, String environment) { }
     private Connection connect() throws Exception{if(closed)throw new IllegalStateException("Job store is closed");return DriverManager.getConnection(url,"sa","");}
     private static String text(Instant value){return value==null?null:value.toString();}
     private static String bounded(String s,int max){return s.length()<=max?s:s.substring(0,max);}
