@@ -107,6 +107,7 @@ final class ServerRuntime implements AutoCloseable {
     private final SourcePublicationBarrier sourcePublicationBarrier;
     private final SourceFileTransaction sourceFileTransaction;
     private final JobSourceClosureStore jobSourceClosures;
+    private final ManagedSourcePromotionStore managedSources;
     private final SourcePublicationLifecycle sourcePublicationLifecycle;
     private final ConcurrentHashMap<String,String> observedSourceRevisionIds=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,SourceFileTransaction.AuditRecord> pendingConfigActivationAudits=new ConcurrentHashMap<>();
@@ -304,6 +305,7 @@ final class ServerRuntime implements AutoCloseable {
         this.sutMetrics.setBusinessCallExecutor(this::openBusinessCallSession);
         try{this.auth=new AuthService(config,store);}catch(Exception failed){sutMetrics.close();store.close();throw failed;}
         jobSourceClosures=new JobSourceClosureStore(config.dataDir);
+        managedSources=new ManagedSourcePromotionStore(config.dataDir.resolve("managed-sources"));
         sourcePublicationLifecycle=new SourcePublicationLifecycle(this::invalidateSourceScope);
         packageRegistry=new PackageRegistry(config,clock,
                 java.time.Duration.ofMillis(PackageRegistry.DEBOUNCE_MILLIS),
@@ -681,6 +683,7 @@ final class ServerRuntime implements AutoCloseable {
         } catch(Exception failed) {close();throw failed;}
     }
     private void recover() throws Exception {
+        managedSources.reconcileStartup(new ManagedSourceStartupOwnership(store));
         for(Map<String,Object> stale:store.staleWorkers()) {
             try {
                 long pid=((Number)stale.get("pid")).longValue();ProcessHandle.of(pid).ifPresent(handle->{
@@ -1751,9 +1754,15 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private boolean sourceDispatchValid(Job job) {
+        if(!JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id))return false;
         return job.sourceLeaseId==null||jobSourceClosures.verifyDispatch(job.sourceLeaseId,
                 JobSourceClosureStore.JOB_OWNER_PREFIX+job.id,job.request.sourceSnapshotArchivePath,
                 job.request.sourceSnapshotArchiveSha256,job.request.sourceSnapshotConfigPath);
+    }
+
+    /** Package-private scanner check. A managed Job stays undispatchable until OWNED matches H2. */
+    boolean managedSourceMayDispatch(String jobId) {
+        return JobSourceDispatchFence.mayStartWorker(store,managedSources,jobId);
     }
 
     private static void validatePinnedPackageRevisionRoot(Path root) throws Exception {
