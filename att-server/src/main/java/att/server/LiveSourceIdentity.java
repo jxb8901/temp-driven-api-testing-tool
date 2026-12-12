@@ -3,6 +3,7 @@ package att.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import att.server.api.source.SourceManagementContracts.RevisionIdentity;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -13,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.DosFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.SimpleFileVisitor;
@@ -35,10 +37,10 @@ import java.util.TreeSet;
 final class LiveSourceIdentity {
     static final String VERSION = "att-live-execution-identity/v1";
     private static final String SOURCE_VERSION = "att-live-source-closure/v2";
-    private static final int MAX_FILES = 20_000;
+    static final int MAX_FILES = 20_000;
     private static final int MAX_DEFINITION_BYTES = 256 * 1024;
-    private static final long MAX_FILE_BYTES = 64L * 1024L * 1024L;
-    private static final long MAX_TOTAL_BYTES = 512L * 1024L * 1024L;
+    static final long MAX_FILE_BYTES = 64L * 1024L * 1024L;
+    static final long MAX_TOTAL_BYTES = 512L * 1024L * 1024L;
 
     private LiveSourceIdentity() { }
 
@@ -150,8 +152,30 @@ final class LiveSourceIdentity {
     static void verifyCaptured(ValidatedExecutionIdentity approval, Path capturedPackageRoot,
                               Path capturedGlobalConfigRoot, Instant now) throws IOException {
         Objects.requireNonNull(approval, "approval");
-        if (now == null || !approval.expiresAt().isAfter(now))
-            throw new StaleLiveSourceException("Execution approval has expired");
+        requireNotExpired(approval, now);
+        verifyCapturedIntegrity(approval, capturedPackageRoot, capturedGlobalConfigRoot);
+    }
+
+    /**
+     * Verifies captured bytes and modes after the managed-source store has proved durable
+     * ownership is proven. The proof is minted only while the store lock is held, after an exact
+     * PENDING_DB recovery or OWNED manifest and durable H2 BOUND readback match the Job, handle,
+     * source, admission intent, execution fingerprint, and definition digest. This is not an
+     * admission or dispatch API.
+     */
+    static void verifyOwnedCaptured(ValidatedExecutionIdentity approval, Path capturedPackageRoot,
+                                    Path capturedGlobalConfigRoot,
+                                    ManagedSourcePromotionStore.VerifiedOwnedCapture proof)
+            throws IOException {
+        Objects.requireNonNull(approval, "approval");
+        if (proof == null || !proof.matches(approval))
+            throw new StaleLiveSourceException("Managed source ownership proof does not match the approval");
+        verifyCapturedIntegrity(approval, capturedPackageRoot, capturedGlobalConfigRoot);
+    }
+
+    private static void verifyCapturedIntegrity(ValidatedExecutionIdentity approval,
+                                                Path capturedPackageRoot,
+                                                Path capturedGlobalConfigRoot) throws IOException {
         List<String> packagePaths = validateLogicalPaths(approval.packageLogicalPaths(), false);
         List<String> configPaths = validateLogicalPaths(approval.configLogicalPaths(), false);
         Path packageRoot = canonicalDirectory(capturedPackageRoot, "Captured Package root");
@@ -167,6 +191,74 @@ final class LiveSourceIdentity {
         verifyExactCaptureNamespace(configRoot, configPaths, "Global Config");
         if (!MessageDigest.isEqual(HexFormat.of().parseHex(approval.sourceDigest()), HexFormat.of().parseHex(captured)))
             throw new StaleLiveSourceException("Captured source does not match the validated approval");
+    }
+
+    static void verifyContextBinding(ValidatedExecutionIdentity approval,
+                                     ResolvedLiveSourceContext context) throws IOException {
+        Objects.requireNonNull(approval, "approval");
+        Objects.requireNonNull(context, "source context");
+        String configPath = logicalConfigPath(context.globalConfigRoot(), context.globalConfigPath());
+        if (context.packageId() == null || context.packageRoot() == null
+                || !approval.packageId().equals(context.packageId())
+                || !approval.packageRegistryRevision().equals(context.packageRegistryRevision())
+                || approval.packageRegistryGeneration() != context.packageRegistryGeneration()
+                || !approval.globalConfigPath().equals(configPath)
+                || !approval.environment().equals(normalizeEnvironment(context.environment()))
+                || !approval.serverVersion().equals(context.serverVersion())
+                || !Objects.equals(approval.serverCommit(), context.serverCommit())
+                || !Objects.equals(approval.workerSchemaRegistryDigest(), context.workerSchemaRegistryDigest()))
+            throw new StaleLiveSourceException("Source context does not match the validated approval");
+    }
+
+    static void requireNotExpired(ValidatedExecutionIdentity approval, Instant now) throws IOException {
+        if (approval == null || now == null || !approval.expiresAt().isAfter(now))
+            throw new StaleLiveSourceException("Execution approval has expired");
+    }
+
+    /**
+     * Verifies an already materialized store snapshot against a Phase 2B validated execution
+     * identity. The snapshot must have been obtained from the managed-source store; this
+     * adapter neither looks up an owner nor materializes, restores, or changes ownership. It
+     * binds the stored Package/Config namespace to the approval before using the same byte,
+     * mode, and expiry verifier as direct captured roots. Admission must still reauthorize the
+     * principal and recheck current registry generation, runtime/schema, Environment, and
+     * execution definition; this method is not an admission or dispatch decision.
+     */
+    static void verifyCaptured(ValidatedExecutionIdentity approval,
+                              JobSourceClosureStore.SourceSnapshot captured, Instant now) throws IOException {
+        Objects.requireNonNull(approval, "approval");
+        Objects.requireNonNull(captured, "captured snapshot");
+        if (captured.directory == null || captured.packageRoot == null || captured.configRoot == null
+                || captured.revisions == null
+                || !captured.packageRoot.equals(captured.directory.resolve("package"))
+                || !captured.configRoot.equals(captured.directory.resolve("config")))
+            throw new StaleLiveSourceException("Managed source snapshot layout is unavailable");
+
+        RevisionIdentity registration = captured.revisions.packageRegistration;
+        RevisionIdentity packageSource = captured.revisions.packageSourceRevision;
+        RevisionIdentity configSource = captured.revisions.configSource;
+        RevisionIdentity environment = captured.revisions.environment;
+        if (registration == null || packageSource == null || configSource == null || environment == null
+                || !approval.packageId().equals(registration.scopeId)
+                || !approval.packageId().equals(packageSource.scopeId)
+                || !approval.packageRegistryRevision().equals(registration.revision)
+                || !ChangeSetPublisher.CENTRAL_SCOPE_ID.equals(configSource.scopeId)
+                || !approval.globalConfigPath().equals(captured.configRelativePath)
+                || !approval.packageId().equals(environment.qualifier)
+                || !approval.environment().equals(normalizeEnvironment(environment.scopeId))
+                || !sameLogicalPaths(approval.packageLogicalPaths(), captured.packageLogicalPaths)
+                || !sameLogicalPaths(approval.configLogicalPaths(), captured.configLogicalPaths))
+            throw new StaleLiveSourceException("Managed source snapshot namespace does not match the validated approval");
+
+        verifyCaptured(approval, captured.packageRoot, captured.configRoot, now);
+    }
+
+    private static boolean sameLogicalPaths(List<String> approved, List<String> captured) {
+        if (approved == null || captured == null || approved.size() != captured.size()) return false;
+        TreeSet<String> approvedSet = new TreeSet<>(approved);
+        TreeSet<String> capturedSet = new TreeSet<>(captured);
+        return approvedSet.size() == approved.size() && capturedSet.size() == captured.size()
+                && approvedSet.equals(capturedSet);
     }
 
     private static void verifyExactCaptureNamespace(Path root, List<String> expectedFiles,
@@ -246,7 +338,7 @@ final class LiveSourceIdentity {
         }
     }
 
-    private static long modeFingerprint(Path file) throws IOException {
+    static long modeFingerprint(Path file) throws IOException {
         try {
             Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS);
             long bits = 0x100L;
@@ -270,8 +362,33 @@ final class LiveSourceIdentity {
         }
     }
 
+    static void copyMode(Path source, Path destination, long expectedFingerprint) throws IOException {
+        if (Files.isSymbolicLink(source) || Files.isSymbolicLink(destination)
+                || !Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)
+                || modeFingerprint(source) != expectedFingerprint)
+            throw new StaleLiveSourceException("Selected source mode changed during capture");
+        try {
+            Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(source, LinkOption.NOFOLLOW_LINKS);
+            Files.setPosixFilePermissions(destination, permissions);
+        } catch (UnsupportedOperationException unsupportedPosix) {
+            DosFileAttributeView sourceView = Files.getFileAttributeView(source, DosFileAttributeView.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            DosFileAttributeView destinationView = Files.getFileAttributeView(destination, DosFileAttributeView.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            if (sourceView == null || destinationView == null)
+                throw new IOException("Reliable selected-file mode copying is unavailable", unsupportedPosix);
+            DosFileAttributes attributes = sourceView.readAttributes();
+            destinationView.setReadOnly(attributes.isReadOnly());
+            destinationView.setHidden(attributes.isHidden());
+            destinationView.setSystem(attributes.isSystem());
+            destinationView.setArchive(attributes.isArchive());
+        }
+        if (modeFingerprint(source) != expectedFingerprint || modeFingerprint(destination) != expectedFingerprint)
+            throw new StaleLiveSourceException("Selected source mode could not be preserved");
+    }
+
     /** Resolve every component without following links, including parent directories. */
-    private static Path resolveSelectedFile(Path root, String logicalPath) throws IOException {
+    static Path resolveSelectedFile(Path root, String logicalPath) throws IOException {
         Path current = root;
         String[] segments = logicalPath.split("/");
         for (int index = 0; index < segments.length; index++) {
@@ -292,7 +409,7 @@ final class LiveSourceIdentity {
         return current;
     }
 
-    private static List<String> validateLogicalPaths(Collection<String> paths, boolean allowEmpty) throws IOException {
+    static List<String> validateLogicalPaths(Collection<String> paths, boolean allowEmpty) throws IOException {
         if (paths == null || (!allowEmpty && paths.isEmpty()) || paths.size() > MAX_FILES)
             throw new IOException("Selected source path list is unavailable or exceeds its limit");
         TreeSet<String> sorted = new TreeSet<>();
@@ -341,7 +458,7 @@ final class LiveSourceIdentity {
         return value.deepCopy();
     }
 
-    private static String logicalConfigPath(Path root, Path config) throws IOException {
+    static String logicalConfigPath(Path root, Path config) throws IOException {
         Path canonicalRoot = canonicalDirectory(root, "Configured Global Config root");
         Path canonicalConfig = canonicalFile(config, "Configured Global Config file");
         if (!canonicalConfig.startsWith(canonicalRoot) || canonicalConfig.equals(canonicalRoot))
@@ -349,7 +466,7 @@ final class LiveSourceIdentity {
         return logical(canonicalRoot.relativize(canonicalConfig));
     }
 
-    private static Path canonicalDirectory(Path path, String name) throws IOException {
+    static Path canonicalDirectory(Path path, String name) throws IOException {
         if (path == null) throw new IOException(name + " is unavailable");
         Path requested = path.toAbsolutePath().normalize();
         if (Files.isSymbolicLink(requested) || !Files.isDirectory(requested, LinkOption.NOFOLLOW_LINKS))
@@ -367,7 +484,7 @@ final class LiveSourceIdentity {
         return requested.toRealPath();
     }
 
-    private static String normalizeEnvironment(String environment) {
+    static String normalizeEnvironment(String environment) {
         return environment == null || environment.isBlank() ? "default" : environment.trim();
     }
 
