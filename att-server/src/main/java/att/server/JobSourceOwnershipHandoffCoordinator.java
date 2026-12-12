@@ -38,7 +38,8 @@ final class JobSourceOwnershipHandoffCoordinator {
     @FunctionalInterface
     interface SourceOwnershipPort {
         SourceAcknowledgement acknowledge(JobSourceSnapshotOwnership.Binding exactBinding,
-                                           H2OwnershipCommit commitAndReadH2) throws Exception;
+                                           H2OwnershipCommit commitAndReadH2,
+                                           JobSourceSnapshotOwnership.AdmissionIntent intent) throws Exception;
     }
 
     @FunctionalInterface
@@ -91,7 +92,7 @@ final class JobSourceOwnershipHandoffCoordinator {
                 return proof;
             };
 
-            SourceAcknowledgement acknowledgement = sourceStore.acknowledge(exactBinding, exactH2Commit);
+            SourceAcknowledgement acknowledgement = sourceStore.acknowledge(exactBinding, exactH2Commit, intent);
             if (acknowledgement == null)
                 return new Result(Outcome.UNVERIFIED, null, "Source store returned no acknowledgement.");
             return switch (acknowledgement.state()) {

@@ -1,19 +1,18 @@
 package att.server;
 
 /**
- * Queue and Worker start stay closed until the Job has no managed binding, or the matching
- * manifest is OWNED and the H2 binding still names the same admission intent. Legacy Jobs keep
- * the existing dispatch path. A failed read refuses managed dispatch.
+ * Ownership metadata and Worker permission are separate. A managed Job can have a matching
+ * OWNED receipt and still be refused a Worker until a trusted root resolver exists. Legacy Jobs
+ * keep the existing dispatch path. A failed read refuses managed work.
  */
 final class JobSourceDispatchFence {
     private JobSourceDispatchFence() { }
 
-    static boolean mayStartWorker(JobStore jobs, ManagedSourcePromotionStore sources, String jobId) {
+    /** Metadata receipt only. This is not permission to start a Worker. */
+    static boolean ownershipRecorded(JobStore jobs, ManagedSourcePromotionStore sources, String jobId) {
         if (jobs == null || sources == null || jobId == null) return false;
         try {
             JobSourceSnapshotOwnership.Lookup ownership = jobs.sourceOwnership(jobId);
-            if (ownership.state() == JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING)
-                return true;
             if (ownership.state() != JobSourceSnapshotOwnership.LookupState.BOUND
                     || ownership.binding() == null)
                 return false;
@@ -24,10 +23,16 @@ final class JobSourceDispatchFence {
             if (intentDigest == null) return false;
             ManagedSourcePromotionStore.ManifestSnapshot manifest = sources.inspect(binding.source().handle());
             if (manifest.state() != ManagedSourcePromotionStore.State.OWNED
+                    || !manifest.managedTreePresent()
                     || !jobId.equals(manifest.jobId())
                     || !binding.source().handle().equals(manifest.handle())
                     || !binding.source().sourceDigest().equals(manifest.sourceDigest())
                     || !intentDigest.equals(manifest.admissionIntentDigest()))
+                return false;
+            String definition = definitionDigest(row.executionSpec());
+            if (definition == null || !definition.equals(manifest.definitionDigest()))
+                return false;
+            if (!sources.ownedTreeIntact(manifest.handle()))
                 return false;
             JobSourceSnapshotOwnership.Lookup confirmed =
                     jobs.sourceOwnershipForAdmissionIntent(jobId, intentDigest);
@@ -35,6 +40,33 @@ final class JobSourceDispatchFence {
                     && binding.equals(confirmed.binding());
         } catch (Exception unavailable) {
             return false;
+        }
+    }
+
+    /**
+     * Worker start. Legacy Jobs without a binding remain eligible for the existing lease check.
+     * A managed binding stays closed here because no trusted managed-root resolver is wired.
+     */
+    static boolean mayStartWorker(JobStore jobs, ManagedSourcePromotionStore sources, String jobId) {
+        if (jobs == null || jobId == null) return false;
+        try {
+            JobSourceSnapshotOwnership.Lookup ownership = jobs.sourceOwnership(jobId);
+            if (ownership.state() == JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING)
+                return true;
+            if (ownership.state() == JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED)
+                return false;
+            return false;
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
+
+    private static String definitionDigest(String executionSpec) {
+        if (executionSpec == null || executionSpec.isBlank()) return null;
+        try {
+            return LiveSourceIdentity.definitionDigest(JobExecutionSpec.parse(executionSpec).definition());
+        } catch (Exception unavailable) {
+            return null;
         }
     }
 }

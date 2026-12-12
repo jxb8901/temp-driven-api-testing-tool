@@ -91,7 +91,7 @@ final class ManagedSourceJobOwnershipAdapter implements ManagedSourcePromotionSt
         return readback;
     }
 
-    private boolean matchesApprovedJob(ManagedSourcePromotionStore.OwnershipIntent intent) {
+    boolean matchesApprovedJob(ManagedSourcePromotionStore.OwnershipIntent intent) {
         if (!intent.jobId().equals(job.id) || !approval.packageId().equals(job.packageId)
                 || !approval.principal().equals(job.principal)
                 || !same(intent.definitionDigest(), approval.definitionDigest())
@@ -110,7 +110,35 @@ final class ManagedSourceJobOwnershipAdapter implements ManagedSourcePromotionSt
         if (summaryEnvironment != null && !approval.environment().equals(summaryEnvironment))
             return false;
         String recomputed = definitionDigest(job.executionSpec);
-        return recomputed != null && same(recomputed, approval.definitionDigest());
+        return recomputed != null && same(recomputed, approval.definitionDigest())
+                && workerRequestMatchesApprovedDefinition();
+    }
+
+    /** A Worker selector or override must not invent an admission the approved definition did not grant. */
+    private boolean workerRequestMatchesApprovedDefinition() {
+        if (job.request == null || job.executionSpec == null) return false;
+        try {
+            var definition = JobExecutionSpec.parse(job.executionSpec).definition();
+            if (job.request.overrides != null && !job.request.overrides.isEmpty()) {
+                var approved = definition.get("overrides");
+                if (approved == null || !approved.equals(ServerRuntime.JSON.valueToTree(job.request.overrides)))
+                    return false;
+            }
+            if (job.request.caseIds != null && !job.request.caseIds.isEmpty()) {
+                var selected = definition.path("selection").path("caseIds");
+                if (!selected.isArray() || selected.size() != job.request.caseIds.size()) return false;
+                for (int i = 0; i < job.request.caseIds.size(); i++)
+                    if (!job.request.caseIds.get(i).equals(selected.get(i).asText())) return false;
+            }
+            if (job.request.target != null) {
+                var approvedTarget = definition.get("target");
+                if (approvedTarget == null || !approvedTarget.equals(ServerRuntime.JSON.valueToTree(job.request.target)))
+                    return false;
+            }
+            return true;
+        } catch (Exception unavailable) {
+            return false;
+        }
     }
 
     private boolean persistedJobMatchesApproval(JobStore.SourceOwnershipRow row) {

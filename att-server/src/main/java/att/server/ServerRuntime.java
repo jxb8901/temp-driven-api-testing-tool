@@ -108,6 +108,7 @@ final class ServerRuntime implements AutoCloseable {
     private final SourceFileTransaction sourceFileTransaction;
     private final JobSourceClosureStore jobSourceClosures;
     private final ManagedSourcePromotionStore managedSources;
+    private final String managedSourceUnavailable;
     private final SourcePublicationLifecycle sourcePublicationLifecycle;
     private final ConcurrentHashMap<String,String> observedSourceRevisionIds=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,SourceFileTransaction.AuditRecord> pendingConfigActivationAudits=new ConcurrentHashMap<>();
@@ -305,7 +306,19 @@ final class ServerRuntime implements AutoCloseable {
         this.sutMetrics.setBusinessCallExecutor(this::openBusinessCallSession);
         try{this.auth=new AuthService(config,store);}catch(Exception failed){sutMetrics.close();store.close();throw failed;}
         jobSourceClosures=new JobSourceClosureStore(config.dataDir);
-        managedSources=new ManagedSourcePromotionStore(config.dataDir.resolve("managed-sources"));
+        ManagedSourcePromotionStore openedSources=null;
+        String unavailableSources=null;
+        if(!managedSourceStorageAllowed(config.dataDir)) {
+            unavailableSources="Managed-source storage is unavailable on this filesystem; legacy Jobs continue and managed Jobs stay undispatched.";
+            java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(unavailableSources);
+        } else try {
+            openedSources=new ManagedSourcePromotionStore(config.dataDir.resolve("managed-sources"));
+        } catch(Exception failed) {
+            unavailableSources="Managed-source storage could not be opened; legacy Jobs continue and managed Jobs stay undispatched.";
+            java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,unavailableSources,failed);
+        }
+        managedSources=openedSources;
+        managedSourceUnavailable=unavailableSources;
         sourcePublicationLifecycle=new SourcePublicationLifecycle(this::invalidateSourceScope);
         packageRegistry=new PackageRegistry(config,clock,
                 java.time.Duration.ofMillis(PackageRegistry.DEBOUNCE_MILLIS),
@@ -683,7 +696,8 @@ final class ServerRuntime implements AutoCloseable {
         } catch(Exception failed) {close();throw failed;}
     }
     private void recover() throws Exception {
-        managedSources.reconcileStartup(new ManagedSourceStartupOwnership(store));
+        if(managedSources!=null)try{managedSources.reconcileStartup(new ManagedSourceStartupOwnership(store));}
+        catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Managed-source startup recovery did not finish; stale Jobs will still be interrupted and not rerun",failed);}
         for(Map<String,Object> stale:store.staleWorkers()) {
             try {
                 long pid=((Number)stale.get("pid")).longValue();ProcessHandle.of(pid).ifPresent(handle->{
@@ -1760,9 +1774,21 @@ final class ServerRuntime implements AutoCloseable {
                 job.request.sourceSnapshotArchiveSha256,job.request.sourceSnapshotConfigPath);
     }
 
-    /** Package-private scanner check. A managed Job stays undispatchable until OWNED matches H2. */
+    /** Metadata receipt only. An interrupted or OWNED managed Job is still not Worker-runnable. */
+    boolean managedSourceOwnershipRecorded(String jobId) {
+        return JobSourceDispatchFence.ownershipRecorded(store,managedSources,jobId);
+    }
+
     boolean managedSourceMayDispatch(String jobId) {
         return JobSourceDispatchFence.mayStartWorker(store,managedSources,jobId);
+    }
+
+    String managedSourceUnavailableReason() { return managedSourceUnavailable; }
+
+    static Boolean managedSourceStorageOverride;
+    private static boolean managedSourceStorageAllowed(Path dataDir) {
+        if(managedSourceStorageOverride!=null)return managedSourceStorageOverride;
+        return ManagedSourcePromotionStore.storageSupported(dataDir);
     }
 
     private static void validatePinnedPackageRevisionRoot(Path root) throws Exception {

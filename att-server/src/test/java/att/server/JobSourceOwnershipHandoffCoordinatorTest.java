@@ -348,7 +348,8 @@ class JobSourceOwnershipHandoffCoordinatorTest {
 
         @Override public JobSourceOwnershipHandoffCoordinator.SourceAcknowledgement acknowledge(
                 JobSourceSnapshotOwnership.Binding exactBinding,
-                JobSourceOwnershipHandoffCoordinator.H2OwnershipCommit commitAndRead) {
+                JobSourceOwnershipHandoffCoordinator.H2OwnershipCommit commitAndRead,
+                JobSourceSnapshotOwnership.AdmissionIntent intent) {
             if (!finalizedBinding.equals(exactBinding))
                 return new JobSourceOwnershipHandoffCoordinator.SourceAcknowledgement(
                         JobSourceOwnershipHandoffCoordinator.SourceAcknowledgementState.QUARANTINED,

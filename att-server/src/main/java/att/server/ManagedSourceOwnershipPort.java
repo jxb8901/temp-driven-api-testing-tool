@@ -44,19 +44,22 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         this.loseAcknowledgementAfterH2 = loseAcknowledgementAfterH2;
     }
 
+    Runnable beforeH2Commit;
+
     @Override
     public JobSourceOwnershipHandoffCoordinator.SourceAcknowledgement acknowledge(
             JobSourceSnapshotOwnership.Binding exactBinding,
-            JobSourceOwnershipHandoffCoordinator.H2OwnershipCommit commitAndRead) {
-        if (exactBinding == null || commitAndRead == null
+            JobSourceOwnershipHandoffCoordinator.H2OwnershipCommit commitAndRead,
+            JobSourceSnapshotOwnership.AdmissionIntent intent) {
+        if (exactBinding == null || commitAndRead == null || intent == null
                 || !candidate.jobId().equals(exactBinding.jobId())
                 || !candidate.handle().equals(exactBinding.source().handle())
-                || !candidate.sourceDigest().equals(exactBinding.source().sourceDigest()))
+                || !candidate.sourceDigest().equals(exactBinding.source().sourceDigest())
+                || !intent.jobId().equals(candidate.jobId()))
             return quarantined("Managed source candidate does not match the ownership binding.");
         try {
-            String intentDigest = JobStore.prepareSourceOwnershipAdmission(job, requestSummary).digest();
-            store.acknowledgeOwnership(candidate, approval, context, intentDigest, clock,
-                    new CoordinatorOwnership(exactBinding, commitAndRead, intentDigest));
+            store.acknowledgeOwnership(candidate, approval, context, intent.digest(), clock,
+                    new CoordinatorOwnership(exactBinding, commitAndRead, intent));
             if (loseAcknowledgementAfterH2)
                 throw new IOException("Managed-source acknowledgement was lost after the H2 commit");
             return new JobSourceOwnershipHandoffCoordinator.SourceAcknowledgement(
@@ -91,14 +94,16 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
     private final class CoordinatorOwnership implements ManagedSourcePromotionStore.DurableOwnershipPort {
         private final JobSourceSnapshotOwnership.Binding binding;
         private final JobSourceOwnershipHandoffCoordinator.H2OwnershipCommit commitAndRead;
-        private final String intentDigest;
+        private final JobSourceSnapshotOwnership.AdmissionIntent admission;
+        private final ManagedSourceJobOwnershipAdapter approvalCheck;
 
         private CoordinatorOwnership(JobSourceSnapshotOwnership.Binding binding,
                                      JobSourceOwnershipHandoffCoordinator.H2OwnershipCommit commitAndRead,
-                                     String intentDigest) {
+                                     JobSourceSnapshotOwnership.AdmissionIntent admission) {
             this.binding = binding;
             this.commitAndRead = commitAndRead;
-            this.intentDigest = intentDigest;
+            this.admission = admission;
+            this.approvalCheck = new ManagedSourceJobOwnershipAdapter(jobs, job, requestSummary, approval);
         }
 
         @Override
@@ -107,12 +112,23 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
             JobStore.SourceOwnershipRow row = jobs.sourceOwnershipRow(intent.jobId());
             if (row == null)
                 return absent();
-            return map(intent, jobs.sourceOwnershipForAdmissionIntent(intent.jobId(), intentDigest));
+            return map(intent, jobs.sourceOwnershipForAdmissionIntent(intent.jobId(), admission.digest()));
         }
 
         @Override
         public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
                 ManagedSourcePromotionStore.OwnershipIntent intent) throws Exception {
+            if (!approvalCheck.matchesApprovedJob(intent))
+                return conflict();
+            JobSourceSnapshotOwnership.AdmissionIntent current =
+                    JobStore.prepareSourceOwnershipAdmission(job, requestSummary);
+            if (!admission.digest().equals(current.digest())
+                    || !intent.admissionIntentDigest().equals(admission.digest()))
+                return conflict();
+            if (beforeH2Commit != null) beforeH2Commit.run();
+            current = JobStore.prepareSourceOwnershipAdmission(job, requestSummary);
+            if (!admission.digest().equals(current.digest()) || !approvalCheck.matchesApprovedJob(intent))
+                return conflict();
             JobSourceSnapshotOwnership.Lookup proof = commitAndRead.commitAndRead(binding);
             ManagedSourcePromotionStore.DurableOwnershipLookup mapped = map(intent, proof);
             if (loseAcknowledgementAfterH2

@@ -63,20 +63,30 @@ is `PENDING_DB`, even if the Job row is already `QUEUED`. The coordinator result
 dispatch permission. Code holding a JobStore monitor or H2 transaction must never call into the
 source store.
 
-`ServerRuntime` opens the managed-source store under its data directory. Before the existing
-restart interrupt, startup reconciliation reads each manifest and the matching H2 row. The
-in-memory draft is not required. An exact `PENDING_DB` row whose Job, handle, source digest,
-admission intent, definition digest, and recomputed execution fingerprint match can become
-`OWNED` after captured-tree integrity is checked. Expiry is not reapplied after the Job commit.
-A pending candidate with no Job row stays `PENDING_DB`. A contradictory binding, or an `OWNED`
-manifest whose Job row is confirmed absent, is `QUARANTINED`. An unavailable H2 lookup,
-`PREPARING`, or unknown commit is retained. Reconciliation never deletes, queues, or reruns.
+The combined coordinator path validates the approved definition, principal, environment, and
+Worker selector or overrides before the H2 callback writes a Job. The coordinator captures one
+normalized admission intent and the port rejects a Job that changes after that capture. A
+rejected admission writes no Job or replay row.
 
-The Worker start path asks `JobSourceDispatchFence` before a queued Job can run. A legacy Job
-with no managed binding keeps the existing source-lease check. A Job with a managed binding
-starts only when the manifest is `OWNED` and the H2 admission intent still matches. A
-`PENDING_DB` row, invalid metadata, or failed read refuses that start. Restart still interrupts
-stale `QUEUED`, `PREPARING`, and `RUNNING` Jobs and does not rerun them.
+`ServerRuntime` opens the managed-source store only when the filesystem supports private POSIX
+modes and directory synchronization. If that capability is unavailable, Server startup and
+legacy Jobs continue, the reason is logged, and any managed binding stays undispatched. Before
+the existing restart interrupt, startup reconciliation reads each manifest and the matching H2
+row. A failure on one manifest is recorded and the other entries continue. The in-memory draft
+is not required. An exact `PENDING_DB` row whose Job, handle, source digest, admission intent,
+definition digest, and recomputed execution fingerprint match can become `OWNED` after
+captured-tree integrity is checked. Expiry is not reapplied after the Job commit. A pending
+candidate with no Job row stays `PENDING_DB`. A contradictory binding, or an `OWNED` manifest
+whose Job row is confirmed absent, is `QUARANTINED`. An unavailable H2 lookup, `PREPARING`, or
+unknown commit is retained. Reconciliation never deletes, queues, or reruns.
+
+`ownershipRecorded` is a metadata and tree-integrity receipt. It is not Worker permission. The
+Worker start path asks `JobSourceDispatchFence` before a queued Job can run. A legacy Job with
+no managed binding keeps the existing source-lease check. A Job with a managed binding cannot
+start a Worker until a trusted managed-root resolver exists. A missing or changed owned tree,
+a mismatched definition, `PENDING_DB`, invalid metadata, or a failed read cannot be treated as
+runnable. Restart still interrupts stale `QUEUED`, `PREPARING`, and `RUNNING` Jobs and does not
+rerun them.
 
 Cleanup of rejected candidates requires a later explicit policy with proof that H2 ownership
 was not committed; this component has no deletion API for finalized trees. Production admission

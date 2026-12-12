@@ -13,6 +13,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Real managed-source promotion joined to the #450 coordinator and temporary H2. */
@@ -86,6 +87,99 @@ class ManagedSourceOwnershipHandoffTest {
             assertTrue(recovery.readyForQueue(binding));
         }
     }
+
+    @Test void unapprovedDefinitionPrincipalEnvironmentOrWorkerInputWritesNoJob() throws Exception {
+        assertRejected(job -> {
+            var other = runDefinition();
+            other.putObject("selection").putArray("caseIds").add("suite.OTHER");
+            job.executionSpec = new JobExecutionSpec(other, "a".repeat(64), null).json();
+        });
+        assertRejected(job -> job.request.environment = "UAT");
+        assertRejected(job -> job.request.caseIds = List.of("suite.OTHER"));
+        assertRejected(job -> job.request.overrides = List.of("timeout=9"));
+        assertRejectedPrincipal();
+    }
+
+    private void assertRejectedPrincipal() throws Exception {
+        Path root = temp.resolve("reject-principal");
+        Fixture fixture = fixture(root);
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(root.resolve("store"));
+        var candidate = promote(fixture, store, approval);
+        ServerConfig config = config("reject-principal");
+        try (JobStore jobs = new JobStore(config)) {
+            var request = new att.server.api.WorkerRequest();
+            request.command = "run";
+            request.environment = "SIT";
+            Job job = new Job(JOB_ID, "run", "pkg", "other-operator", request,
+                    new JobEvents(config.dataDir.resolve("jobs").resolve(JOB_ID).resolve("events.jsonl"), 100));
+            job.executionSpec = new JobExecutionSpec(definition, "a".repeat(64), null).json();
+            job.replayIntent = "replay-operator";
+            job.rerunOfJobId = "JAAAAAAAAAAAAAAAA";
+            String summary = "{\"environment\":\"SIT\"}";
+            ManagedSourceOwnershipPort port = new ManagedSourceOwnershipPort(store, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.Result result =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            port, jobs, binding(candidate), job, summary, Set.of());
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.QUARANTINED, result.outcome());
+            assertNull(jobs.get(JOB_ID));
+            assertNull(jobs.replayJob("other-operator", "replay-operator", "JAAAAAAAAAAAAAAAA"));
+        }
+    }
+
+    @Test void mutationAfterIntentPreparationWritesNoJob() throws Exception {
+        Fixture fixture = fixture(temp.resolve("mutate"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(temp.resolve("mutate-store"));
+        var candidate = promote(fixture, store, approval);
+        ServerConfig config = config("mutate");
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            job.replayIntent = "replay-operator";
+            job.rerunOfJobId = "JAAAAAAAAAAAAAAAA";
+            String summary = "{\"environment\":\"SIT\"}";
+            ManagedSourceOwnershipPort port = new ManagedSourceOwnershipPort(store, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            port.beforeH2Commit = () -> job.request.caseIds = List.of("suite.CHANGED");
+            JobSourceOwnershipHandoffCoordinator.Result result =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            port, jobs, binding(candidate), job, summary, Set.of());
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.QUARANTINED, result.outcome());
+            assertNull(jobs.get(JOB_ID));
+            assertNull(jobs.replayJob("operator", "replay-operator", "JAAAAAAAAAAAAAAAA"));
+        }
+    }
+
+    private void assertRejected(JobMutation mutate) throws Exception {
+        Path root = temp.resolve("reject-" + System.nanoTime());
+        Fixture fixture = fixture(root);
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(root.resolve("store"));
+        var candidate = promote(fixture, store, approval);
+        ServerConfig config = config("reject-" + root.getFileName());
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            job.replayIntent = "replay-operator";
+            job.rerunOfJobId = "JAAAAAAAAAAAAAAAA";
+            mutate.apply(job);
+            String summary = "{\"environment\":\"SIT\"}";
+            ManagedSourceOwnershipPort port = new ManagedSourceOwnershipPort(store, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.Result result =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            port, jobs, binding(candidate), job, summary, Set.of());
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.QUARANTINED, result.outcome());
+            assertNull(jobs.get(JOB_ID));
+            assertNull(jobs.replayJob("operator", "replay-operator", "JAAAAAAAAAAAAAAAA"));
+        }
+    }
+
+    @FunctionalInterface
+    private interface JobMutation { void apply(Job job) throws Exception; }
 
     private static JobSourceSnapshotOwnership.Binding binding(
             ManagedSourcePromotionStore.FinalizedCandidate candidate) {

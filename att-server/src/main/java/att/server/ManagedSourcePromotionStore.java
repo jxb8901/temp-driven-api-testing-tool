@@ -163,6 +163,20 @@ final class ManagedSourcePromotionStore {
     private final Path lockPath;
     private final ReentrantLock jvmLock;
 
+    /** Managed execution requires POSIX private modes and directory synchronization. */
+    static boolean storageSupported(Path parent) {
+        if (parent == null) return false;
+        try {
+            Path directory = parent.toAbsolutePath().normalize();
+            if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return false;
+            Files.getPosixFilePermissions(directory, LinkOption.NOFOLLOW_LINKS);
+            forceDirectoryStrict(directory);
+            return true;
+        } catch (IOException | UnsupportedOperationException | SecurityException unsupported) {
+            return false;
+        }
+    }
+
     ManagedSourcePromotionStore(Path requestedRoot) throws IOException {
         Objects.requireNonNull(requestedRoot, "managed-source store root");
         Path requested = requestedRoot.toAbsolutePath().normalize();
@@ -418,8 +432,14 @@ final class ManagedSourcePromotionStore {
         for (ManifestIssue issue : enumeration.issues())
             recovered.add(new StartupRecovery(issue.entryName(), null, null,
                     "Unreadable managed-source metadata was retained"));
-        for (ManifestSnapshot listed : enumeration.manifests())
-            recovered.add(reconcileOne(listed.handle(), h2));
+        for (ManifestSnapshot listed : enumeration.manifests()) {
+            try {
+                recovered.add(reconcileOne(listed.handle(), h2));
+            } catch (IOException | RuntimeException failed) {
+                recovered.add(new StartupRecovery(listed.handle(), listed.jobId(), listed.state(),
+                        "Managed-source recovery failed for this entry and the candidate was retained"));
+            }
+        }
         return List.copyOf(recovered);
     }
 
@@ -486,6 +506,26 @@ final class ManagedSourcePromotionStore {
 
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
+    }
+
+    /** Captured tree integrity for an OWNED manifest. This does not authorize a Worker. */
+    boolean ownedTreeIntact(String handle) {
+        try {
+            return withLock(() -> {
+                ManifestSnapshot manifest = readManifestUnlocked(handle);
+                if (manifest.state() != State.OWNED || !manifest.managedTreePresent()
+                        || manifest.admissionIntentDigest() == null)
+                    return false;
+                LiveSourceIdentity.ValidatedExecutionIdentity approval = approvalFrom(manifest);
+                OwnershipIntent intent = new OwnershipIntent(manifest.jobId(), manifest.handle(),
+                        manifest.sourceDigest(), manifest.admissionIntentDigest(),
+                        manifest.executionFingerprint(), manifest.definitionDigest());
+                verifyCapturedTree(manifest, intent, approval);
+                return true;
+            });
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     ManifestSnapshot inspect(String handle) throws IOException {

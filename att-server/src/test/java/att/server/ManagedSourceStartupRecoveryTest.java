@@ -13,6 +13,8 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Startup reconstruction and the queue fence over real H2 and the managed-source store. */
@@ -48,7 +50,8 @@ class ManagedSourceStartupRecoveryTest {
 
             assertEquals(ManagedSourcePromotionStore.State.OWNED, store.inspect(candidate.handle()).state());
             assertEquals("QUEUED", jobs.get(JOB_ID).get("status"));
-            assertTrue(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
+            assertTrue(JobSourceDispatchFence.ownershipRecorded(jobs, store, JOB_ID));
+            assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
             assertEquals(approval.executionFingerprint(),
                     LiveSourceIdentity.executionFingerprint(ManagedSourcePromotionStore.approvalFrom(
                             store.inspect(candidate.handle()))));
@@ -92,6 +95,7 @@ class ManagedSourceStartupRecoveryTest {
             legacy.executionSpec = job.executionSpec;
             jobs.insert(legacy, summary);
             assertTrue(JobSourceDispatchFence.mayStartWorker(jobs, store, legacy.id));
+            assertFalse(JobSourceDispatchFence.ownershipRecorded(jobs, store, legacy.id));
         }
     }
 
@@ -119,7 +123,65 @@ class ManagedSourceStartupRecoveryTest {
             assertEquals(ManagedSourcePromotionStore.State.OWNED,
                     new ManagedSourcePromotionStore(config.dataDir.resolve("managed-sources"))
                             .inspect(candidate.handle()).state());
-            assertTrue(runtime.managedSourceMayDispatch(JOB_ID));
+            assertTrue(runtime.managedSourceOwnershipRecorded(JOB_ID));
+            assertFalse(runtime.managedSourceMayDispatch(JOB_ID));
+        }
+    }
+
+    @Test void ownedReceiptDoesNotAuthorizeAWorkerWhenTheTreeIsMissingOrChanged() throws Exception {
+        Fixture fixture = fixture(temp.resolve("tree"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(temp.resolve("tree-store"));
+        var candidate = promote(fixture, store, approval);
+        ServerConfig config = config("tree");
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            String summary = "{\"environment\":\"SIT\"}";
+            ManagedSourceOwnershipPort port = new ManagedSourceOwnershipPort(store, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.recordOwnership(port, jobs,
+                    binding(candidate), job, summary, Set.of());
+            assertTrue(JobSourceDispatchFence.ownershipRecorded(jobs, store, JOB_ID));
+            assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
+
+            Path captured = temp.resolve("tree-store").resolve("managed").resolve(candidate.handle())
+                    .resolve("package").resolve("templates").resolve("use.yaml");
+            Files.writeString(captured, "name: changed\n");
+            assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
+
+            Files.delete(captured);
+            assertFalse(JobSourceDispatchFence.ownershipRecorded(jobs, store, JOB_ID));
+            assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
+        }
+    }
+
+    @Test void unsupportedManagedStorageDoesNotStopLegacyServerStartup() throws Exception {
+        ServerConfig config = config("unsupported");
+        Path libs = Files.createDirectories(temp.resolve("unsupported-libs"));
+        ServerRuntime.managedSourceStorageOverride = false;
+        try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
+            assertNotNull(runtime.managedSourceUnavailableReason());
+            assertTrue(runtime.managedSourceUnavailableReason().contains("legacy Jobs continue"));
+            assertFalse(runtime.managedSourceMayDispatch("J0123456789ABCDEF"));
+            assertEquals(0, runtime.store.list(10).size());
+        } finally {
+            ServerRuntime.managedSourceStorageOverride = null;
+        }
+    }
+
+    @Test void supportedLinuxStartupCreatesThePrivateManagedStore() throws Exception {
+        ServerConfig config = config("linux-store");
+        Path libs = Files.createDirectories(temp.resolve("linux-libs"));
+        try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
+            assertEquals(null, runtime.managedSourceUnavailableReason());
+            Path root = config.dataDir.resolve("managed-sources");
+            assertTrue(Files.isDirectory(root));
+            assertEquals(java.util.Set.of(
+                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                    java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE),
+                    Files.getPosixFilePermissions(root));
         }
     }
 
