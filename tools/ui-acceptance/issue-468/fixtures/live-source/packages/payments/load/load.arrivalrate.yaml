@@ -1,0 +1,8 @@
+schemaVersion: att-load/v1.9
+load:
+  arrivalRate: 1/s
+  duration: 1s
+  maxConcurrent: 1
+  overloadPolicy: drop
+evidence:
+  mode: failures

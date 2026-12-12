@@ -1,0 +1,87 @@
+{
+  "evidenceSchemaVersion": 1,
+  "recordedAtUtc": "2026-12-12T02:28:00Z",
+  "sourceCommitBeforeEvidenceCommit": "f293cb127246eab1dc3e123f16a580014838a8ad",
+  "scope": "representative authenticated packaged WAR/API observations; not Phase 2 acceptance",
+  "host": "Linux x86_64, OpenJDK 21.0.13, Apache Tomcat 10.1.24 bound to 127.0.0.1:18080, context /tools/att",
+  "war": {
+    "file": "att-server-4.6.2.war",
+    "sha256": "9e1692d974ff8ce70f527e2cb2d028b2deadec7da850c36fce981fe67ea6fdfa",
+    "builtFrom": "branch head f293cb12 with uncommitted QA fixture edits; production sources were not changed"
+  },
+  "localRuntimeSha256": "9adb4fcb92a2fc2b9da55418b7f7fcbc3e761a0f667914fff5e81b3ad861b7c1",
+  "deploymentConstraints": [
+    "The stock WAR declares BASIC login-config and no security constraint. The disposable Tomcat context added a BASIC constraint so the container authenticates and ATT receives a Servlet Principal.",
+    "Committed fixtures keep .example.invalid SUT URLs. Server startup rejected those hosts: Data Source host is not permitted by the Server egress policy. The disposable copy used loopback HTTP mocks.",
+    "Server secret references resolve ATT_SECRET_<secretRef>. The fixture placeholder names alone did not satisfy packaged startup."
+  ],
+  "authentication": {
+    "unauthenticatedPackagesHttp": 401,
+    "userPackagesHttp": 200,
+    "userPackageIds": ["default", "payments"],
+    "canEditPackageContent": false,
+    "adminOnlyPackagesHttp": 403,
+    "adminOnlyCode": "ATT-SERVER-OPERATIONS-REQUIRED",
+    "authenticatedUiHttp": 200,
+    "unauthenticatedRefreshHttp": 401
+  },
+  "validation": {
+    "packageSit": {"http": 200, "overallStatus": "PASS", "exitCode": 0},
+    "packageUat": {"http": 200, "overallStatus": "PASS", "exitCode": 0},
+    "flowResourceId": {"http": 200, "overallStatus": "PASS", "exitCode": 0},
+    "templateResourceId": {"http": 200, "overallStatus": "PASS", "exitCode": 0},
+    "loadScenario": {"http": 200, "overallStatus": "PASS", "exitCode": 0},
+    "caseLogicalId": {"http": 200, "overallStatus": "INVALID", "exitCode": 2, "diagnosticCodes": ["ATT-TC-001"], "message": "No Excel suites selected"},
+    "explorerCaseItems": 0,
+    "unrelatedInvalidFlow": {
+      "selectedFlow": {"overallStatus": "PASS", "exitCode": 0},
+      "package": {"overallStatus": "INVALID", "exitCode": 2, "diagnosticCodes": ["ATT-TPL-001"]}
+    },
+    "publicResponsesOmittedDisposableRootsAndPlaceholderSecrets": true
+  },
+  "drafts": {
+    "debugHttp": 201,
+    "debugDraftPrefix": "D",
+    "runHttp": 201,
+    "runDraftPrefix": "R",
+    "quickLoadFormHttp": 200,
+    "quickLoadDraftHttp": 201,
+    "quickLoadDraftPrefix": "L",
+    "advancedLoadDraftHttp": 201,
+    "advancedLoadDraftPrefix": "A",
+    "approvalStatus": "validated",
+    "dispatchable": false,
+    "identitySchema": "att-live-execution-identity/v1",
+    "publicIdentityIncludesPrincipal": true,
+    "jobsBeforeSubmit": 0
+  },
+  "digest": {
+    "baselineSourceDigest": "a8a971d72c13824c57227b132eb9062f18c7fb8ff5816120b26d2beb60077f9e",
+    "unchangedSecondDraftSameDigest": true,
+    "selectedByteChangeDigest": "4beebaea05e42711a17f570d9c13f38f6715bfe3cf0a96296d115cc9dfadce98",
+    "selectedByteChangeObservedWithoutPriorRefresh": true,
+    "identicalLengthPreservedMtimeDigest": "c0b8850a74c698d1802bd12966f62585b96a1cb5bc38d57eaf894e72dca3de6c",
+    "identicalLengthPreservedMtimeObservedWithoutPriorRefresh": true,
+    "restoredBytesRestoredBaselineDigest": true,
+    "browserCurrentStaleUnknown": "NOT RUN"
+  },
+  "dispatchBoundary": {
+    "clientSuppliedLiveSourceApproval": {"http": 400, "code": "ATT-SERVER-INVALID-REQUEST", "summary": "Unknown request field"},
+    "draftIdOnlyDebugSubmit": {"http": 202, "terminalStatus": "PASS"},
+    "note": "The accepted Job used the legacy draftId-only Debug submit path. No client-supplied liveSourceApproval was accepted. This is not new live-source execution cutover."
+  },
+  "sutCatalog": {
+    "http": 200,
+    "sourceIds": ["phase2d-prometheus"],
+    "mockRequestCountUnchangedByCatalogRead": true,
+    "testAction": "NOT RUN"
+  },
+  "stillNotRun": [
+    "browser Current/Stale/Unknown and open-page expiry",
+    "deterministic old-epoch barrier",
+    "same-ID SUT binding across two contexts and authorized Test action",
+    "transaction-backed Package/Config update path",
+    "paired Phase 1 / Phase 2 baseline comparison",
+    "Phase 3 capture verifier"
+  ]
+}
