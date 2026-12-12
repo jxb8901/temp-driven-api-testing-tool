@@ -6,6 +6,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -17,6 +18,10 @@ import java.util.regex.Pattern;
 /** Builds an OS-enforced read-only boundary for a Worker using an accepted source snapshot. */
 public final class SourceSnapshotIsolation {
     public static final String WORKER_PROPERTY = "att.worker.source-snapshot.isolated";
+    public static final String MANAGED_WORKER_PROPERTY = "att.worker.managed-source.isolated";
+    public static final String MANAGED_SOURCE_ROOT_PROPERTY = "att.worker.managed-source.root";
+    public static final String MANAGED_SOURCE_MOUNT = "/att-managed-source";
+    public static final String MANAGED_OUTPUT_MOUNT = "/att-output";
     private static final String PROPERTY_VALUE = "os-read-only-v1";
 
     private SourceSnapshotIsolation() { }
@@ -106,19 +111,35 @@ public final class SourceSnapshotIsolation {
         return command;
     }
 
-    /**
-     * Refuses direct managed-source planning until trusted ownership and store/output isolation
-     * are integrated. This method does not authorize, start, or verify a process.
-     */
+    /** Plans a direct managed-source Worker with sibling stores and live roots masked. */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
                                            Path outputDirectory) throws IOException {
         return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
-                System.getProperty("os.name", ""));
+                Collections.<Path>emptyList(), System.getProperty("os.name", ""));
     }
 
-    /** Package-private policy seam; it never produces a Worker launch command. */
+    /** Package-private policy seam used to verify the mount plan without launching a process. */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
                                            Path outputDirectory, String operatingSystem) throws IOException {
+        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
+                Collections.<Path>emptyList(), operatingSystem, "/usr/bin/bwrap");
+    }
+
+    /** Resolves the configured Linux sandbox executable before returning a launch command. */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, List<Path> protectedRoots,
+                                           String operatingSystem) throws IOException {
+        String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
+        String bubblewrap = os.contains("linux")
+                ? executableOnPath("bwrap", "Linux Worker source sandbox (bubblewrap)").toString() : null;
+        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
+                protectedRoots, operatingSystem, bubblewrap);
+    }
+
+    /** Package-private command-plan seam; the supplied sandbox executable is never executed here. */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, List<Path> protectedRoots,
+                                           String operatingSystem, String bubblewrapExecutable) throws IOException {
         if (workerCommand == null || workerCommand.isEmpty())
             throw new IllegalArgumentException("A Worker command is required");
         Path source = requiredDirectory(managedSourceDirectory, "managed source");
@@ -132,14 +153,89 @@ public final class SourceSnapshotIsolation {
 
         String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
         if (os.contains("mac"))
-            throw new IOException("Direct managed-source isolation is unsupported on macOS until the managed-store and Job-output protection boundary is proven");
-        if (os.contains("linux"))
-            throw new IOException("Direct managed-source isolation is unavailable until trusted Job ownership, full managed-store confidentiality, and per-Job output boundaries are enforced");
-        throw new IOException("Managed source command planning requires a supported OS sandbox and a verified Job ownership boundary");
+            throw new IOException("Direct managed-source isolation is unavailable on macOS until a confidential managed-store and per-Job output boundary is enforced");
+        if (!os.contains("linux"))
+            throw new IOException("Managed source command planning requires a supported OS sandbox and a verified Job ownership boundary");
+        if (bubblewrapExecutable == null || bubblewrapExecutable.trim().isEmpty())
+            throw new IOException("Linux Worker source sandbox (bubblewrap) is unavailable");
+
+        List<Path> masks = minimalProtectedRoots(protectedRoots);
+        Path mountedOutput = Paths.get(MANAGED_OUTPUT_MOUNT);
+        Path mountedSource = Paths.get(MANAGED_SOURCE_MOUNT);
+        if (overlaps(mountedSource, mountedOutput))
+            throw new IOException("Managed source and Worker output mounts overlap");
+
+        List<String> effectiveWorkerCommand = new ArrayList<String>(workerCommand);
+        boolean tempConfigured = false;
+        for (int index = 1; index < effectiveWorkerCommand.size(); index++) {
+            if (effectiveWorkerCommand.get(index).startsWith("-Djava.io.tmpdir=")) {
+                effectiveWorkerCommand.set(index, "-Djava.io.tmpdir=/tmp");
+                tempConfigured = true;
+                break;
+            }
+        }
+        if (!tempConfigured) effectiveWorkerCommand.add(1, "-Djava.io.tmpdir=/tmp");
+
+        List<String> command = new ArrayList<String>();
+        command.add(bubblewrapExecutable);
+        command.add("--die-with-parent");
+        command.add("--new-session");
+        command.add("--unshare-user");
+        command.add("--unshare-pid");
+        command.add("--disable-userns");
+        command.add("--cap-drop");
+        command.add("ALL");
+        command.add("--ro-bind"); command.add("/"); command.add("/");
+        command.add("--dev"); command.add("/dev");
+        command.add("--proc"); command.add("/proc");
+        command.add("--tmpfs"); command.add("/tmp");
+        for (Path mask : masks) {
+            command.add("--tmpfs"); command.add(mask.toString());
+        }
+        command.add("--dir"); command.add(MANAGED_SOURCE_MOUNT);
+        command.add("--ro-bind"); command.add(source.toString()); command.add(MANAGED_SOURCE_MOUNT);
+        command.add("--dir"); command.add(MANAGED_OUTPUT_MOUNT);
+        command.add("--bind"); command.add(output.toString()); command.add(MANAGED_OUTPUT_MOUNT);
+
+        appendWorkerExecutableMount(command, effectiveWorkerCommand, source.resolve("package"));
+        appendWorkerClasspathMounts(command, effectiveWorkerCommand, source.resolve("package"));
+        command.add("--chdir"); command.add(MANAGED_SOURCE_MOUNT + "/package");
+        command.add("--");
+        int workerIndex = command.size();
+        appendWorkerCommand(command, effectiveWorkerCommand);
+        command.add(workerIndex + 1, "-D" + WORKER_PROPERTY + "=" + PROPERTY_VALUE);
+        command.add(workerIndex + 2, "-D" + MANAGED_WORKER_PROPERTY + "=" + PROPERTY_VALUE);
+        command.add(workerIndex + 3, "-D" + MANAGED_SOURCE_ROOT_PROPERTY + "=" + MANAGED_SOURCE_MOUNT);
+        return command;
+    }
+
+    private static List<Path> minimalProtectedRoots(List<Path> requested) throws IOException {
+        List<Path> canonical = new ArrayList<Path>();
+        if (requested != null) for (Path root : requested) {
+            if (root == null || Files.isSymbolicLink(root))
+                throw new IOException("A protected Worker source root is unavailable");
+            Path real = root.toAbsolutePath().normalize().toRealPath();
+            if (!Files.isDirectory(real, LinkOption.NOFOLLOW_LINKS) || real.getParent() == null)
+                throw new IOException("A protected Worker source root is unavailable");
+            if (!canonical.contains(real)) canonical.add(real);
+        }
+        canonical.sort(java.util.Comparator.comparingInt(Path::getNameCount));
+        List<Path> minimal = new ArrayList<Path>();
+        for (Path root : canonical) {
+            boolean covered = false;
+            for (Path prior : minimal) if (root.startsWith(prior)) { covered = true; break; }
+            if (!covered) minimal.add(root);
+        }
+        return minimal;
     }
 
     public static boolean workerBoundaryDeclared() {
         return PROPERTY_VALUE.equals(System.getProperty(WORKER_PROPERTY));
+    }
+
+    /** True only when a direct managed tree and per-Job output were mounted by the Server. */
+    public static boolean managedWorkerBoundaryDeclared() {
+        return PROPERTY_VALUE.equals(System.getProperty(MANAGED_WORKER_PROPERTY));
     }
 
     /** Executes a bounded sandbox probe before the Server accepts a source-pinned Job. */

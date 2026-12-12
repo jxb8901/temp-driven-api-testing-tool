@@ -2549,6 +2549,23 @@ class ServerRuntimeJobReplayTest {
             assertFalse(provenance.view().containsKey("packageRegistryGeneration"));
             Map<String,Object> stable=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
             assertEquals(201,stable.get("status"),stable.toString());
+            JobSourceClosureStore.SourceSnapshot accepted=runtime.sourceSnapshotForOwner(
+                    JobSourceClosureStore.JOB_OWNER_PREFIX+original);
+            String acceptedDigest=LiveSourceIdentity.sourceDigest("p",accepted.packageRoot,accepted.configRoot,
+                    accepted.workerConfigPath,accepted.packageLogicalPaths,accepted.configLogicalPaths);
+            assertEquals(acceptedDigest,provenance.sourceDigest,"Replay provenance must identify the accepted Worker bytes");
+            Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
+            Files.writeString(changed,Files.readString(changed)+"# post-acceptance live edit\n");
+            Path runtimeConfig=fixture.server.getParent().resolve("unified-runtime/config/config.yaml");
+            String changedLiveDigest=LiveSourceIdentity.sourceDigest("p",fixture.root,
+                    ServerConfig.runtimeConfigRoot(runtimeConfig),runtimeConfig,accepted.packageLogicalPaths,
+                    accepted.configLogicalPaths);
+            assertNotEquals(acceptedDigest,changedLiveDigest,"Fixture must differ from its accepted source");
+            Map<String,Object> rechecked=runtime.captureAcceptedSourceProvenance("p","SIT",spec.definition(),
+                    accepted.packageLogicalPaths,accepted.configLogicalPaths,"alice",runtime.packageRegistry.snapshot(),accepted);
+            assertNotNull(rechecked);
+            assertEquals(acceptedDigest,rechecked.get("sourceDigest"),"Post-capture live edits must not retarget provenance");
+            assertNotEquals(changedLiveDigest,rechecked.get("sourceDigest"));
         }
         try(ServerRuntime runtime=fixture.open()) {
             Map<String,Object> restarted=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
@@ -2633,6 +2650,12 @@ class ServerRuntimeJobReplayTest {
                     "draftId",review.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false,"packageChangePolicy","strict")),"alice");
             LoadSchedule stored=runtime.store.schedule(schedule.id);
             assertNotNull(stored.liveSourceProvenance);
+            JobSourceClosureStore.SourceSnapshot accepted=runtime.sourceSnapshotForOwner(
+                    JobSourceClosureStore.SCHEDULE_OWNER_PREFIX+stored.id+":"+stored.snapshotVersion);
+            String acceptedDigest=LiveSourceIdentity.sourceDigest("p",accepted.packageRoot,accepted.configRoot,
+                    accepted.workerConfigPath,accepted.packageLogicalPaths,accepted.configLogicalPaths);
+            assertEquals(acceptedDigest,stored.liveSourceProvenance.get("sourceDigest"),
+                    "Schedule replay provenance must identify the captured Schedule source bytes");
             Map<String,Object> publicView=runtime.loadScheduleView(stored);
             assertFalse(publicView.containsKey("liveSourceProvenance"));
             assertFalse(publicView.containsKey("packageRootIdentity"));

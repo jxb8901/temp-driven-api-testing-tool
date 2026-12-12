@@ -659,6 +659,8 @@ class ApiServletIntegratedLimitsTest {
                 +"  log:\n    type: log\n    message: safe\n");
         Path runtimeConfig=sharedRuntimeConfig("live-read-runtime");
         Path libs=workerLibraries("live-read-libs");
+        Path data=temp.resolve("live-read-data");
+        assertTrue(Files.notExists(data));
         String resourceId;
         String packageSourceRevisionBeforeEdit;
         String executionRevisionBeforeEdit;
@@ -747,6 +749,7 @@ class ApiServletIntegratedLimitsTest {
             globalConfigRevisionStateAfterReads=revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig));
         }
 
+        assertNoReadOnlySideEffects(data);
         try(ServerRuntime restarted=runtime(packages,runtimeConfig,"live-read-data",DEFAULT_INSPECTION_TIMEOUT_MS,null,libs)) {
             String packageRevisionStateAfterRestart=revisionStoreState(packageRoot);
             assertEquals(packageRevisionStateAfterReads,packageRevisionStateAfterRestart,
@@ -767,6 +770,34 @@ class ApiServletIntegratedLimitsTest {
             assertEquals(globalConfigRevisionStateAfterReads,
                     revisionStoreState(ServerConfig.runtimeConfigRoot(runtimeConfig)),
                     "A Shared Config read after restart must not move the legacy Central Config revision pointer");
+        }
+        assertNoReadOnlySideEffects(data);
+    }
+
+    // Run only after close so the evidence query cannot initialize or change the scratch database.
+    private static void assertNoReadOnlySideEffects(Path data) throws Exception {
+        String url="jdbc:h2:file:"+data.resolve("db/att-server").toString().replace('\\','/')
+                +";IFEXISTS=TRUE;ACCESS_MODE_DATA=r";
+        var database=new org.h2.jdbcx.JdbcDataSource();
+        database.setURL(url);
+        try(var connection=database.getConnection("sa","");
+            var query=connection.createStatement()) {
+            for(String table:List.of("jobs","job_worker_processes","source_publication_audit",
+                    "load_schedules","load_schedule_executions","validation_records","saved_load_scenarios")) {
+                try(var rows=query.executeQuery("SELECT COUNT(*) FROM "+table)) {
+                    assertTrue(rows.next());
+                    assertEquals(0L,rows.getLong(1),table);
+                }
+            }
+        }
+        for(String name:List.of("source-transactions","package-source-history","job-source-closures")) {
+            Path root=data.resolve(name);
+            if(Files.notExists(root,java.nio.file.LinkOption.NOFOLLOW_LINKS))continue;
+            assertTrue(Files.isDirectory(root,java.nio.file.LinkOption.NOFOLLOW_LINKS),name);
+            try(var entries=Files.walk(root)) {
+                assertEquals(List.of(),entries.filter(path->!Files.isDirectory(path,java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                        .map(root::relativize).toList(),name);
+            }
         }
     }
 

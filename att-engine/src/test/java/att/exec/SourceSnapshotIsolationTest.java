@@ -85,19 +85,30 @@ class SourceSnapshotIsolationTest {
                 "Managed direct-source planning must remain unavailable until its store boundary is proven");
     }
 
-    @Test void managedLinuxCommandPlanFailsClosedUntilOwnedOutputAndStoreVisibilityAreEnforced() throws Exception {
-        Path managed = Files.createDirectories(temporary.resolve("linux-managed-source"));
+    @Test void managedLinuxCommandPlanMasksProtectedRootsAndMountsOnlyTheOwnedTreeAndOutput() throws Exception {
+        Path data = Files.createDirectories(temporary.resolve("linux-data"));
+        Path packageRegistry = Files.createDirectories(temporary.resolve("linux-packages"));
+        Path configRoot = Files.createDirectories(temporary.resolve("linux-config"));
+        Path home = Files.createDirectories(temporary.resolve("linux-home"));
+        Path managed = Files.createDirectories(data.resolve("managed-sources/managed/M0123456789abcdef0123456789abcdef"));
         Files.createDirectories(managed.resolve("package"));
         Files.createDirectories(managed.resolve("config"));
-        Path output = Files.createDirectories(temporary.resolve("linux-store-sibling-output"));
+        Path output = Files.createDirectories(data.resolve("jobs/J0123456789ABCDEF/output"));
+        List<String> command = SourceSnapshotIsolation.managedCommandPlan(
+                Arrays.asList("/bin/java", "-cp", "/opt/worker/*", "att.worker.WorkerMain"),
+                managed, output, Arrays.asList(data, packageRegistry, configRoot, home),
+                "Linux", "/usr/bin/bwrap");
 
-        java.io.IOException failure = assertThrows(java.io.IOException.class, () ->
-                SourceSnapshotIsolation.managedCommandPlan(
-                        Arrays.asList("/bin/echo", "synthetic"), managed, output, "Linux"));
-
-        assertTrue(failure.getMessage().contains("trusted Job ownership"));
-        assertTrue(failure.getMessage().contains("managed-store confidentiality"));
-        assertTrue(failure.getMessage().contains("per-Job output"));
+        assertTrue(hasReadOnlyBind(command, managed.toRealPath(), Paths.get(SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT)));
+        assertTrue(hasBind(command, output.toRealPath(), Paths.get(SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT)));
+        assertTrue(command.contains("--tmpfs"));
+        assertTrue(hasArgumentAfter(command, "--tmpfs", data.toRealPath().toString()));
+        assertTrue(hasArgumentAfter(command, "--tmpfs", packageRegistry.toRealPath().toString()));
+        assertTrue(hasArgumentAfter(command, "--tmpfs", configRoot.toRealPath().toString()));
+        assertTrue(hasArgumentAfter(command, "--tmpfs", home.toRealPath().toString()));
+        assertTrue(command.contains("-D" + SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY + "=os-read-only-v1"));
+        assertTrue(command.contains("-D" + SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY + "="
+                + SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT));
     }
 
     @Test void managedSourceCommandPlanFailsClosedForUnsupportedPlatformsAndOverlappingOutput() throws Exception {
@@ -121,6 +132,21 @@ class SourceSnapshotIsolationTest {
                     && source.toString().equals(command.get(index + 1))
                     && destination.toString().equals(command.get(index + 2))) return true;
         }
+        return false;
+    }
+
+    private static boolean hasBind(List<String> command, Path source, Path destination) {
+        for (int index = 0; index + 2 < command.size(); index++) {
+            if ("--bind".equals(command.get(index))
+                    && source.toString().equals(command.get(index + 1))
+                    && destination.toString().equals(command.get(index + 2))) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasArgumentAfter(List<String> command, String option, String argument) {
+        for (int index = 0; index + 1 < command.size(); index++)
+            if (option.equals(command.get(index)) && argument.equals(command.get(index + 1))) return true;
         return false;
     }
 

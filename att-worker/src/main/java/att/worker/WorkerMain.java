@@ -30,6 +30,7 @@ import java.util.Map;
 public final class WorkerMain {
     private static final String PROTOCOL=WorkerRequest.PROTOCOL_V1;
     private static final String SOURCE_SNAPSHOT_PROTOCOL=WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL;
+    private static final String MANAGED_SOURCE_PROTOCOL=WorkerRequest.MANAGED_SOURCE_PROTOCOL;
     private final ObjectMapper mapper=new ObjectMapper();
     private final WorkerResourceTelemetry resourceTelemetry=new WorkerResourceTelemetry();
     private final PrintStream protocol;
@@ -155,11 +156,19 @@ public final class WorkerMain {
         catch(Exception error) { return fail("WORKER_REQUEST_INVALID","Unable to decode Worker request"); }
         boolean snapshotFields=request.sourceSnapshotArchivePath!=null||request.sourceSnapshotArchiveSha256!=null
                 ||request.sourceSnapshotConfigPath!=null||request.sourceSnapshotDirectory!=null;
-        boolean managedFields=request.managedSourceHandle!=null||request.managedSourceDigest!=null;
-        if(managedFields)
-            return fail("WORKER_MANAGED_SOURCE_UNAVAILABLE","Managed source handoff is unavailable until trusted ownership and isolation are proven");
-        if(!PROTOCOL.equals(request.protocolVersion)&&!SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion))
-            return fail("WORKER_PROTOCOL_UNSUPPORTED","Unsupported protocolVersion; expected "+PROTOCOL+" or "+SOURCE_SNAPSHOT_PROTOCOL);
+        boolean managedFields=request.managedSourceHandle!=null||request.managedSourceDigest!=null
+                ||request.managedFilePlansSha256!=null;
+        if(managedFields&&snapshotFields)
+            return fail("WORKER_MANAGED_SOURCE_INVALID","Managed source requests cannot also contain legacy archive fields");
+        if(!PROTOCOL.equals(request.protocolVersion)&&!SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion)
+                &&!MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion))
+            return fail("WORKER_PROTOCOL_UNSUPPORTED","Unsupported protocolVersion; expected "+PROTOCOL+", "+SOURCE_SNAPSHOT_PROTOCOL+" or "+MANAGED_SOURCE_PROTOCOL);
+        if(MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)&&!managedFields)
+            return fail("WORKER_MANAGED_SOURCE_INVALID",MANAGED_SOURCE_PROTOCOL+" requires a complete managed source request");
+        if(managedFields&&!MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion))
+            return fail("WORKER_MANAGED_SOURCE_PROTOCOL_REQUIRED","Managed source requests require protocolVersion "+MANAGED_SOURCE_PROTOCOL);
+        if(MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)&&!att.exec.SourceSnapshotIsolation.managedWorkerBoundaryDeclared())
+            return fail("WORKER_MANAGED_SOURCE_UNAVAILABLE","Managed source execution requires a Server-mounted OS isolation boundary");
         if(SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion)&&!snapshotFields)
             return fail("WORKER_SOURCE_SNAPSHOT_INVALID",SOURCE_SNAPSHOT_PROTOCOL+" requires a complete accepted source snapshot request");
         if(PROTOCOL.equals(request.protocolVersion)&&snapshotFields)

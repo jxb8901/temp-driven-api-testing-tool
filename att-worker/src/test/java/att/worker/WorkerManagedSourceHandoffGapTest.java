@@ -13,10 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/**
- * Pins the current fail-closed Worker boundary while #473/#450 coordinate a shared managed-handle
- * resolver. These tests deliberately do not introduce a second Worker request or handle protocol.
- */
+/** Pins the managed Worker request's required protocol and Server-mounted isolation boundary. */
 class WorkerManagedSourceHandoffGapTest {
     @TempDir Path temp;
 
@@ -89,9 +86,44 @@ class WorkerManagedSourceHandoffGapTest {
         }
     }
 
+    @Test void managedEnvelopeRequiresTheDeclaredServerIsolationBoundaryBeforePathReads() {
+        String priorWorker=System.getProperty(SourceSnapshotIsolation.WORKER_PROPERTY);
+        String priorManaged=System.getProperty(SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY);
+        String priorRoot=System.getProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY);
+        System.clearProperty(SourceSnapshotIsolation.WORKER_PROPERTY);
+        System.clearProperty(SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY);
+        System.clearProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY);
+        try {
+            WorkerRequest request=new WorkerRequest();
+            request.protocolVersion=WorkerRequest.MANAGED_SOURCE_PROTOCOL;
+            request.jobId="J0123456789ABCDEF";
+            request.packageRoot="/mutable/live-package";
+            request.registeredPackageId="R0123456789ABCDEF0123456789ABCDEF";
+            request.config="/mutable/live-config/config.yaml";
+            request.managedSourceHandle="M0123456789abcdef0123456789abcdef";
+            request.managedSourceDigest=repeatedHex('a');
+            request.managedFilePlansSha256=repeatedHex('b');
+
+            IOException failure=assertThrows(IOException.class,()->WorkerSourceSnapshot.stage(request));
+
+            assertEquals("Managed source execution requires a Server-mounted OS isolation boundary",failure.getMessage());
+            assertEquals("/mutable/live-package",request.packageRoot,
+                    "Rejected managed requests must not replace or fall back to a mutable root");
+            assertEquals("/mutable/live-config/config.yaml",request.config);
+        } finally {
+            restoreProperty(SourceSnapshotIsolation.WORKER_PROPERTY,priorWorker);
+            restoreProperty(SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY,priorManaged);
+            restoreProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY,priorRoot);
+        }
+    }
+
     private static String repeatedHex(char value) {
         char[] characters = new char[64];
         java.util.Arrays.fill(characters, value);
         return new String(characters);
+    }
+
+    private static void restoreProperty(String name,String value) {
+        if(value==null)System.clearProperty(name);else System.setProperty(name,value);
     }
 }

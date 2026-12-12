@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileVisitResult;
@@ -537,7 +538,21 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     static StagedSourceTrees stageApprovedSourceForVerification(
             LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
             Path stagingParent, Clock clock) throws IOException {
+        return stageApprovedSourceForVerification(approval, context, stagingParent, null, clock);
+    }
+
+    /**
+     * Disposable capture for managed admission, including the exact compiled File-expression
+     * plans that were approved with the source closure. Plans are a sibling metadata file, not
+     * Package or Config source, so the selected-source digest remains unchanged.
+     */
+    static StagedSourceTrees stageApprovedSourceForVerification(
+            LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
+            Path stagingParent, byte[] compiledFilePlans, Clock clock) throws IOException {
         Objects.requireNonNull(clock,"clock");
+        if (compiledFilePlans != null && (compiledFilePlans.length == 0
+                || compiledFilePlans.length > 128L * 1024L * 1024L))
+            throw new IOException("The approved File-expression plans are unavailable or oversized");
         LiveSourceIdentity.requireNotExpired(approval,clock.instant());
         LiveSourceIdentity.verifyContextBinding(approval,context);
         List<String> packagePaths=LiveSourceIdentity.validateLogicalPaths(approval.packageLogicalPaths(),false);
@@ -559,6 +574,23 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             copySelectedFilesToStaging(configSource,configRoot,configPaths,totalBytes);
             LiveSourceIdentity.verifyCaptured(approval,packageRoot,configRoot,clock.instant());
             LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+            if (compiledFilePlans != null) {
+                try {
+                    att.template.FileExpressionResolver.FileExpressionSnapshot.open(packageRoot,compiledFilePlans);
+                } catch (Exception stalePlans) {
+                    att.template.FileExpressionResolver.FileExpressionPlanException typed=
+                            att.template.FileExpressionResolver.FileExpressionPlanException.find(stalePlans);
+                    if (typed != null) throw typed;
+                    throw new IOException("The approved File-expression plans could not be verified", stalePlans);
+                }
+                Path plans=staged.resolve("file-plans.bin");
+                Files.createFile(plans,privateStagingFileAttribute());
+                try (FileChannel channel=FileChannel.open(plans,StandardOpenOption.WRITE)) {
+                    ByteBuffer buffer=ByteBuffer.wrap(compiledFilePlans);
+                    while (buffer.hasRemaining()) channel.write(buffer);
+                    channel.force(true);
+                }
+            }
             ManagedSourcePromotionStore.forceStagedDirectories(staged);
             ManagedSourcePromotionStore.forceDirectoryStrict(parent);
             return new StagedSourceTrees(staged,true);
@@ -1168,6 +1200,11 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private static FileAttribute<Set<PosixFilePermission>> privateStagingDirectoryAttribute() {
         return PosixFilePermissions.asFileAttribute(EnumSet.of(PosixFilePermission.OWNER_READ,
                 PosixFilePermission.OWNER_WRITE,PosixFilePermission.OWNER_EXECUTE));
+    }
+
+    private static FileAttribute<Set<PosixFilePermission>> privateStagingFileAttribute() {
+        return PosixFilePermissions.asFileAttribute(EnumSet.of(PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE));
     }
 
     private static void verifyPrivateStagingDirectory(Path path) throws IOException {

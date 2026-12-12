@@ -10,6 +10,8 @@ public class WorkerRequest {
     public static final String PROTOCOL_V1 = "att-worker/v1";
     /** Fail-closed protocol required when the Server supplies an accepted source snapshot. */
     public static final String SOURCE_SNAPSHOT_PROTOCOL = "att-worker/v2";
+    /** Direct Worker access to one durably owned managed source tree. */
+    public static final String MANAGED_SOURCE_PROTOCOL = "att-worker/v3";
     /** Internal one-shot prewarm envelope. The Server overwrites caller values. */
     public Map<String,String> executionEnvironment;
     /** Trusted Server policy, snapshotted for each new Job. */
@@ -40,6 +42,8 @@ public class WorkerRequest {
     public String managedSourceHandle;
     /** Internal #449 logical source digest paired with {@code managedSourceHandle}. */
     public String managedSourceDigest;
+    /** SHA-256 of the approved File-expression plans stored beside the owned source tree. */
+    public String managedFilePlansSha256;
     public String environment;
     /** Internal Server-approved value-free configuration snapshot. */
     public Map<String,Object> configurationProvenance;

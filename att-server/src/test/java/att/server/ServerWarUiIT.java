@@ -834,8 +834,44 @@ class ServerWarUiIT {
         return null;
     }
 
+    private static void assertStudioAssets(int port, String auth) throws Exception {
+        String index = getText(port, "/tools/att/ui/index.html", auth);
+        assertTrue(index.contains("id=\"root\""), "The active page must mount the React application.");
+        assertFalse(index.contains("app.js"), "The active page must not load the legacy DOM-mutating script.");
+        assertFalse(index.contains("legacy.html"), "The rollback page must not be part of the active entry.");
+        String script = findAsset(index, "src");
+        String scriptBody = getText(port, "/tools/att/ui/" + script.replaceFirst("^\\./", ""), auth);
+        boolean contextRelativeApi = scriptBody.contains("../api/v1/");
+        for (var module : org.jsoup.Jsoup.parse(index).select("link[rel=modulepreload][href$=.js]")) {
+            String modulePath = module.attr("href").replaceFirst("^\\./", "");
+            contextRelativeApi |= getText(port, "/tools/att/ui/" + modulePath, auth).contains("../api/v1/");
+        }
+        assertTrue(contextRelativeApi, "The active entry or its preloaded module must resolve API URLs below the non-root context path.");
+        assertTrue(scriptBody.contains("Server managed") && scriptBody.contains("not exposed by API"),
+                "The shell must not imply a principal that the API does not expose.");
+        var stylesheets = org.jsoup.Jsoup.parse(index).select("link[rel=stylesheet][href$=.css]");
+        assertFalse(stylesheets.isEmpty(), "The active Vite entry must reference a generated stylesheet.");
+        boolean sharedTokens = false;
+        for (var stylesheet : stylesheets) {
+            String stylePath = stylesheet.attr("href").replaceFirst("^\\./", "");
+            String styleBody = getText(port, "/tools/att/ui/" + stylePath, auth);
+            sharedTokens |= styleBody.contains("--att-color-primary") && styleBody.contains("--att-focus-ring");
+        }
+        assertTrue(sharedTokens,
+                "The generated stylesheet must include the shared design tokens.");
+    }
+
+    @Test
+    void packagedWarReadOnlyStudioAssets() throws Exception {
+        verifyPackagedStudio(true);
+    }
+
     @Test
     void packagedWarServesAuthenticatedUiAssetsUnderNonRootContext() throws Exception {
+        verifyPackagedStudio(false);
+    }
+
+    private void verifyPackagedStudio(boolean assetsOnly) throws Exception {
         Path war = Path.of(System.getProperty("att.server.war"));
         assertTrue(Files.isRegularFile(war), "Packaged server WAR must exist: " + war);
         Path localHome = createScheduledLocalRuntime();
@@ -894,6 +930,11 @@ class ServerWarUiIT {
             assertEquals(401, get(port, "/tools/att/ui/index.html", null));
             String auth = "Basic " + Base64.getEncoder().encodeToString(
                     "att:secret".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            if (assetsOnly) {
+                assertJobDeepLink(port, auth);
+                assertStudioAssets(port, auth);
+                return;
+            }
             assertSharedConfiguration(port,"/tools/att/api/v1",auth);
             String scheduleAdminAuth = "Basic " + Base64.getEncoder().encodeToString(
                     "schedule-admin:secret".getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -952,30 +993,7 @@ class ServerWarUiIT {
                     "cross-origin deletes must be rejected before schedule lookup");
             assertJobDeepLink(port, auth);
 
-            String index = getText(port, "/tools/att/ui/index.html", auth);
-            assertTrue(index.contains("id=\"root\""), "The active page must mount the React application.");
-            assertFalse(index.contains("app.js"), "The active page must not load the legacy DOM-mutating script.");
-            assertFalse(index.contains("legacy.html"), "The rollback page must not be part of the active entry.");
-            String script = findAsset(index, "src");
-            String scriptBody = getText(port, "/tools/att/ui/" + script.replaceFirst("^\\./", ""), auth);
-            boolean contextRelativeApi = scriptBody.contains("../api/v1/");
-            for (var module : org.jsoup.Jsoup.parse(index).select("link[rel=modulepreload][href$=.js]")) {
-                String modulePath = module.attr("href").replaceFirst("^\\./", "");
-                contextRelativeApi |= getText(port, "/tools/att/ui/" + modulePath, auth).contains("../api/v1/");
-            }
-            assertTrue(contextRelativeApi, "The active entry or its preloaded module must resolve API URLs below the non-root context path.");
-            assertTrue(scriptBody.contains("Server managed") && scriptBody.contains("not exposed by API"),
-                    "The shell must not imply a principal that the API does not expose.");
-            var stylesheets = org.jsoup.Jsoup.parse(index).select("link[rel=stylesheet][href$=.css]");
-            assertFalse(stylesheets.isEmpty(), "The active Vite entry must reference a generated stylesheet.");
-            boolean sharedTokens = false;
-            for (var stylesheet : stylesheets) {
-                String stylePath = stylesheet.attr("href").replaceFirst("^\\./", "");
-                String styleBody = getText(port, "/tools/att/ui/" + stylePath, auth);
-                sharedTokens |= styleBody.contains("--att-color-primary") && styleBody.contains("--att-focus-ring");
-            }
-            assertTrue(sharedTokens,
-                    "The generated stylesheet must include the shared design tokens.");
+            assertStudioAssets(port, auth);
             for (String asset : new String[]{"legacy.html", "app.js", "app-shell.js", "app.css"}) {
                 HttpURLConnection connection = open(port, "/tools/att/ui/" + asset, auth);
                 try {

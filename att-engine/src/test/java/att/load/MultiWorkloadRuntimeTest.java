@@ -156,7 +156,8 @@ class MultiWorkloadRuntimeTest {
         Map<String, Object> slow = workload(report, "slow");
         assertEquals(2, busy.get("maxSuccessSamples"));
         assertEquals(2, slow.get("maxSuccessSamples"));
-        assertEquals(2, busy.get("retainedSuccessCount"), "The busy workload stops at its own cap");
+        assertEquals(2, busy.get("retainedSuccessCount"),
+                "The busy workload stops at its own cap; evidence statistics: " + report);
         assertTrue(((Number) busy.get("eligibleSuccessCount")).longValue() > 2L);
         assertTrue(((Number) busy.get("skippedSuccessQuotaCount")).longValue() > 0L);
         assertTrue(((Number) slow.get("retainedSuccessCount")).intValue() >= 1,
