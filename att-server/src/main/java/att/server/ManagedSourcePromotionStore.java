@@ -37,8 +37,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Uncalled Phase 3 store boundary for atomically promoting an approved capture.
- * This component has no JobStore, queue, Worker, or production wiring.
+ * Uncalled Phase 3 store boundary for atomically promoting an approved capture and
+ * acknowledging durable ownership after an exact H2 readback. This component has no
+ * queue, Worker, public route, or production wiring.
  */
 final class ManagedSourcePromotionStore {
     static final String MANIFEST_VERSION = "att-managed-source-promotion/v2";
@@ -81,7 +82,7 @@ final class ManagedSourcePromotionStore {
         }
     }
 
-    enum DurableOwnershipState { BOUND, ABSENT_CONFIRMED, UNKNOWN }
+    enum DurableOwnershipState { BOUND, ABSENT_CONFIRMED, UNKNOWN, CONFLICT }
 
     record DurableOwnershipLookup(DurableOwnershipState state, DurableOwnershipProof proof) {
         DurableOwnershipLookup {
@@ -295,10 +296,11 @@ final class ManagedSourcePromotionStore {
      * candidate retained as PENDING_DB or OWNED; callers must not dispatch on an exception.
      */
     OwnershipAcknowledgement acknowledgeOwnership(FinalizedCandidate candidate,
-            LiveSourceIdentity.ValidatedExecutionIdentity approval, String admissionIntentDigest,
-            Clock clock, DurableOwnershipPort h2) throws IOException {
+            LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
+            String admissionIntentDigest, Clock clock, DurableOwnershipPort h2) throws IOException {
         Objects.requireNonNull(candidate, "candidate");
         Objects.requireNonNull(approval, "validated approval");
+        Objects.requireNonNull(context, "trusted live context");
         Objects.requireNonNull(clock, "trusted clock");
         Objects.requireNonNull(h2, "durable H2 ownership port");
         OwnershipIntent intent = new OwnershipIntent(candidate.jobId(), candidate.handle(),
@@ -317,6 +319,7 @@ final class ManagedSourcePromotionStore {
                     verifyCapturedTree(current, intent, approval);
                 } else if (lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED) {
                     requireManagedTree(current, intent);
+                    LiveSourceIdentity.verifyContextBinding(approval, context);
                     LiveSourceIdentity.verifyCaptured(approval,
                             managedDirectory.resolve(intent.handle()).resolve("package"),
                             managedDirectory.resolve(intent.handle()).resolve("config"), clock.instant());
@@ -324,10 +327,17 @@ final class ManagedSourcePromotionStore {
                     DurableOwnershipLookup committed = invokeOwnershipPort(
                             () -> h2.commitIfAbsentAndReadBound(intent),
                             "Durable Job ownership could not be confirmed");
+                    if (committed != null && committed.state() == DurableOwnershipState.CONFLICT) {
+                        writeManifest(copyState(current, State.QUARANTINED, current.managedTreePresent()));
+                        throw new IOException("H2 ownership conflicts with this source intent");
+                    }
                     if (committed == null || committed.state() != DurableOwnershipState.BOUND)
                         throw new IOException("H2 admission did not return exact durable BOUND ownership");
                     requireDurableProof(intent, committed.proof());
                     verifyCapturedTree(current, intent, approval);
+                } else if (lookup.state() == DurableOwnershipState.CONFLICT) {
+                    writeManifest(copyState(current, State.QUARANTINED, current.managedTreePresent()));
+                    throw new IOException("H2 ownership conflicts with this source intent");
                 } else {
                     throw new IOException("H2 ownership is unknown or conflicts with this source intent");
                 }
@@ -338,6 +348,7 @@ final class ManagedSourcePromotionStore {
                 DurableOwnershipLookup lookup = invokeOwnershipPort(
                         () -> h2.lookup(intent), "Existing Job ownership could not be read back");
                 requireBoundLookup(intent, lookup);
+                verifyCapturedTree(current, intent, approval);
             } else {
                 throw new IOException("Only an exact pending or already owned source can be acknowledged");
             }
