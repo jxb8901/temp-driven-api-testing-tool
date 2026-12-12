@@ -89,14 +89,26 @@ fails with `ATT-CFG-001`, the unrelated invalid Flow fails full Package
 validation with `ATT-TPL-001`, and clearing the Tool script's executable bit
 fails with `ATT-TOOL-EXEC-005`.
 
-Selected CLI validation is **BLOCKED** for these fixtures: the documented
-`./att.sh validate --selected <path>` form returns `ATT-CLI-001` (unsupported
-option), and `validate --selected --case <path-or-id>` returns `ATT-TC-001`
-("No Excel suites selected") even on the unmodified valid fixture. The CLI
-exposes no Native Flow or Case closure selector, so the P2D-06 selected-target
-half must use the packaged Server validation API or be recorded `BLOCKED`.
-LOAD discovery on the payments fixture returns no scenarios, so P2D-24
-Quick/Advanced LOAD fixtures still need a `load/load.yaml` scenario.
+Current selected Flow, Template, and Tool validation takes the Package
+inspector resource ID. Logical IDs return `ATT-RESOURCE-INVALID`. The
+payments Flow, Template, and Tool selections pass with those resource IDs;
+the same rule passes for the default Package Flow. Native Case selected
+validation still returns `ATT-TC-001` on the CLI and on the packaged Server
+API, and the packaged Explorer case list for this fixture is empty. Package
+validation still counts the Native Case.
+
+The payments Package includes `load/load.yaml`, `load/load.visualuser.yaml`,
+`load/load.arrivalrate.yaml`, and the declared scenario
+`load/phase2d-closed.yaml`. CLI discovery lists that scenario. It lists the
+policy-only model files as non-executable descriptors. A packaged Server run
+must copy the fixtures and rewrite the `.example.invalid` SUT URLs to
+loopback HTTP mocks before startup: the Server egress policy rejects those
+hosts. Server secrets are `ATT_SECRET_<secretRef>`, not the bare fixture
+placeholder names. The stock WAR needs a container BASIC security constraint
+before Tomcat authenticates a Servlet Principal. These deployment notes are
+recorded in
+[`packaged-api-evidence-2026-12-12.json`](packaged-api-evidence-2026-12-12.json).
+They are not matrix PASS results.
 
 Do not extrapolate coverage beyond the recorded invocations. The final
 paired comparison still requires the explicitly accepted Phase 1 baseline and

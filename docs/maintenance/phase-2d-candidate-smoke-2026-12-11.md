@@ -204,3 +204,32 @@ was `att-server-4.6.2.war`, SHA-256
 QA doc edits present; fixture and docs changes do not enter the WAR. The
 exact-head hosted result is in the PR checks. The identical-length,
 preserved-mtime replacement case was not run.
+
+## 2026-12-12 packaged API follow-up
+
+Head `f293cb127246eab1dc3e123f16a580014838a8ad` passed hosted run
+[48915469574](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48915469574),
+all eight jobs.
+
+A later local packaged run used a newly built WAR, SHA-256
+`9e1692d974ff8ce70f527e2cb2d028b2deadec7da850c36fce981fe67ea6fdfa`,
+on Tomcat 10.1.24 at `127.0.0.1:18080` under `/tools/att`. The observations
+are in
+[`packaged-api-evidence-2026-12-12.json`](../../tools/ui-acceptance/issue-468/fixtures/packaged-api-evidence-2026-12-12.json).
+Startup required three disposable setup corrections that the committed
+fixtures do not themselves provide: a container BASIC security constraint,
+loopback SUT URLs in place of `.example.invalid`, and `ATT_SECRET_` secret
+environment variables. After that, a USER principal reached the API and UI.
+An ADMIN-only principal was denied operational Package reads. Package, Flow,
+Template, and declared LOAD validation passed. Native Case selected
+validation returned `ATT-TC-001`, and the Explorer case list was empty.
+Debug, RUN, Quick LOAD, and Advanced LOAD drafts were created with
+`dispatchable=false`. Unchanged revalidation kept the same `sourceDigest`.
+A selected byte edit and an identical-length replacement with preserved mtime
+each changed that digest, including before an explicit refresh. Restoring the
+original bytes restored the baseline digest. Catalog read did not increment
+the loopback mock counters. A client-supplied `liveSourceApproval` was
+rejected. A `draftId`-only Debug submit reached `PASS` on the legacy path.
+
+The browser status display, old-epoch barrier, SUT Test action, and paired
+comparison were not run. No matrix row is PASS.
