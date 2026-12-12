@@ -1,8 +1,35 @@
 # Phase 4D test plan and Phase 5 migration handoff
 
-As of 2026-12-12. Scope: #453 only. This is a test plan and inventory, not Phase 4 acceptance, migration approval, or release authorization.
+Draft #489 integrates outstanding Phase 1–4 work under #453. Formal acceptance remains NOT_RUN. No migration or release is authorized.
 
-Traceability: [#453](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/453), parent [#463](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/463), runtime workstream [#447](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/447), Phase 3 handoff [#474](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/474) / draft [#478](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/478), Phase 4 owners [#485](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/485), [#486](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/486), [#487](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/487), and regression classifications [#466](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/466).
+Traceability: [#453](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/453), parent [#463](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/463), runtime workstream [#447](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/447), Phase 3 handoff [#474](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/474) / unmerged [#478](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/478), Phase 4 owners [#485](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/485), [#486](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/486), [#487](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/487), and regression classifications [#466](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/466).
+
+## Review and integration status
+
+Review 6312861760 and follow-up 6313342868 apply to 08484c9d2a7d5d4706990478ff7854e77f433c0e. The following results cover de65df94928763f434449a9892cdc7e6829baa25 against 4.7.0 at 464204d47e280f434631ac957623be65e0f25e19. Earlier evidence below is historical. PASS applies only to the stated check.
+
+| Issues | Merged PR and commit | Evidence and remaining work |
+| --- | --- | --- |
+| #464 / #465 / #466 | #469 a8068cb71, #471 7d4e22371, #470 eb52c9fe5 | PASS for earlier Studio GET, authenticated retirement and WAR asset subsets. R06 and the full candidate matrix remain NOT_RUN. |
+| #448 / #449 / #467 / #468 | #472 8c9992aa0, #475 82b34d00d, #481 afd317865, #476 a040a8383 | PASS for live reads and Config revalidation in 639133d1. POST /validations returns a new digest after a live edit. GET of the previous record returns STALE. Both IDs and digests survive restart in H2. Selected native Case and browser coverage remain BLOCKED pending #468 retest. |
+| #473 / #450 | #484 8eb5c6bc8, #480 d96b98fcf | BLOCKED. Bind the canonical approved definition and verified capture to H2 ownership before queue exposure. Prove failure cleanup and restart. |
+| #451 | #482 c46cd6fc9 | PASS for local policy fixtures in e25cd549 and c6eed394. BLOCKED for real dispatch. Verify the mounted bytes against the durable approval and rebuild plans from accepted inputs before activation. |
+| #452 | #488 93ce6aac9 | PASS for accepted-byte provenance, legacy aliases and archive restart fixtures. de65df94 restores unchanged bytes before restart, checks strict mismatch, explicit current and restored strict drafts. Job and Schedule tests NOT_RUN here. Check missing provenance and concurrent admission changes on Linux. |
+| #474 / #462 | #478 unmerged | BLOCKED on protected packaged RUN, DEBUG, LOAD, schedule, replay, lifetime and exit evidence. Retest affected regressions and measure the complete lifecycle. |
+| #485 / #486 / #487 | #492 5c592ee5a, #491 56ce258c8, #490 464204d47 | FAIL against the no-store target. Startup creates persistent stores. Replace consumers before removal and preserve historical readers. |
+| #453 | #489 draft | FAIL on CI 48974462960 at the inventory check. PASS on local clean documentation gate after 1f52e9c7. 88babfb0 rejects linked scan roots and runs manifest tests in CI. P4D-09 and acceptance NOT_RUN. |
+
+P4D-03 follow-up owned by #467/#468 remains NOT_RUN for failed refresh after authorization, Current expiry, throttling, sensitive draft and definitionDigest exposure, and mixed-time SUT reads. #449/#474 own RUN versus LOAD source divergence. Repeat on one integrated build.
+
+The managed command plan clears inherited environment variables and separates IPC and UTS. It still shares networking for SUT connections and uses a read-only host root with masks. A minimal runtime mount allowlist, full registry coverage, actual Linux confidentiality and output checks are required before launch. Plan assertions alone cannot establish isolation. The Worker checks 20,000 files, 64 MiB per file and 512 MiB combined before hashing and caps the separate plans payload at 128 MiB. End-to-end cost remains unmeasured.
+
+Focused local rerun on disposable macOS fixtures passed 15 Java tests and four Python checks. No execution Job ran.
+
+~~~sh
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin mvn -B -q -pl att-server -am -Dtest=LiveSourceReplayProvenanceTest,WorkerManagedSourceHandoffGapTest,SourceSnapshotIsolationTest,ApiServletIntegratedLimitsTest#configValidationTracksLiveEditsWithoutPublishingOrReplacingHistory+liveReadApisObserveExternalPackageAndGlobalConfigEditsWithoutMovingRevisionPointers,JobSourceClosureStoreTest#provenanceRestorationReadsCanonicalRevisionsAndLegacyAliases+retainedPackageAndConfigTreesFenceDispatchAndSurviveStoreRestart -Dsurefire.failIfNoSpecifiedTests=false -Datt.skipFrontendUnitTests=true test
+python3 -B tools/test_source_state_manifest.py
+python3 -B tools/verify_documentation.py
+~~~
 
 ## Current upstream integration checkpoint
 
