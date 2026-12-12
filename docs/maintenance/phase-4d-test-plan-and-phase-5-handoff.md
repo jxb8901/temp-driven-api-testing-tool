@@ -21,7 +21,7 @@ Product-code audit baseline: `1cf25cd0513003c896e3f5a7b6f626ffb293626c`. These s
 | Workstream | Current call-site evidence | Completion gate |
 | --- | --- | --- |
 | 4A authoring implementation | `att-server/src/main/java/att/server/ServerRuntime.java:281–309` constructs `SourceFileTransaction`, registers Package/Config roots and runs startup recovery. `ServerRuntime.java:535–563` still constructs `ChangeSetPublisher` with editor authorization, impact gate, history and audit adapters. `ApiServlet.java:101` returns the retired 410 contract, but the service graph remains. `ServerConfig.java:191–205` still parses and warns on the retired flags. | **BLOCKED** for implementation deletion until Phase 3 consumers and read-only/runtime behavior are integrated and tested; this is an explicit #485 prerequisite. Keep the 410 route/auth behavior and backward-compatible inert flags. |
-| 4B persistent writers and duplicate execution source | `ServerRuntime.java:316–328` opens both `JobSourceClosureStore` and `ManagedSourcePromotionStore`. `ServerRuntime.java:1665–1687` admits Jobs through a legacy source lease/archive and runs the archive-snapshot isolation probe. `ServerRuntime.java:6836–6847` captures idle Schedule source leases. Retention still releases legacy owners at `ServerRuntime.java:10566`. The replacement is not executable: `ManagedWorkerSourceResolver.java:61–71` always refuses managed dispatch, and `WorkerMain.java:156–166` rejects managed-source fields. | **BLOCKED** for legacy writer/lease removal until #474 proves integrated admission, exact ownership, worker isolation and cleanup; this is an explicit #486 prerequisite. No compatibility writer is deleted based on synthetic ownership tests. |
+| 4B persistent writers and duplicate execution source | `ServerRuntime.java:316–328` opens both `JobSourceClosureStore` and `ManagedSourcePromotionStore`. `ServerRuntime.java:1665–1687` admits Jobs through a legacy source lease/archive and runs the archive-snapshot isolation probe. `ServerRuntime.java:6836–6847` captures idle Schedule source leases. Retention still releases legacy owners at `ServerRuntime.java:10566`. `ManagedWorkerSourceResolver.java:61–71` still always refuses managed dispatch; `JobSourceDispatchFence.mayStartWorker()` refuses Jobs with a managed binding. Worker v3 request parsing has a closed boundary, but ServerRuntime does not create or launch one. | **BLOCKED** for legacy writer/lease removal until #474 proves integrated admission, exact ownership, worker isolation and cleanup; this is an explicit #486 prerequisite. No compatibility writer is deleted based on synthetic ownership tests. |
 | 4C public contracts/config | `ServerConfig.java:191–205` keeps old editing flags inert with warnings; retired routes return 410. The supported DTO/schema/capability/config surface still needs an inventory against actual remaining readers and upgrade requirements. | **BLOCKED** for contract removal until the Phase 2/3 source and execution contracts are integrated; #487 owns EN/ZH schema/default/client/config consistency. Preserve old flags as ignored until that compatibility audit is complete. |
 
 This call graph is why the PRs #490–492 and the branch-local provenance correction are not completion of 4A–4C. No destructive data action, authoring implementation deletion, or legacy reader removal has been performed here.
@@ -35,24 +35,24 @@ This call graph is why the PRs #490–492 and the branch-local provenance correc
 | Initial worktree state | Clean; branch codex/issue-453-phase4d-test-plan |
 | Local runtime | macOS 26.1 ARM64, Maven 3.9.16, host Java 26.0.1. Maven's frontend plugin provisioned Node 22.22.2 / npm 10.9.0 for its build. The repository parent POM still reports version 4.6.2 at this checkpoint. |
 | Phase 4 status | The scoped PRs #492/#491/#490 are merged on current `4.7.0`; issues #485/#486/#487 remain open. No complete integrated Phase 4 candidate is ready for acceptance. |
-| Current branch sync | Official `4.7.0` at `464204d47e280f434631ac957623be65e0f25e19`, merged by `cb801f40`. The recorded test results characterize the original baseline only. |
-| Local distribution build | PASS, packaging only, on product-code head `1cf25cd0513003c896e3f5a7b6f626ffb293626c`; the latest dependency rebuild completed successfully on 2026-12-12. Maven still packages version 4.6.2. See the [distribution artifact hashes](#distribution-artifact-hashes). This does not test the Phase 4 deletion candidate or grant acceptance. |
+| Current branch sync | Official `4.7.0` at `464204d47e280f434631ac957623be65e0f25e19`, merged by `cb801f40`. Earlier baseline results and current follow-up results are recorded separately below. |
+| Local distribution build | PASS, packaging only, on product-code commit `ef04b15d` (test diagnostic commit `64e028f4` was also checked out); full 10-module packaging completed successfully in 25.077 seconds on 2026-12-12. Maven still packages version 4.6.2. See the [distribution artifact hashes](#distribution-artifact-hashes). This does not test a Phase 4 deletion candidate or grant acceptance. |
 | Phase 3 handoff status | #474 is open. Its draft PR #478 is open and unmerged at head 1ceb5f01393cbb8b9ae5a1d67ea6b9ab2c58d3c1, based on 8c9992aa0a23999325a2cc74d6619a5a5e4d94ce. The PR body reports 9 synthetic harness tests at checkpoint 0a69256d6fc4a86971beb86079b96092e475fbcf. It explicitly leaves RUN, DEBUG, LOAD, Quick LOAD, scheduled occurrences, and strict/latest replay pending integration; it does not exercise H2, ServerRuntime submission, queue/Worker integration, OS sandbox enforcement, or a real WAR. The PR has no submitted reviews. |
 | Acceptance decision | NOT_RUN. Require independently reviewed 4A/4B/4C integration and a complete #474 handoff before Phase 4 acceptance. Do not infer Phase 3 acceptance from the synthetic harness. |
 
 ### Distribution artifact hashes
 
-The command completed with `BUILD SUCCESS` in 18.007 seconds. Tests were skipped. Artifact sizes and SHA-256:
+The latest command completed with `BUILD SUCCESS` in 25.077 seconds. Tests were skipped for packaging. The artifacts were built from product-code commit `ef04b15d`; sizes and SHA-256:
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `att-server/target/att-server-4.6.2.war` | 9.8 MB | `dddd31cd1f6691bb9398951e84684636047142309ef5bcf4e9a67cd54b268273` |
-| `att-dist/target/att-4.6.2-modules.jar` | 2.2 MB | `355c7e775cff4808b9371ff6a6c3e5a7bf06d632fca66cfb76b40ace67be7008` |
-| `att-dist/target/att-4.6.2-local.tar.gz` | 24 MB | `511d1f40121dad47728818f2200025a0dcd2655be5419de007a6e6579b14610a` |
-| `att-dist/target/att-4.6.2-server.tar.gz` | 9.8 MB | `117eecde65b5d0d7da0ef6bdad147580e908f3dd7923553878e3f30c3f297ca4` |
-| `att-dist/target/att-4.6.2-src.tar.gz` | 13 MB | `736c9a0279f9a6b940174c67ccd1e9ece0e550326bf34c3b5446ca2a900e77fc` |
+| `att-server/target/att-server-4.6.2.war` | 10,296,291 bytes | `3b701251370dbfb3efeae543935cab87442b3f7bd1f34e3ef8e11b92c2cd5a15` |
+| `att-dist/target/att-4.6.2-modules.jar` | 2,269,223 bytes | `770f962a832d7ab1acedce5c544db477f4c0a80d395647d2eae2d1b0234931e6` |
+| `att-dist/target/att-4.6.2-local.tar.gz` | 24,760,300 bytes | `081c88a64e63b8ea610a0010c76c113e43c9fa4fd9279ebed580fe4ac462f1bb` |
+| `att-dist/target/att-4.6.2-server.tar.gz` | 10,303,017 bytes | `be8daf6643c61f0a0c6d83cb44313d4c510e2f036f7968cbfa928c479565cbcf` |
+| `att-dist/target/att-4.6.2-src.tar.gz` | 13,534,804 bytes | `fcb93fcd538f86f1d02d7938400cf11c185d896c4b7db5aedfb96a1fe7e053f8` |
 
-These artifacts were built from branch product-code head `1cf25cd0513003c896e3f5a7b6f626ffb293626c`; they are build evidence only, not a packaged Phase 4 candidate.
+These artifacts are build evidence only, not a packaged Phase 4 candidate. The Worker v3 request and mount-plan primitives are not invoked by ServerRuntime, and managed Jobs remain undispatched.
 
 ## Branch-local replay provenance correction
 
@@ -78,7 +78,30 @@ mvn -pl att-server -am -Dtest=ApiServletIntegratedLimitsTest#sutMetricsRoutesEnf
 
 **PASS**: 21 focused ownership, startup-recovery, Worker fail-closed, and isolation-policy fixture tests; **PASS**: the in-process SUT Metrics retired-write/read-redaction servlet test (1/1). These tests use disposable fixtures and do not launch a Worker. They are not P4D-08 ownership/process-cleanup acceptance or P4D-09 new-Job storage-effect evidence.
 
-PR #482's current handoff text also leaves managed-direct Worker dispatch disabled and names #474's OS-enforced isolation, sibling-store visibility, writable-output, and descendant-cleanup proof as outstanding. Treat that as a Phase 3 prerequisite owned by its current assignees; this task did not inspect or change Phase 3 branches.
+PR #482's current handoff text also leaves managed-direct Worker dispatch disabled and names #474's OS-enforced isolation, sibling-store visibility, writable-output, and descendant-cleanup proof as outstanding. A read-only audit of local Phase 3 refs found they are based on older merge base `82b34d00`; a dry-run merge into this branch conflicts in the isolation, ownership, JobStore, and Worker contract files. This candidate branch still does not wire the helpers into ServerRuntime admission or dispatch, so the managed path stays fail-closed and Phase 3 is not complete.
+
+## Current branch follow-up checks
+
+Commit `ef04b15d` adds preparatory managed-source handoff primitives: a private sibling `file-plans.bin` snapshot with digest, permission, and cleanup coverage; Worker v3 managed-tree validation and unchanged checks; a Linux bubblewrap command-plan test seam; and Server request sanitization for the new digest field. The Worker gap fixture confirms a managed request without a Server boundary is rejected. **These changes do not connect `ServerRuntime.submit`, Job ownership, the queue, or Worker launch; no managed Job has been accepted or dispatched.** Commit `64e028f4` adds counters to the flaky R06 assertion message; it does not alter load behavior.
+
+Checks run on 2026-12-12 from this branch:
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -B -pl att-server -am -Dtest=ServerJobStorageTest,LiveSourceStagingTest,ManagedSourceOwnershipHandoffTest,ManagedSourceStartupRecoveryTest,ManagedWorkerSourceResolverTest -Dsurefire.failIfNoSpecifiedTests=false test
+mvn -B -pl att-worker -am -Dtest=SourceSnapshotIsolationTest,WorkerMainTest#sourceSnapshotProtocolRequiresSnapshotAndRejectsV1Downgrade,WorkerManagedSourceHandoffGapTest,MultiWorkloadRuntimeTest#coordinatedRunKeepsPerWorkloadSuccessCapsIndependent -Dsurefire.failIfNoSpecifiedTests=false test
+mvn -B -pl att-worker -am -Dtest=WorkerMainTest#terminatingWorkerStopsAnActiveCommandBackedTool -Dsurefire.failIfNoSpecifiedTests=false test
+mvn -B -DskipTests -Datt.skipFrontendUnitTests=true -Datt.skipJava8ModuleTests=true -Datt.skipServerUnitTests=true -pl att-dist -am package
+~~~
+
+| Result | Evidence | Limit |
+| --- | --- | --- |
+| PASS | Server focused reactor: 70 tests. Maven also built the UI and passed 63 Vitest files / 602 tests; bundle budget was 151172 / 153600 gzip bytes. | Disposable fixtures only; no Worker Job dispatched. |
+| PASS | Worker/Engine selectors: 11 tests (5 isolation, 1 R06, 1 Worker protocol, 4 fail-closed handoff). | R06 passed this run; an earlier run had the same counter assertion fail, and product behavior was not changed. The flakiness remains unresolved. |
+| FAIL, local sandbox limitation observed | `terminatingWorkerStopsAnActiveCommandBackedTool`: 1 test, assertion failed because the child wrote its completion marker after the Worker was terminated. This attached macOS sandbox denied `ProcessHandle.descendants()` (`sysctl failed: Operation not permitted`) and also denied launching the `ps` fallback (`Exec failed: Operation not permitted`). | This result does not prove descendant cleanup. Recheck on an authorized host that permits process-tree inspection/signalling; do not waive this #474 evidence. |
+| PASS, packaging only | Full 10-module `att-dist -am package`, `BUILD SUCCESS` in 25.077 seconds, tests skipped. Current artifact SHA-256 values are above. | Not a packaged-runtime smoke or acceptance candidate. |
+
+The production call path remains blocked: `ServerRuntime` still admits through the legacy lease/archive, clears managed-source request fields, and `ManagedWorkerSourceResolver.prepareDispatch` refuses managed launch. 4A/4B/4C deletion and formal Phase 4 acceptance therefore remain **BLOCKED / NOT_RUN**. The direct packaged Job storage smoke, read-only and retired-route runtime matrix, old-archive reader check, and fresh/legacy-copy filesystem/H2 comparisons were not run.
 
 ## Baseline checks run here
 
