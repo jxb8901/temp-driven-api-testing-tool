@@ -106,6 +106,99 @@ public final class SourceSnapshotIsolation {
         return command;
     }
 
+    /**
+     * Builds a candidate command plan that requests a read-only boundary around a direct source tree.
+     * This method neither authorizes the source path nor starts or verifies the sandboxed process.
+     */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory) throws IOException {
+        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
+                System.getProperty("os.name", ""), null, null);
+    }
+
+    /** Package-private platform/tool seam for deterministic command-plan tests. */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, String operatingSystem,
+                                           Path macSandbox, Path bubblewrap) throws IOException {
+        if (workerCommand == null || workerCommand.isEmpty())
+            throw new IllegalArgumentException("A Worker command is required");
+        Path source = requiredDirectory(managedSourceDirectory, "managed source");
+        Path acceptedPackage = requiredDirectory(source.resolve("package"), "Package source");
+        Path acceptedConfig = requiredDirectory(source.resolve("config"), "Config source");
+        Path output = requiredDirectory(outputDirectory, "Worker output directory");
+        if (!acceptedPackage.getParent().equals(source) || !acceptedConfig.getParent().equals(source))
+            throw new IOException("Package and Config roots must be direct children of the managed source tree");
+        if (overlaps(source, output))
+            throw new IOException("Managed source paths overlap a writable Worker output path");
+
+        List<String> command = new ArrayList<String>();
+        String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
+        List<String> effectiveWorkerCommand = new ArrayList<String>(workerCommand);
+        if (os.contains("mac")) {
+            Path sandbox = macSandbox == null
+                    ? executable(Paths.get("/usr/bin/sandbox-exec"), "macOS Worker source sandbox")
+                    : executable(macSandbox, "macOS Worker source sandbox");
+            command.add(sandbox.toString());
+            command.add("-p");
+            command.add(managedMacProfile(source));
+            appendWorkerCommand(command, workerCommand);
+        } else if (os.contains("linux")) {
+            if (effectiveWorkerCommand.get(0).isEmpty())
+                throw new IOException("Unable to identify the Worker Java executable");
+            boolean tempConfigured = false;
+            for (int index = 1; index < effectiveWorkerCommand.size(); index++) {
+                if (effectiveWorkerCommand.get(index).startsWith("-Djava.io.tmpdir=")) {
+                    effectiveWorkerCommand.set(index, "-Djava.io.tmpdir=/tmp");
+                    tempConfigured = true;
+                    break;
+                }
+            }
+            if (!tempConfigured) effectiveWorkerCommand.add(1, "-Djava.io.tmpdir=/tmp");
+            Path bwrap = bubblewrap == null
+                    ? executableOnPath("bwrap", "Linux Worker source sandbox (bubblewrap)")
+                    : executable(bubblewrap, "Linux Worker source sandbox (bubblewrap)");
+            command.add(bwrap.toString());
+            command.add("--die-with-parent");
+            command.add("--new-session");
+            command.add("--unshare-user");
+            command.add("--unshare-pid");
+            command.add("--disable-userns");
+            command.add("--cap-drop");
+            command.add("ALL");
+            command.add("--ro-bind");
+            command.add("/");
+            command.add("/");
+            command.add("--dev");
+            command.add("/dev");
+            command.add("--proc");
+            command.add("/proc");
+            command.add("--tmpfs");
+            command.add("/tmp");
+            command.add("--bind");
+            command.add(output.toString());
+            command.add(output.toString());
+            command.add("--ro-bind");
+            command.add(source.toString());
+            command.add(source.toString());
+            appendWorkerExecutableMount(command, effectiveWorkerCommand, acceptedPackage);
+            appendWorkerClasspathMounts(command, effectiveWorkerCommand, acceptedPackage);
+            command.add("--chdir");
+            command.add(acceptedPackage.toString());
+            command.add("--");
+            appendWorkerCommand(command, effectiveWorkerCommand);
+        } else {
+            throw new IOException("Managed source command planning requires a supported OS sandbox; this platform is not supported");
+        }
+
+        int separator = command.indexOf("--");
+        int workerIndex = separator < 0 ? command.lastIndexOf(effectiveWorkerCommand.get(0)) : separator + 1;
+        if (workerIndex < 0 || workerIndex >= command.size()
+                || !effectiveWorkerCommand.get(0).equals(command.get(workerIndex)))
+            throw new IOException("Unable to identify the Worker Java executable");
+        command.add(workerIndex + 1, "-D" + WORKER_PROPERTY + "=" + PROPERTY_VALUE);
+        return command;
+    }
+
     public static boolean workerBoundaryDeclared() {
         return PROPERTY_VALUE.equals(System.getProperty(WORKER_PROPERTY));
     }
@@ -219,6 +312,10 @@ public final class SourceSnapshotIsolation {
     private static String macProfile(Path source, Path archive) throws IOException {
         return "(version 1) (allow default) (deny file-write* (subpath \"" + profilePath(source)
                 + "\")) (deny file-write* (subpath \"" + profilePath(archive) + "\"))";
+    }
+
+    private static String managedMacProfile(Path source) throws IOException {
+        return "(version 1) (allow default) (deny file-write* (subpath \"" + profilePath(source) + "\"))";
     }
 
     private static String profilePath(Path path) throws IOException {
