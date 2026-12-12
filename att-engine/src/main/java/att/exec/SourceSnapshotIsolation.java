@@ -111,23 +111,33 @@ public final class SourceSnapshotIsolation {
         return command;
     }
 
-    /** Plans a direct managed-source Worker with sibling stores and live roots masked. */
-    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
-                                           Path outputDirectory) throws IOException {
-        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
-                Collections.<Path>emptyList(), System.getProperty("os.name", ""));
-    }
+    /** Required host roots supplied by trusted Server configuration only. */
+    static final class ProtectedRoots {
+        final Path data, config, home;
+        final List<Path> packages;
 
-    /** Package-private policy seam used to verify the mount plan without launching a process. */
-    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
-                                           Path outputDirectory, String operatingSystem) throws IOException {
-        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
-                Collections.<Path>emptyList(), operatingSystem, "/usr/bin/bwrap");
+        ProtectedRoots(Path data, List<Path> packages, Path config, Path home) {
+            this.data=data;
+            this.packages=packages==null ? Collections.<Path>emptyList() : new ArrayList<Path>(packages);
+            this.config=config;
+            this.home=home;
+        }
+
+        List<Path> masks(Path source, Path output) throws IOException {
+            if (packages.isEmpty()) throw new IOException("Missing registered Package roots");
+            List<Path> all=new ArrayList<Path>(packages);
+            Collections.addAll(all,data,config,home);
+            List<Path> result=minimalProtectedRoots(all);
+            Path storage=data.toRealPath();
+            if (!source.startsWith(storage) || !output.startsWith(storage))
+                throw new IOException("Managed source and output must be inside protected storage");
+            return result;
+        }
     }
 
     /** Resolves the configured Linux sandbox executable before returning a launch command. */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
-                                           Path outputDirectory, List<Path> protectedRoots,
+                                           Path outputDirectory, ProtectedRoots protectedRoots,
                                            String operatingSystem) throws IOException {
         String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
         String bubblewrap = os.contains("linux")
@@ -138,7 +148,7 @@ public final class SourceSnapshotIsolation {
 
     /** Package-private command-plan seam; the supplied sandbox executable is never executed here. */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
-                                           Path outputDirectory, List<Path> protectedRoots,
+                                           Path outputDirectory, ProtectedRoots protectedRoots,
                                            String operatingSystem, String bubblewrapExecutable) throws IOException {
         if (workerCommand == null || workerCommand.isEmpty())
             throw new IllegalArgumentException("A Worker command is required");
@@ -159,7 +169,8 @@ public final class SourceSnapshotIsolation {
         if (bubblewrapExecutable == null || bubblewrapExecutable.trim().isEmpty())
             throw new IOException("Linux Worker source sandbox (bubblewrap) is unavailable");
 
-        List<Path> masks = minimalProtectedRoots(protectedRoots);
+        if (protectedRoots == null) throw new IOException("Missing protected Worker roots");
+        List<Path> masks = protectedRoots.masks(source,output);
         Path mountedOutput = Paths.get(MANAGED_OUTPUT_MOUNT);
         Path mountedSource = Paths.get(MANAGED_SOURCE_MOUNT);
         if (overlaps(mountedSource, mountedOutput))
@@ -185,6 +196,9 @@ public final class SourceSnapshotIsolation {
         command.add("--disable-userns");
         command.add("--cap-drop");
         command.add("ALL");
+        command.add("--clearenv");
+        command.add("--unshare-ipc");
+        command.add("--unshare-uts");
         command.add("--ro-bind"); command.add("/"); command.add("/");
         command.add("--dev"); command.add("/dev");
         command.add("--proc"); command.add("/proc");

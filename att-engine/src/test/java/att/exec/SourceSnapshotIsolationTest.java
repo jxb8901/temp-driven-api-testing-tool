@@ -79,7 +79,7 @@ class SourceSnapshotIsolationTest {
 
         java.io.IOException failure = assertThrows(java.io.IOException.class, () ->
                 SourceSnapshotIsolation.managedCommandPlan(
-                        Arrays.asList("/bin/echo", "synthetic"), managed, output, "Mac OS X"));
+                        Arrays.asList("/bin/echo", "synthetic"), managed, output, null, "Mac OS X", "/usr/bin/bwrap"));
 
         assertTrue(failure.getMessage().contains("macOS"),
                 "Managed direct-source planning must remain unavailable until its store boundary is proven");
@@ -96,9 +96,21 @@ class SourceSnapshotIsolationTest {
         Path output = Files.createDirectories(data.resolve("jobs/J0123456789ABCDEF/output"));
         List<String> command = SourceSnapshotIsolation.managedCommandPlan(
                 Arrays.asList("/bin/java", "-cp", "/opt/worker/*", "att.worker.WorkerMain"),
-                managed, output, Arrays.asList(data, packageRegistry, configRoot, home),
+                managed, output, new SourceSnapshotIsolation.ProtectedRoots(data, Arrays.asList(packageRegistry), configRoot, home),
                 "Linux", "/usr/bin/bwrap");
 
+        assertTrue(command.contains("--clearenv"));
+        assertTrue(command.contains("--unshare-ipc"));
+        assertTrue(command.contains("--unshare-uts"));
+        for (SourceSnapshotIsolation.ProtectedRoots roots : Arrays.asList(
+                null,
+                new SourceSnapshotIsolation.ProtectedRoots(data, null, configRoot, home),
+                new SourceSnapshotIsolation.ProtectedRoots(data, Arrays.asList(packageRegistry), null, home),
+                new SourceSnapshotIsolation.ProtectedRoots(data, Arrays.asList(packageRegistry), configRoot, null),
+                new SourceSnapshotIsolation.ProtectedRoots(home, Arrays.asList(packageRegistry), configRoot, home))) {
+            assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
+                    Arrays.asList("/bin/java"), managed, output, roots, "Linux", "/usr/bin/bwrap"));
+        }
         assertTrue(hasReadOnlyBind(command, managed.toRealPath(), Paths.get(SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT)));
         assertTrue(hasBind(command, output.toRealPath(), Paths.get(SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT)));
         assertTrue(command.contains("--tmpfs"));
@@ -119,11 +131,11 @@ class SourceSnapshotIsolationTest {
         Path overlappingOutput = Files.createDirectories(managed.resolve("worker-output"));
         Path incomplete = Files.createDirectories(temporary.resolve("incomplete-managed-source/package")).getParent();
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo"), managed, output, "Windows"));
+                Arrays.asList("/bin/echo"), managed, output, null, "Windows", "/usr/bin/bwrap"));
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo"), managed, overlappingOutput, "Linux"));
+                Arrays.asList("/bin/echo"), managed, overlappingOutput, null, "Linux", "/usr/bin/bwrap"));
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo"), incomplete, output, "Linux"));
+                Arrays.asList("/bin/echo"), incomplete, output, null, "Linux", "/usr/bin/bwrap"));
     }
 
     private static boolean hasReadOnlyBind(List<String> command, Path source, Path destination) {
