@@ -127,6 +127,39 @@ class PackageRegistryTest {
         }
     }
 
+    @Test void registryGenerationIsProcessLocalWhileRevisionDescribesTheCurrentWholeRegistry() throws Exception {
+        Fixture fixture=fixture();
+        String currentRevision;
+        try(PackageRegistry registry=new PackageRegistry(fixture.config,Clock.systemUTC(),Duration.ofMillis(15),Duration.ofMillis(300),
+                Runnable::run,(before,after)->{})) {
+            PackageRegistry.Snapshot initial=registry.snapshot();
+            assertEquals(1,initial.generation);
+            writeYaml(fixture,registryYaml(fixture,Map.of("alpha",fixture.alpha,"unrelated",fixture.beta)));
+            settle(registry);
+            PackageRegistry.Snapshot updated=registry.snapshot();
+            assertEquals(initial.generation+1,updated.generation);
+            assertNotEquals(initial.revision,updated.revision,
+                    "The registry revision covers unrelated registrations as well as the selected Package");
+            writeYaml(fixture,registryYaml(fixture,Map.of("alpha",fixture.alpha)));
+            settle(registry);
+            PackageRegistry.Snapshot restored=registry.snapshot();
+            assertEquals(initial.revision,restored.revision,
+                    "Restoring the same trusted registration restores its content-derived registry revision");
+            assertEquals(initial.generation+2,restored.generation,
+                    "A restore is still a new event in this process-local generation");
+            currentRevision=restored.revision;
+        }
+
+        ServerConfig restarted=ServerConfig.load(fixture.configFile);
+        try(PackageRegistry registry=new PackageRegistry(restarted,Clock.systemUTC(),Duration.ofMillis(15),Duration.ofMillis(300),
+                Runnable::run,(before,after)->{})) {
+            assertEquals(currentRevision,registry.snapshot().revision,
+                    "The same configured registry has the same content revision after restart");
+            assertEquals(1,registry.snapshot().generation,
+                    "Generation restarts locally and is not a durable Package revision");
+        }
+    }
+
     @Test void observesAtomicReplacementBetweenConfigLoadAndRegistryConstruction() throws Exception {
         Fixture fixture=fixture();
         String replacement=registryYaml(fixture,Map.of("alpha",fixture.beta));
