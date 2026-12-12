@@ -2,6 +2,8 @@
 
 As of 2026-12-12. Scope: #453 only. This is a test plan and inventory, not Phase 4 acceptance, migration approval, or release authorization.
 
+Traceability: [#453](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/453), parent [#463](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/463), runtime workstream [#447](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/447), Phase 3 handoff [#474](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/474) / draft [#478](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/478), Phase 4 owners [#485](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/485), [#486](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/486), [#487](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/487), and regression classifications [#466](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/466).
+
 ## Checkpoint and decision
 
 | Item | Evidence |
