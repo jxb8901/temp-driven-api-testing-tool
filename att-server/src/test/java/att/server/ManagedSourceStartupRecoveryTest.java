@@ -148,6 +148,7 @@ class ManagedSourceStartupRecoveryTest {
             Path captured = temp.resolve("tree-store").resolve("managed").resolve(candidate.handle())
                     .resolve("package").resolve("templates").resolve("use.yaml");
             Files.writeString(captured, "name: changed\n");
+            assertFalse(JobSourceDispatchFence.ownershipRecorded(jobs, store, JOB_ID));
             assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
 
             Files.delete(captured);
@@ -159,18 +160,21 @@ class ManagedSourceStartupRecoveryTest {
     @Test void unsupportedManagedStorageDoesNotStopLegacyServerStartup() throws Exception {
         ServerConfig config = config("unsupported");
         Path libs = Files.createDirectories(temp.resolve("unsupported-libs"));
-        ServerRuntime.managedSourceStorageOverride = false;
-        try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
+        try (JobStore jobs = new JobStore(config)) {
+            Job legacy = job(config, runDefinition());
+            jobs.insert(legacy, "{\"environment\":\"SIT\"}");
+        }
+        try (ServerRuntime runtime = new ServerRuntime(config, libs.toString(), false)) {
             assertNotNull(runtime.managedSourceUnavailableReason());
             assertTrue(runtime.managedSourceUnavailableReason().contains("legacy Jobs continue"));
-            assertFalse(runtime.managedSourceMayDispatch("J0123456789ABCDEF"));
-            assertEquals(0, runtime.store.list(10).size());
-        } finally {
-            ServerRuntime.managedSourceStorageOverride = null;
+            assertTrue(runtime.managedSourceMayDispatch(JOB_ID));
+            assertEquals("ERROR", runtime.store.get(JOB_ID).get("status"));
         }
     }
 
     @Test void supportedLinuxStartupCreatesThePrivateManagedStore() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
         ServerConfig config = config("linux-store");
         Path libs = Files.createDirectories(temp.resolve("linux-libs"));
         try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
@@ -183,6 +187,23 @@ class ManagedSourceStartupRecoveryTest {
                     java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE),
                     Files.getPosixFilePermissions(root));
         }
+    }
+
+    @Test void brokenManifestIsReportedAndLegacyRecoveryContinues() throws Exception {
+        ServerConfig config = config("broken-recovery");
+        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(
+                config.dataDir.resolve("managed-sources"));
+        Files.writeString(config.dataDir.resolve("managed-sources").resolve("metadata").resolve("broken.json"), "{");
+        try (JobStore jobs = new JobStore(config)) {
+            jobs.insert(job(config, runDefinition()), "{\"environment\":\"SIT\"}");
+        }
+        Path libs = Files.createDirectories(temp.resolve("broken-libs"));
+        try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
+            assertEquals("ERROR", runtime.store.get(JOB_ID).get("status"));
+            assertTrue(runtime.lastManagedSourceRecovery().stream().anyMatch(entry ->
+                    entry.handle().contains("broken") && entry.diagnostic().contains("retained")));
+        }
+        assertTrue(Files.exists(config.dataDir.resolve("managed-sources").resolve("metadata").resolve("broken.json")));
     }
 
     private static JobSourceSnapshotOwnership.Binding binding(
@@ -225,6 +246,7 @@ class ManagedSourceStartupRecoveryTest {
         var request = new att.server.api.WorkerRequest();
         request.command = "run";
         request.environment = "SIT";
+        request.caseIds = java.util.List.of("suite.C1");
         Job job = new Job(JOB_ID, "run", "pkg", "operator", request,
                 new JobEvents(config.dataDir.resolve("jobs").resolve(JOB_ID).resolve("events.jsonl"), 100));
         job.executionSpec = new JobExecutionSpec(definition, "a".repeat(64), null).json();

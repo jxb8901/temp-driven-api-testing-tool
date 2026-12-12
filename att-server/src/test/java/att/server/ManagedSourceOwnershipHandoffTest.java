@@ -97,7 +97,38 @@ class ManagedSourceOwnershipHandoffTest {
         assertRejected(job -> job.request.environment = "UAT");
         assertRejected(job -> job.request.caseIds = List.of("suite.OTHER"));
         assertRejected(job -> job.request.overrides = List.of("timeout=9"));
+        assertRejected(job -> job.request.caseIds = null);
+        assertRejected(job -> job.request.all = true);
+        assertRejected(job -> job.request.suites = List.of("suite"));
+        assertRejected(job -> job.request.nativeCaseDefinitionId = "native.case");
+        assertRejected(job -> job.request.inlineDebugInput = java.util.Map.of("value", "changed"));
+        assertRejected(job -> job.request.inlineLoadScenario = java.util.Map.of("name", "changed"));
+        assertRejected(job -> job.request.command = "debug");
+        assertRejectedSummary("{\"command\":\"run\"}");
         assertRejectedPrincipal();
+    }
+
+    private void assertRejectedSummary(String summary) throws Exception {
+        Path root = temp.resolve("reject-summary");
+        Fixture fixture = fixture(root);
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(root.resolve("store"));
+        var candidate = promote(fixture, store, approval);
+        ServerConfig config = config("reject-summary");
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            job.replayIntent = "replay-operator";
+            job.rerunOfJobId = "JAAAAAAAAAAAAAAAA";
+            ManagedSourceOwnershipPort port = new ManagedSourceOwnershipPort(store, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.Result result =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            port, jobs, binding(candidate), job, summary, Set.of());
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.QUARANTINED, result.outcome());
+            assertNull(jobs.get(JOB_ID));
+            assertNull(jobs.replayJob("operator", "replay-operator", "JAAAAAAAAAAAAAAAA"));
+        }
     }
 
     private void assertRejectedPrincipal() throws Exception {
@@ -112,6 +143,7 @@ class ManagedSourceOwnershipHandoffTest {
             var request = new att.server.api.WorkerRequest();
             request.command = "run";
             request.environment = "SIT";
+            request.caseIds = List.of("suite.C1");
             Job job = new Job(JOB_ID, "run", "pkg", "other-operator", request,
                     new JobEvents(config.dataDir.resolve("jobs").resolve(JOB_ID).resolve("events.jsonl"), 100));
             job.executionSpec = new JobExecutionSpec(definition, "a".repeat(64), null).json();
@@ -221,6 +253,7 @@ class ManagedSourceOwnershipHandoffTest {
         var request = new att.server.api.WorkerRequest();
         request.command = "run";
         request.environment = "SIT";
+        request.caseIds = java.util.List.of("suite.C1");
         Job job = new Job(JOB_ID, "run", "pkg", "operator", request,
                 new JobEvents(config.dataDir.resolve("jobs").resolve(JOB_ID).resolve("events.jsonl"), 100));
         job.executionSpec = new JobExecutionSpec(definition, "a".repeat(64), null).json();

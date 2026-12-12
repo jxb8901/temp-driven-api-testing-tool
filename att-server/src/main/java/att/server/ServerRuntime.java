@@ -247,6 +247,10 @@ final class ServerRuntime implements AutoCloseable {
     ServerRuntime(ServerConfig config,String workerLibs) throws Exception {
         this(config,workerLibs,ProcessBuilder::start);
     }
+    ServerRuntime(ServerConfig config,String workerLibs,Boolean managedStorageSupported) throws Exception {
+        this(config,workerLibs,ProcessBuilder::start,Clock.systemUTC(),defaultArtifactPublisher(config.archiveCompression),
+                null,ref->System.getenv("ATT_SECRET_"+ref),managedStorageSupported);
+    }
     ServerRuntime(ServerConfig config,String workerLibs,WorkerProcessLauncher processLauncher) throws Exception {
         this(config,workerLibs,processLauncher,Clock.systemUTC());
     }
@@ -263,6 +267,10 @@ final class ServerRuntime implements AutoCloseable {
     }
     ServerRuntime(ServerConfig config,String workerLibs,WorkerProcessLauncher processLauncher,Clock clock,ArtifactPublisher artifactPublisher,
                   LoadProgressPersistence loadProgressPersistence,Function<String,String> secretResolver) throws Exception {
+        this(config,workerLibs,processLauncher,clock,artifactPublisher,loadProgressPersistence,secretResolver,null);
+    }
+    ServerRuntime(ServerConfig config,String workerLibs,WorkerProcessLauncher processLauncher,Clock clock,ArtifactPublisher artifactPublisher,
+                  LoadProgressPersistence loadProgressPersistence,Function<String,String> secretResolver,Boolean managedStorageSupported) throws Exception {
         if(Runtime.version().feature()<17)throw new IllegalStateException("ATT Server requires Java 17 or later; detected Java "+Runtime.version().feature());
         this.config=config;this.artifactPublisher=java.util.Objects.requireNonNull(artifactPublisher);this.workerLibs=workerLibs==null?null:Paths.get(workerLibs).toAbsolutePath().normalize();this.workerSchemaRegistryDigest=WorkerRuntimeClasspath.schemaRegistryDigestIfPresent(this.workerLibs);this.processLauncher=processLauncher;this.clock=java.util.Objects.requireNonNull(clock);this.store=new JobStore(config);this.loadProgressPersistence=loadProgressPersistence==null?this.store::updateLoadProgress:loadProgressPersistence;
         this.loadSlots=new Semaphore(config.maxConcurrentLoad,true);this.admissionSlots=new Semaphore(config.maxConcurrent+config.queuedLimit,true);
@@ -308,7 +316,7 @@ final class ServerRuntime implements AutoCloseable {
         jobSourceClosures=new JobSourceClosureStore(config.dataDir);
         ManagedSourcePromotionStore openedSources=null;
         String unavailableSources=null;
-        if(!managedSourceStorageAllowed(config.dataDir)) {
+        if(!managedSourceStorageAllowed(config.dataDir,managedStorageSupported)) {
             unavailableSources="Managed-source storage is unavailable on this filesystem; legacy Jobs continue and managed Jobs stay undispatched.";
             java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(unavailableSources);
         } else try {
@@ -696,8 +704,17 @@ final class ServerRuntime implements AutoCloseable {
         } catch(Exception failed) {close();throw failed;}
     }
     private void recover() throws Exception {
-        if(managedSources!=null)try{managedSources.reconcileStartup(new ManagedSourceStartupOwnership(store));}
-        catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Managed-source startup recovery did not finish; stale Jobs will still be interrupted and not rerun",failed);}
+        if(managedSources!=null)try{
+            java.util.List<ManagedSourcePromotionStore.StartupRecovery> recovered=managedSources.reconcileStartup(new ManagedSourceStartupOwnership(store));
+            lastManagedSourceRecovery=java.util.List.copyOf(recovered);
+            for(ManagedSourcePromotionStore.StartupRecovery entry:recovered) {
+                if(entry.state()==ManagedSourcePromotionStore.State.OWNED)continue;
+                java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                        "Managed-source recovery job="+(entry.jobId()==null?"unknown":entry.jobId())
+                                +" handle="+entry.handle()+" state="+(entry.state()==null?"UNKNOWN":entry.state())
+                                +" "+entry.diagnostic());
+            }
+        } catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Managed-source startup recovery did not finish; stale Jobs will still be interrupted and not rerun",failed);}
         for(Map<String,Object> stale:store.staleWorkers()) {
             try {
                 long pid=((Number)stale.get("pid")).longValue();ProcessHandle.of(pid).ifPresent(handle->{
@@ -1785,9 +1802,11 @@ final class ServerRuntime implements AutoCloseable {
 
     String managedSourceUnavailableReason() { return managedSourceUnavailable; }
 
-    static Boolean managedSourceStorageOverride;
-    private static boolean managedSourceStorageAllowed(Path dataDir) {
-        if(managedSourceStorageOverride!=null)return managedSourceStorageOverride;
+    private volatile java.util.List<ManagedSourcePromotionStore.StartupRecovery> lastManagedSourceRecovery=java.util.List.of();
+    java.util.List<ManagedSourcePromotionStore.StartupRecovery> lastManagedSourceRecovery() { return lastManagedSourceRecovery; }
+
+    private static boolean managedSourceStorageAllowed(Path dataDir,Boolean override) {
+        if(override!=null)return override;
         return ManagedSourcePromotionStore.storageSupported(dataDir);
     }
 

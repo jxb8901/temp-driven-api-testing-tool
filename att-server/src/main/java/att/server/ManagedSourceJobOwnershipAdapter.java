@@ -98,47 +98,12 @@ final class ManagedSourceJobOwnershipAdapter implements ManagedSourcePromotionSt
                 || !same(intent.executionFingerprint(), approval.executionFingerprint())
                 || !same(intent.sourceDigest(), approval.sourceDigest()))
             return false;
-        if (job.request != null) {
-            if (job.request.command != null && !job.request.command.isBlank()
-                    && !job.command.equalsIgnoreCase(job.request.command))
-                return false;
-            if (job.request.environment != null && !job.request.environment.isBlank()
-                    && !approval.environment().equals(job.request.environment))
-                return false;
-        }
         String summaryEnvironment = summaryEnvironment();
-        if (summaryEnvironment != null && !approval.environment().equals(summaryEnvironment))
+        if (summaryEnvironment == null || !approval.environment().equals(summaryEnvironment))
             return false;
         String recomputed = definitionDigest(job.executionSpec);
         return recomputed != null && same(recomputed, approval.definitionDigest())
-                && workerRequestMatchesApprovedDefinition();
-    }
-
-    /** A Worker selector or override must not invent an admission the approved definition did not grant. */
-    private boolean workerRequestMatchesApprovedDefinition() {
-        if (job.request == null || job.executionSpec == null) return false;
-        try {
-            var definition = JobExecutionSpec.parse(job.executionSpec).definition();
-            if (job.request.overrides != null && !job.request.overrides.isEmpty()) {
-                var approved = definition.get("overrides");
-                if (approved == null || !approved.equals(ServerRuntime.JSON.valueToTree(job.request.overrides)))
-                    return false;
-            }
-            if (job.request.caseIds != null && !job.request.caseIds.isEmpty()) {
-                var selected = definition.path("selection").path("caseIds");
-                if (!selected.isArray() || selected.size() != job.request.caseIds.size()) return false;
-                for (int i = 0; i < job.request.caseIds.size(); i++)
-                    if (!job.request.caseIds.get(i).equals(selected.get(i).asText())) return false;
-            }
-            if (job.request.target != null) {
-                var approvedTarget = definition.get("target");
-                if (approvedTarget == null || !approvedTarget.equals(ServerRuntime.JSON.valueToTree(job.request.target)))
-                    return false;
-            }
-            return true;
-        } catch (Exception unavailable) {
-            return false;
-        }
+                && ApprovedExecutionRequest.matches(job, approval);
     }
 
     private boolean persistedJobMatchesApproval(JobStore.SourceOwnershipRow row) {

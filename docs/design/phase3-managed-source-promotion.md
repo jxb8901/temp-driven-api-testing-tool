@@ -63,16 +63,18 @@ is `PENDING_DB`, even if the Job row is already `QUEUED`. The coordinator result
 dispatch permission. Code holding a JobStore monitor or H2 transaction must never call into the
 source store.
 
-The combined coordinator path validates the approved definition, principal, environment, and
-Worker selector or overrides before the H2 callback writes a Job. The coordinator captures one
-normalized admission intent and the port rejects a Job that changes after that capture. A
-rejected admission writes no Job or replay row.
+The combined coordinator path builds the Worker request from the approved Run or Load
+definition and rejects a Job whose semantic inputs are missing or additional. Command,
+principal, and the persisted environment must match that approval before the H2 callback writes
+a Job. The coordinator captures one normalized admission intent and the port rejects a Job that
+changes after that capture. A rejected admission writes no Job or replay row.
 
 `ServerRuntime` opens the managed-source store only when the filesystem supports private POSIX
 modes and directory synchronization. If that capability is unavailable, Server startup and
 legacy Jobs continue, the reason is logged, and any managed binding stays undispatched. Before
 the existing restart interrupt, startup reconciliation reads each manifest and the matching H2
-row. A failure on one manifest is recorded and the other entries continue. The in-memory draft
+row. A failure on one manifest is logged with its Job and handle, and the other entries continue.
+The in-memory draft
 is not required. An exact `PENDING_DB` row whose Job, handle, source digest, admission intent,
 definition digest, and recomputed execution fingerprint match can become `OWNED` after
 captured-tree integrity is checked. Expiry is not reapplied after the Job commit. A pending
