@@ -849,11 +849,7 @@ final class ServerRuntime implements AutoCloseable {
                 if(debugInput==null||!debugInput.isObject())throw new IllegalArgumentException("Validated resource input is unavailable");
                 definition.set("target",input.get("target").deepCopy());definition.set("input",debugInput.deepCopy());
             } else {
-                JsonNode caseIds=input.get("caseIds");
-                if(caseIds==null||!caseIds.isArray()||caseIds.isEmpty())throw new IllegalArgumentException("Validated exact Case selection is unavailable");
-                ObjectNode selection=definition.putObject("selection");selection.set("caseIds",caseIds.deepCopy());
-                for(String field:List.of("suites","suiteDirectory"))if(input.has(field))selection.set(field,input.get(field).deepCopy());
-                if(input.has("failFast"))options.set("failFast",input.get("failFast").deepCopy());
+                definition=frozenCaseDefinition(input,packageId,options.path("debug").asBoolean());
             }
             RunDefinition.parseRetained(definition);
         }
@@ -6662,7 +6658,26 @@ final class ServerRuntime implements AutoCloseable {
         return compared;
     }
 
+    // Validate and H2 admission must hash the same resolved Case definition. The draft
+    // also carries transient paths, policy fields and the original broad selectors.
+    static ObjectNode frozenCaseDefinition(JsonNode input,String packageId,boolean debug) {
+        ObjectNode definition=JSON.createObjectNode();
+        definition.put("schemaVersion",RunDefinition.VERSION);
+        definition.put("executionType","run");definition.put("packageId",packageId);
+        if(input.has("environment"))definition.set("environment",input.get("environment").deepCopy());
+        ObjectNode options=definition.putObject("options");options.put("debug",debug);
+        JsonNode caseIds=input.get("caseIds");
+        if(caseIds==null||!caseIds.isArray()||caseIds.isEmpty())throw new IllegalArgumentException("Validated exact Case selection is unavailable");
+        ObjectNode selection=definition.putObject("selection");selection.set("caseIds",caseIds.deepCopy());
+        for(String field:List.of("suites","suiteDirectory"))if(input.has(field))selection.set(field,input.get(field).deepCopy());
+        if(input.has("failFast"))options.set("failFast",input.get("failFast").deepCopy());
+        return definition;
+    }
+
     private static JsonNode runExecutionDefinition(RunDraft draft) {
+        if(draft.workerInput.has("caseIds") && draft.resourceDebugDraft==null
+                && !draft.workerInput.has("nativeCaseDefinitionId") && !draft.workerInput.has("nativeSuiteDefinitionIds"))
+            return frozenCaseDefinition(draft.workerInput,draft.packageId,draft.workerInput.path("diagnosticMode").asBoolean(false));
         ObjectNode definition=draft.workerInput.deepCopy();
         for(String field:List.of("config","expectedRevisionDigest","packageRoot","registeredPackageId",
                 "packageRegistryRevision","protocolVersion","command","jobId","requestId",

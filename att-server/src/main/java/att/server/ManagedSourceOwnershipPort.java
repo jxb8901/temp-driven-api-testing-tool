@@ -97,6 +97,8 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         var spec = JobExecutionSpec.parse(job.executionSpec);
         var input = RunDefinition.parseRetained(spec.definition()).workerInput.deepCopy();
         if (!input.path("caseIds").isArray() || input.path("caseIds").isEmpty()
+                || input.path("all").asBoolean() || input.path("rerunFailed").asBoolean()
+                || input.has("tags") || input.has("excludeTags") || input.path("diagnosticMode").asBoolean()
                 || !approval.packageId().equals(input.path("packageId").asText())
                 || owned.filePlansPath() == null || !spec.revision().matches("[a-f0-9]{64}")
                 || approval.workerSchemaRegistryDigest() == null

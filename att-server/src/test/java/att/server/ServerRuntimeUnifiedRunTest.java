@@ -174,6 +174,16 @@ class ServerRuntimeUnifiedRunTest {
             assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
             JsonNode definition=ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
                     +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"all\":true}}");
+            var approvedDraft=runtime.createRunDraft(definition,"alice");
+            JsonNode live=ServerRuntime.JSON.valueToTree(approvedDraft.get("liveSourceApproval"));
+            assertEquals("validated",live.path("status").asText(),live.toString());
+            assertEquals(Boolean.FALSE,live.get("dispatchable").booleanValue());
+            JsonNode retained=ServerRuntime.JSON.readTree("""
+                    {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"p",
+                     "environment":"SIT","selection":{"caseIds":["cases.default.C1"]},"options":{"debug":false}}
+                    """);
+            assertEquals(LiveSourceIdentity.definitionDigest(retained),live.at("/identity/definitionDigest").asText());
+            assertTrue(runtime.store.jobIds(10).isEmpty());
             SourceFileTransaction mirrorTransaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
             Path registeredRoot=root.toRealPath();
             mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);

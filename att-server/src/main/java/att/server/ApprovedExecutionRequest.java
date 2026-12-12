@@ -39,6 +39,9 @@ final class ApprovedExecutionRequest {
             if (job.request.environment == null || job.request.environment.isBlank()
                     || !approval.environment().equals(job.request.environment))
                 return false;
+            if (!approval.packageId().equals(definition.path("packageId").asText())
+                    || (definition.hasNonNull("environment")
+                        && !approval.environment().equals(definition.get("environment").asText()))) return false;
             ObjectNode approved = approvedWorker(definition);
             ObjectNode actual = (ObjectNode) ServerRuntime.JSON.valueToTree(job.request);
             if (!sameSemanticFields(approved, actual)) return false;

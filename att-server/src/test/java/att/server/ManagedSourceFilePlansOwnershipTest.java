@@ -102,9 +102,30 @@ class ManagedSourceFilePlansOwnershipTest {
                 List.of("/bin/echo"), output));
     }
 
+    @Test void frozenApprovalRetainsOnlyResolvedCasesAndRejectsConflictingScope() throws Exception {
+        Fixture fixture = fixture(temp.resolve("scope"));
+        var config = config("scope");
+        var input = ServerRuntime.JSON.createObjectNode();
+        input.put("environment", "SIT").put("all", true).put("config", "/temporary/config.yaml");
+        input.putArray("caseIds").add("suite.C1");
+        var definition = ServerRuntime.frozenCaseDefinition(input, "pkg", false);
+        input.withArray("caseIds").add("suite.C2");
+        var expected = runDefinition();
+        expected.put("environment", "SIT").putObject("options").put("debug", false);
+        assertEquals(expected, definition);
+        assertTrue(ApprovedExecutionRequest.matches(job(config, definition), approval(fixture, definition)));
+        for (String field : List.of("environment", "packageId")) {
+            var conflict = definition.deepCopy().put(field, "other");
+            assertFalse(ApprovedExecutionRequest.matches(job(config, conflict), approval(fixture, conflict)));
+        }
+    }
+
     @Test void manualCaseRunBuildsMountedRequestOnlyAfterDurableAcknowledgement() throws Exception {
         Fixture fixture = fixture(temp.resolve("manual-run"));
-        var definition = runDefinition();
+        var input = ServerRuntime.JSON.createObjectNode();
+        input.put("environment", "SIT").put("all", true);
+        input.putArray("caseIds").add("suite.C1");
+        var definition = ServerRuntime.frozenCaseDefinition(input, "pkg", false);
         var approval = approval(fixture, definition);
         byte[] plans = approvedPlans(fixture);
         var store = new ManagedSourcePromotionStore(temp.resolve("manual-store"));
