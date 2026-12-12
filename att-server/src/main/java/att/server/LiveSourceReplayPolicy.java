@@ -11,22 +11,27 @@ import java.util.Set;
  * dispatch work. Callers must supply the recorded identity and the result of a fresh canonical
  * live-source validation for the explicit replay request.
  */
+/** Package-private source/definition comparison seam; no decision here authorizes replay. */
 final class LiveSourceReplayPolicy {
-    enum Decision { STRICT_MATCH, STRICT_MISMATCH, UNAVAILABLE, LATEST_REVALIDATED }
+    enum Decision { SOURCE_DEFINITION_MATCH, SOURCE_OR_CONTEXT_MISMATCH, UNAVAILABLE, LATEST_REVALIDATED }
 
     private LiveSourceReplayPolicy() { }
 
     /**
-     * Compare the durable source identity with the current validation result. The recorded
-     * approval may have expired; its expiry is not source provenance. The current validation
-     * must still be unexpired at the time of comparison.
+     * Compare selected source and canonical definition identity with a current validation result.
+     * This is not replay authorization: the caller must freshly resolve the trusted current
+     * registration, enforce the persisted strict replay intent, and authorize the current caller
+     * against the original Job owner separately. The recorded approval may have expired; its
+     * expiry is not source provenance. The current validation must still be unexpired at comparison
+     * time.
      */
     static Decision strictMatch(LiveSourceIdentity.ValidatedExecutionIdentity recorded,
                                 LiveSourceIdentity.ValidatedExecutionIdentity fresh,
                                 Instant now) {
         if (now == null || !complete(recorded) || !complete(fresh) || !fresh.expiresAt().isAfter(now))
             return Decision.UNAVAILABLE;
-        return sameLogicalSource(recorded, fresh) ? Decision.STRICT_MATCH : Decision.STRICT_MISMATCH;
+        return sameSourceAndDefinition(recorded, fresh)
+                ? Decision.SOURCE_DEFINITION_MATCH : Decision.SOURCE_OR_CONTEXT_MISMATCH;
     }
 
     /**
@@ -40,20 +45,22 @@ final class LiveSourceReplayPolicy {
         return Decision.LATEST_REVALIDATED;
     }
 
-    private static boolean sameLogicalSource(LiveSourceIdentity.ValidatedExecutionIdentity left,
-                                             LiveSourceIdentity.ValidatedExecutionIdentity right) {
+    /**
+     * Admission revision/generation describe a whole-registry observation, and principal names
+     * the validator. None is a durable source/definition equality key or an authorization check.
+     */
+    private static boolean sameSourceAndDefinition(LiveSourceIdentity.ValidatedExecutionIdentity left,
+                                                  LiveSourceIdentity.ValidatedExecutionIdentity right) {
         return left.sourceDigest().equals(right.sourceDigest())
+                && left.definitionDigest().equals(right.definitionDigest())
                 && left.packageId().equals(right.packageId())
-                && left.packageRegistryRevision().equals(right.packageRegistryRevision())
-                && left.packageRegistryGeneration() == right.packageRegistryGeneration()
                 && left.globalConfigPath().equals(right.globalConfigPath())
                 && left.environment().equals(right.environment())
                 && left.serverVersion().equals(right.serverVersion())
                 && left.serverCommit().equals(right.serverCommit())
                 && left.workerSchemaRegistryDigest().equals(right.workerSchemaRegistryDigest())
                 && left.packageLogicalPaths().equals(right.packageLogicalPaths())
-                && left.configLogicalPaths().equals(right.configLogicalPaths())
-                && left.principal().equals(right.principal());
+                && left.configLogicalPaths().equals(right.configLogicalPaths());
     }
 
     private static boolean complete(LiveSourceIdentity.ValidatedExecutionIdentity identity) {
@@ -68,6 +75,7 @@ final class LiveSourceReplayPolicy {
                 && token(identity.environment())
                 && token(identity.serverVersion())
                 && token(identity.serverCommit())
+                && !"unknown".equalsIgnoreCase(identity.serverCommit().trim())
                 && digest(identity.workerSchemaRegistryDigest())
                 && logicalPaths(identity.packageLogicalPaths())
                 && logicalPaths(identity.configLogicalPaths())
