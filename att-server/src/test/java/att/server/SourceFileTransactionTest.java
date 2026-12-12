@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.LinkedHashMap;
 import java.util.EnumSet;
@@ -121,10 +122,21 @@ class SourceFileTransactionTest {
 
     @Test void startupRecoveryCanPreservePackagePointerForLiveSourceReads() throws Exception {
         Path root=initialTree();
+        Path script=Files.createDirectories(root.resolve("tools")).resolve("verify.sh");
+        Files.writeString(script,"#!/bin/sh\nprintf '%s\\n' synthetic\n");
+        boolean posix=Files.getFileStore(root).supportsFileAttributeView("posix");
+        Set<PosixFilePermission> scriptMode=EnumSet.of(PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE,PosixFilePermission.OWNER_EXECUTE,
+                PosixFilePermission.GROUP_READ,PosixFilePermission.GROUP_EXECUTE);
+        if(posix)Files.setPosixFilePermissions(script,scriptMode);
         Path data=Files.createDirectories(temp.resolve("live-source-recovery-data"));
         SourceFileTransaction initial=new SourceFileTransaction(data,new SourcePublicationBarrier());
         Path active=initial.pin(PACKAGE,SCOPE,root);
-        Files.writeString(root.resolve("templates/a.yaml"),"external edit",StandardCharsets.UTF_8);
+        Path liveTemplate=root.resolve("templates/a.yaml");
+        Files.writeString(liveTemplate,"external edit",StandardCharsets.UTF_8);
+        FileTime liveTemplateTime=Files.getLastModifiedTime(liveTemplate);
+        FileTime scriptTime=Files.getLastModifiedTime(script);
+        byte[] scriptBytes=Files.readAllBytes(script);
 
         SourceFileTransaction restarted=new SourceFileTransaction(data,new SourcePublicationBarrier());
         assertEquals(0,restarted.recover(Map.of(PACKAGE+":"+SCOPE,root),ignored->{},false));
@@ -133,7 +145,14 @@ class SourceFileTransactionTest {
                 "Live-source startup recovery must leave the legacy Package pointer unchanged");
         assertFalse(restarted.configuredSourceMatchesActive(PACKAGE,SCOPE,root),
                 "The live/legacy divergence remains detectable for migration reconciliation");
-        assertEquals("external edit",Files.readString(root.resolve("templates/a.yaml")));
+        assertEquals("external edit",Files.readString(liveTemplate));
+        assertEquals(liveTemplateTime,Files.getLastModifiedTime(liveTemplate),
+                "Read-only recovery must not rewrite the configured source file");
+        assertArrayEquals(scriptBytes,Files.readAllBytes(script),
+                "Read-only recovery must not rewrite an externally managed executable");
+        assertEquals(scriptTime,Files.getLastModifiedTime(script));
+        if(posix)assertEquals(scriptMode,Files.getPosixFilePermissions(script),
+                "Read-only recovery must preserve externally managed executable bits");
     }
 
     @Test void centralRevisionCapturesOnlyApprovedConfigSourcesAndPreservesUnrelatedInstallationFiles() throws Exception {
