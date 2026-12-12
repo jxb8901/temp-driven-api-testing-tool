@@ -141,7 +141,8 @@ def diff_manifests(before: dict[str, object], after: dict[str, object]) -> list[
 
 def _source_revision_roots(root: Path) -> list[Path]:
     root = _absolute(root)
-    return sorted(root.parent.glob(f".{root.name}.att-source-revisions-*"), key=os.fspath)
+    prefix = f".{root.name}.att-source-revisions-"
+    return sorted((entry for entry in root.parent.iterdir() if entry.name.startswith(prefix)), key=os.fspath)
 
 
 def main() -> int:
@@ -165,13 +166,16 @@ def main() -> int:
     output = _absolute(args.output)
     scanned_roots = [package, config, data, _absolute(args.managed_source_root),
                      _absolute(args.managed_staging_root), _absolute(args.managed_metadata_root)]
-    if any(_is_within(output, root) for root in scanned_roots):
+    revisions = _source_revision_roots(package) + _source_revision_roots(config)
+    destination = output.resolve()
+    if any(_is_within(output, root) or _is_within(destination, root.resolve())
+           for root in scanned_roots + revisions):
         parser.error("--output must be outside every source/data root being scanned")
 
     categories = {
         "package_live": [package],
         "registered_config_live": [config],
-        "source_revision_store": _source_revision_roots(package) + _source_revision_roots(config),
+        "source_revision_store": revisions,
         "publication_history": [data / "package-source-history"],
         "source_transactions": [data / "source-transactions"],
         "legacy_job_source": [data / "job-source-closures"],
@@ -181,7 +185,12 @@ def main() -> int:
     }
     manifest = build_manifest(categories)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    try:
+        with output.open("x", encoding="utf-8") as stream:
+            json.dump(manifest, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+    except FileExistsError:
+        parser.error("--output must be a new evidence file")
     print(json.dumps({
         "output": os.fspath(output),
         "categories": {

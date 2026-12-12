@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Offline fixture checks for source-state manifest change detection."""
 
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +13,36 @@ from source_state_manifest import build_manifest, diff_manifests
 
 
 class SourceStateManifestTest(unittest.TestCase):
+    def test_cli_preserves_sources_and_existing_evidence(self):
+        with tempfile.TemporaryDirectory(prefix="att-manifest-cli-") as temporary:
+            base = Path(temporary)
+            package = base / "package[1]"
+            package.mkdir()
+            revisions = base / ".package[1].att-source-revisions-id"
+            revisions.mkdir()
+            pointer = revisions / "active"
+            pointer.write_text("original", encoding="utf-8")
+            alias = base / "alias"
+            alias.symlink_to(package, target_is_directory=True)
+            script = Path(__file__).with_name("source_state_manifest.py")
+            command = [sys.executable, "-B", script, "--package-root", package,
+                       "--registered-config-root", base / "config", "--data-dir", base / "data",
+                       "--managed-source-root", base / "managed", "--managed-staging-root", base / "stage",
+                       "--managed-metadata-root", base / "metadata", "--output"]
+            evidence = base / "before.json"
+            subprocess.run(command + [evidence], check=True, capture_output=True)
+            original = evidence.read_bytes()
+            stores = json.loads(original)["categories"]["source_revision_store"]
+            self.assertEqual([str(revisions)], [store["root"] for store in stores])
+            for output in (evidence, revisions / "new", alias / "new", pointer):
+                result = subprocess.run(command + [output], capture_output=True)
+                self.assertEqual(2, result.returncode, result.stderr)
+                self.assertIn(b"--output must", result.stderr)
+            self.assertEqual(original, evidence.read_bytes())
+            self.assertEqual("original", pointer.read_text(encoding="utf-8"))
+            self.assertFalse((package / "new").exists())
+            self.assertFalse((revisions / "new").exists())
+
     def test_mode_only_change_is_detected(self):
         with tempfile.TemporaryDirectory(prefix="att-source-manifest-") as temporary:
             root = Path(temporary) / "package"
