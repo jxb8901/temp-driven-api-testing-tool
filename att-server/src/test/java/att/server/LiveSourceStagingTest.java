@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -455,11 +456,11 @@ class LiveSourceStagingTest {
         ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(managedRoot);
         ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
                 fixture,store,"J0123456789ABCDEF",approval);
-        String intentDigest="9".repeat(64);
         try(JobStore jobs=jobStore(temp.resolve("real-h2-data"))) {
             Job job=ownedJob(candidate.jobId(),approval,definition);
+            String intentDigest=admissionDigest(job);
             ManagedSourceJobOwnershipAdapter lost=new ManagedSourceJobOwnershipAdapter(
-                    jobs,job,summaryJson(),true);
+                    jobs,job,summaryJson(),approval,true);
             assertThrows(IOException.class,()->store.acknowledgeOwnership(
                     candidate,approval,fixture.context,intentDigest,fixedClock(),lost));
             assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,store.inspect(candidate.handle()).state());
@@ -468,7 +469,7 @@ class LiveSourceStagingTest {
                     "The Job row remains committed after the lost acknowledgement");
 
             ManagedSourceJobOwnershipAdapter recovery=new ManagedSourceJobOwnershipAdapter(
-                    jobs,job,summaryJson(),false);
+                    jobs,job,summaryJson(),approval,false);
             ManagedSourcePromotionStore.OwnershipAcknowledgement acknowledgement=store.acknowledgeOwnership(
                     candidate,approval,fixture.context,intentDigest,Clock.fixed(EXPIRY,ZoneOffset.UTC),recovery);
             assertEquals(candidate.handle(),acknowledgement.intent().handle());
@@ -491,22 +492,16 @@ class LiveSourceStagingTest {
                 fixture,store,"J0123456789ABCDEF",approval);
         try(JobStore jobs=jobStore(temp.resolve("conflicting-h2-data"))) {
             Job job=ownedJob(candidate.jobId(),approval,definition);
-            ObjectNode summary=ServerRuntime.JSON.createObjectNode();
-            ObjectNode binding=summary.putObject(ManagedSourceJobOwnershipAdapter.BINDING_FIELD);
-            binding.put("schemaVersion",ManagedSourceJobOwnershipAdapter.BINDING_VERSION);
-            binding.put("jobId",candidate.jobId());
-            binding.put("handle","M"+"0".repeat(32));
-            binding.put("sourceDigest",candidate.sourceDigest());
-            binding.put("admissionIntentDigest","8".repeat(64));
-            ObjectNode approvalIdentity=summary.putObject(ManagedSourceJobOwnershipAdapter.APPROVAL_FIELD);
-            approvalIdentity.put("schemaVersion",ManagedSourceJobOwnershipAdapter.APPROVAL_VERSION);
-            approvalIdentity.put("executionFingerprint",approval.executionFingerprint());
-            approvalIdentity.put("definitionDigest",approval.definitionDigest());
-            jobs.insert(job,ServerRuntime.JSON.writeValueAsString(summary));
+            String intentDigest=admissionDigest(job);
+            JobSourceSnapshotOwnership.Binding other=new JobSourceSnapshotOwnership.Binding(
+                    candidate.jobId(), new JobSourceSnapshotOwnership.FinalizedManagedSource(
+                            "M"+"0".repeat(32), candidate.sourceDigest()));
+            jobs.insert(job, JobSourceSnapshotOwnership.addBindingToRequestSummary(
+                    summaryJson(), other, intentDigest));
 
-            ManagedSourceJobOwnershipAdapter h2=new ManagedSourceJobOwnershipAdapter(jobs,job,summaryJson());
+            ManagedSourceJobOwnershipAdapter h2=new ManagedSourceJobOwnershipAdapter(jobs,job,summaryJson(),approval);
             assertThrows(IOException.class,()->store.acknowledgeOwnership(
-                    candidate,approval,fixture.context,"8".repeat(64),fixedClock(),h2));
+                    candidate,approval,fixture.context,intentDigest,fixedClock(),h2));
             assertEquals(ManagedSourcePromotionStore.State.QUARANTINED,store.inspect(candidate.handle()).state());
             assertTrue(store.inspect(candidate.handle()).managedTreePresent(),
                     "A conflicting H2 binding retains the managed tree");
@@ -521,16 +516,82 @@ class LiveSourceStagingTest {
         ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
                 fixture,store,"J0123456789ABCDEF",approval);
         try(JobStore jobs=jobStore(temp.resolve("legacy-h2-data"))) {
-            jobs.insert(ownedJob(candidate.jobId(),approval,definition),"{}");
+            Job legacy=ownedJob(candidate.jobId(),approval,definition);
+            jobs.insert(legacy,summaryJson());
             ManagedSourceJobOwnershipAdapter h2=new ManagedSourceJobOwnershipAdapter(
-                    jobs,ownedJob(candidate.jobId(),approval,definition),summaryJson());
+                    jobs,ownedJob(candidate.jobId(),approval,definition),summaryJson(),approval);
+            String intentDigest=admissionDigest(ownedJob(candidate.jobId(),approval,definition));
             assertThrows(IOException.class,()->store.acknowledgeOwnership(
-                    candidate,approval,fixture.context,"7".repeat(64),fixedClock(),h2));
+                    candidate,approval,fixture.context,intentDigest,fixedClock(),h2));
             assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,store.inspect(candidate.handle()).state());
             assertEquals(ManagedSourcePromotionStore.DurableOwnershipState.UNKNOWN,
                     h2.lookup(new ManagedSourcePromotionStore.OwnershipIntent(candidate.jobId(),candidate.handle(),
-                            candidate.sourceDigest(),"7".repeat(64),approval.executionFingerprint(),
+                            candidate.sourceDigest(),intentDigest,approval.executionFingerprint(),
                             approval.definitionDigest())).state());
+        }
+    }
+
+    @Test void mismatchedDefinitionPrincipalOrWorkerInputWritesNoJobRow() throws Exception {
+        Fixture fixture=fixture(temp.resolve("mismatched-h2-admission"));
+        ObjectNode definition=runDefinition();
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY,definition);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("mismatched-h2-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF",approval);
+        try(JobStore jobs=jobStore(temp.resolve("mismatched-h2-data"))) {
+            ObjectNode otherDefinition=runDefinition();
+            ((com.fasterxml.jackson.databind.node.ArrayNode)otherDefinition.path("selection").path("caseIds"))
+                    .removeAll().add("suite.C2");
+            assertRejectedAdmission(store,jobs,candidate,approval,fixture,
+                    ownedJob(candidate.jobId(),approval,otherDefinition),summaryJson());
+
+            Job otherPrincipal=ownedJob(candidate.jobId(),approval,definition);
+            otherPrincipal=new Job(otherPrincipal.id,otherPrincipal.command,otherPrincipal.packageId,"other",
+                    otherPrincipal.request,otherPrincipal.events);
+            otherPrincipal.executionSpec=ownedJob(candidate.jobId(),approval,definition).executionSpec;
+            assertRejectedAdmission(store,jobs,candidate,approval,fixture,otherPrincipal,summaryJson());
+
+            Job otherWorker=ownedJob(candidate.jobId(),approval,definition);
+            otherWorker.request.environment="UAT";
+            assertRejectedAdmission(store,jobs,candidate,approval,fixture,otherWorker,summaryJson());
+        }
+    }
+
+    @Test void scheduledAdmissionRetryUsesTheNormalizedIntentDigest() throws Exception {
+        Fixture fixture=fixture(temp.resolve("scheduled-h2-retry"));
+        ObjectNode definition=runDefinition();
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(
+                fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY,definition,"load-schedule:nightly");
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("scheduled-h2-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF",approval);
+        try(JobStore jobs=jobStore(temp.resolve("scheduled-h2-data"))) {
+            Job first=ownedJob(candidate.jobId(),approval,definition,"load-schedule:nightly");
+            assertTrue(first.originatingScheduleId==null);
+            String intentDigest=admissionDigest(first);
+            assertEquals("nightly",first.originatingScheduleId);
+            ManagedSourceJobOwnershipAdapter h2=new ManagedSourceJobOwnershipAdapter(
+                    jobs,first,summaryJson(),approval);
+            store.acknowledgeOwnership(candidate,approval,fixture.context,intentDigest,fixedClock(),h2);
+
+            Job retry=ownedJob(candidate.jobId(),approval,definition,"load-schedule:nightly");
+            assertTrue(retry.originatingScheduleId==null);
+            assertEquals(intentDigest,admissionDigest(retry),
+                    "A scheduled retry normalizes to the same admission intent");
+            ManagedSourceJobOwnershipAdapter retryAdapter=new ManagedSourceJobOwnershipAdapter(
+                    jobs,retry,summaryJson(),approval);
+            store.acknowledgeOwnership(candidate,approval,fixture.context,intentDigest,
+                    Clock.fixed(EXPIRY,ZoneOffset.UTC),retryAdapter);
+            assertEquals(ManagedSourcePromotionStore.State.OWNED,store.inspect(candidate.handle()).state());
+
+            Job changed=ownedJob(candidate.jobId(),approval,definition,"load-schedule:nightly");
+            changed.scheduleOwner="other-owner";
+            ManagedSourceJobOwnershipAdapter changedAdapter=new ManagedSourceJobOwnershipAdapter(
+                    jobs,changed,summaryJson(),approval);
+            assertEquals(ManagedSourcePromotionStore.DurableOwnershipState.CONFLICT,
+                    changedAdapter.lookup(new ManagedSourcePromotionStore.OwnershipIntent(
+                            candidate.jobId(),candidate.handle(),candidate.sourceDigest(),intentDigest,
+                            approval.executionFingerprint(),approval.definitionDigest())).state());
         }
     }
 
@@ -623,8 +684,13 @@ class LiveSourceStagingTest {
 
     private static LiveSourceIdentity.ValidatedExecutionIdentity approval(Fixture fixture,List<String> packagePaths,
             List<String> configPaths,Instant expiresAt,ObjectNode definition) throws IOException {
+        return approval(fixture,packagePaths,configPaths,expiresAt,definition,"operator");
+    }
+
+    private static LiveSourceIdentity.ValidatedExecutionIdentity approval(Fixture fixture,List<String> packagePaths,
+            List<String> configPaths,Instant expiresAt,ObjectNode definition,String principal) throws IOException {
         String digest=LiveSourceIdentity.sourceDigest(fixture.context,packagePaths,configPaths);
-        return LiveSourceIdentity.bind(fixture.context,"operator",definition,expiresAt,
+        return LiveSourceIdentity.bind(fixture.context,principal,definition,expiresAt,
                 packagePaths,configPaths,digest,digest);
     }
 
@@ -641,12 +707,40 @@ class LiveSourceStagingTest {
 
     private static Job ownedJob(String jobId,LiveSourceIdentity.ValidatedExecutionIdentity approval,
                                 ObjectNode definition) throws Exception {
-        Job job=new Job(jobId,"run","pkg","operator",new att.server.api.WorkerRequest(),
+        return ownedJob(jobId,approval,definition,approval.principal());
+    }
+
+    private static Job ownedJob(String jobId,LiveSourceIdentity.ValidatedExecutionIdentity approval,
+                                ObjectNode definition,String principal) throws Exception {
+        att.server.api.WorkerRequest request=new att.server.api.WorkerRequest();
+        request.command="run";
+        request.environment=approval.environment();
+        Job job=new Job(jobId,"run","pkg",principal,request,
                 new JobEvents(Files.createTempFile("ownership-events-",".jsonl"),32));
         job.executionSpec=new JobExecutionSpec(definition,"a".repeat(64),null).json();
-        if(!approval.definitionDigest().equals(LiveSourceIdentity.definitionDigest(definition)))
-            throw new IOException("Test Job definition does not match the approved definition digest");
         return job;
+    }
+
+    private static String admissionDigest(Job job) throws Exception {
+        return JobStore.prepareSourceOwnershipAdmission(job,summaryJson()).digest();
+    }
+
+    private void assertRejectedAdmission(ManagedSourcePromotionStore store,JobStore jobs,
+            ManagedSourcePromotionStore.FinalizedCandidate candidate,
+            LiveSourceIdentity.ValidatedExecutionIdentity approval,Fixture fixture,
+            Job job,String summary) throws Exception {
+        job.replayIntent="replay-"+job.principal;
+        job.rerunOfJobId="J0000000000000001";
+        String intentDigest=admissionDigest(job);
+        ManagedSourceJobOwnershipAdapter h2=new ManagedSourceJobOwnershipAdapter(jobs,job,summary,approval);
+        assertThrows(IOException.class,()->store.acknowledgeOwnership(
+                candidate,approval,fixture.context,intentDigest,fixedClock(),h2));
+        assertNull(jobs.sourceOwnershipRow(candidate.jobId()),"A rejected admission writes no Job row");
+        assertNull(jobs.get(candidate.jobId()));
+        assertNull(jobs.replayJob(job.principal,job.replayIntent,job.rerunOfJobId),
+                "A rejected admission writes no replay intent");
+        assertEquals(ManagedSourcePromotionStore.State.QUARANTINED,store.inspect(candidate.handle()).state(),
+                "A mismatched Job is rejected before insert and the pending source is quarantined");
     }
 
     private static ObjectNode runDefinition() {

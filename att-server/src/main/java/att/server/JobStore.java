@@ -248,8 +248,24 @@ final class JobStore implements AutoCloseable {
         insert(job,summary,targets);
     }
     synchronized void insert(Job job,String summary,Set<Map<String,String>> targets) throws Exception {
+        normalizeScheduledProvenance(job);
+        insertNormalized(job,summary,targets);
+    }
+
+    private static void normalizeScheduledProvenance(Job job) {
         if(job.originatingScheduleId==null)job.originatingScheduleId=scheduledScheduleId(job.principal);
         if(job.originatingScheduleId!=null)job.submissionSource="scheduled";
+    }
+
+    /** Normalize JobStore-owned schedule fields once, before an immutable ownership intent is made. */
+    static JobSourceSnapshotOwnership.AdmissionIntent prepareSourceOwnershipAdmission(Job job,String summary)
+            throws Exception {
+        if(job==null)throw new IllegalArgumentException("A Job is required to prepare source ownership");
+        normalizeScheduledProvenance(job);
+        return JobSourceSnapshotOwnership.prepareAdmissionIntent(job,summary);
+    }
+
+    private void insertNormalized(Job job,String summary,Set<Map<String,String>> targets) throws Exception {
         try(Connection c=connect()) {
             c.setAutoCommit(false);
             try {
@@ -268,6 +284,73 @@ final class JobStore implements AutoCloseable {
                 }
                 c.commit();
             } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
+        }
+    }
+
+    /**
+     * Offline ownership handoff seam. It writes only opaque source metadata into the existing
+     * request_summary column, in the same transaction as the QUEUED Job row. ServerRuntime does
+     * not call this method: a future integration must first agree how a finalized managed handle
+     * is protected by the authoritative source store across this database commit.
+     */
+    synchronized void insertWithSourceOwnership(Job job, String summary, Set<Map<String,String>> targets,
+            JobSourceSnapshotOwnership.Binding binding) throws Exception {
+        if (job == null || binding == null || !binding.jobId().equals(job.id))
+            throw new IllegalArgumentException("Source ownership must identify the inserted Job");
+        JobSourceSnapshotOwnership.AdmissionIntent intent = prepareSourceOwnershipAdmission(job,summary);
+        insertWithSourceOwnership(job,summary,targets,binding,intent);
+    }
+
+    /** Inserts the exact normalized Job intent captured before the source-store callback began. */
+    synchronized void insertWithSourceOwnership(Job job, String summary, Set<Map<String,String>> targets,
+            JobSourceSnapshotOwnership.Binding binding, JobSourceSnapshotOwnership.AdmissionIntent intent)
+            throws Exception {
+        if (job == null || binding == null || intent == null || !binding.jobId().equals(job.id)
+                || !intent.jobId().equals(job.id))
+            throw new IllegalArgumentException("Source ownership must identify the inserted Job intent");
+        // Use the exact normalization values captured with the digest, even if a retry's Job
+        // was reconstructed from older in-memory defaults.
+        job.originatingScheduleId=intent.originatingScheduleId();
+        job.submissionSource=intent.submissionSource();
+        String enrichedSummary = JobSourceSnapshotOwnership.addBindingToRequestSummary(
+                summary, binding, intent.digest());
+        insertNormalized(job, enrichedSummary, targets);
+    }
+
+    /**
+     * Reads private source ownership metadata without adding it to public Job views. A missing row
+     * is positive absence at this database read; SQL failures propagate and must be treated as
+     * unknown by any future reconciliation caller.
+     */
+    synchronized JobSourceSnapshotOwnership.Lookup sourceOwnership(String jobId) throws Exception {
+        return readSourceOwnership(jobId, null);
+    }
+
+    /** Returns BOUND only when the persisted private intent proof matches this exact retry. */
+    synchronized JobSourceSnapshotOwnership.Lookup sourceOwnershipForAdmissionIntent(String jobId,
+            String expectedAdmissionIntentDigest) throws Exception {
+        if (expectedAdmissionIntentDigest == null)
+            return new JobSourceSnapshotOwnership.Lookup(
+                    JobSourceSnapshotOwnership.LookupState.INVALID_METADATA, null);
+        return readSourceOwnership(jobId, expectedAdmissionIntentDigest);
+    }
+
+    private JobSourceSnapshotOwnership.Lookup readSourceOwnership(String jobId,
+            String expectedAdmissionIntentDigest) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT request_summary FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);
+            try(ResultSet r=p.executeQuery()) {
+                if(!r.next()) return JobSourceSnapshotOwnership.absentJob();
+                String summary=r.getString(1);
+                JobSourceSnapshotOwnership.Lookup lookup = expectedAdmissionIntentDigest == null
+                        ? JobSourceSnapshotOwnership.fromRequestSummary(summary)
+                        : JobSourceSnapshotOwnership.fromRequestSummary(summary, expectedAdmissionIntentDigest);
+                if(lookup.state()==JobSourceSnapshotOwnership.LookupState.BOUND
+                        && !jobId.equals(lookup.binding().jobId()))
+                    return new JobSourceSnapshotOwnership.Lookup(
+                            JobSourceSnapshotOwnership.LookupState.INVALID_METADATA, null);
+                return lookup;
+            }
         }
     }
 
@@ -1795,15 +1878,17 @@ final class JobStore implements AutoCloseable {
      */
     synchronized SourceOwnershipRow sourceOwnershipRow(String jobId) throws Exception {
         try(Connection c=connect();PreparedStatement p=c.prepareStatement(
-                "SELECT request_summary,execution_spec FROM jobs WHERE job_id=?")) {
+                "SELECT request_summary,execution_spec,package_id,principal,command,environment FROM jobs WHERE job_id=?")) {
             p.setString(1,jobId);
             try(ResultSet r=p.executeQuery()) {
                 if(!r.next()) return null;
-                return new SourceOwnershipRow(r.getString(1), r.getString(2));
+                return new SourceOwnershipRow(r.getString(1), r.getString(2), r.getString(3),
+                        r.getString(4), r.getString(5), r.getString(6));
             }
         }
     }
-    record SourceOwnershipRow(String requestSummary, String executionSpec) { }
+    record SourceOwnershipRow(String requestSummary, String executionSpec, String packageId,
+                              String principal, String command, String environment) { }
     private Connection connect() throws Exception{if(closed)throw new IllegalStateException("Job store is closed");return DriverManager.getConnection(url,"sa","");}
     private static String text(Instant value){return value==null?null:value.toString();}
     private static String bounded(String s,int max){return s.length()<=max?s:s.substring(0,max);}

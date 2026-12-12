@@ -40,14 +40,18 @@ expires, while an expired unaccepted candidate cannot reach the H2 commit.
 5. Writes and reads back `OWNED` only after that proof. The acknowledgement grants no queue or
    Worker capability.
 
-The H2 adapter stores the #450 `sourceSnapshotOwnership` v2 binding in the existing Job
-`request_summary`, and stores the approved execution fingerprint and definition digest beside
-that binding. Public Job projections continue to omit those private fields. A missing Job row is
+The H2 adapter uses the shared #450 admission-intent digest and `sourceSnapshotOwnership` v2
+codec. Before the Job transaction it checks the Job package, principal, environment, Worker
+command/environment, and the definition digest recomputed from the execution spec against the
+approved identity. The admission-intent digest must be the digest of that normalized Job, not a
+caller-chosen value. A mismatch returns conflict and writes no Job row, ownership metadata, or
+replay intent. Public Job projections continue to omit the private binding. A missing Job row is
 confirmed absence. A legacy row, malformed metadata, or failed read is unknown and leaves the
-candidate `PENDING_DB`. A present row bound to a different handle, digest, intent, or approved
-definition is a conflict: the pending candidate is quarantined and retained. A commit that
-succeeds before its acknowledgement is lost is recovered by the next exact readback; the Job
-row is not inserted again.
+candidate `PENDING_DB`. A present row bound to a different handle, digest, intent, owner, or
+approved definition is a conflict: the pending candidate is quarantined and retained. A commit
+that succeeds before its acknowledgement is lost is recovered by the next exact readback; the
+Job row is not inserted again. A scheduled retry normalizes the same schedule provenance before
+the intent digest is compared.
 
 The later #450 coordinator must keep one lock order: the store's canonical-root JVM mutex, the
 store's OS file lock, then the synchronized JobStore/H2 transaction. Code holding a JobStore
