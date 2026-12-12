@@ -6,7 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import att.server.api.source.SourceManagementContracts.RevisionIdentity;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import att.exec.ManagedSourceDigest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
@@ -36,11 +36,10 @@ import java.util.TreeSet;
  */
 final class LiveSourceIdentity {
     static final String VERSION = "att-live-execution-identity/v1";
-    private static final String SOURCE_VERSION = "att-live-source-closure/v2";
-    static final int MAX_FILES = 20_000;
+    static final int MAX_FILES = ManagedSourceDigest.MAX_FILES;
     private static final int MAX_DEFINITION_BYTES = 256 * 1024;
-    static final long MAX_FILE_BYTES = 64L * 1024L * 1024L;
-    static final long MAX_TOTAL_BYTES = 512L * 1024L * 1024L;
+    static final long MAX_FILE_BYTES = ManagedSourceDigest.MAX_FILE_BYTES;
+    static final long MAX_TOTAL_BYTES = ManagedSourceDigest.MAX_TOTAL_BYTES;
 
     private LiveSourceIdentity() { }
 
@@ -77,9 +76,7 @@ final class LiveSourceIdentity {
             throw new IOException("The configured Global Config file is missing from the selected source closure");
 
         MessageDigest digest = sha256();
-        text(digest, SOURCE_VERSION);
-        text(digest, packageId == null ? "shared-configuration" : packageId);
-        text(digest, logicalConfigPath);
+        ManagedSourceDigest.header(digest,packageId,logicalConfigPath);
         long[] totalBytes = {0};
         int[] fileCount = {0};
         if (pkg != null) updateEntries(digest, "package", pkg, packagePaths, totalBytes, fileCount);
@@ -312,12 +309,7 @@ final class LiveSourceIdentity {
             if (before.size() > MAX_FILE_BYTES || (totalBytes[0] += before.size()) > MAX_TOTAL_BYTES)
                 throw new IOException("Selected source closure exceeds its byte limit");
             long modeBefore = modeFingerprint(file);
-            text(digest, namespace);
-            text(digest, logicalPath);
-            digest.update((byte) 'F');
-            digest.update(ByteBuffer.allocate(Long.BYTES).putLong(before.size()).array());
-            digest.update((byte) 'M');
-            digest.update(ByteBuffer.allocate(Long.BYTES).putLong(modeBefore).array());
+            ManagedSourceDigest.entry(digest,namespace,logicalPath,before.size(),modeBefore);
             long readBytes = 0;
             try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] buffer = new byte[8192];
@@ -344,12 +336,7 @@ final class LiveSourceIdentity {
 
     static long modeFingerprint(Path file) throws IOException {
         try {
-            Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS);
-            long bits = 0x100L;
-            PosixFilePermission[] ordered = PosixFilePermission.values();
-            for (int index = 0; index < ordered.length; index++)
-                if (permissions.contains(ordered[index])) bits |= 1L << index;
-            return bits;
+            return ManagedSourceDigest.posixMode(file);
         } catch (UnsupportedOperationException unsupportedPosix) {
             DosFileAttributeView view = Files.getFileAttributeView(file, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
             if (view == null) throw new IOException("Reliable selected-file mode metadata is unavailable", unsupportedPosix);
@@ -520,11 +507,6 @@ final class LiveSourceIdentity {
 
     private static void nullable(ObjectNode node, String name, String value) {
         if (value == null) node.putNull(name); else node.put(name, value);
-    }
-
-    private static void text(MessageDigest digest, String value) {
-        digest.update(value.getBytes(StandardCharsets.UTF_8));
-        digest.update((byte) 0);
     }
 
     private static MessageDigest sha256() throws IOException {

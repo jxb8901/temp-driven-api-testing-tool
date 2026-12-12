@@ -126,15 +126,15 @@ class WorkerManagedSourceHandoffGapTest {
         long limit=64L*1024*1024;
         try(java.io.RandomAccessFile file=new java.io.RandomAccessFile(config.resolve("config.yaml").toFile(),"rw")) {
             file.setLength(limit+1);
-            assertThrows(IOException.class,()->WorkerSourceSnapshot.checkManagedLimits(pkg,config));
+            assertThrows(IOException.class,()->att.exec.ManagedSourceDigest.checkLimits(pkg,config));
             file.setLength(limit);
         }
         for(int i=0;i<7;i++)try(java.io.RandomAccessFile file=new java.io.RandomAccessFile(pkg.resolve("input"+i).toFile(),"rw")) {
             file.setLength(limit);
         }
-        WorkerSourceSnapshot.checkManagedLimits(pkg,config);
+        att.exec.ManagedSourceDigest.checkLimits(pkg,config);
         Files.write(pkg.resolve("extra"),new byte[]{1});
-        assertThrows(IOException.class,()->WorkerSourceSnapshot.checkManagedLimits(pkg,config));
+        assertThrows(IOException.class,()->att.exec.ManagedSourceDigest.checkLimits(pkg,config));
     }
 
     private static String repeatedHex(char value) {

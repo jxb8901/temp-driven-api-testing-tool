@@ -48,10 +48,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
     private final String executionTreeFingerprint;
     private final AutoCloseable planRegistration;
     private final boolean managed;
-    private final String packageTreeDigest;
-    private final String configTreeDigest;
-    private final String packageExecutableDigest;
-    private final String configExecutableDigest;
+    private final String approvedSourceDigest;
     private final String managedPlansDigest;
     private volatile WatchService mutationWatcher;
     private volatile Thread mutationMonitor;
@@ -62,14 +59,12 @@ final class WorkerSourceSnapshot implements AutoCloseable {
     private WorkerSourceSnapshot(Path directory, Path packageRoot, Path configRoot, Path configPath,
                                  String packageId, JsonNode manifest,String executionTreeFingerprint,
                                  AutoCloseable planRegistration, boolean managed,
-                                 String packageTreeDigest, String configTreeDigest,
-                                 String packageExecutableDigest, String configExecutableDigest,
+                                 String approvedSourceDigest,
                                  String managedPlansDigest) {
         this.directory=directory;this.packageRoot=packageRoot;this.configRoot=configRoot;
         this.configPath=configPath;this.packageId=packageId;this.manifest=manifest;
         this.executionTreeFingerprint=executionTreeFingerprint;this.planRegistration=planRegistration;
-        this.managed=managed;this.packageTreeDigest=packageTreeDigest;this.configTreeDigest=configTreeDigest;
-        this.packageExecutableDigest=packageExecutableDigest;this.configExecutableDigest=configExecutableDigest;
+        this.managed=managed;this.approvedSourceDigest=approvedSourceDigest;
         this.managedPlansDigest=managedPlansDigest;
     }
 
@@ -136,8 +131,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
             String executionTreeFingerprint=executionTreeFingerprint(directory);
             return new WorkerSourceSnapshot(directory,packageRoot,configRoot,configPath,packageId,manifest,
                     executionTreeFingerprint,planRegistration,false,
-                    manifest.path("packageTreeDigest").asText(),manifest.path("configTreeDigest").asText(),
-                    manifest.path("packageExecutableDigest").asText(),manifest.path("configExecutableDigest").asText(),null);
+                    null,null);
         } catch(Exception failure) {
             if(planRegistration!=null)try{planRegistration.close();}catch(Exception cleanup){failure.addSuppressed(cleanup);}
             if(failure instanceof IOException)throw (IOException)failure;
@@ -179,7 +173,6 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         Collections.sort(names);
         if (!java.util.Arrays.asList("config","file-plans.bin","package").equals(names))
             throw new IOException("The mounted managed-source tree contains an unexpected entry");
-        checkManagedLimits(packageRoot,configRoot);
         byte[] compiledPlans;
         try(InputStream input=Files.newInputStream(plans,LinkOption.NOFOLLOW_LINKS)) {
             compiledPlans=readBounded(input,128L*1024L*1024L);
@@ -197,18 +190,16 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         if (configPath==null||!configPath.startsWith(configRoot.toAbsolutePath().normalize())
                 ||Files.isSymbolicLink(configPath)||!Files.isRegularFile(configPath,LinkOption.NOFOLLOW_LINKS))
             throw new IOException("The Worker Config file is unavailable in the managed tree");
+        att.exec.ManagedSourceDigest.verify(packageId,packageRoot,configRoot,configPath,request.managedSourceDigest);
         AutoCloseable planRegistration=null;
         try {
             FileExpressionResolver.FileExpressionSnapshot restored=
                     FileExpressionResolver.FileExpressionSnapshot.open(packageRoot,compiledPlans);
             planRegistration=FileExpressionResolver.registerApprovedSnapshot(packageRoot,restored);
             JsonNode manifest=JSON.createObjectNode().put("packageId",packageId);
-            String packageDigest=treeDigest(packageRoot),configDigest=treeDigest(configRoot);
-            String packageModes=executableDigestTree(packageRoot),configModes=executableDigestTree(configRoot);
             String executionFingerprint=executionTreeFingerprint(directory);
             return new WorkerSourceSnapshot(directory,packageRoot,configRoot,configPath,packageId,manifest,
-                    executionFingerprint,planRegistration,true,packageDigest,configDigest,packageModes,
-                    configModes,plansDigest);
+                    executionFingerprint,planRegistration,true,request.managedSourceDigest,plansDigest);
         } catch (Exception failure) {
             if (planRegistration!=null) try { planRegistration.close(); }
             catch (Exception cleanup) { failure.addSuppressed(cleanup); }
@@ -314,35 +305,12 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         return hex(digest.digest());
     }
 
-    // Match the admission limits across both source domains before allocating digest entries.
-    static void checkManagedLimits(Path packageRoot,Path configRoot) throws IOException {
-        SimpleFileVisitor<Path> budget=new SimpleFileVisitor<Path>() {
-            int files, directories;
-            long bytes;
-            @Override public FileVisitResult preVisitDirectory(Path path,BasicFileAttributes attrs) throws IOException {
-                if(++directories>40002)throw new IOException("Managed source exceeds its directory limit");
-                return FileVisitResult.CONTINUE;
-            }
-            @Override public FileVisitResult visitFile(Path path,BasicFileAttributes attrs) throws IOException {
-                if(!attrs.isRegularFile() || ++files>20000 || attrs.size()>64L*1024*1024
-                        || (bytes+=attrs.size())>512L*1024*1024)
-                    throw new IOException("Managed source contains an unsupported file or exceeds its limits");
-                return FileVisitResult.CONTINUE;
-            }
-        };
-        Files.walkFileTree(packageRoot,budget);
-        Files.walkFileTree(configRoot,budget);
-    }
-
     void verifyUnchanged() throws IOException {
         if(managed) {
-            checkManagedLimits(packageRoot,configRoot);
+            att.exec.ManagedSourceDigest.verify(packageId,packageRoot,configRoot,configPath,approvedSourceDigest);
             Path plans=directory.resolve("file-plans.bin");
             if(changedDuringExecution||!Files.isRegularFile(plans,LinkOption.NOFOLLOW_LINKS)
-                    ||Files.size(plans)>128L*1024L*1024L||!packageTreeDigest.equals(treeDigest(packageRoot))
-                    ||!configTreeDigest.equals(treeDigest(configRoot))
-                    ||!packageExecutableDigest.equals(executableDigestTree(packageRoot))
-                    ||!configExecutableDigest.equals(executableDigestTree(configRoot))
+                    ||Files.size(plans)>128L*1024L*1024L
                     ||!managedPlansDigest.equals(digestFile(plans))
                     ||!executionTreeFingerprint.equals(executionTreeFingerprint(directory)))
                 throw sourceChanged();

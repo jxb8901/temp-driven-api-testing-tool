@@ -91,6 +91,12 @@ class LiveSourceStagingTest {
                     Files.getPosixFilePermissions(metadata),"Compiled plan metadata must be owner-private");
             assertDoesNotThrow(()->att.template.FileExpressionResolver.FileExpressionSnapshot.open(
                     staged.packageRoot,Files.readAllBytes(metadata)));
+            Path config=staged.configRoot.resolve(approval.globalConfigPath());
+            att.exec.ManagedSourceDigest.verify(approval.packageId(),staged.packageRoot,staged.configRoot,
+                    config,approval.sourceDigest());
+            Files.writeString(staged.packageRoot.resolve("templates/use.yaml"),"name: changed\n");
+            assertThrows(IOException.class,()->att.exec.ManagedSourceDigest.verify(approval.packageId(),
+                    staged.packageRoot,staged.configRoot,config,approval.sourceDigest()));
         }
         assertFalse(Files.exists(stagedDirectory),"Closing the disposable capture removes its staged plan metadata");
     }
