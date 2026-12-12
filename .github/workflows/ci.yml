@@ -89,6 +89,7 @@ jobs:
 
       - name: Verify Java 8 modules
         env:
+          ATT_TEST_MANAGED_MOUNT: "1"
           # Warm already jittered; keep the verify step responsive once deps are local.
           ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
           ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"

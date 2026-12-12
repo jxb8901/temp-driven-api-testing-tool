@@ -138,6 +138,52 @@ class SourceSnapshotIsolationTest {
                 Arrays.asList("/bin/echo"), incomplete, output, null, "Linux", "/usr/bin/bwrap"));
     }
 
+    @Test void linuxManagedMountProtectsScratchInputsAndAllowsOnlyJobOutput() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("1".equals(System.getenv("ATT_TEST_MANAGED_MOUNT")),
+                "Requires the Linux CI runner with bubblewrap configured");
+        Path data=Files.createDirectory(temporary.resolve("data"));
+        Path live=Files.createDirectory(temporary.resolve("live"));
+        Path config=Files.createDirectory(temporary.resolve("global"));
+        Path home=Files.createDirectory(temporary.resolve("home"));
+        Path tree=Files.createDirectories(data.resolve("sources/owned"));
+        Path output=Files.createDirectories(data.resolve("jobs/one/output"));
+        Files.createDirectory(tree.resolve("config"));
+        Path file=Files.createDirectory(tree.resolve("package")).resolve("fixture");
+        Files.write(file,new byte[]{42});
+        List<String> worker=new ArrayList<String>(Arrays.asList(
+                Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
+                Paths.get(MountCheck.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(),
+                MountCheck.class.getName()));
+        for(Path root:Arrays.asList(data,live,config,home)) {
+            worker.add(Files.write(root.resolve("private-fixture"),new byte[]{7}).toRealPath().toString());
+        }
+        List<String> plan=SourceSnapshotIsolation.managedCommandPlan(worker,tree,output,
+                new SourceSnapshotIsolation.ProtectedRoots(data,Arrays.asList(live),config,home),
+                System.getProperty("os.name"));
+        ProcessBuilder builder=new ProcessBuilder(plan).inheritIO();
+        builder.environment().put("ATT_FIXTURE_PARENT_ONLY","present");
+        Process child=builder.start();
+        try {
+            assertTrue(child.waitFor(30,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0,child.exitValue());
+            assertEquals(42,Files.readAllBytes(file)[0]);
+            assertEquals(42,Files.readAllBytes(output.resolve("result"))[0]);
+        } finally {
+            if(child.isAlive())child.destroyForcibly().waitFor();
+        }
+    }
+
+    public static final class MountCheck {
+        public static void main(String[] args) throws Exception {
+            if(System.getenv("ATT_FIXTURE_PARENT_ONLY")!=null)throw new AssertionError("Inherited environment");
+            for(String hidden:args)if(!Files.notExists(Paths.get(hidden)))throw new AssertionError("Visible fixture");
+            Path input=Paths.get("/att-managed-source/package/fixture");
+            byte[] bytes=Files.readAllBytes(input);
+            if(!Files.getFileStore(input).isReadOnly())throw new AssertionError("Writable source mount");
+            Files.write(Paths.get("/att-output/result"),bytes);
+        }
+    }
+
     private static boolean hasReadOnlyBind(List<String> command, Path source, Path destination) {
         for (int index = 0; index + 2 < command.size(); index++) {
             if ("--ro-bind".equals(command.get(index))
