@@ -248,8 +248,24 @@ final class JobStore implements AutoCloseable {
         insert(job,summary,targets);
     }
     synchronized void insert(Job job,String summary,Set<Map<String,String>> targets) throws Exception {
+        normalizeScheduledProvenance(job);
+        insertNormalized(job,summary,targets);
+    }
+
+    private static void normalizeScheduledProvenance(Job job) {
         if(job.originatingScheduleId==null)job.originatingScheduleId=scheduledScheduleId(job.principal);
         if(job.originatingScheduleId!=null)job.submissionSource="scheduled";
+    }
+
+    /** Normalize JobStore-owned schedule fields once, before an immutable ownership intent is made. */
+    static JobSourceSnapshotOwnership.AdmissionIntent prepareSourceOwnershipAdmission(Job job,String summary)
+            throws Exception {
+        if(job==null)throw new IllegalArgumentException("A Job is required to prepare source ownership");
+        normalizeScheduledProvenance(job);
+        return JobSourceSnapshotOwnership.prepareAdmissionIntent(job,summary);
+    }
+
+    private void insertNormalized(Job job,String summary,Set<Map<String,String>> targets) throws Exception {
         try(Connection c=connect()) {
             c.setAutoCommit(false);
             try {
@@ -281,9 +297,24 @@ final class JobStore implements AutoCloseable {
             JobSourceSnapshotOwnership.Binding binding) throws Exception {
         if (job == null || binding == null || !binding.jobId().equals(job.id))
             throw new IllegalArgumentException("Source ownership must identify the inserted Job");
-        String intentDigest = JobSourceSnapshotOwnership.admissionIntentDigest(job, summary);
-        String enrichedSummary = JobSourceSnapshotOwnership.addBindingToRequestSummary(summary, binding, intentDigest);
-        insert(job, enrichedSummary, targets);
+        JobSourceSnapshotOwnership.AdmissionIntent intent = prepareSourceOwnershipAdmission(job,summary);
+        insertWithSourceOwnership(job,summary,targets,binding,intent);
+    }
+
+    /** Inserts the exact normalized Job intent captured before the source-store callback began. */
+    synchronized void insertWithSourceOwnership(Job job, String summary, Set<Map<String,String>> targets,
+            JobSourceSnapshotOwnership.Binding binding, JobSourceSnapshotOwnership.AdmissionIntent intent)
+            throws Exception {
+        if (job == null || binding == null || intent == null || !binding.jobId().equals(job.id)
+                || !intent.jobId().equals(job.id))
+            throw new IllegalArgumentException("Source ownership must identify the inserted Job intent");
+        // Use the exact normalization values captured with the digest, even if a retry's Job
+        // was reconstructed from older in-memory defaults.
+        job.originatingScheduleId=intent.originatingScheduleId();
+        job.submissionSource=intent.submissionSource();
+        String enrichedSummary = JobSourceSnapshotOwnership.addBindingToRequestSummary(
+                summary, binding, intent.digest());
+        insertNormalized(job, enrichedSummary, targets);
     }
 
     /**

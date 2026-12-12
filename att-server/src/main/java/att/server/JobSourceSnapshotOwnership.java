@@ -64,6 +64,16 @@ final class JobSourceSnapshotOwnership {
         }
     }
 
+    /** Transient immutable value captured after JobStore normalization and before source-store I/O. */
+    record AdmissionIntent(String jobId, String digest, String originatingScheduleId, String submissionSource) {
+        AdmissionIntent {
+            if (jobId == null || !JOB_ID.matcher(jobId).matches())
+                throw new IllegalArgumentException("Admission intent Job id is invalid");
+            requireDigest(digest, "Admission intent digest is invalid");
+            Objects.requireNonNull(submissionSource, "normalized submission source is required");
+        }
+    }
+
     enum LookupState { JOB_ABSENT_CONFIRMED, LEGACY_NO_BINDING, INVALID_METADATA, BOUND }
 
     /** A failed database read is thrown by the adapter and must be mapped to UNKNOWN, never to absence. */
@@ -160,6 +170,11 @@ final class JobSourceSnapshotOwnership {
 
         byte[] canonicalBytes = ServerRuntime.JSON.writeValueAsBytes(canonicalize(intent));
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonicalBytes));
+    }
+
+    static AdmissionIntent prepareAdmissionIntent(Job job, String requestSummary) throws Exception {
+        return new AdmissionIntent(job.id, admissionIntentDigest(job, requestSummary),
+                job.originatingScheduleId, job.submissionSource);
     }
 
     private static void putNullable(ObjectNode target, String name, String value) {

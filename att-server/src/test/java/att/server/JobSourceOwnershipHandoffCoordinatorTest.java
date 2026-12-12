@@ -68,6 +68,76 @@ class JobSourceOwnershipHandoffCoordinatorTest {
         }
     }
 
+    @Test void scheduledPrincipalIsNormalizedBeforeDigestAndRetriesSameAndRecoveredJob() throws Exception {
+        ServerConfig config = config("scheduled-intent");
+        String scheduleId = "SCHED-RETRY";
+        String occurrenceId = "OCC-RETRY-1";
+        Job scheduled = scheduledJob(config, JOB_ID, scheduleId, occurrenceId);
+        assertNull(scheduled.originatingScheduleId);
+        assertEquals("manual", scheduled.submissionSource);
+
+        try (JobStore store = new JobStore(config)) {
+            JobSourceOwnershipHandoffCoordinator.Result first =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT), store, BINDING,
+                            scheduled, "{}", Set.of());
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED, first.outcome());
+            assertEquals(scheduleId, scheduled.originatingScheduleId);
+            assertEquals("scheduled", scheduled.submissionSource);
+            assertEquals(scheduleId, store.get(JOB_ID).get("originatingScheduleId"));
+            assertEquals("scheduled", store.get(JOB_ID).get("submissionSource"));
+
+            // Reentry with the same mutable Job sees the normalized values and the original intent digest.
+            JobSourceOwnershipHandoffCoordinator.Result sameObjectRetry =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT), store, BINDING,
+                            scheduled, "{}", Set.of());
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED, sameObjectRetry.outcome());
+
+            // Reconstruct the persisted provenance as startup recovery would; the initial in-memory defaults
+            // were different, but the normalized schedule identity and occurrence are the same.
+            Job recovered = scheduledJob(config, JOB_ID, scheduleId, occurrenceId);
+            Map<String,String> privateSpec = store.executionSpec(JOB_ID);
+            Map<String,Object> row = store.get(JOB_ID);
+            recovered.executionSpec = privateSpec.get("spec");
+            recovered.originatingScheduleId = String.valueOf(privateSpec.get("originatingScheduleId"));
+            recovered.submissionSource = String.valueOf(row.get("submissionSource"));
+            recovered.scheduleOwner = (String)row.get("scheduleOwner");
+            recovered.executionPrincipal = (String)row.get("executionPrincipal");
+            recovered.submittedBy = (String)row.get("submittedBy");
+            recovered.triggeredBy = (String)row.get("triggeredBy");
+            JobSourceOwnershipHandoffCoordinator.Result recoveredRetry =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT), store, BINDING,
+                            recovered, "{}", Set.of());
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED, recoveredRetry.outcome());
+        }
+    }
+
+    @Test void scheduledIntentStillRejectsDifferentOccurrenceOrOwner() throws Exception {
+        ServerConfig config = config("scheduled-conflicts");
+        Job scheduled = scheduledJob(config, JOB_ID, "SCHED-CONFLICT", "OCC-1");
+        try (JobStore store = new JobStore(config)) {
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED,
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT), store, BINDING,
+                            scheduled, "{}", Set.of()).outcome());
+
+            Job otherOccurrence = scheduledJob(config, JOB_ID, "SCHED-CONFLICT", "OCC-2");
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.QUARANTINED,
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT), store, BINDING,
+                            otherOccurrence, "{}", Set.of()).outcome());
+
+            Job otherOwner = scheduledJob(config, JOB_ID, "SCHED-CONFLICT", "OCC-1");
+            otherOwner.scheduleOwner = "another-owner";
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.QUARANTINED,
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT), store, BINDING,
+                            otherOwner, "{}", Set.of()).outcome());
+        }
+    }
+
     @Test void sameSourceAndBindingWithDifferentCanonicalDefinitionIsNotAcknowledged() throws Exception {
         ServerConfig config = config("definition-conflict");
         TestSourcePort port = new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT);
@@ -219,6 +289,17 @@ class JobSourceOwnershipHandoffCoordinatorTest {
     private Job job(ServerConfig config, String id, String principal) throws Exception {
         return new Job(id, "run", "p", principal, new WorkerRequest(),
                 new JobEvents(config.dataDir.resolve("jobs").resolve(id).resolve("events.jsonl"), 100));
+    }
+
+    private Job scheduledJob(ServerConfig config, String id, String scheduleId, String occurrenceId) throws Exception {
+        Job job = new Job(id, "load", "p", "load-schedule:" + scheduleId, new WorkerRequest(),
+                new JobEvents(config.dataDir.resolve("jobs").resolve(id).resolve("events.jsonl"), 100));
+        job.scheduleOccurrenceId = occurrenceId;
+        job.scheduleOwner = "schedule-owner";
+        job.executionPrincipal = "runner";
+        job.submittedBy = "scheduler";
+        job.triggeredBy = "timer";
+        return job;
     }
 
     private static String executionSpec(String definitionName) throws Exception {
