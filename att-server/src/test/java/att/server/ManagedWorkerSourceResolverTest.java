@@ -85,8 +85,16 @@ class ManagedWorkerSourceResolverTest {
             ManagedWorkerSourceResolver.ResolvedManagedWorkerSource resolved=ManagedWorkerSourceResolver.resolve(
                     store,ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2);
             assertEquals("name: approved\n",Files.readString(resolved.packageRoot().resolve("templates/use.yaml")));
-            assertEquals(jobs.sourceOwnership(candidate.jobId()).binding().source().handle(),
-                    resolved.handoff().handle());
+            var ownership=jobs.sourceOwnership(candidate.jobId());
+            assertEquals(JobSourceSnapshotOwnership.LookupState.BOUND,ownership.state());
+            assertEquals(ManagedSourcePromotionStore.State.OWNED,store.inspect(candidate.handle()).state());
+            var durable=ownership.binding().source();
+            assertEquals(durable.handle(),resolved.handoff().handle());
+            assertEquals(durable.sourceDigest(),resolved.handoff().sourceDigest());
+            att.exec.ManagedSourceDigest.verify(approval.packageId(),resolved.packageRoot(),resolved.configRoot(),
+                    resolved.configPath(),durable.sourceDigest());
+            assertThrows(IOException.class,()->att.exec.ManagedSourceDigest.verify(approval.packageId(),
+                    fixture.packageRoot,resolved.configRoot(),resolved.configPath(),durable.sourceDigest()));
         }
     }
 
