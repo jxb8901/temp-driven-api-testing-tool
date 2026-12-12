@@ -18,6 +18,7 @@ import java.time.ZoneOffset;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -195,6 +196,224 @@ class LiveSourceStagingTest {
                 "The suspect managed tree is retained for reconciliation");
     }
 
+    @Test void readsLegacyPendingManifestAndUpgradesItWithoutInventingOwnership() throws Exception {
+        Fixture fixture=fixture(temp.resolve("legacy-pending-manifest"));
+        Path managedRoot=temp.resolve("legacy-pending-store");
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(managedRoot);
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF");
+        Path manifestPath=managedRoot.resolve("metadata").resolve(candidate.handle()+".json");
+        ObjectNode legacy=(ObjectNode)ServerRuntime.JSON.readTree(Files.readAllBytes(manifestPath));
+        legacy.put("schemaVersion","att-managed-source-promotion/v1");
+        legacy.remove("admissionIntentDigest");
+        Files.write(manifestPath,ServerRuntime.JSON.writeValueAsBytes(legacy));
+
+        assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,store.inspect(candidate.handle()).state());
+        store.quarantine(candidate);
+        ManagedSourcePromotionStore.ManifestSnapshot quarantined=store.inspect(candidate.handle());
+        assertEquals(ManagedSourcePromotionStore.State.QUARANTINED,quarantined.state());
+        assertTrue(quarantined.admissionIntentDigest()==null);
+        ObjectNode upgraded=(ObjectNode)ServerRuntime.JSON.readTree(Files.readAllBytes(manifestPath));
+        assertEquals(ManagedSourcePromotionStore.MANIFEST_VERSION,upgraded.path("schemaVersion").asText());
+        assertTrue(Files.isDirectory(managedRoot.resolve("managed").resolve(candidate.handle())),
+                "Legacy pending data remains retained during metadata upgrade");
+    }
+
+    @Test void ownedIntegrityUsesExactBoundIdentityAndRemainsVerifiableAfterApprovalExpiry() throws Exception {
+        Fixture fixture=fixture(temp.resolve("owned-integrity-after-expiry"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        Path managedRoot=temp.resolve("owned-integrity-store");
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(managedRoot);
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF");
+        String intentDigest="d".repeat(64);
+        AtomicInteger commitCalls=new AtomicInteger();
+        AtomicInteger readCalls=new AtomicInteger();
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=new ManagedSourcePromotionStore.DurableOwnershipPort() {
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                if(readCalls.incrementAndGet()==1)
+                    return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                            ManagedSourcePromotionStore.DurableOwnershipState.ABSENT_CONFIRMED,null);
+                return boundLookup(intent);
+            }
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                commitCalls.incrementAndGet();
+                return boundLookup(intent);
+            }
+        };
+
+        ManagedSourcePromotionStore.OwnershipAcknowledgement acknowledgement=store.acknowledgeOwnership(
+                candidate,approval,intentDigest,fixedClock(),h2);
+        assertEquals(candidate.handle(),acknowledgement.intent().handle());
+        ManagedSourcePromotionStore.ManifestSnapshot owned=store.inspect(candidate.handle());
+        assertEquals(ManagedSourcePromotionStore.State.OWNED,owned.state());
+        assertEquals(intentDigest,owned.admissionIntentDigest());
+        assertEquals(1,commitCalls.get());
+        assertEquals(1,readCalls.get());
+
+        Files.writeString(fixture.packageRoot.resolve("templates/use.yaml"),"name: changed live source\n");
+        assertDoesNotThrow(()->store.verifyOwnedCapture(candidate,approval,intentDigest,h2),
+                "An accepted capture remains verifiable after approval expiry and live-source drift");
+        assertEquals(2,readCalls.get());
+        assertDoesNotThrow(()->store.acknowledgeOwnership(candidate,approval,intentDigest,
+                        Clock.fixed(EXPIRY,ZoneOffset.UTC),h2),
+                "An existing OWNED row can be read back after approval expiry without a second admission");
+        assertEquals(1,commitCalls.get(),"An OWNED retry never repeats the Job admission transaction");
+        assertEquals(3,readCalls.get());
+
+        Path capturedFile=managedRoot.resolve("managed").resolve(candidate.handle())
+                .resolve("package/templates/use.yaml");
+        Files.writeString(capturedFile,"tampered accepted capture\n");
+        assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                ()->store.verifyOwnedCapture(candidate,approval,intentDigest,h2),
+                "Owned verification still enforces captured bytes and modes");
+    }
+
+    @Test void expiredPendingCandidateCannotReachH2OwnershipCommit() throws Exception {
+        Fixture fixture=fixture(temp.resolve("expired-pending-candidate"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("expired-pending-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF");
+        AtomicInteger commitCalls=new AtomicInteger();
+        AtomicInteger lookupCalls=new AtomicInteger();
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=new ManagedSourcePromotionStore.DurableOwnershipPort() {
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                lookupCalls.incrementAndGet();
+                return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                        ManagedSourcePromotionStore.DurableOwnershipState.ABSENT_CONFIRMED,null);
+            }
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                commitCalls.incrementAndGet();
+                return boundLookup(intent);
+            }
+        };
+
+        assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                ()->store.acknowledgeOwnership(candidate,approval,"e".repeat(64),
+                        Clock.fixed(EXPIRY,ZoneOffset.UTC),h2));
+        assertEquals(1,lookupCalls.get());
+        assertEquals(0,commitCalls.get(),"Expired first admission must be rejected before the H2 callback");
+        assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,store.inspect(candidate.handle()).state());
+    }
+
+    @Test void rejectsH2OwnershipProofForAnotherExecutionDefinition() throws Exception {
+        Fixture fixture=fixture(temp.resolve("different-definition-proof"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("different-definition-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF");
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=new ManagedSourcePromotionStore.DurableOwnershipPort() {
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                        ManagedSourcePromotionStore.DurableOwnershipState.ABSENT_CONFIRMED,null);
+            }
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                String wrongDefinition=firstHex(intent.definitionDigest())=='a'
+                        ? "b"+intent.definitionDigest().substring(1) : "a"+intent.definitionDigest().substring(1);
+                return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                        ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
+                        new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(),intent.handle(),
+                                intent.sourceDigest(),intent.admissionIntentDigest(),intent.executionFingerprint(),
+                                wrongDefinition));
+            }
+        };
+
+        assertThrows(IOException.class,()->store.acknowledgeOwnership(candidate,approval,"f".repeat(64),
+                fixedClock(),h2));
+        assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,store.inspect(candidate.handle()).state());
+        assertTrue(store.inspect(candidate.handle()).managedTreePresent(),"A mismatched H2 proof never releases its tree");
+    }
+
+    @Test void recoversAlreadyBoundH2OwnershipAfterExpiryWithoutRepeatingAdmission() throws Exception {
+        Fixture fixture=fixture(temp.resolve("lost-ack-recovery"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("lost-ack-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF");
+        AtomicInteger commitCalls=new AtomicInteger();
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=new ManagedSourcePromotionStore.DurableOwnershipPort() {
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                return boundLookup(intent); // Simulates an H2 commit before its store acknowledgement was lost.
+            }
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                commitCalls.incrementAndGet();
+                return boundLookup(intent);
+            }
+        };
+
+        store.acknowledgeOwnership(candidate,approval,"a".repeat(64),
+                Clock.fixed(EXPIRY,ZoneOffset.UTC),h2);
+        assertEquals(0,commitCalls.get(),"Recovery of exact BOUND ownership must not repeat admission");
+        assertEquals(ManagedSourcePromotionStore.State.OWNED,store.inspect(candidate.handle()).state());
+    }
+
+    @Test void unknownH2OwnershipStateNeverCreatesOwnedManifest() throws Exception {
+        Fixture fixture=fixture(temp.resolve("unknown-h2-state"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("unknown-h2-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF");
+        AtomicInteger commitCalls=new AtomicInteger();
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=new ManagedSourcePromotionStore.DurableOwnershipPort() {
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                        ManagedSourcePromotionStore.DurableOwnershipState.UNKNOWN,null);
+            }
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                commitCalls.incrementAndGet();
+                return boundLookup(intent);
+            }
+        };
+
+        assertThrows(IOException.class,()->store.acknowledgeOwnership(candidate,approval,"b".repeat(64),
+                fixedClock(),h2));
+        assertEquals(0,commitCalls.get(),"Unknown must never be treated as confirmed Job absence");
+        assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,store.inspect(candidate.handle()).state());
+        assertTrue(store.inspect(candidate.handle()).managedTreePresent());
+    }
+
+    @Test void changedPendingCaptureIsRejectedBeforeFirstH2Admission() throws Exception {
+        Fixture fixture=fixture(temp.resolve("changed-pending-capture"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        Path managedRoot=temp.resolve("changed-pending-store");
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(managedRoot);
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF");
+        Path capturedFile=managedRoot.resolve("managed").resolve(candidate.handle())
+                .resolve("package/templates/use.yaml");
+        Files.writeString(capturedFile,"changed after capture\n");
+        AtomicInteger commitCalls=new AtomicInteger();
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=new ManagedSourcePromotionStore.DurableOwnershipPort() {
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                        ManagedSourcePromotionStore.DurableOwnershipState.ABSENT_CONFIRMED,null);
+            }
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                commitCalls.incrementAndGet();
+                return boundLookup(intent);
+            }
+        };
+
+        assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                ()->store.acknowledgeOwnership(candidate,approval,"c".repeat(64),fixedClock(),h2));
+        assertEquals(0,commitCalls.get(),"Changed captured data is rejected before H2 admission");
+        assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,store.inspect(candidate.handle()).state());
+        assertTrue(Files.exists(capturedFile),"A rejected candidate is retained for reconciliation");
+    }
+
     @Test void expiryAfterAtomicMoveQuarantinesAndRetainsCandidate() throws Exception {
         Fixture fixture=fixture(temp.resolve("promotion-expiry"));
         Instant expiresAt=NOW.plusSeconds(2);
@@ -259,6 +478,17 @@ class LiveSourceStagingTest {
             return store.promote(jobId,staged,approval,fixture.context,fixedClock());
         }
     }
+
+    private static ManagedSourcePromotionStore.DurableOwnershipLookup boundLookup(
+            ManagedSourcePromotionStore.OwnershipIntent intent) {
+        return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
+                new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(),intent.handle(),
+                        intent.sourceDigest(),intent.admissionIntentDigest(),intent.executionFingerprint(),
+                        intent.definitionDigest()));
+    }
+
+    private static char firstHex(String value) { return value.charAt(0); }
 
     private static LiveSourceIdentity.ValidatedExecutionIdentity approval(Fixture fixture,List<String> packagePaths,
             List<String> configPaths,Instant expiresAt) throws IOException {

@@ -153,6 +153,29 @@ final class LiveSourceIdentity {
                               Path capturedGlobalConfigRoot, Instant now) throws IOException {
         Objects.requireNonNull(approval, "approval");
         requireNotExpired(approval, now);
+        verifyCapturedIntegrity(approval, capturedPackageRoot, capturedGlobalConfigRoot);
+    }
+
+    /**
+     * Verifies captured bytes and modes after the managed-source store has proved durable
+     * ownership is proven. The proof is minted only while the store lock is held, after an exact
+     * PENDING_DB recovery or OWNED manifest and durable H2 BOUND readback match the Job, handle,
+     * source, admission intent, execution fingerprint, and definition digest. This is not an
+     * admission or dispatch API.
+     */
+    static void verifyOwnedCaptured(ValidatedExecutionIdentity approval, Path capturedPackageRoot,
+                                    Path capturedGlobalConfigRoot,
+                                    ManagedSourcePromotionStore.VerifiedOwnedCapture proof)
+            throws IOException {
+        Objects.requireNonNull(approval, "approval");
+        if (proof == null || !proof.matches(approval))
+            throw new StaleLiveSourceException("Managed source ownership proof does not match the approval");
+        verifyCapturedIntegrity(approval, capturedPackageRoot, capturedGlobalConfigRoot);
+    }
+
+    private static void verifyCapturedIntegrity(ValidatedExecutionIdentity approval,
+                                                Path capturedPackageRoot,
+                                                Path capturedGlobalConfigRoot) throws IOException {
         List<String> packagePaths = validateLogicalPaths(approval.packageLogicalPaths(), false);
         List<String> configPaths = validateLogicalPaths(approval.configLogicalPaths(), false);
         Path packageRoot = canonicalDirectory(capturedPackageRoot, "Captured Package root");

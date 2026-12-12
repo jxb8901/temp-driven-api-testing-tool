@@ -41,9 +41,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * This component has no JobStore, queue, Worker, or production wiring.
  */
 final class ManagedSourcePromotionStore {
-    static final String MANIFEST_VERSION = "att-managed-source-promotion/v1";
+    static final String MANIFEST_VERSION = "att-managed-source-promotion/v2";
+    private static final String LEGACY_MANIFEST_VERSION = "att-managed-source-promotion/v1";
     private static final String JOB_ID_PATTERN = "J[A-F0-9]{16}";
     private static final String HANDLE_PATTERN = "M[a-f0-9]{32}";
+    private static final String DIGEST_PATTERN = "[a-f0-9]{64}";
     private static final Set<PosixFilePermission> PRIVATE_DIRECTORY = EnumSet.of(
             PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE);
     private static final Set<PosixFilePermission> PRIVATE_FILE = EnumSet.of(
@@ -54,12 +56,80 @@ final class ManagedSourcePromotionStore {
 
     record FinalizedCandidate(String jobId, String handle, String sourceDigest) { }
 
+    /** Exact intent shared with H2; the intent digest is not a second source-content digest. */
+    record OwnershipIntent(String jobId, String handle, String sourceDigest,
+                           String admissionIntentDigest, String executionFingerprint,
+                           String definitionDigest) {
+        OwnershipIntent {
+            validateOwnershipIdentity(jobId, handle, sourceDigest, admissionIntentDigest,
+                    executionFingerprint, definitionDigest);
+        }
+    }
+
+    /**
+     * Returned only by an H2 adapter after an exact durable BOUND readback. The adapter must
+     * derive these values from the persisted Job and require its admission-intent digest to
+     * cover the same execution fingerprint and definition digest; it must not echo the request.
+     * If the row cannot prove those links, lookup must return UNKNOWN.
+     */
+    record DurableOwnershipProof(String jobId, String handle, String sourceDigest,
+                                 String admissionIntentDigest, String executionFingerprint,
+                                 String definitionDigest) {
+        DurableOwnershipProof {
+            validateOwnershipIdentity(jobId, handle, sourceDigest, admissionIntentDigest,
+                    executionFingerprint, definitionDigest);
+        }
+    }
+
+    enum DurableOwnershipState { BOUND, ABSENT_CONFIRMED, UNKNOWN }
+
+    record DurableOwnershipLookup(DurableOwnershipState state, DurableOwnershipProof proof) {
+        DurableOwnershipLookup {
+            Objects.requireNonNull(state, "durable ownership lookup state");
+            if ((state == DurableOwnershipState.BOUND) != (proof != null))
+                throw new IllegalArgumentException("Only exact durable BOUND state carries an ownership proof");
+        }
+    }
+
+    interface DurableOwnershipPort {
+        /**
+         * Read the exact Job row. ABSENT_CONFIRMED is permitted only when the authoritative
+         * H2 query confirms no Job row; legacy, conflicting, invalid, and failed reads are UNKNOWN.
+         * A BOUND proof must be recomputed from durable row data, including the same admission
+         * intent, execution fingerprint, and definition digest; implementations must not copy the
+         * expected fields from this argument into a result without checking the stored Job.
+         */
+        DurableOwnershipLookup lookup(OwnershipIntent intent) throws Exception;
+
+        /** Called only after lookup returned ABSENT_CONFIRMED and approval is still fresh. */
+        DurableOwnershipLookup commitIfAbsentAndReadBound(OwnershipIntent intent) throws Exception;
+    }
+
+    /** Final result only; it grants no queue or Worker dispatch capability. */
+    record OwnershipAcknowledgement(OwnershipIntent intent) {
+        OwnershipAcknowledgement { Objects.requireNonNull(intent, "acknowledged intent"); }
+    }
+
+    /** Unforgeable outside this store; consumed synchronously while its lock protects the manifest. */
+    static final class VerifiedOwnedCapture {
+        private final OwnershipIntent intent;
+
+        private VerifiedOwnedCapture(OwnershipIntent intent) { this.intent = intent; }
+
+        boolean matches(LiveSourceIdentity.ValidatedExecutionIdentity approval) {
+            return approval != null && intent.sourceDigest().equals(approval.sourceDigest())
+                    && intent.executionFingerprint().equals(approval.executionFingerprint())
+                    && intent.definitionDigest().equals(approval.definitionDigest());
+        }
+    }
+
     record ManifestSnapshot(String jobId, String handle, String sourceDigest, State state,
                             String packageId, String packageRegistryRevision,
                             long packageRegistryGeneration, String globalConfigPath,
                             String environment, String serverVersion, String serverCommit,
                             String workerSchemaRegistryDigest, Instant expiresAt, String principal,
                             String executionFingerprint, String definitionDigest,
+                            String admissionIntentDigest,
                             List<String> packageLogicalPaths, List<String> configLogicalPaths,
                             boolean managedTreePresent) {
         ManifestSnapshot {
@@ -218,6 +288,99 @@ final class ManagedSourcePromotionStore {
         });
     }
 
+    /**
+     * Acknowledges ownership only after the exact H2 row is durably BOUND and the matching
+     * OWNED manifest has been atomically written and read back. The H2 port runs under the
+     * same JVM/OS store lock and must not call back into this store. An I/O failure leaves the
+     * candidate retained as PENDING_DB or OWNED; callers must not dispatch on an exception.
+     */
+    OwnershipAcknowledgement acknowledgeOwnership(FinalizedCandidate candidate,
+            LiveSourceIdentity.ValidatedExecutionIdentity approval, String admissionIntentDigest,
+            Clock clock, DurableOwnershipPort h2) throws IOException {
+        Objects.requireNonNull(candidate, "candidate");
+        Objects.requireNonNull(approval, "validated approval");
+        Objects.requireNonNull(clock, "trusted clock");
+        Objects.requireNonNull(h2, "durable H2 ownership port");
+        OwnershipIntent intent = new OwnershipIntent(candidate.jobId(), candidate.handle(),
+                candidate.sourceDigest(), admissionIntentDigest, approval.executionFingerprint(),
+                approval.definitionDigest());
+        return withLock(() -> {
+            ManifestSnapshot current = readManifestUnlocked(intent.handle());
+            requireCandidateMatches(candidate, current);
+            requireManifestMatchesApproval(current, approval);
+            if (current.state() == State.PENDING_DB) {
+                DurableOwnershipLookup lookup = invokeOwnershipPort(
+                        () -> h2.lookup(intent), "Existing Job ownership could not be read safely");
+                if (lookup == null) throw new IOException("H2 ownership lookup returned no result");
+                if (lookup.state() == DurableOwnershipState.BOUND) {
+                    requireDurableProof(intent, lookup.proof());
+                    verifyCapturedTree(current, intent, approval);
+                } else if (lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED) {
+                    requireManagedTree(current, intent);
+                    LiveSourceIdentity.verifyCaptured(approval,
+                            managedDirectory.resolve(intent.handle()).resolve("package"),
+                            managedDirectory.resolve(intent.handle()).resolve("config"), clock.instant());
+                    LiveSourceIdentity.requireNotExpired(approval, clock.instant());
+                    DurableOwnershipLookup committed = invokeOwnershipPort(
+                            () -> h2.commitIfAbsentAndReadBound(intent),
+                            "Durable Job ownership could not be confirmed");
+                    if (committed == null || committed.state() != DurableOwnershipState.BOUND)
+                        throw new IOException("H2 admission did not return exact durable BOUND ownership");
+                    requireDurableProof(intent, committed.proof());
+                    verifyCapturedTree(current, intent, approval);
+                } else {
+                    throw new IOException("H2 ownership is unknown or conflicts with this source intent");
+                }
+                writeManifest(copyOwned(current, intent));
+            } else if (current.state() == State.OWNED) {
+                if (!intent.admissionIntentDigest().equals(current.admissionIntentDigest()))
+                    throw new IOException("Managed-source manifest is bound to a different admission intent");
+                DurableOwnershipLookup lookup = invokeOwnershipPort(
+                        () -> h2.lookup(intent), "Existing Job ownership could not be read back");
+                requireBoundLookup(intent, lookup);
+            } else {
+                throw new IOException("Only an exact pending or already owned source can be acknowledged");
+            }
+
+            ManifestSnapshot acknowledged = readManifestUnlocked(intent.handle());
+            requireCandidateMatches(candidate, acknowledged);
+            requireManifestMatchesApproval(acknowledged, approval);
+            if (acknowledged.state() != State.OWNED
+                    || !intent.admissionIntentDigest().equals(acknowledged.admissionIntentDigest()))
+                throw new IOException("Managed-source OWNED acknowledgement was not durably confirmed");
+            return new OwnershipAcknowledgement(intent);
+        });
+    }
+
+    /**
+     * Runs post-acceptance integrity verification only after an exact H2 BOUND readback and
+     * matching OWNED manifest are both proven under the store lock. This never reapplies draft
+     * expiry, changes ownership, or authorizes dispatch.
+     */
+    void verifyOwnedCapture(FinalizedCandidate candidate,
+            LiveSourceIdentity.ValidatedExecutionIdentity approval, String admissionIntentDigest,
+            DurableOwnershipPort h2) throws IOException {
+        Objects.requireNonNull(candidate, "candidate");
+        Objects.requireNonNull(approval, "validated approval");
+        Objects.requireNonNull(h2, "durable H2 ownership port");
+        OwnershipIntent intent = new OwnershipIntent(candidate.jobId(), candidate.handle(),
+                candidate.sourceDigest(), admissionIntentDigest, approval.executionFingerprint(),
+                approval.definitionDigest());
+        withLock(() -> {
+            ManifestSnapshot manifest = readManifestUnlocked(intent.handle());
+            requireCandidateMatches(candidate, manifest);
+            requireManifestMatchesApproval(manifest, approval);
+            if (manifest.state() != State.OWNED
+                    || !intent.admissionIntentDigest().equals(manifest.admissionIntentDigest()))
+                throw new IOException("Managed-source ownership is not durably acknowledged");
+            DurableOwnershipLookup lookup = invokeOwnershipPort(
+                    () -> h2.lookup(intent), "Owned Job source binding could not be confirmed");
+            requireBoundLookup(intent, lookup);
+            verifyCapturedTree(manifest, intent, approval);
+            return null;
+        });
+    }
+
     ManifestSnapshot inspect(String handle) throws IOException {
         requireHandle(handle);
         return withLock(() -> readManifestUnlocked(handle));
@@ -270,7 +433,9 @@ final class ManagedSourcePromotionStore {
             throw new IOException("Managed-source promotion metadata is unavailable");
         verifyPrivateFile(path);
         JsonNode node = ServerRuntime.JSON.readTree(Files.readAllBytes(path));
-        if (node == null || !MANIFEST_VERSION.equals(requiredText(node, "schemaVersion"))
+        String schemaVersion = node == null ? null : requiredText(node, "schemaVersion");
+        if (node == null || (!MANIFEST_VERSION.equals(schemaVersion)
+                && !LEGACY_MANIFEST_VERSION.equals(schemaVersion))
                 || !handle.equals(requiredText(node, "handle")))
             throw new IOException("Managed-source promotion metadata version or key is invalid");
         String jobId = requiredText(node, "jobId");
@@ -280,6 +445,11 @@ final class ManagedSourcePromotionStore {
         State state;
         try { state = State.valueOf(requiredText(node, "state")); }
         catch (IllegalArgumentException invalid) { throw new IOException("Managed-source promotion state is invalid", invalid); }
+        String admissionIntentDigest = LEGACY_MANIFEST_VERSION.equals(schemaVersion)
+                ? null : optionalNullableText(node, "admissionIntentDigest");
+        if (admissionIntentDigest != null) requireDigest(admissionIntentDigest);
+        if (state == State.OWNED && admissionIntentDigest == null)
+            throw new IOException("Owned managed-source metadata has no admission intent binding");
         long generation = requiredLong(node, "packageRegistryGeneration");
         Instant expiresAt;
         try { expiresAt = Instant.parse(requiredText(node, "expiresAt")); }
@@ -297,10 +467,14 @@ final class ManagedSourcePromotionStore {
                 requiredText(node, "serverVersion"), optionalText(node, "serverCommit"),
                 optionalText(node, "workerSchemaRegistryDigest"), expiresAt,
                 requiredText(node, "principal"), requiredText(node, "executionFingerprint"),
-                requiredText(node, "definitionDigest"), packagePaths, configPaths, treePresent);
+                requiredText(node, "definitionDigest"), admissionIntentDigest,
+                packagePaths, configPaths, treePresent);
     }
 
     private void writeManifest(ManifestSnapshot manifest) throws IOException {
+        if (manifest.state() == State.OWNED && manifest.admissionIntentDigest() == null)
+            throw new IOException("Owned managed-source metadata requires an admission intent binding");
+        if (manifest.admissionIntentDigest() != null) requireDigest(manifest.admissionIntentDigest());
         ObjectNode node = ServerRuntime.JSON.createObjectNode();
         node.put("schemaVersion", MANIFEST_VERSION);
         node.put("handle", manifest.handle());
@@ -319,6 +493,8 @@ final class ManagedSourcePromotionStore {
         node.put("principal", manifest.principal());
         node.put("executionFingerprint", manifest.executionFingerprint());
         node.put("definitionDigest", manifest.definitionDigest());
+        if (manifest.admissionIntentDigest() == null) node.putNull("admissionIntentDigest");
+        else node.put("admissionIntentDigest", manifest.admissionIntentDigest());
         ArrayNode packagePaths = node.putArray("packageLogicalPaths");
         manifest.packageLogicalPaths().forEach(packagePaths::add);
         ArrayNode configPaths = node.putArray("configLogicalPaths");
@@ -394,8 +570,8 @@ final class ManagedSourcePromotionStore {
                 approval.serverCommit() == null ? "" : approval.serverCommit(),
                 approval.workerSchemaRegistryDigest() == null ? "" : approval.workerSchemaRegistryDigest(),
                 approval.expiresAt(), approval.principal(),
-                approval.executionFingerprint(), approval.definitionDigest(), approval.packageLogicalPaths(),
-                approval.configLogicalPaths(), treePresent);
+                approval.executionFingerprint(), approval.definitionDigest(), null,
+                approval.packageLogicalPaths(), approval.configLogicalPaths(), treePresent);
     }
 
     private static ManifestSnapshot copyState(ManifestSnapshot source, State state, boolean treePresent) {
@@ -403,8 +579,17 @@ final class ManagedSourcePromotionStore {
                 source.packageId(), source.packageRegistryRevision(), source.packageRegistryGeneration(),
                 source.globalConfigPath(), source.environment(), source.serverVersion(), source.serverCommit(),
                 source.workerSchemaRegistryDigest(), source.expiresAt(), source.principal(),
-                source.executionFingerprint(), source.definitionDigest(), source.packageLogicalPaths(),
-                source.configLogicalPaths(), treePresent);
+                source.executionFingerprint(), source.definitionDigest(), source.admissionIntentDigest(),
+                source.packageLogicalPaths(), source.configLogicalPaths(), treePresent);
+    }
+
+    private static ManifestSnapshot copyOwned(ManifestSnapshot source, OwnershipIntent intent) {
+        return new ManifestSnapshot(source.jobId(), source.handle(), source.sourceDigest(), State.OWNED,
+                source.packageId(), source.packageRegistryRevision(), source.packageRegistryGeneration(),
+                source.globalConfigPath(), source.environment(), source.serverVersion(), source.serverCommit(),
+                source.workerSchemaRegistryDigest(), source.expiresAt(), source.principal(),
+                source.executionFingerprint(), source.definitionDigest(), intent.admissionIntentDigest(),
+                source.packageLogicalPaths(), source.configLogicalPaths(), true);
     }
 
     private static List<String> readPaths(JsonNode node, String name) throws IOException {
@@ -433,6 +618,14 @@ final class ManagedSourcePromotionStore {
         return value.asText();
     }
 
+    private static String optionalNullableText(JsonNode node, String field) throws IOException {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) return null;
+        if (!value.isTextual() || value.asText().isBlank())
+            throw new IOException("Managed-source metadata field is invalid: " + field);
+        return value.asText();
+    }
+
     private static long requiredLong(JsonNode node, String field) throws IOException {
         JsonNode value = node.get(field);
         if (value == null || !value.canConvertToLong() || value.asLong() < 0)
@@ -449,6 +642,86 @@ final class ManagedSourcePromotionStore {
                 || !MessageDigest.isEqual(candidate.sourceDigest().getBytes(java.nio.charset.StandardCharsets.US_ASCII),
                 manifest.sourceDigest().getBytes(java.nio.charset.StandardCharsets.US_ASCII)))
             throw new IOException("Managed-source handle does not match its Job ownership binding");
+    }
+
+    private static void requireManifestMatchesApproval(ManifestSnapshot manifest,
+            LiveSourceIdentity.ValidatedExecutionIdentity approval) throws IOException {
+        if (!sameDigest(manifest.sourceDigest(), approval.sourceDigest())
+                || !manifest.packageId().equals(approval.packageId())
+                || !manifest.packageRegistryRevision().equals(approval.packageRegistryRevision())
+                || manifest.packageRegistryGeneration() != approval.packageRegistryGeneration()
+                || !manifest.globalConfigPath().equals(approval.globalConfigPath())
+                || !manifest.environment().equals(approval.environment())
+                || !manifest.serverVersion().equals(approval.serverVersion())
+                || !manifest.serverCommit().equals(approval.serverCommit() == null ? "" : approval.serverCommit())
+                || !manifest.workerSchemaRegistryDigest().equals(
+                        approval.workerSchemaRegistryDigest() == null ? "" : approval.workerSchemaRegistryDigest())
+                || !manifest.expiresAt().equals(approval.expiresAt())
+                || !manifest.principal().equals(approval.principal())
+                || !manifest.executionFingerprint().equals(approval.executionFingerprint())
+                || !manifest.definitionDigest().equals(approval.definitionDigest())
+                || !manifest.packageLogicalPaths().equals(approval.packageLogicalPaths())
+                || !manifest.configLogicalPaths().equals(approval.configLogicalPaths()))
+            throw new IOException("Managed-source manifest does not match the validated execution identity");
+    }
+
+    private static void requireDurableProof(OwnershipIntent intent, DurableOwnershipProof proof)
+            throws IOException {
+        if (proof == null || !intent.jobId().equals(proof.jobId())
+                || !intent.handle().equals(proof.handle())
+                || !sameDigest(intent.sourceDigest(), proof.sourceDigest())
+                || !sameDigest(intent.admissionIntentDigest(), proof.admissionIntentDigest())
+                || !sameDigest(intent.executionFingerprint(), proof.executionFingerprint())
+                || !sameDigest(intent.definitionDigest(), proof.definitionDigest()))
+            throw new IOException("H2 ownership readback does not match the exact managed-source intent");
+    }
+
+    private static boolean sameDigest(String left, String right) {
+        return left != null && right != null && MessageDigest.isEqual(
+                left.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                right.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    }
+
+    private static void validateOwnershipIdentity(String jobId, String handle, String sourceDigest,
+            String admissionIntentDigest, String executionFingerprint, String definitionDigest) {
+        if (jobId == null || !jobId.matches(JOB_ID_PATTERN)
+                || handle == null || !handle.matches(HANDLE_PATTERN)
+                || sourceDigest == null || !sourceDigest.matches(DIGEST_PATTERN)
+                || admissionIntentDigest == null || !admissionIntentDigest.matches(DIGEST_PATTERN)
+                || executionFingerprint == null || !executionFingerprint.matches(DIGEST_PATTERN)
+                || definitionDigest == null || !definitionDigest.matches(DIGEST_PATTERN))
+            throw new IllegalArgumentException("Managed-source ownership identity is invalid");
+    }
+
+    @FunctionalInterface private interface OwnershipOperation { DurableOwnershipLookup run() throws Exception; }
+
+    private static DurableOwnershipLookup invokeOwnershipPort(OwnershipOperation operation, String message)
+            throws IOException {
+        try { return operation.run(); }
+        catch (IOException failure) { throw failure; }
+        catch (Exception failure) { throw new IOException(message, failure); }
+    }
+
+    private static void requireBoundLookup(OwnershipIntent intent, DurableOwnershipLookup lookup)
+            throws IOException {
+        if (lookup == null || lookup.state() != DurableOwnershipState.BOUND)
+            throw new IOException("Durable Job ownership is not confirmed as BOUND");
+        requireDurableProof(intent, lookup.proof());
+    }
+
+    private void verifyCapturedTree(ManifestSnapshot manifest, OwnershipIntent intent,
+            LiveSourceIdentity.ValidatedExecutionIdentity approval) throws IOException {
+        requireManagedTree(manifest, intent);
+        Path tree = managedDirectory.resolve(intent.handle());
+        LiveSourceIdentity.verifyOwnedCaptured(approval, tree.resolve("package"),
+                tree.resolve("config"), new VerifiedOwnedCapture(intent));
+    }
+
+    private void requireManagedTree(ManifestSnapshot manifest, OwnershipIntent intent) throws IOException {
+        Path tree = managedDirectory.resolve(intent.handle());
+        if (!manifest.managedTreePresent() || Files.isSymbolicLink(tree)
+                || !Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Managed-source candidate tree is unavailable");
     }
 
     private static void validateAndForceStagedDirectories(Path tree) throws IOException {
