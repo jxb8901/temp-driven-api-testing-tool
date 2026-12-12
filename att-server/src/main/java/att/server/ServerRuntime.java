@@ -708,7 +708,7 @@ final class ServerRuntime implements AutoCloseable {
             java.util.List<ManagedSourcePromotionStore.StartupRecovery> recovered=managedSources.reconcileStartup(new ManagedSourceStartupOwnership(store));
             lastManagedSourceRecovery=java.util.List.copyOf(recovered);
             for(ManagedSourcePromotionStore.StartupRecovery entry:recovered) {
-                if(entry.state()==ManagedSourcePromotionStore.State.OWNED)continue;
+                if(entry.diagnostic()!=null&&entry.diagnostic().contains("reconciled without dispatch"))continue;
                 java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
                         "Managed-source recovery job="+(entry.jobId()==null?"unknown":entry.jobId())
                                 +" handle="+entry.handle()+" state="+(entry.state()==null?"UNKNOWN":entry.state())

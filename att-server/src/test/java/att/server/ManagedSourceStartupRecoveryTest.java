@@ -206,6 +206,31 @@ class ManagedSourceStartupRecoveryTest {
         assertTrue(Files.exists(config.dataDir.resolve("managed-sources").resolve("metadata").resolve("broken.json")));
     }
 
+    @Test void unverifiedOwnedManifestIsReportedAsRetained() throws Exception {
+        Fixture fixture = fixture(temp.resolve("unknown-owned"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(temp.resolve("unknown-owned-store"));
+        var candidate = promote(fixture, store, approval);
+        ServerConfig config = config("unknown-owned");
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            String summary = "{\"environment\":\"SIT\"}";
+            ManagedSourceOwnershipPort port = new ManagedSourceOwnershipPort(store, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.recordOwnership(port, jobs, binding(candidate), job, summary, Set.of());
+            assertEquals(ManagedSourcePromotionStore.State.OWNED, store.inspect(candidate.handle()).state());
+
+            var recovered = store.reconcileStartup(manifest -> {
+                throw new IllegalStateException("H2 unavailable");
+            });
+            assertEquals(1, recovered.size());
+            assertEquals(ManagedSourcePromotionStore.State.OWNED, recovered.get(0).state());
+            assertTrue(recovered.get(0).diagnostic().contains("retained"));
+            assertEquals(ManagedSourcePromotionStore.State.OWNED, store.inspect(candidate.handle()).state());
+        }
+    }
+
     private static JobSourceSnapshotOwnership.Binding binding(
             ManagedSourcePromotionStore.FinalizedCandidate candidate) {
         return new JobSourceSnapshotOwnership.Binding(candidate.jobId(),
