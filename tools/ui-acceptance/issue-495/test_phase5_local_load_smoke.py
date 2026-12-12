@@ -50,6 +50,16 @@ class Phase5LoadSmokeTest(unittest.TestCase):
                                   smoke.resource_preflight,
                                   output_parent, 1, 0)
 
+    def test_macos_available_memory_uses_reclaimable_vm_stat_pages(self):
+        output = (
+            "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+            "Pages free: 10.\nPages inactive: 20.\nPages speculative: 3.\n"
+        )
+        completed = type("Completed", (), {"stdout": output})()
+        with mock.patch.object(smoke.platform, "system", return_value="Darwin"), \
+             mock.patch.object(smoke.subprocess, "run", return_value=completed):
+            self.assertEqual(33 * 16384, smoke.available_memory_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,7 +17,7 @@ python3 tools/ui-acceptance/issue-495/phase5_local_load_smoke.py \
   --output /absolute/path/to/new-phase5-smoke-evidence
 ```
 
-預設 preflight 要求 evidence 與 temporary filesystem 都至少有 512 MiB 可用空間。`--minimum-available-memory-mib` 可另設主機記憶體下限；腳本會記錄觀察到的記憶體/CPU/file limits。Preflight 失敗時會在啟動 benchmark 前 fail closed，並保留失敗證據。不可指向 production、共用的 live installation、遠端 endpoint 或含有不可取代資料的目錄。
+預設 preflight 要求 evidence 與 temporary filesystem 都至少有 512 MiB 可用空間。`--minimum-available-memory-mib` 可另設主機記憶體下限；腳本會記錄觀察到的記憶體/CPU/file limits。Linux 記憶體取自 `MemAvailable`；macOS 則以 `vm_stat` 的 free、inactive、speculative pages 估算可回收記憶體。若指定的記憶體下限無法測量或 preflight 失敗，會在啟動 benchmark 前 fail closed，並保留失敗證據。不可指向 production、共用的 live installation、遠端 endpoint 或含有不可取代資料的目錄。
 
 ## 最終候選測量方法
 
@@ -32,7 +32,8 @@ Release soak 須記錄已同意的 offered/achieved TPS、latency percentiles、
 ## 目前證據及限制
 
 - Wrapper unit tests：只對命令形狀、本機 distribution preflight、安全的新輸出路徑、資源下限失敗控制標示 **PASS**。
-- 人工短本機 smoke：另行對本機 distribution 執行並記錄確切 runtime commit 和報告；只驗證 harness。
+- 僅檢查主機資源的 preflight：以預設 512 MiB 可用空間下限 **PASS**。當次數值為 8 logical CPUs、可用記憶體估算 2,174,468,096 bytes、輸出/temp filesystems 各有 30,268,383,232 bytes 可用空間、open-file soft limit 1,048,575；未啟動 workload。
+- 人工短本機 smoke：執行前已 **BLOCKED**。`mvn -pl att-dist -am -DskipTests package` 仍進入 `att-engine` LOAD tests，並觀察到 `MultiWorkloadRuntimeTest.coordinatedRunKeepsPerWorkloadSuccessCapsIndependent` 失敗（`expected: <2> but was: <1>`）；reactor 在產出本機 distribution 前已中斷。未使用 skip-test workaround，沒有 smoke report，也沒有部署 runtime package。
 - 4.6.2/candidate 可比較 benchmark、100-Job/並行 storage 測量和最終 24 小時 soak：**NOT RUN**。
 - 最終 soak 準備狀態：等待 #474/#453 整合候選、owner 核准資源預算/threshold 和安全隔離的測試資源，故為 **BLOCKED**。
 - 本程序未授權外部或 production traffic。

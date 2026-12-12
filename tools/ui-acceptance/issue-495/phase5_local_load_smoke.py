@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,21 @@ def available_memory_bytes():
                 if line.startswith("MemAvailable:"):
                     return int(line.split()[1]) * 1024
         except (OSError, ValueError, IndexError):
+            pass
+    if platform.system() == "Darwin":
+        try:
+            result = subprocess.run(["vm_stat"], capture_output=True, text=True,
+                                    timeout=3, check=True)
+            page_size = re.search(r"page size of (\d+) bytes", result.stdout)
+            page_counts = {}
+            for name in ("Pages free", "Pages inactive", "Pages speculative"):
+                match = re.search(r"^" + re.escape(name) + r":\s*(\d+)\.",
+                                  result.stdout, re.MULTILINE)
+                if match:
+                    page_counts[name] = int(match.group(1))
+            if page_size and len(page_counts) == 3:
+                return int(page_size.group(1)) * sum(page_counts.values())
+        except (OSError, subprocess.SubprocessError, ValueError):
             pass
     try:
         page_size = int(os.sysconf("SC_PAGE_SIZE"))
@@ -165,6 +181,7 @@ def run_smoke(runtime_root, output, runtime_revision, minimum_free_mib,
         evidence["limitations"] = [
             "Two short synthetic runs exercise the local launcher, 20-case Run harness and loopback HTTP Load helper.",
             "This does not compare 4.6.2 with the candidate, verify Phase 3 isolation, or satisfy the 24-hour LOAD gate.",
+            "On macOS, available memory is estimated from free, inactive, and speculative VM pages.",
         ]
         benchmark_file = output / "run-load-benchmark.json"
         if benchmark_file.is_file():

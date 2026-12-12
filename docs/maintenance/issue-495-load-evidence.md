@@ -17,7 +17,7 @@ python3 tools/ui-acceptance/issue-495/phase5_local_load_smoke.py \
   --output /absolute/path/to/new-phase5-smoke-evidence
 ```
 
-The default preflight requires at least 512 MiB free on both evidence and temporary filesystems. `--minimum-available-memory-mib` can impose an additional host-specific floor; the script records observed memory/CPU/file limits. If preflight fails, it fails closed before starting the benchmark and preserves failure evidence. Do not point it at production, a shared live installation, a remote endpoint, or a directory containing irreplaceable data.
+The default preflight requires at least 512 MiB free on both evidence and temporary filesystems. `--minimum-available-memory-mib` can impose an additional host-specific floor; the script records observed memory/CPU/file limits. Linux memory uses `MemAvailable`; macOS estimates reclaimable memory from `vm_stat` free, inactive and speculative pages. If a requested memory floor cannot be measured or preflight fails, it fails closed before starting the benchmark and preserves failure evidence. Do not point it at production, a shared live installation, a remote endpoint, or a directory containing irreplaceable data.
 
 ## Final candidate methodology
 
@@ -32,7 +32,8 @@ The release soak must include agreed offered/achieved TPS, latency percentiles, 
 ## Current evidence and limits
 
 - Wrapper unit tests: **PASS** only for command shape, local distribution preflight, safe new output path and resource-floor failure behavior.
-- Manual short local smoke: run separately against a local distribution and record its exact runtime commit and report; it is harness validation only.
+- Host-only resource preflight: **PASS** at the default 512 MiB free-space floor. The captured sample reported 8 logical CPUs, 2,174,468,096 available-memory estimate bytes, 30,268,383,232 free bytes on both output/temp filesystems and an open-file soft limit of 1,048,575; this did not start a workload.
+- Manual short local smoke: **BLOCKED** before execution. `mvn -pl att-dist -am -DskipTests package` still entered `att-engine` LOAD tests and observed `MultiWorkloadRuntimeTest.coordinatedRunKeepsPerWorkloadSuccessCapsIndependent` fail (`expected: <2> but was: <1>`); the reactor was interrupted before it produced a local distribution. No test-skip workaround was used, no smoke report exists, and no runtime package was deployed.
 - Comparable 4.6.2/candidate benchmark, 100-Job/concurrent storage measurement and final 24-hour soak: **NOT RUN**.
 - Final soak readiness: **BLOCKED** pending integrated #474/#453 candidate, owner-approved resource budget/thresholds and safe isolated test resources.
 - No external or production traffic is authorized by this procedure.
