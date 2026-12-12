@@ -31,6 +31,16 @@ python3 -B tools/test_source_state_manifest.py
 python3 -B tools/verify_documentation.py
 ~~~
 
+### Managed source verification follow-up
+
+At 59a3e4b52431909794eed3b46b1d51e1c4d954ae, the shared v2 encoder from 9eb7dec6 compares the managed tree to the requested digest before the Worker opens the verified plan bytes. The #450 scratch fixture reads the durable H2 BOUND handle and digest, verifies the OWNED tree after live edits and rejects the changed live tree. The ownership coordinator still refuses queue exposure. Actual submission must supply the digest and plan identity from trusted durable state. The tests do not establish that production link.
+
+~~~sh
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin mvn -B -q -pl att-server -am -Dtest=ManagedWorkerSourceResolverTest#realH2OwnedJobResolvesWithoutLiveSourceFallback,ManagedSourceOwnershipHandoffTest#coordinatorAcknowledgesPromotedSourceAndKeepsQueueClosedUntilOwned,LiveSourceIdentityTest,LiveSourceStagingTest#stagesApprovedFileExpressionPlansAsPrivateSiblingMetadata,LiveSourceReplayProvenanceTest,WorkerManagedSourceHandoffGapTest,SourceSnapshotIsolationTest,ApiServletIntegratedLimitsTest#configValidationTracksLiveEditsWithoutPublishingOrReplacingHistory+liveReadApisObserveExternalPackageAndGlobalConfigEditsWithoutMovingRevisionPointers,JobSourceClosureStoreTest#provenanceRestorationReadsCanonicalRevisionsAndLegacyAliases+retainedPackageAndConfigTreesFenceDispatchAndSurviveStoreRestart -Dsurefire.failIfNoSpecifiedTests=false -Datt.skipFrontendUnitTests=true test
+~~~
+
+Local result on macOS was 26 passed and one Linux-only skip. The Java 8 CI job sets ATT_TEST_MANAGED_MOUNT=1 for the bubblewrap fixture in ab2dbf76. Check the named test linuxManagedMountProtectsScratchInputsAndAllowsOnlyJobOutput in the Surefire results. It checks a child JVM with disposable inputs and output. The full packaged Job path remains BLOCKED. Run 48995939906 passed the documentation release gate on ab2dbf76.
+
 ## Current upstream integration checkpoint
 
 The current official `4.7.0` tip is `464204d47e280f434631ac957623be65e0f25e19`; this branch merged it in `cb801f40`. The original requested baseline remains `c46cd6fc98f45e5183365d7c57ba9e31ef42da11`. The intervening upstream history adds 23 files with 1,161 insertions and 69 deletions, including scoped 4A/4B/4C increments:
