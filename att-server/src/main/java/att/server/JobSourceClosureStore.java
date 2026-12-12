@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileVisitResult;
 import java.nio.charset.StandardCharsets;
@@ -158,11 +159,13 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         final Path directory;
         final Path packageRoot;
         final Path configRoot;
+        final boolean durableCapture;
 
-        StagedSourceTrees(Path directory) {
+        StagedSourceTrees(Path directory,boolean durableCapture) {
             this.directory=directory;
             this.packageRoot=directory.resolve("package");
             this.configRoot=directory.resolve("config");
+            this.durableCapture=durableCapture;
         }
 
         @Override public void close() throws IOException { deleteTreeStrict(directory); }
@@ -556,7 +559,9 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             copySelectedFilesToStaging(configSource,configRoot,configPaths,totalBytes);
             LiveSourceIdentity.verifyCaptured(approval,packageRoot,configRoot,clock.instant());
             LiveSourceIdentity.requireNotExpired(approval,clock.instant());
-            return new StagedSourceTrees(staged);
+            ManagedSourcePromotionStore.forceStagedDirectories(staged);
+            ManagedSourcePromotionStore.forceDirectoryStrict(parent);
+            return new StagedSourceTrees(staged,true);
         } catch(IOException|RuntimeException failure) {
             if(staged!=null)try { deleteTreeStrict(staged); }
             catch(IOException cleanup) { failure.addSuppressed(cleanup); }
@@ -1132,11 +1137,13 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                 throw new IOException("The staged source path is unsafe or duplicated");
             createPrivateStagingParents(destinationRoot,target.getParent());
             CapturedFileRead read;
-            try(OutputStream output=Files.newOutputStream(target,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {
-                read=streamSelectedFile(source,output,totalBytes,LiveSourceIdentity.MAX_FILE_BYTES,
-                        LiveSourceIdentity.MAX_TOTAL_BYTES,true);
+            try(FileChannel output=FileChannel.open(target,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {
+                read=streamSelectedFile(source,Channels.newOutputStream(output),totalBytes,
+                        LiveSourceIdentity.MAX_FILE_BYTES,LiveSourceIdentity.MAX_TOTAL_BYTES,true);
+                output.force(true);
+                LiveSourceIdentity.copyMode(source,target,read.modeFingerprint);
+                output.force(true);
             }
-            LiveSourceIdentity.copyMode(source,target,read.modeFingerprint);
         }
     }
 

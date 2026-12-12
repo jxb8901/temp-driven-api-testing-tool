@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LiveSourceStagingTest {
@@ -126,6 +127,77 @@ class LiveSourceStagingTest {
         assertThrows(IOException.class,
                 ()->JobSourceClosureStore.stageApprovedSourceForVerification(approval,fixture.context,stagingParent,fixedClock()));
         assertDirectoryEmpty(stagingParent);
+    }
+
+    @Test void atomicallyPromotesOneCaptureToPendingDbAndRetainsItAcrossRestartAndQuarantine() throws Exception {
+        Fixture fixture=fixture(temp.resolve("promotion-success"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        Path managedRoot=temp.resolve("managed-source-store");
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(managedRoot);
+        Path stagedPath;
+        ManagedSourcePromotionStore.FinalizedCandidate candidate;
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,store.stagingParent(),fixedClock())) {
+            stagedPath=staged.directory;
+            candidate=store.promote("J0123456789ABCDEF",staged,approval,fixture.context,fixedClock());
+            assertFalse(Files.exists(stagedPath),"An atomic rename removes the staging name");
+            assertTrue(candidate.handle().matches("M[a-f0-9]{32}"));
+            assertEquals("J0123456789ABCDEF",candidate.jobId());
+            assertEquals(approval.sourceDigest(),candidate.sourceDigest());
+            ManagedSourcePromotionStore.ManifestSnapshot manifest=store.inspect(candidate.handle());
+            assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,manifest.state());
+            assertEquals(candidate.jobId(),manifest.jobId());
+            assertEquals(candidate.sourceDigest(),manifest.sourceDigest());
+            assertTrue(manifest.managedTreePresent());
+            assertEquals(PACKAGE_PATHS,manifest.packageLogicalPaths());
+            assertEquals(CONFIG_PATHS,manifest.configLogicalPaths());
+        }
+        assertFalse(Files.exists(stagedPath),"Closing the old staging handle cannot delete the promoted tree");
+
+        ManagedSourcePromotionStore restarted=new ManagedSourcePromotionStore(managedRoot);
+        assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,restarted.inspect(candidate.handle()).state());
+        restarted.quarantine(candidate);
+        ManagedSourcePromotionStore.ManifestSnapshot quarantined=restarted.inspect(candidate.handle());
+        assertEquals(ManagedSourcePromotionStore.State.QUARANTINED,quarantined.state());
+        assertTrue(quarantined.managedTreePresent(),"Quarantine retains the candidate for reconciliation");
+    }
+
+    @Test void expiryAfterAtomicMoveQuarantinesAndRetainsCandidate() throws Exception {
+        Fixture fixture=fixture(temp.resolve("promotion-expiry"));
+        Instant expiresAt=NOW.plusSeconds(2);
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,expiresAt);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("managed-expiry-store"));
+        Path stagedPath;
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,store.stagingParent(),fixedClock())) {
+            stagedPath=staged.directory;
+            assertThrows(LiveSourceIdentity.StaleLiveSourceException.class,
+                    ()->store.promote("J0123456789ABCDEF",staged,approval,fixture.context,
+                            new AdvancingClock(NOW,Duration.ofSeconds(1))));
+        }
+        assertFalse(Files.exists(stagedPath),"The staging name has moved even though final approval expired");
+        List<ManagedSourcePromotionStore.ManifestSnapshot> manifests=store.listManifests();
+        assertEquals(1,manifests.size());
+        assertEquals(ManagedSourcePromotionStore.State.QUARANTINED,manifests.get(0).state());
+        assertEquals(approval.sourceDigest(),manifests.get(0).sourceDigest());
+        assertTrue(manifests.get(0).managedTreePresent(),"Failed final approval keeps the moved tree for review");
+    }
+
+    @Test void refusesPromotionFromOutsideItsPrivateStagingRoot() throws Exception {
+        Fixture fixture=fixture(temp.resolve("promotion-outside"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("managed-outside-store"));
+        Path outsideParent=Files.createTempDirectory(temp,"outside-managed-staging-");
+        Path stagedPath;
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,outsideParent,fixedClock())) {
+            stagedPath=staged.directory;
+            assertThrows(IOException.class,()->store.promote("J0123456789ABCDEF",staged,approval,
+                    fixture.context,fixedClock()));
+            assertTrue(Files.exists(stagedPath),"A rejected candidate remains under its caller-owned staging path");
+            assertTrue(store.listManifests().isEmpty());
+        }
+        assertFalse(Files.exists(stagedPath),"The caller can still clean its unpromoted candidate");
     }
 
     private Fixture fixture(Path root) throws IOException {
