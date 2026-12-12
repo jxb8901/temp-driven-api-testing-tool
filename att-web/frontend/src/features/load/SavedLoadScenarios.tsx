@@ -97,7 +97,7 @@ export function SavedLoadScenarios({ onJobAccepted, onSchedule, enabled, editorA
   }
   return <section className="page-content att-query-workspace" aria-label="Saved scenarios">
     <h2>Saved scenarios</h2><p>Your private saved definitions must be validated again before use.</p>
-    {message && <p role="status">{message}</p>}
+    {message && !selected && <p role="status">{message}</p>}
     <label>Search saved scenarios <input value={query} onChange={event => setQuery(event.target.value)} /></label>
     <div className="att-table-scroll"><table className="att-data-table"><thead><tr><th>Name / private</th><th>Package</th><th>Model / workloads</th><th>Revision / modified</th><th>Actions</th></tr></thead><tbody>
       {items.filter(item => [item.name,item.description,item.packageId,item.model,...item.tags].join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(item => <tr key={item.id}><td>{item.name}<small>{item.description}</small><small>Private · Needs validation</small></td><td>{item.packageId}</td><td>{item.model} · {item.workloadCount ?? '—'} workloads</td><td>{item.revision}<small>{item.updatedAt}</small></td><td>

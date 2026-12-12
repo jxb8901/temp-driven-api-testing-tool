@@ -36,6 +36,21 @@ it('allows YAML export only when the validated preview is explicitly unredacted'
   expect([...host.querySelectorAll('button')].find(button=>button.textContent==='Export YAML')?.disabled).toBe(false);
   await act(async()=>root.unmount());host.remove();
 });
+it('reports a stale saved revision once, inside the review, without enabling run or schedule', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
+  endpoints.listSavedLoadScenarios.mockResolvedValue({items:[{id:'LS4',name:'Stale',packageId:'p',model:'virtualUsers',revision:2,description:'',tags:[],updatedAt:''}],nextOffset:null});
+  endpoints.validateSavedLoadScenario.mockRejectedValue(new Error('Saved Scenario changed; review and validate it again'));
+  endpoints.submitLoadDraft.mockClear(); const schedule=vi.fn();
+  await act(async()=>root.render(<SavedLoadScenarios editorApi={{} as never} packages={[]} enabled onJobAccepted={vi.fn()} onSchedule={schedule} />));
+  await act(async()=>[...host.querySelectorAll('button')].find(button=>button.textContent?.includes('Validate / Review'))!.click());
+  const notices=[...host.querySelectorAll('[role=status],[role=alert]')].filter(node=>node.textContent?.includes('Saved Scenario changed'));
+  expect(notices.map(node=>node.getAttribute('role'))).toEqual(['alert']);
+  expect([...host.querySelectorAll('button')].find(button=>button.textContent==='Run')?.disabled).toBe(true);
+  expect([...host.querySelectorAll('button')].find(button=>button.textContent==='Schedule')?.disabled).toBe(true);
+  expect(endpoints.submitLoadDraft).not.toHaveBeenCalled(); expect(schedule).not.toHaveBeenCalled();
+  await act(async()=>root.unmount());host.remove();
+});
 it('opens API-authored scenario definitions in the Advanced Load editor', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const host=document.createElement('div');document.body.append(host);const root=createRoot(host);
