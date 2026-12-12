@@ -118,14 +118,17 @@ class ServerJobStorageTest {
     @Test void everyWorkerRequestSerializationOverridesRestSuppliedLiveOutputPolicy() throws Exception {
         try(ServerRuntime runtime=runtime("inspection-policy",null,Clock.systemUTC())) {
             ObjectNode rest=ServerRuntime.JSON.createObjectNode();rest.put("packageId","p");rest.put("liveOutputMaxEntryChars",1);rest.put("liveOutputMaxEntryLines",1);
+            rest.put("managedFilePlansSha256",String.join("",java.util.Collections.nCopies(64,"a")));
             var submit=ServerRuntime.JSON.treeToValue(rest,att.server.api.WorkerRequest.class);
             var runInput=ServerRuntime.JSON.treeToValue(rest,att.server.api.WorkerRequest.class);
             var inspection=runtime.inspectionRequest("p",runtime.config.packages.get("p"),null);
             inspection.liveOutputMaxEntryChars=1;inspection.liveOutputMaxEntryLines=1;
+            inspection.managedFilePlansSha256=rest.path("managedFilePlansSha256").asText();
             for(var request:List.of(submit,runInput,inspection)) {
                 var serialized=ServerRuntime.JSON.readValue(runtime.workerRequestBytes(request),att.server.api.WorkerRequest.class);
                 assertEquals(runtime.config.liveOutput.maxEntryChars,serialized.liveOutputMaxEntryChars);
                 assertEquals(runtime.config.liveOutput.maxEntryLines,serialized.liveOutputMaxEntryLines);
+                assertNull(serialized.managedFilePlansSha256,"Request bodies cannot inject an approved managed-source plans digest");
             }
         }
     }

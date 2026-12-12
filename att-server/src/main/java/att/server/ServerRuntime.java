@@ -1493,7 +1493,7 @@ final class ServerRuntime implements AutoCloseable {
         pinned.set("configurationProvenance",JSON.valueToTree(configuration));
         input=pinned;
         WorkerRequest request=applyWorkerPolicy(JSON.treeToValue(input,WorkerRequest.class));
-        request.managedSourceHandle=null;request.managedSourceDigest=null;
+        request.managedSourceHandle=null;request.managedSourceDigest=null;request.managedFilePlansSha256=null;
         request.requestId=requestId;
         request.normalizeExpectedExecutionRevisionDigest();
         request.configurationProvenance=configuration;request.registeredPackageId=packageId;
@@ -5628,7 +5628,7 @@ final class ServerRuntime implements AutoCloseable {
     }
     WorkerRequest applyWorkerPolicy(WorkerRequest request) {
         request.executionEnvironment=null;
-        request.managedSourceHandle=null;request.managedSourceDigest=null;
+        request.managedSourceHandle=null;request.managedSourceDigest=null;request.managedFilePlansSha256=null;
         if(!"inspect".equals(request.command))request.packageManifestSource=null;
         request.liveOutputMaxEntryChars=config.liveOutput.maxEntryChars;request.liveOutputMaxEntryLines=config.liveOutput.maxEntryLines;
         return request;
@@ -6595,7 +6595,7 @@ final class ServerRuntime implements AutoCloseable {
         request.configurationProvenance=null;
         request.sourceSnapshotArchivePath=null;request.sourceSnapshotArchiveSha256=null;
         request.sourceSnapshotDirectory=null;request.sourceSnapshotConfigPath=null;
-        request.managedSourceHandle=null;request.managedSourceDigest=null;
+        request.managedSourceHandle=null;request.managedSourceDigest=null;request.managedFilePlansSha256=null;
         request.sourceOperation=null;request.sourceOperationArtifactDirectory=null;
         request.sourceOperationPackageId=null;request.sourceOperationEnvironment=null;
         request.sourceOperationRevisions=null;request.sourceOperationValidationFingerprint=null;

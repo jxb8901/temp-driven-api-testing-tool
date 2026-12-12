@@ -512,10 +512,10 @@ class WorkerMainTest {
     @Test void sourceSnapshotProtocolRequiresSnapshotAndRejectsV1Downgrade() throws Exception {
         Map<String,String> requests=new LinkedHashMap<String,String>();
         requests.put("att-worker/v2 without snapshot","{\"protocolVersion\":\"att-worker/v2\",\"jobId\":\"J-snapshot-v2\",\"command\":\"run\",\"packageRoot\":\".\"}");
-        // A tree path and digest are not the managed-handle contract. Until #473/#450
-        // publish the shared resolver/owner binding, a partial v2 envelope must fail closed.
+        // A managed handle cannot downgrade into the archive-backed v2 protocol.
         requests.put("att-worker/v2 partial snapshot","{\"protocolVersion\":\"att-worker/v2\",\"jobId\":\"J-snapshot-partial\",\"command\":\"run\",\"packageRoot\":\".\",\"sourceSnapshotDirectory\":\"/unresolved-managed-source\",\"sourceSnapshotArchiveSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceSnapshotConfigPath\":\"config/config.yaml\"}");
         requests.put("managed handle envelope","{\"protocolVersion\":\"att-worker/v2\",\"jobId\":\"J-managed-handle\",\"command\":\"run\",\"packageRoot\":\".\",\"managedSourceHandle\":\"M0123456789abcdef0123456789abcdef\",\"managedSourceDigest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}");
+        requests.put("att-worker/v3 without managed boundary","{\"protocolVersion\":\"att-worker/v3\",\"jobId\":\"J-managed-v3\",\"command\":\"run\",\"packageRoot\":\".\",\"managedSourceHandle\":\"M0123456789abcdef0123456789abcdef\",\"managedSourceDigest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"managedFilePlansSha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}");
         requests.put("v1 snapshot downgrade","{\"protocolVersion\":\"att-worker/v1\",\"jobId\":\"J-snapshot-v1\",\"command\":\"run\",\"packageRoot\":\".\",\"sourceSnapshotArchivePath\":\"unused.zip\"}");
         for(Map.Entry<String,String> entry:requests.entrySet()) {
             Process process=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
@@ -528,7 +528,8 @@ class WorkerMainTest {
             assertEquals("DIAGNOSTIC",diagnostic.path("type").asText(),entry.getKey());
             assertEquals(mapper.readTree(entry.getValue()).path("jobId").asText(),diagnostic.path("jobId").asText(),entry.getKey());
             String expected=entry.getKey().startsWith("v1")?"WORKER_SOURCE_SNAPSHOT_PROTOCOL_REQUIRED"
-                    :entry.getKey().startsWith("managed")?"WORKER_MANAGED_SOURCE_UNAVAILABLE"
+                    :entry.getKey().equals("managed handle envelope")?"WORKER_MANAGED_SOURCE_PROTOCOL_REQUIRED"
+                    :entry.getKey().startsWith("att-worker/v3")?"WORKER_MANAGED_SOURCE_UNAVAILABLE"
                     :"WORKER_SOURCE_SNAPSHOT_INVALID";
             assertEquals(expected,diagnostic.path("code").asText(),entry.getKey()+"\n"+stdout);
             assertFalse(stdout.contains("\"status\":\"PASS\""),entry.getKey()+" must not fall back to packageRoot");

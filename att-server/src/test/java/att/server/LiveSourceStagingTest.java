@@ -74,6 +74,27 @@ class LiveSourceStagingTest {
         assertFalse(Files.exists(stagedDirectory),"Closing the disposable capture removes its staging tree");
     }
 
+    @Test void stagesApprovedFileExpressionPlansAsPrivateSiblingMetadata() throws Exception {
+        Fixture fixture=fixture(temp.resolve("plans"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(fixture.packageRoot)
+                .encodeApprovedReferences();
+        Path stagingParent=Files.createDirectories(temp.resolve("staging-plans"));
+        Path stagedDirectory;
+
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,stagingParent,plans,fixedClock())) {
+            stagedDirectory=staged.directory;
+            Path metadata=staged.directory.resolve("file-plans.bin");
+            assertArrayEquals(plans,Files.readAllBytes(metadata));
+            assertEquals(Set.of(PosixFilePermission.OWNER_READ,PosixFilePermission.OWNER_WRITE),
+                    Files.getPosixFilePermissions(metadata),"Compiled plan metadata must be owner-private");
+            assertDoesNotThrow(()->att.template.FileExpressionResolver.FileExpressionSnapshot.open(
+                    staged.packageRoot,Files.readAllBytes(metadata)));
+        }
+        assertFalse(Files.exists(stagedDirectory),"Closing the disposable capture removes its staged plan metadata");
+    }
+
     @Test void rejectsApprovalThatExpiresDuringCopyAndRemovesFreshStagingTree() throws Exception {
         Fixture fixture=fixture(temp.resolve("expires-during-copy"));
         Instant expiresAt=NOW.plusSeconds(2);
