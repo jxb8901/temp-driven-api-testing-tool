@@ -186,6 +186,11 @@ class AuthenticationIntegrationTest {
                     "/configuration/change-sets/C1/publish","/configuration/change-sets/C1/discard")) {
                 assertRetired(sendWithCookie(client,port,"POST",api+route,admin.cookie,origin,admin.csrf,fixtures));
             }
+            HttpResponse<String> activationStatus=sendWithCookie(client,port,"GET",
+                    api+"/configuration/activation-status",admin.cookie,null,null,null);
+            assertEquals(200,activationStatus.statusCode(),activationStatus.body());
+            assertTrue(ServerRuntime.JSON.readTree(activationStatus.body()).path("state").isTextual(),
+                    "The protected legacy activation-status response remains available");
             String retired=ownerPackage+"/authoring-source?type=manifest";
             assertEquals(401,send(client,port,"GET",retired,null,null,null).statusCode());
             assertEquals(403,sendWithCookie(client,port,"GET",retired,other.cookie,null,null,null).statusCode());
