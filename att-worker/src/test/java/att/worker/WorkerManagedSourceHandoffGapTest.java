@@ -3,9 +3,13 @@ package att.worker;
 import att.exec.SourceSnapshotIsolation;
 import att.server.api.WorkerRequest;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -13,6 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * resolver. These tests deliberately do not introduce a second Worker request or handle protocol.
  */
 class WorkerManagedSourceHandoffGapTest {
+    @TempDir Path temp;
+
     @Test void sourceTreeEnvelopeWithoutArchiveIsRejectedBeforeAnyFallback() {
         WorkerRequest request = new WorkerRequest();
         request.protocolVersion = WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL;
@@ -25,6 +31,38 @@ class WorkerManagedSourceHandoffGapTest {
         IOException failure = assertThrows(IOException.class, () -> WorkerSourceSnapshot.stage(request));
 
         assertEquals("The accepted source snapshot request is incomplete", failure.getMessage());
+    }
+
+    @Test void serverStagedManagedTreeCannotBeTreatedAsAnOwnedWorkerSnapshot() throws Exception {
+        Path staged=Files.createDirectories(temp.resolve(".att-live-source-candidate"));
+        Path packageRoot=Files.createDirectories(staged.resolve("package/templates"));
+        Path configRoot=Files.createDirectories(staged.resolve("config"));
+        Path config=configRoot.resolve("config.yaml");
+        Files.writeString(packageRoot.resolve("use.yaml"),"name: approved\n");
+        Files.writeString(config,"schemaVersion: att-runtime/v1\nenvironment: SIT\n");
+        Path resolvedPackageRoot=staged.resolve("package");
+
+        WorkerRequest request=new WorkerRequest();
+        request.protocolVersion=WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL;
+        request.jobId="J0123456789ABCDEF";
+        request.registeredPackageId="R0123456789ABCDEF0123456789ABCDEF";
+        request.packageRoot=resolvedPackageRoot.toString();
+        request.config=config.toString();
+        request.expectedExecutionRevisionDigest="a".repeat(64);
+        request.sourceSnapshotDirectory=staged.toString();
+        // A managed-tree digest is not the archive digest required by the current v2 envelope.
+        request.sourceSnapshotArchiveSha256="b".repeat(64);
+        request.sourceSnapshotConfigPath="config/config.yaml";
+
+        IOException failure=assertThrows(IOException.class,()->WorkerSourceSnapshot.stage(request));
+
+        assertEquals("The accepted source snapshot request is incomplete",failure.getMessage());
+        assertEquals(resolvedPackageRoot.toString(),request.packageRoot,
+                "A rejected managed handoff must not fall back to the supplied Package path");
+        assertEquals(config.toString(),request.config,
+                "A rejected managed handoff must not fall back to the supplied Config path");
+        assertTrue(Files.isRegularFile(packageRoot.resolve("use.yaml")));
+        assertTrue(Files.isRegularFile(config));
     }
 
     @Test void completeArchiveEnvelopeRequiresTheDeclaredWorkerIsolationBoundaryBeforePathReads() {
