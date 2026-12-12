@@ -190,8 +190,10 @@ final class ServerRuntime implements AutoCloseable {
     private LoadScheduleScheduler loadScheduleScheduler;
     @FunctionalInterface interface ScheduledAdmissionHook { void beforeJobAdmission(LoadSchedule schedule) throws Exception; }
     volatile ScheduledAdmissionHook scheduledAdmissionHook = schedule -> { };
-    // Observation point after capture. No ability to grant isolation or dispatch.
-    volatile java.util.function.Consumer<String> beforeValidatedCaseIsolation = id -> { };
+    // A capture probe always stops before isolation. It cannot enable either dispatch path.
+    @FunctionalInterface interface CaseCaptureProbe { void inspect(String id,CaseOwnershipStep step) throws Exception; }
+    @FunctionalInterface interface CaseOwnershipStep { WorkerRequest record() throws Exception; }
+    volatile CaseCaptureProbe beforeValidatedCaseIsolation;
     private final WorkerProcessLauncher processLauncher;
     private final Clock clock;
     private final long startedAtNanos=System.nanoTime();
@@ -1687,6 +1689,13 @@ final class ServerRuntime implements AutoCloseable {
                         try(var staged=JobSourceClosureStore.stageApprovedSourceForVerification(validatedCase.approval(),
                                 validatedCase.context(),managedSources.stagingParent(),sourceProvenance.compiledFilePlans,clock)) {
                             LiveSourceIdentity.verifyLegacyProjection(validatedCase.approval(),staged,workerSnapshot);
+                            CaseCaptureProbe probe=beforeValidatedCaseIsolation;
+                            if(probe!=null) {
+                                String candidateId=id;
+                                probe.inspect(candidateId,()->recordCaseOwnership(candidateId,principal,validatedCase,staged));
+                                throw new JobConflictException("ATT-SOURCE-CAPTURE-ONLY",
+                                        "Case capture verification stopped before dispatch.");
+                            }
                         } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
                             throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case sources changed.",stale);
                         }
@@ -1701,7 +1710,6 @@ final class ServerRuntime implements AutoCloseable {
                 } catch(Exception failure) {
                     throw sourceSnapshotAdmissionFailure(requestId,failure);
                 }
-                if(validatedCase!=null)beforeValidatedCaseIsolation.accept(id);
                 try { verifySourceSnapshotIsolation(workerSnapshot); }
                 catch(java.io.IOException unavailable) {
                     logSubmissionFailure(requestId,"source-snapshot.isolation",unavailable);
@@ -4662,6 +4670,42 @@ final class ServerRuntime implements AutoCloseable {
         RunDraft draft=runDrafts.get(id);if(draft==null)throw new NotFoundException();
         return runDraftView(runDraft(id,principal,draft.packageId));
     }
+    /** Capture-only handoff. The legacy admission path must never insert or dispatch this Job. */
+    private WorkerRequest recordCaseOwnership(String id,String principal,ManagedCaseInput input,
+            JobSourceClosureStore.StagedSourceTrees staged) throws Exception {
+        var approval=input.approval();
+        if(!approval.principal().equals(principal)||!liveReplayBuildIdentityAvailable()
+                ||!ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"))
+            throw new JobConflictException("ATT-SOURCE-IDENTITY-UNAVAILABLE",
+                    "Managed Case ownership requires a verified principal, build and Worker schema.");
+        var definition=input.spec().definition();
+        var fields=RunDefinition.parseRetained(definition).workerInput.deepCopy();
+        fields.remove("packageId");
+        var request=JSON.treeToValue(fields,WorkerRequest.class);
+        request.command="run";request.jobId=id;
+        Job job=new Job(id,"run",approval.packageId(),principal,request,
+                new JobEvents(config.dataDir.resolve("jobs").resolve(id).resolve("events.jsonl"),config.maxEventsPerJob));
+        job.executionSpec=input.spec().json();
+        job.targetIdentity=JobListIdentity.from(definition);
+        if(!ApprovedExecutionRequest.matches(job,approval))throw new StaleDraftException();
+        String summary=JSON.writeValueAsString(Map.of("command","run","packageId",approval.packageId(),
+                "environment",approval.environment(),"targetIdentity",job.targetIdentity));
+        var candidate=managedSources.promote(id,staged,approval,input.context(),clock);
+        if(!input.plans().sha256().equals(candidate.filePlansSha256())
+                ||input.plans().size()!=candidate.filePlansSize()) {
+            managedSources.quarantine(candidate);
+            throw new StaleDraftException();
+        }
+        var binding=new JobSourceSnapshotOwnership.Binding(id,new JobSourceSnapshotOwnership.FinalizedManagedSource(
+                candidate.handle(),candidate.sourceDigest(),candidate.filePlansSha256(),candidate.filePlansSize()));
+        var port=new ManagedSourceOwnershipPort(managedSources,candidate,approval,input.context(),store,job,summary,clock);
+        var result=JobSourceOwnershipHandoffCoordinator.recordOwnership(port,store,binding,job,summary,
+                JobListIdentity.searchTargets(definition));
+        if(result.outcome()!=JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED)
+            throw new java.io.IOException("Case source ownership was not acknowledged");
+        return port.ownedCaseRunRequest();
+    }
+
     record ManagedCaseInput(ResolvedLiveSourceContext context,
                             LiveSourceIdentity.ValidatedExecutionIdentity approval,JobExecutionSpec spec,
                             CasePlans plans) { }

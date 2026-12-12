@@ -199,10 +199,10 @@ class ServerRuntimeUnifiedRunTest {
             if(submit) {
                 assertFalse(live.has("casePlans"));
                 var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",approvedDraft.get("draftId")));
-                class StopBeforeIsolation extends RuntimeException { }
                 var candidate=new AtomicReference<String>();
-                runtime.beforeValidatedCaseIsolation=id->{candidate.set(id);throw new StopBeforeIsolation();};
-                assertThrows(StopBeforeIsolation.class,()->runtime.submitRunDraft(body,"alice","alice"));
+                runtime.beforeValidatedCaseIsolation=(id,step)->candidate.set(id);
+                assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitRunDraft(body,"alice","alice")).code);
                 assertNotNull(candidate.get());
                 assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
                         ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+candidate.get()));
@@ -215,7 +215,8 @@ class ServerRuntimeUnifiedRunTest {
                 assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(body,"alice","alice"));
                 String first=candidate.get();
                 Files.write(workbook,original);
-                assertThrows(StopBeforeIsolation.class,()->runtime.submitRunDraft(body,"alice","alice"));
+                assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitRunDraft(body,"alice","alice")).code);
                 assertNotEquals(first,candidate.get());
                 assertTrue(runtime.store.jobIds(10).isEmpty());
                 assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
@@ -226,38 +227,30 @@ class ServerRuntimeUnifiedRunTest {
                 assertThrows(ServerRuntime.NotFoundException.class,()->runtime.managedCaseInput(id,"bob","p"));
                 var prepared=runtime.managedCaseInput(id,"alice","p");
                 var approval=prepared.approval();
-                var context=prepared.context();
-                var clock=java.time.Clock.systemUTC();
-                var sources=new ManagedSourcePromotionStore(temp.resolve("workbook-sources"));
-                String jobId="J0123456789ABCDEF";
-                // This log-only workbook has no File expressions.
-                byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(context.packageRoot())
-                        .encodeApprovedReferences();
-                try(var staged=JobSourceClosureStore.stageApprovedSourceForVerification(
-                        approval,context,sources.stagingParent(),plans,clock)) {
-                    var candidate=sources.promote(jobId,staged,approval,context,clock);
-                    var input=RunDefinition.parseRetained(prepared.spec().definition()).workerInput.deepCopy();
-                    input.remove("packageId");
-                    var request=ServerRuntime.JSON.treeToValue(input,att.server.api.WorkerRequest.class);
-                    request.command="run";
-                    Job job=new Job(jobId,"run","p","alice",request,
-                            new JobEvents(data.resolve("jobs").resolve(jobId).resolve("events.jsonl"),100));
-                    job.executionSpec=prepared.spec().json();
-                    String summary="{\"environment\":\"SIT\"}";
-                    var port=new ManagedSourceOwnershipPort(sources,candidate,approval,context,runtime.store,job,summary,clock);
-                    var binding=new JobSourceSnapshotOwnership.Binding(jobId,
-                            new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(),
-                                    candidate.sourceDigest(),candidate.filePlansSha256(),candidate.filePlansSize()));
-                    var result=JobSourceOwnershipHandoffCoordinator.recordOwnership(
-                            port,runtime.store,binding,job,summary,java.util.Set.of());
-                    assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED,result.outcome());
-                    var wire=port.ownedCaseRunRequest();
-                    assertEquals(List.of("cases.default.C1"),wire.caseIds);
-                    assertEquals(approval.sourceDigest(),wire.managedSourceDigest);
-                    assertEquals(prepared.spec().revision(),wire.expectedExecutionRevisionDigest);
-                    assertFalse(JobSourceDispatchFence.mayStartWorker(runtime.store,sources,jobId));
-                    assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+                var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",id));
+                var captured=new AtomicReference<att.server.api.WorkerRequest>();
+                runtime.beforeValidatedCaseIsolation=(jobId,step)->captured.set(step.record());
+                if(!ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}")) {
+                    assertEquals("ATT-SOURCE-IDENTITY-UNAVAILABLE",assertThrows(ServerRuntime.JobConflictException.class,
+                            ()->runtime.submitRunDraft(body,"alice","alice")).code);
+                    assertNull(captured.get());
+                    assertTrue(runtime.store.jobIds(10).isEmpty());
+                    return;
                 }
+                assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitRunDraft(body,"alice","alice")).code);
+                var wire=captured.get();
+                assertNotNull(wire);
+                assertEquals(List.of("cases.default.C1"),wire.caseIds);
+                assertEquals(approval.sourceDigest(),wire.managedSourceDigest);
+                assertEquals(prepared.plans().sha256(),wire.managedFilePlansSha256);
+                assertEquals(prepared.spec().revision(),wire.expectedExecutionRevisionDigest);
+                assertTrue(runtime.managedSourceOwnershipRecorded(wire.jobId));
+                assertFalse(runtime.managedSourceMayDispatch(wire.jobId));
+                assertEquals(List.of(wire.jobId),runtime.store.jobIds(10));
+                assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
+                        ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+wire.jobId));
+                assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
                 return;
             }
             SourceFileTransaction mirrorTransaction=new SourceFileTransaction(data,new SourcePublicationBarrier());

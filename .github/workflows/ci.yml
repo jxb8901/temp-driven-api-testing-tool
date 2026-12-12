@@ -225,6 +225,7 @@ jobs:
         run: |
           chmod +x scripts/ci-mvn-with-central-retry.sh
           ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -T 1C -pl att-worker,att-server -am \
+            -Datt.gitCommit="$(git rev-parse HEAD)" \
             -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
             -DforkCount=4 -DreuseForks=false -DargLine=-Xmx2g \
             '-Dtest=**/Test*.java,**/*Test.java,**/*Tests.java,**/*TestCase.java,!ServerRuntimeJobReplayTest,!ArtifactPublicationFaultTest,!AuthenticationIntegrationTest,!ExecutionWorkerSemanticParityTest' \
