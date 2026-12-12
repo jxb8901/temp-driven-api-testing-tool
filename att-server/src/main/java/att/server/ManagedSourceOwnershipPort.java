@@ -1,5 +1,7 @@
 package att.server;
 
+import att.exec.SourceSnapshotIsolation;
+import att.server.api.WorkerRequest;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.Objects;
@@ -72,6 +74,54 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
             return quarantined("Managed source ownership could not be acknowledged ("
                     + failure.getClass().getSimpleName() + ").");
         }
+    }
+
+    /** Construct an isolated manual Case RUN envelope only after durable readback.
+     * The original admission request stays unchanged for recovery and intent verification.
+     * This method does not grant dispatch permission.
+     */
+    WorkerRequest ownedCaseRunRequest() throws Exception {
+        if (!"run".equals(job.command) || !"manual".equals(job.submissionSource)
+                || job.scheduleOccurrenceId != null || job.rerunOfJobId != null
+                || !"QUEUED".equals(job.status) || !job.id.equals(candidate.jobId()))
+            throw new IOException("A queued manual RUN is required");
+        var intent = JobStore.prepareSourceOwnershipAdmission(job, requestSummary);
+        var lookup = jobs.sourceOwnershipForAdmissionIntent(job.id, intent.digest());
+        if (lookup.state() != JobSourceSnapshotOwnership.LookupState.BOUND || !readyForQueue(lookup.binding()))
+            throw new IOException("RUN source ownership is not acknowledged");
+        var source = lookup.binding().source();
+        var handoff = new ManagedWorkerSourceHandoff(job.id, source.handle(), source.sourceDigest(),
+                source.filePlansSha256(), source.filePlansSize());
+        var owned = ManagedWorkerSourceResolver.resolve(store, handoff, approval, intent.digest(),
+                new ManagedSourceJobOwnershipAdapter(jobs, job, requestSummary, approval));
+        var spec = JobExecutionSpec.parse(job.executionSpec);
+        var input = RunDefinition.parseRetained(spec.definition()).workerInput.deepCopy();
+        if (!input.path("caseIds").isArray() || input.path("caseIds").isEmpty()
+                || !approval.packageId().equals(input.path("packageId").asText())
+                || owned.filePlansPath() == null || !spec.revision().matches("[a-f0-9]{64}")
+                || approval.workerSchemaRegistryDigest() == null
+                || !approval.workerSchemaRegistryDigest().matches("[a-f0-9]{64}"))
+            throw new IOException("Managed Case RUN requires a frozen selection and trusted identities");
+        input.remove("packageId");
+        WorkerRequest wire = ServerRuntime.JSON.treeToValue(input, WorkerRequest.class);
+        wire.protocolVersion = WorkerRequest.MANAGED_SOURCE_PROTOCOL;
+        wire.command = "run";
+        wire.jobId = job.id;
+        wire.registeredPackageId = approval.packageId();
+        wire.environment = approval.environment();
+        wire.packageRoot = SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT + "/package";
+        wire.config = SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT + "/config/" + approval.globalConfigPath();
+        wire.outputDirectory = SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT;
+        wire.managedSourceHandle = source.handle();
+        wire.managedSourceDigest = source.sourceDigest();
+        wire.managedFilePlansSha256 = owned.filePlansSha256();
+        wire.expectedSchemaRegistryDigest = approval.workerSchemaRegistryDigest();
+        wire.setExpectedExecutionRevisionDigest(spec.revision());
+        if (!"QUEUED".equals(jobs.get(job.id).get("status"))
+                || !intent.equals(JobStore.prepareSourceOwnershipAdmission(job, requestSummary))
+                || !readyForQueue(lookup.binding()))
+            throw new IOException("RUN changed during managed request preparation");
+        return wire;
     }
 
     /** Queue exposure stays closed unless the manifest is OWNED and the H2 binding still matches. */

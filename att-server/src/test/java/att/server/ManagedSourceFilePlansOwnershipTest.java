@@ -102,6 +102,44 @@ class ManagedSourceFilePlansOwnershipTest {
                 List.of("/bin/echo"), output));
     }
 
+    @Test void manualCaseRunBuildsMountedRequestOnlyAfterDurableAcknowledgement() throws Exception {
+        Fixture fixture = fixture(temp.resolve("manual-run"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        byte[] plans = approvedPlans(fixture);
+        var store = new ManagedSourcePromotionStore(temp.resolve("manual-store"));
+        var candidate = promote(fixture, store, approval, plans);
+        ServerConfig config = config("manual");
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            String summary = "{\"environment\":\"SIT\"}";
+            var port = new ManagedSourceOwnershipPort(store, candidate, approval, fixture.context,
+                    jobs, job, summary, fixedClock());
+            assertThrows(IOException.class, port::ownedCaseRunRequest);
+            var result = JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                    port, jobs, binding(candidate), job, summary, Set.of());
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED, result.outcome());
+            Files.writeString(fixture.packageRoot.resolve("templates/use.yaml"), "name: updated\n");
+            var wire = port.ownedCaseRunRequest();
+            assertEquals("att-worker/v3", wire.protocolVersion);
+            assertEquals(JOB_ID, wire.jobId);
+            assertEquals(List.of("suite.C1"), wire.caseIds);
+            assertEquals("/att-managed-source/package", wire.packageRoot);
+            assertEquals("/att-managed-source/config/config.yaml", wire.config);
+            assertEquals("/att-output", wire.outputDirectory);
+            assertEquals(candidate.handle(), wire.managedSourceHandle);
+            assertEquals(approval.sourceDigest(), wire.managedSourceDigest);
+            assertEquals(sha256(plans), wire.managedFilePlansSha256);
+            assertEquals("a".repeat(64), wire.expectedExecutionRevisionDigest);
+            assertEquals(approval.workerSchemaRegistryDigest(), wire.expectedSchemaRegistryDigest);
+            assertNull(wire.sourceSnapshotArchivePath);
+            assertNull(job.request.managedSourceHandle);
+            assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
+            job.request.caseIds = List.of("suite.C2");
+            assertThrows(IOException.class, port::ownedCaseRunRequest);
+        }
+    }
+
     @Test void recoveryVerifiesPlanIdentityAndQuarantinesSubstitutedPlans() throws Exception {
         Fixture fixture = fixture(temp.resolve("recovery"));
         var definition = runDefinition();
@@ -276,7 +314,7 @@ class ManagedSourceFilePlansOwnershipTest {
         Path config = configRoot.resolve("config.yaml");
         Files.writeString(config, "schemaVersion: att-runtime/v1\nenvironment: SIT\n");
         ResolvedLiveSourceContext context = new ResolvedLiveSourceContext("pkg", packageRoot, "registry-1", 9,
-                configRoot, config, "SIT", null, "4.7.0", "commit-a", "schema-a");
+                configRoot, config, "SIT", null, "4.7.0", "commit-a", "b".repeat(64));
         return new Fixture(packageRoot, context);
     }
 
