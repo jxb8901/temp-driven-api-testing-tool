@@ -2534,9 +2534,11 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void liveSourceProvenanceSurvivesRestartAndRejectsStrictMismatchWithoutFallback() throws Exception {
-        if(!liveReplayIdentityReady())return;
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),"Requires known build and schema identity");
         Fixture fixture=fixture();
         String original;
+        Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
+        byte[] approvedBytes=Files.readAllBytes(changed);
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
             original=submitSimpleRun(runtime,"alice");
@@ -2554,7 +2556,6 @@ class ServerRuntimeJobReplayTest {
             String acceptedDigest=LiveSourceIdentity.sourceDigest("p",accepted.packageRoot,accepted.configRoot,
                     accepted.workerConfigPath,accepted.packageLogicalPaths,accepted.configLogicalPaths);
             assertEquals(acceptedDigest,provenance.sourceDigest,"Replay provenance must identify the accepted Worker bytes");
-            Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
             Files.writeString(changed,Files.readString(changed)+"# post-acceptance live edit\n");
             Path runtimeConfig=fixture.server.getParent().resolve("unified-runtime/config/config.yaml");
             String changedLiveDigest=LiveSourceIdentity.sourceDigest("p",fixture.root,
@@ -2566,24 +2567,28 @@ class ServerRuntimeJobReplayTest {
             assertNotNull(rechecked);
             assertEquals(acceptedDigest,rechecked.get("sourceDigest"),"Post-capture live edits must not retarget provenance");
             assertNotEquals(changedLiveDigest,rechecked.get("sourceDigest"));
+            Files.write(changed,approvedBytes);
         }
         try(ServerRuntime runtime=fixture.open()) {
             Map<String,Object> restarted=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
             assertEquals(201,restarted.get("status"),restarted.toString());
             long jobsBefore=jobCount(runtime,"alice");
-            Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
             Files.writeString(changed,Files.readString(changed)+"# live source changed\n");
             Map<String,Object> strict=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
             assertApiError(strict,409,"ATT-SERVER-REPLAY-REVISION-CONFLICT");
             assertEquals(jobsBefore,jobCount(runtime,"alice"));
             Map<String,Object> current=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","current"));
             assertEquals(201,current.get("status"),current.toString());
+            Files.write(changed,approvedBytes);
+            Map<String,Object> restored=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",
+                    Map.of("sourcePolicy","strict"));
+            assertEquals(201,restored.get("status"),restored.toString());
             assertEquals(jobsBefore,jobCount(runtime,"alice"));
         }
     }
 
     @Test void strictReplayKeepsRegistrationBindingAcrossUnrelatedRegistryChangeRestoreAndRepoint() throws Exception {
-        if(!liveReplayIdentityReady())return;
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),"Requires known build and schema identity");
         Fixture fixture=fixture();
         String original;
         try(ServerRuntime runtime=fixture.open()) {
@@ -2639,7 +2644,7 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void scheduleOccurrenceUsesRecordedLiveSourceAndMetadataEditKeepsIt() throws Exception {
-        if(!liveReplayIdentityReady())return;
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),"Requires known build and schema identity");
         Fixture fixture=fixture();
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
