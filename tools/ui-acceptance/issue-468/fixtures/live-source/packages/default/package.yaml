@@ -1,0 +1,17 @@
+schemaVersion: att-package/v2
+metadata:
+  name: Phase 2D Default Fixture
+  description: Synthetic source-read and validation fixture.
+defaultEnvironment: SIT
+resources:
+  flowRoot: flows
+  templatesRoot: templates
+  testcaseRoot: testcase
+testdata:
+  descriptors: [testdata/accounts.yaml]
+  environments:
+    UAT: [testdata/accounts-uat.yaml]
+observability:
+  metricSources: []
+  groups: []
+  profiles: []

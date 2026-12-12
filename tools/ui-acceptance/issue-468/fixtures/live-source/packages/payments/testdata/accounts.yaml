@@ -1,0 +1,9 @@
+schemaVersion: att-testdata/v1.0
+id: phase2d-accounts
+records:
+  - id: PAYMENTS-001
+    tier: synthetic
+    balance: 30.00
+selection:
+  strategy: sequential
+  exhaustion: stop

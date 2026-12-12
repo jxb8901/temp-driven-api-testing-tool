@@ -1,0 +1,54 @@
+{
+  "evidenceSchemaVersion": 1,
+  "recordedAtUtc": "2026-12-12T02:12:00Z",
+  "recordedCodeCommit": "f293cb127246eab1dc3e123f16a580014838a8ad",
+  "workingTreeCleanAtCapture": false,
+  "workingTreeNote": "LOAD fixture files were already added locally before this capture. The CLI binary was built from f293cb12 plus those uncommitted fixture files.",
+  "attVersion": "4.6.2",
+  "host": "Linux x86_64, OpenJDK 21.0.13, source-checkout att.sh",
+  "scope": "local CLI selected validation only; no Tool, Job, Server, or service started",
+  "resourceIdRule": "Selected Flow, Template, and Tool validation looks up the Package inspector resource ID, which is type plus URL-safe Base64 of type, newline, and logical ID. Logical IDs are not accepted.",
+  "payments": {
+    "flowLogicalId": "phase2d.payments.read.v1",
+    "flowResourceId": "flow.ZmxvdwpwaGFzZTJkLnBheW1lbnRzLnJlYWQudjE",
+    "templateLogicalId": "phase2d",
+    "templateResourceId": "template.dGVtcGxhdGUKcGhhc2UyZA",
+    "toolLogicalId": "phase2dModeOnly",
+    "toolResourceId": "tool.dG9vbApwaGFzZTJkTW9kZU9ubHk",
+    "selectedFlowSit": {"overallStatus": "PASS", "exitCode": 0},
+    "selectedFlowUat": {"overallStatus": "PASS", "exitCode": 0},
+    "selectedTemplate": {"overallStatus": "PASS", "exitCode": 0},
+    "selectedTool": {"overallStatus": "PASS", "exitCode": 0},
+    "logicalFlowId": {"overallStatus": "INVALID", "exitCode": 2, "diagnosticCodes": ["ATT-RESOURCE-INVALID"]},
+    "selectedCase": {
+      "targetsTried": ["phase2d.payments.case", "testcase/phase2d/testcase.yaml"],
+      "overallStatus": "INVALID",
+      "exitCode": 2,
+      "diagnosticCodes": ["ATT-TC-001"],
+      "message": "null in the local CLI report"
+    },
+    "unrelatedInvalidFlow": {
+      "selectedFlow": {"overallStatus": "PASS", "exitCode": 0},
+      "package": {"valid": false, "diagnosticCodes": ["ATT-TPL-001"]}
+    }
+  },
+  "defaultPackageControl": {
+    "selectedFlowResourceId": "flow.ZmxvdwpxdWljay5zdGFydC52MQ",
+    "selectedFlow": {"overallStatus": "PASS", "exitCode": 0},
+    "logicalFlowId": {"overallStatus": "INVALID", "diagnosticCodes": ["ATT-RESOURCE-INVALID"]},
+    "selectedNativeCase": {"overallStatus": "INVALID", "diagnosticCodes": ["ATT-TC-001"]}
+  },
+  "loadDiscovery": {
+    "scenarios": ["load/phase2d-closed.yaml"],
+    "declaredScenarioValidation": {"overallStatus": "PASS", "exitCode": 0},
+    "policyOnlyFilesListedAsInvalidScenarios": ["load/load.visualuser.yaml", "load/load.arrivalrate.yaml"],
+    "profile": {"path": "load/load.yaml", "available": true, "kind": "policy-only"},
+    "quickLoadCommands": ["./att.sh load --debug template 'phase2d'"]
+  },
+  "supersedes": "The earlier BLOCKED selected-validation note used legacy --selected flags and logical IDs. Those invocations are not the current selected-resource contract.",
+  "notCovered": [
+    "packaged browser Current/Stale/Unknown display",
+    "Native Case selected validation",
+    "Job dispatch"
+  ]
+}
