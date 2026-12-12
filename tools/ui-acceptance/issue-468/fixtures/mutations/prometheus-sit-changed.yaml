@@ -1,0 +1,20 @@
+schemaVersion: att-sut-metrics-source/v1
+id: phase2d-prometheus
+name: Phase 2D synthetic SIT metrics source updated
+provider: PROMETHEUS
+url: https://prometheus-sit.example.invalid
+apiPath: /api/v1/query_range
+tls:
+  verify: true
+auth:
+  mode: BEARER
+  secretRef: PHASE2D_SIT_TOKEN
+readers: [load-observer]
+readRoles: [USER, ADMIN]
+limits:
+  connectTimeoutMs: 1000
+  requestTimeoutMs: 1000
+  maxRangeSeconds: 60
+  maxResponseBytes: 1024
+  maxSamplesPerJob: 31
+  maxSeriesPerJob: 8

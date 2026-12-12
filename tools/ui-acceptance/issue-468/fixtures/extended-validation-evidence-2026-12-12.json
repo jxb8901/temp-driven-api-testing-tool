@@ -1,0 +1,496 @@
+{
+  "evidenceSchemaVersion": 1,
+  "recordedAtUtc": "2026-12-12T01:33:48+00:00",
+  "recordedCodeCommit": "2208bcf27ed68c4bbaaf0a3077f60f91cb4ab197",
+  "workingTreeCleanAtCapture": true,
+  "attVersion": "4.6.2",
+  "host": "Linux x86_64, OpenJDK 21.0.13, CLI built from source with Maven",
+  "scope": "local CLI VALIDATE only; no Tool, Job, Server, or service started; endpoint traffic not measured",
+  "notCovered": [
+    "packaged Server/WAR validation API",
+    "selected Native closure validation (CLI gap, see selectedCliProbe)",
+    "refresh/revalidate identity",
+    "API/UI status",
+    "SUT queries",
+    "approval/dispatch"
+  ],
+  "preparationSmoke": {
+    "runCount": 6,
+    "casesPerRun": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "allValid": true
+  },
+  "baseline": [
+    {
+      "case": "package-SIT",
+      "exitCode": 0,
+      "valid": true,
+      "summary": {
+        "errors": 0,
+        "warnings": 0,
+        "suites": 0,
+        "cases": 1,
+        "templates": 1,
+        "tools": 1
+      },
+      "diagnosticCodes": []
+    },
+    {
+      "case": "package-UAT",
+      "exitCode": 0,
+      "valid": true,
+      "summary": {
+        "errors": 0,
+        "warnings": 0,
+        "suites": 0,
+        "cases": 1,
+        "templates": 1,
+        "tools": 1
+      },
+      "diagnosticCodes": []
+    },
+    {
+      "case": "package-SIT-alternate-config",
+      "exitCode": 0,
+      "valid": true,
+      "summary": {
+        "errors": 0,
+        "warnings": 0,
+        "suites": 0,
+        "cases": 1,
+        "templates": 1,
+        "tools": 1
+      },
+      "diagnosticCodes": []
+    },
+    {
+      "case": "package-UAT-alternate-config",
+      "exitCode": 0,
+      "valid": true,
+      "summary": {
+        "errors": 0,
+        "warnings": 0,
+        "suites": 0,
+        "cases": 1,
+        "templates": 1,
+        "tools": 1
+      },
+      "diagnosticCodes": []
+    },
+    {
+      "case": "selected-case-SIT",
+      "exitCode": 2,
+      "valid": false,
+      "summary": {
+        "errors": 1,
+        "warnings": 0,
+        "suites": 0,
+        "cases": 0,
+        "templates": 0,
+        "tools": 1
+      },
+      "diagnosticCodes": [
+        "ATT-TC-001"
+      ]
+    },
+    {
+      "case": "selected-flow-SIT",
+      "exitCode": 2,
+      "valid": false,
+      "summary": {
+        "errors": 1,
+        "warnings": 0,
+        "suites": 0,
+        "cases": 0,
+        "templates": 0,
+        "tools": 1
+      },
+      "diagnosticCodes": [
+        "ATT-TC-001"
+      ]
+    },
+    {
+      "case": "selected-template-SIT",
+      "exitCode": 2,
+      "valid": false,
+      "summary": {
+        "errors": 1,
+        "warnings": 0,
+        "suites": 0,
+        "cases": 0,
+        "templates": 0,
+        "tools": 1
+      },
+      "diagnosticCodes": [
+        "ATT-TC-001"
+      ]
+    },
+    {
+      "case": "selected-case-UAT",
+      "exitCode": 2,
+      "valid": false,
+      "summary": {
+        "errors": 1,
+        "warnings": 0,
+        "suites": 0,
+        "cases": 0,
+        "templates": 0,
+        "tools": 1
+      },
+      "diagnosticCodes": [
+        "ATT-TC-001"
+      ]
+    }
+  ],
+  "mutations": [
+    {
+      "mutation": "manifest",
+      "target": "packages/payments/package.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      }
+    },
+    {
+      "mutation": "flow",
+      "target": "packages/payments/flows/phase2d/flow.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      },
+      "selectedCase": {
+        "exitCode": 2,
+        "valid": false,
+        "summary": {
+          "errors": 1,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 0,
+          "templates": 0,
+          "tools": 1
+        },
+        "diagnosticCodes": [
+          "ATT-TC-001"
+        ]
+      }
+    },
+    {
+      "mutation": "template",
+      "target": "packages/payments/templates/phase2d/template.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      },
+      "selectedCase": {
+        "exitCode": 2,
+        "valid": false,
+        "summary": {
+          "errors": 1,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 0,
+          "templates": 0,
+          "tools": 1
+        },
+        "diagnosticCodes": [
+          "ATT-TC-001"
+        ]
+      }
+    },
+    {
+      "mutation": "file-expression",
+      "target": "packages/payments/templates/phase2d/request.txt",
+      "env": "SIT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      },
+      "selectedCase": {
+        "exitCode": 2,
+        "valid": false,
+        "summary": {
+          "errors": 1,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 0,
+          "templates": 0,
+          "tools": 1
+        },
+        "diagnosticCodes": [
+          "ATT-TC-001"
+        ]
+      }
+    },
+    {
+      "mutation": "testdata-sit",
+      "target": "packages/payments/testdata/accounts.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      }
+    },
+    {
+      "mutation": "testdata-uat",
+      "target": "packages/payments/testdata/accounts-uat.yaml",
+      "env": "UAT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      },
+      "selectedCase": {
+        "exitCode": 2,
+        "valid": false,
+        "summary": {
+          "errors": 1,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 0,
+          "templates": 0,
+          "tools": 1
+        },
+        "diagnosticCodes": [
+          "ATT-TC-001"
+        ]
+      }
+    },
+    {
+      "mutation": "debug-sidecar-legacy",
+      "target": "packages/payments/templates/phase2d/debug.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      }
+    },
+    {
+      "mutation": "dbhelper-sit",
+      "target": "global-config/config/dbhelpers/sit/orders.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      }
+    },
+    {
+      "mutation": "dbhelper-uat",
+      "target": "global-config/config/dbhelpers/uat/orders.yaml",
+      "env": "UAT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      }
+    },
+    {
+      "mutation": "sut-prometheus-sit",
+      "target": "global-config/config/sut-metrics/prometheus-sit.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      }
+    },
+    {
+      "mutation": "sut-prometheus-uat",
+      "target": "global-config/config/sut-metrics/prometheus-uat.yaml",
+      "env": "UAT",
+      "package": {
+        "exitCode": 0,
+        "valid": true,
+        "summary": {
+          "errors": 0,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": []
+      }
+    },
+    {
+      "mutation": "malformed-config",
+      "target": "global-config/config/config.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 2,
+        "valid": false,
+        "summary": {
+          "errors": 1,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 0,
+          "templates": 0,
+          "tools": 0
+        },
+        "diagnosticCodes": [
+          "ATT-CFG-001"
+        ]
+      }
+    },
+    {
+      "mutation": "unrelated-invalid-flow",
+      "target": "packages/payments/flows/phase2d-unrelated/flow.yaml",
+      "env": "SIT",
+      "package": {
+        "exitCode": 2,
+        "valid": false,
+        "summary": {
+          "errors": 1,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 0,
+          "templates": 0,
+          "tools": 1
+        },
+        "diagnosticCodes": [
+          "ATT-TPL-001"
+        ]
+      },
+      "selectedCase": {
+        "exitCode": 2,
+        "valid": false,
+        "summary": {
+          "errors": 1,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 0,
+          "templates": 0,
+          "tools": 1
+        },
+        "diagnosticCodes": [
+          "ATT-TC-001"
+        ]
+      }
+    },
+    {
+      "mutation": "mode-only",
+      "target": "packages/payments/tools/phase2d-mode-only.sh",
+      "modeBefore": "0o755",
+      "modeAfter": "0o644",
+      "env": "SIT",
+      "package": {
+        "exitCode": 2,
+        "valid": false,
+        "summary": {
+          "errors": 1,
+          "warnings": 0,
+          "suites": 0,
+          "cases": 1,
+          "templates": 1,
+          "tools": 1
+        },
+        "diagnosticCodes": [
+          "ATT-TOOL-EXEC-005"
+        ]
+      }
+    }
+  ],
+  "selectedCliProbe": {
+    "validate --selected <path>": "exit 2, ATT-CLI-001 Unsupported option, for testcase/flow/template/tool paths",
+    "validate --selected --case <path or id>": "exit 2, ATT-TC-001 No Excel suites selected, even on the unmodified valid fixture",
+    "validate --selected --all": "ATT-CLI-INVALID Unsupported vNext option: --selected",
+    "classification": "BLOCKED for CLI selected Flow/Case validation; P2D-06 selected half needs the packaged Server validation API"
+  },
+  "debugDiscovery": "lists only the payments Template target with its debug sidecar; the Flow is not listed",
+  "loadDiscovery": "payments fixture returns scenarios=[] and load/load.yaml unavailable; no Quick/Advanced LOAD fixture exists"
+}

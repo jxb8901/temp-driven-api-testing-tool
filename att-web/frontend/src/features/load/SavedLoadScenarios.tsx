@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppShellContext } from '../../AppShell';
 import { api, type SavedLoadScenario } from '../../api';
 import type { LoadDraftResponse, LoadFeatureProps, LoadJobsApi, PackageOption } from './types';
@@ -6,6 +6,9 @@ import { LoadTemplateBuilder } from './LoadTemplateBuilder';
 import { LoadPage } from './LoadPage';
 import { LoadDialog } from './LoadDialog';
 import { CodeEditor } from '../code/CodeEditor';
+import { LiveSourceApprovalStatus } from '../explorer/LiveSourceApprovalStatus';
+import { useLiveSourceApprovalStatus } from '../explorer/useLiveSourceApprovalStatus';
+import { useInspectionSessionEpoch } from '../../useInspectionRefresh';
 
 /** Private saved definitions are always validated again before they can be submitted. */
 export function SavedLoadScenarios({ onJobAccepted, onSchedule, enabled, editorApi, packages }: {
@@ -23,6 +26,20 @@ export function SavedLoadScenarios({ onJobAccepted, onSchedule, enabled, editorA
   const [environment, setEnvironment] = useState('');
   const [environments, setEnvironments] = useState<string[]>([]);
   const [draft, setDraft] = useState<LoadDraftResponse | null>(null);
+  const [validationRevision, setValidationRevision] = useState(0);
+  const validationSequence = useRef(0);
+  const inspectionSessionEpoch = useInspectionSessionEpoch();
+  const liveSourceScopeKey = JSON.stringify([window.location.hash, 'saved-load-scenario', selected?.id || '',
+    selected?.revision || 0, selected?.packageId || '', environment, inspectionSessionEpoch]);
+  const liveSourceScopeRef = useRef(liveSourceScopeKey);
+  liveSourceScopeRef.current = liveSourceScopeKey;
+  const refreshSavedScenarioPackage = useCallback((packageId: string, signal: AbortSignal) =>
+    api.listResources(packageId, { limit: 1, refresh: true }, signal), []);
+  const liveSource = useLiveSourceApprovalStatus(liveSourceScopeKey, selected?.packageId || '',
+    typeof api.listResources === 'function' ? refreshSavedScenarioPackage : undefined);
+  const liveSourceRef = useRef(liveSource);
+  liveSourceRef.current = liveSource;
+  const previousLiveSourceScope = useRef(liveSourceScopeKey);
   useEffect(() => { workspace?.setWorkspaceEditorLock?.(Boolean(editor)); return () => workspace?.setWorkspaceEditorLock?.(false); }, [editor, workspace?.setWorkspaceEditorLock]);
   useEffect(() => {
     const controller = new AbortController(); setMessage('Loading saved scenarios…');
@@ -31,6 +48,31 @@ export function SavedLoadScenarios({ onJobAccepted, onSchedule, enabled, editorA
     }).catch(error => { if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : 'Saved scenarios could not be loaded.'); });
     return () => controller.abort();
   }, [refresh]);
+  useEffect(() => {
+    if (previousLiveSourceScope.current === liveSourceScopeKey) return;
+    previousLiveSourceScope.current = liveSourceScopeKey;
+    validationSequence.current++;
+    setBusy(false); setDraft(null);
+  }, [liveSourceScopeKey]);
+  useEffect(() => {
+    if (!selected) return;
+    const sequence = ++validationSequence.current;
+    const scopeKey = liveSourceScopeRef.current;
+    const statusTicket = liveSourceRef.current.beginValidation();
+    setBusy(true); setMessage('Validating the saved revision…'); setDraft(null);
+    api.validateSavedLoadScenario(selected.id, selected.revision).then(response => {
+      if (sequence !== validationSequence.current || liveSourceScopeRef.current !== scopeKey) return;
+      liveSourceRef.current.completeValidation(statusTicket, response.liveSourceApproval);
+      setDraft(response); setMessage('');
+    }).catch(error => {
+      if (sequence !== validationSequence.current || liveSourceScopeRef.current !== scopeKey) return;
+      liveSourceRef.current.failValidation(statusTicket); setDraft(null);
+      setMessage(error instanceof Error ? error.message : 'Saved scenario validation failed.');
+    }).finally(() => {
+      if (sequence === validationSequence.current && liveSourceScopeRef.current === scopeKey) setBusy(false);
+    });
+    return () => { if (sequence === validationSequence.current) validationSequence.current++; };
+  }, [selected?.id, selected?.revision, selected?.packageId, validationRevision]);
   async function action(operation: () => Promise<unknown>) {
     if (busy) return; setBusy(true); setMessage('');
     try { await operation(); } catch (error) { setMessage(error instanceof Error ? error.message : 'The operation failed.'); }
@@ -55,7 +97,7 @@ export function SavedLoadScenarios({ onJobAccepted, onSchedule, enabled, editorA
   }
   return <section className="page-content att-query-workspace" aria-label="Saved scenarios">
     <h2>Saved scenarios</h2><p>Your private saved definitions must be validated again before use.</p>
-    {message && <p role="status">{message}</p>}
+    {message && !selected && <p role="status">{message}</p>}
     <label>Search saved scenarios <input value={query} onChange={event => setQuery(event.target.value)} /></label>
     <div className="att-table-scroll"><table className="att-data-table"><thead><tr><th>Name / private</th><th>Package</th><th>Model / workloads</th><th>Revision / modified</th><th>Actions</th></tr></thead><tbody>
       {items.filter(item => [item.name,item.description,item.packageId,item.model,...item.tags].join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(item => <tr key={item.id}><td>{item.name}<small>{item.description}</small><small>Private · Needs validation</small></td><td>{item.packageId}</td><td>{item.model} · {item.workloadCount ?? '—'} workloads</td><td>{item.revision}<small>{item.updatedAt}</small></td><td>
@@ -68,19 +110,26 @@ export function SavedLoadScenarios({ onJobAccepted, onSchedule, enabled, editorA
           setEnvironments((config.environments || []).filter(value => value.state === 'active').map(value => value.name));
           setEditor(record);
         })}>Open / Edit</button>
-        <button className="button button-quiet" type="button" disabled={busy || !enabled} onClick={() => void action(async () => { setSelected(item); setDraft(null); setDraft(await api.validateSavedLoadScenario(item.id,item.revision)); })}>Validate / Review</button>
+        <button className="button button-quiet" type="button" disabled={busy || !enabled} onClick={() => { setSelected(item); setDraft(null); setValidationRevision(value => value + 1); }}>Validate / Review</button>
         <button className="button button-quiet" type="button" disabled={busy} onClick={() => void action(async () => { await api.duplicateSavedLoadScenario(item.id,item.revision); setRefresh(value => value + 1); })}>Duplicate</button>
         <button className="button button-quiet" type="button" disabled={busy} onClick={() => { if (window.confirm(`Delete saved scenario ${item.name}?`)) void action(async () => { await api.deleteSavedLoadScenario(item.id,item.revision); setRefresh(value => value + 1); }); }}>Delete</button>
       </td></tr>)}
     </tbody></table></div>
     {next != null && <button className="button button-quiet" type="button" disabled={busy} onClick={() => void more()}>Load more</button>}
-    {selected && draft && <LoadDialog title={`Review ${selected.name}`} onCancel={() => { setSelected(null); setDraft(null); }}>
+    {selected && <LoadDialog title={`Review ${selected.name}`} onCancel={() => { validationSequence.current++; setSelected(null); setDraft(null); }}>
       {message && <p role="alert">{message}</p>}
-      <p>Revision {selected.revision} · {draft.packageId} · {draft.environment || 'default environment'}</p>
-      <CodeEditor language="yaml" value={draft.previewYaml || ''} readOnly label="Validated scenario preview" />
-      <button className="button button-quiet" type="button" disabled={!draft.previewYaml || draft.redacted !== false} onClick={exportYaml}>Export YAML</button>
-      <button className="button button-primary" type="button" disabled={busy || Date.parse(draft.expiresAt) <= Date.now()} onClick={() => { if (window.confirm(`Start LOAD for ${selected.name}?`)) void action(async () => { const result = await api.submitLoadDraft({ packageId: draft.packageId, draftId: draft.draftId }); onJobAccepted(result.jobId); }); }}>Run</button>
-      {onSchedule && <button className="button button-quiet" type="button" disabled={busy || Date.parse(draft.expiresAt) <= Date.now()} onClick={() => onSchedule({ packageId: draft.packageId, environment: draft.environment, draftId: draft.draftId, previewYaml: draft.previewYaml, expiresAt: draft.expiresAt })}>Schedule</button>}
+      <p>Revision {selected.revision} · {draft?.packageId || selected.packageId} · {draft?.environment || 'default environment'}</p>
+      {draft?.previewYaml && <CodeEditor language="yaml" value={draft.previewYaml} readOnly label="Validated scenario preview" />}
+      <LiveSourceApprovalStatus approval={draft?.liveSourceApproval ?? liveSource.diagnosticApproval}
+        lastValidatedApproval={liveSource.lastValidatedApproval} currentStatus={liveSource.status}
+        onRefresh={typeof api.listResources === 'function' && !busy ? () => { void liveSource.refresh(); } : undefined}
+        refreshing={liveSource.refreshState === 'refreshing'} refreshMessage={liveSource.refreshState === 'acknowledged'
+          ? 'Package refresh acknowledged. Revalidate this saved revision manually to compare.'
+          : liveSource.refreshState === 'error' ? 'Package refresh failed. Current source identity remains Unknown.' : undefined} />
+      <button className="button button-quiet" type="button" disabled={busy || !enabled || liveSource.refreshState === 'refreshing'} onClick={() => setValidationRevision(value => value + 1)}>{draft ? 'Revalidate' : 'Validate / Review'}</button>
+      <button className="button button-quiet" type="button" disabled={!draft?.previewYaml || draft.redacted !== false} onClick={exportYaml}>Export YAML</button>
+      <button className="button button-primary" type="button" disabled={busy || !draft || Date.parse(draft.expiresAt) <= Date.now()} onClick={() => { if (draft && window.confirm(`Start LOAD for ${selected.name}?`)) void action(async () => { const result = await api.submitLoadDraft({ packageId: draft.packageId, draftId: draft.draftId }); onJobAccepted(result.jobId); }); }}>Run</button>
+      {onSchedule && <button className="button button-quiet" type="button" disabled={busy || !draft || Date.parse(draft.expiresAt) <= Date.now()} onClick={() => draft && onSchedule({ packageId: draft.packageId, environment: draft.environment, draftId: draft.draftId, previewYaml: draft.previewYaml, expiresAt: draft.expiresAt })}>Schedule</button>}
     </LoadDialog>}
   </section>;
 }

@@ -1,4 +1,5 @@
 import type { ValidatedScheduleIntent } from "../schedules/types";
+import type { LiveSourceApproval, ResourcePage, ResourceQuery } from '../explorer/types';
 export type LoadModel = 'virtualUsers' | 'arrivalRate';
 export type LoadTargetType = 'template' | 'flow' | 'tool';
 export type JobStatus =
@@ -133,6 +134,7 @@ export interface LoadDraftResponse {
   redacted?: boolean;
   diagnostics?: ServerDiagnostic[];
   expiresAt: string;
+  liveSourceApproval?: LiveSourceApproval;
 }
 
 export interface SubmitLoadDraftInput {
@@ -413,6 +415,7 @@ export interface LoadJobsApi {
   rerunJob?(jobId: string, intentId: string, sourcePolicy?: 'current' | 'strict'): Promise<{ jobId: string }>;
 
   listLoadCatalog?(packageId: string, input?: { query?: string; cursor?: string; limit?: number }, signal?: AbortSignal): Promise<LoadCatalogPage>;
+  listResources?(packageId: string, query: ResourceQuery, signal?: AbortSignal): Promise<ResourcePage>;
   listSutMetricProfiles?(signal?: AbortSignal): Promise<{ items: Array<Record<string, unknown>> }>;
   getPackageSutMetricsCatalog?(packageId: string, environment?: string, signal?: AbortSignal): Promise<{
     schemaVersion: string;

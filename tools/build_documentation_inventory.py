@@ -83,7 +83,12 @@ def row_for(path, version, inbound):
         marker = marker_match.group(1).strip() if marker_match else ""
     zh = rel.endswith(".zh.md") or "/reference.zh/" in rel
     pair = paired_language(path)
-    if rel.startswith("docs/history/"):
+    if rel == "docs/maintenance/phase-2d-qa.md":
+        pair = "— (English-only review artifact)"
+        audience, owner, applicable, status = "Maintainer / Phase 2D reviewer", "Issue #468 QA acceptance plan", "Phase 2D / #468; baseline and integrated candidate pending", "Planned; acceptance pending"
+        quality, disposition, destination = "Review-only QA matrix; no product acceptance", "KEEP PLANNED", rel
+        tests = "Documentation release gate; paired integrated acceptance pending"
+    elif rel.startswith("docs/history/"):
         audience, owner, applicable, status = "Maintainer / archive reader", "Historical record", "Historical version", "Historical"
         quality, disposition, destination = "Historical; retained for compatibility and chronology", "KEEP ARCHIVED", rel
         tests = "History index and local-link checks"

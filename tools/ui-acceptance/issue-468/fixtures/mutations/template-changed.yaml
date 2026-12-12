@@ -1,0 +1,8 @@
+schemaVersion: att-template/v3.6
+name: PHASE2D_PAYMENTS
+description: Synthetic Template update for source inspection and selected validation.
+actions:
+  readFixture:
+    type: assign
+    name: fixtureRequest
+    expression: "&{./request.txt}"

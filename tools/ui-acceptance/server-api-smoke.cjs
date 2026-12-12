@@ -323,11 +323,35 @@ async function main() {
       'the authorized Source response must identify exactly one canonical safe file reference');
     const canonicalReferenceId = canonicalFileReferences[0].referenceId;
     const sourceFileLinks = page.locator('.att-explorer-source [data-att-reference]');
-    const referenceSnapshotHandle = await page.waitForFunction(readSourceReferenceSnapshot, {
-      referenceId: canonicalReferenceId,
-      authoredPath: '../../SCHEDULED/payload/request.xml',
-    }, { timeout: 15000 });
-    const referenceSnapshot = await referenceSnapshotHandle.jsonValue();
+    let referenceSnapshot;
+    try {
+      const referenceSnapshotHandle = await page.waitForFunction(readSourceReferenceSnapshot, {
+        referenceId: canonicalReferenceId,
+        authoredPath: '../../SCHEDULED/payload/request.xml',
+      }, { timeout: 15000 });
+      referenceSnapshot = await referenceSnapshotHandle.jsonValue();
+    } catch (error) {
+      if (error instanceof Error) {
+        const metadata = await page.evaluate(() => {
+          const panel = document.querySelector('#att-explorer-panel-source');
+          const content = panel?.querySelector('.att-explorer-source .cm-content');
+          return {
+            route: location.hash,
+            sourcePanelMounted: Boolean(panel),
+            sourcePanelVisible: Boolean(panel && !panel.hidden),
+            renderedLineCount: content?.querySelectorAll('.cm-line').length ?? 0,
+            renderedReferenceCount: content?.querySelectorAll('[data-att-reference]').length ?? 0,
+          };
+        }).catch(() => ({ route: '', sourcePanelMounted: false, sourcePanelVisible: false,
+          renderedLineCount: 0, renderedReferenceCount: 0 }));
+        const diagnostic = `Source reference metadata: ${JSON.stringify({
+          ...metadata, projectedReferenceCount: flowSourceProjection.fileReferences?.length ?? 0,
+        })}`;
+        error.message += `\n${diagnostic}`;
+        error.stack = `${error.stack || error}\n${diagnostic}`;
+      }
+      throw error;
+    }
     assert.equal(referenceSnapshot.references.length, 2, 'Both referring Actions remain linked in one Source DOM observation');
     assert.ok(referenceSnapshot.references.every(reference => reference.referenceId === canonicalReferenceId),
       'Repeated authored file references resolve to the one Server-issued canonical safe file');
@@ -626,8 +650,7 @@ async function main() {
     assert.deepEqual(sourceAuthoringRequests, [], 'safe Tool, Package, Runtime Config, and Environment inspection must never call source authoring routes');
     process.stdout.write('Packaged-WAR Playwright API smoke passed under /tools/att; source references, Configuration, Testdata, and Quick Load used the real Server API.\n');
   } catch (error) {
-    const state = await page.locator('.att-load-catalog').innerText({ timeout: 1000 }).catch(() => 'Catalog not mounted');
-    throw new Error(`${error.message}\nInspection requests: ${JSON.stringify(inspectionRequests)}\nPackage resource requests: ${JSON.stringify(packageResourceRequests)}\nPage errors: ${pageErrors.join(' | ')}\nCatalog state: ${state}`);
+    throw error;
   } finally {
     await context.close();
     await browser.close();

@@ -957,13 +957,24 @@ class ServerWarUiIT {
             assertFalse(index.contains("app.js"), "The active page must not load the legacy DOM-mutating script.");
             assertFalse(index.contains("legacy.html"), "The rollback page must not be part of the active entry.");
             String script = findAsset(index, "src");
-            String stylesheet = findAsset(index, "href");
             String scriptBody = getText(port, "/tools/att/ui/" + script.replaceFirst("^\\./", ""), auth);
-            String styleBody = getText(port, "/tools/att/ui/" + stylesheet.replaceFirst("^\\./", ""), auth);
-            assertTrue(scriptBody.contains("../api/v1/"), "API URL must work below a non-root context path.");
+            boolean contextRelativeApi = scriptBody.contains("../api/v1/");
+            for (var module : org.jsoup.Jsoup.parse(index).select("link[rel=modulepreload][href$=.js]")) {
+                String modulePath = module.attr("href").replaceFirst("^\\./", "");
+                contextRelativeApi |= getText(port, "/tools/att/ui/" + modulePath, auth).contains("../api/v1/");
+            }
+            assertTrue(contextRelativeApi, "The active entry or its preloaded module must resolve API URLs below the non-root context path.");
             assertTrue(scriptBody.contains("Server managed") && scriptBody.contains("not exposed by API"),
                     "The shell must not imply a principal that the API does not expose.");
-            assertTrue(styleBody.contains("--att-color-primary") && styleBody.contains("--att-focus-ring"),
+            var stylesheets = org.jsoup.Jsoup.parse(index).select("link[rel=stylesheet][href$=.css]");
+            assertFalse(stylesheets.isEmpty(), "The active Vite entry must reference a generated stylesheet.");
+            boolean sharedTokens = false;
+            for (var stylesheet : stylesheets) {
+                String stylePath = stylesheet.attr("href").replaceFirst("^\\./", "");
+                String styleBody = getText(port, "/tools/att/ui/" + stylePath, auth);
+                sharedTokens |= styleBody.contains("--att-color-primary") && styleBody.contains("--att-focus-ring");
+            }
+            assertTrue(sharedTokens,
                     "The generated stylesheet must include the shared design tokens.");
             for (String asset : new String[]{"legacy.html", "app.js", "app-shell.js", "app.css"}) {
                 HttpURLConnection connection = open(port, "/tools/att/ui/" + asset, auth);

@@ -1,0 +1,4 @@
+schemaVersion: att-flow/v3.6
+id: phase2d.unrelated.invalid.v1
+unknownFixtureField: invalid semantic fixture
+description: Synthetic Phase 2D fixture Flow for source inspection and validation.

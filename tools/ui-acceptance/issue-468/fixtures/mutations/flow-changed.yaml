@@ -1,0 +1,9 @@
+schemaVersion: att-flow/v3.6
+id: phase2d.payments.read.v1
+name: Phase 2D Payments read fixture updated
+description: Synthetic Phase 2D fixture Flow for source inspection and validation.
+actions:
+  readFixture:
+    type: assign
+    name: fixtureRequest
+    expression: "&{templates/phase2d/request.txt}"

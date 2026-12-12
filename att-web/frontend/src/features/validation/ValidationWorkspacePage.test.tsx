@@ -64,6 +64,28 @@ describe('ValidationWorkspacePage', () => {
     expect(host.textContent).not.toContain('/private/tmp/private-package');
   });
 
+  it('marks source identity unknown from legacy revision fields and stale only from explicit comparable digests', async () => {
+    const legacy = { ...report, context: { packageId: 'payments', sourceRevision: 'legacy-revision' } };
+    await act(async () => root.render(<ValidationReport report={legacy} scope="package" packageId="payments"
+      onRevalidate={vi.fn()} locale="en" />));
+    const unknown = host.querySelector<HTMLElement>('.att-validation-source-identity')!;
+    expect(unknown.dataset.state).toBe('UNKNOWN');
+    expect(unknown.textContent).toContain('Current source digestUnknown');
+    expect(host.textContent).toContain('Recorded validation context · sourceRevision');
+    expect(host.textContent).toContain('prior revision value is not treated as current identity');
+
+    const stale = { ...report, context: {
+      currentSourceDigest: 'a'.repeat(64), validatedSourceDigest: 'b'.repeat(64),
+    } };
+    await act(async () => root.render(<ValidationReport report={stale} scope="package" packageId="payments"
+      onRevalidate={vi.fn()} locale="en" />));
+    const comparison = host.querySelector<HTMLElement>('.att-validation-source-identity')!;
+    expect(comparison.dataset.state).toBe('STALE');
+    expect(comparison.textContent).toContain('The current live source differs');
+    expect(comparison.textContent).toContain('a'.repeat(64));
+    expect(comparison.textContent).toContain('b'.repeat(64));
+  });
+
   it('does not validate on page load or scope changes and posts only after the explicit read-only action', async () => {
     const validateResource = vi.fn(async () => report);
     const onRouteChange = vi.fn();
@@ -126,6 +148,17 @@ describe('ValidationWorkspacePage', () => {
     expect(safe).toContain('[REDACTED_PATH]');
     expect(safe).not.toContain('violet-123');
     expect(safe).not.toContain('serverPath');
+  });
+
+  it('copies only valid explicit source digests and keeps legacy revision context historical', () => {
+    const safe = safeValidationReportCopy({ ...report, context: {
+      sourceRevision: 'legacy-recorded-revision', currentSourceDigest: 'not-a-digest',
+      validatedSourceDigest: 'c'.repeat(64), privatePath: '/Users/jeffrey/private.yaml',
+    } });
+    expect(safe).toContain('legacy-recorded-revision');
+    expect(safe).toContain('c'.repeat(64));
+    expect(safe).not.toContain('not-a-digest');
+    expect(safe).not.toContain('privatePath');
   });
 
   it('copies safe logical resource locations and structured coordinates without excerpts or absolute paths', () => {

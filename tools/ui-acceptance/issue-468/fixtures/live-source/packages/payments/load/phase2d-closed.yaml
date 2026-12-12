@@ -1,0 +1,9 @@
+schemaVersion: att-load/v1.9
+workloads:
+  - id: phase2d-closed
+    target:
+      type: flow
+      id: phase2d.payments.read.v1
+    load:
+      users: 1
+      duration: 1s

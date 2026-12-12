@@ -1,0 +1,7 @@
+schemaVersion: att-tool/v1
+id: phase2dModeOnly
+name: Phase 2D mode fixture
+description: Synthetic command Tool; do not invoke it during QA.
+command: [./tools/phase2d-mode-only.sh]
+stdoutFormat: text
+arguments: {}

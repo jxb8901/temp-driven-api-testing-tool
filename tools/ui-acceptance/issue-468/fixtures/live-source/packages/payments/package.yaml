@@ -1,0 +1,19 @@
+schemaVersion: att-package/v2
+metadata:
+  name: Phase 2D Payments Fixture
+  description: Synthetic source-read, overlay, and SUT Metrics fixture.
+defaultEnvironment: SIT
+resources:
+  flowRoot: flows
+  templatesRoot: templates
+  testcaseRoot: testcase
+testdata:
+  descriptors: [testdata/accounts.yaml]
+  environments:
+    UAT: [testdata/accounts-uat.yaml]
+observability:
+  metricSources:
+    - load/sut-metrics/sources/phase2d.yaml
+  groups: []
+  profiles:
+    - load/sut-metrics/profiles/phase2d.yaml

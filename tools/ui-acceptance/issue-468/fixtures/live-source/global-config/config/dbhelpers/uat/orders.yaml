@@ -1,0 +1,13 @@
+schemaVersion: att-dbhelper/v2.6
+id: phase2d-orders
+name: Phase 2D synthetic UAT DBHelper
+description: Disposable UAT overlay descriptor; no database connection is part of this fixture.
+connection:
+  url: jdbc:postgresql://uat-database.example.invalid:5432/phase2d
+  username: "${ENV:PHASE2D_DB_USERNAME}"
+  password: "${ENV:PHASE2D_DB_PASSWORD}"
+  driverClass: org.postgresql.Driver
+statement: {timeoutSeconds: 1}
+transaction: {scope: case, onEnd: rollback}
+result: {maxRows: 10, maxCellBytes: 1024, maxBytes: 4096}
+evidence: {sql: full, parameters: masked}

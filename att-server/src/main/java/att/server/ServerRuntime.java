@@ -203,6 +203,10 @@ final class ServerRuntime implements AutoCloseable {
     private volatile Map<String,Object> jobStorageReport;
     private final ConcurrentHashMap<Process,Boolean> inspectionProcesses=new ConcurrentHashMap<>();
     private final Set<Path> activeSourceCandidateRoots=ConcurrentHashMap.newKeySet();
+    private final AtomicLong sharedLiveInspectionCacheEpoch=new AtomicLong();
+    private final ConcurrentHashMap<String,AtomicLong> packageLiveInspectionCacheEpochs=new ConcurrentHashMap<>();
+    private final Object liveInspectionCacheEpochLock=new Object();
+    private volatile long liveInspectionCacheRegistryGeneration=-1;
     private final Object draftLock=new Object();
     private final ConcurrentHashMap<String,DebugDraft> debugDrafts=new ConcurrentHashMap<>();
     private record RunDraft(String id,String principal,String packageId,String revision,JsonNode workerInput,
@@ -3146,13 +3150,43 @@ final class ServerRuntime implements AutoCloseable {
             throw new StaleCursorException();
     }
 
+    private void refreshLiveSourceCache(ResolvedLiveSourceContext context) throws Exception {
+        reconcileLiveInspectionCacheEpochs(packageRegistry.snapshot());
+        if(context.packageId()==null||context.packageId().isBlank())sharedLiveInspectionCacheEpoch.incrementAndGet();
+        else packageLiveInspectionCacheEpochs.computeIfAbsent(context.packageId(),ignored->new AtomicLong()).incrementAndGet();
+    }
+
+    private void reconcileLiveInspectionCacheEpochs(PackageRegistry.Snapshot registry) {
+        if(liveInspectionCacheRegistryGeneration==registry.generation)return;
+        synchronized(liveInspectionCacheEpochLock) {
+            if(liveInspectionCacheRegistryGeneration==registry.generation)return;
+            packageLiveInspectionCacheEpochs.keySet().retainAll(registry.packages.keySet());
+            liveInspectionCacheRegistryGeneration=registry.generation;
+        }
+    }
+
+    private String liveInspectionCacheEpoch(String packageId,PackageRegistry.Snapshot registry) {
+        reconcileLiveInspectionCacheEpochs(registry);
+        AtomicLong packageEpoch=packageId==null||packageId.isBlank()?null:packageLiveInspectionCacheEpochs.get(packageId);
+        return "registry="+registry.generation+";global="+sharedLiveInspectionCacheEpoch.get()
+                +";package="+(packageEpoch==null?0:packageEpoch.get());
+    }
+
     private WorkerRequest liveInspectionRequest(ResolvedLiveSourceContext context) throws Exception {
         WorkerRequest request=inspectionRequest(context.packageId(),context.workerRoot(),context.environment(),
                 context.globalConfigPath());
         request.inspectionSourceRole="LIVE";
         request.packageRegistryRevision=context.packageRegistryRevision();
+        request.inspectionCacheEpoch=liveInspectionCacheEpoch(context.packageId(),packageRegistry.snapshot());
         request.expectedSchemaRegistryDigest=context.workerSchemaRegistryDigest();
         if(context.sharedConfiguration())request.inspectionSharedConfiguration=Boolean.TRUE;
+        return request;
+    }
+
+    /** Gives an explicit refresh its own Worker cache identity; shared epochs advance only after success. */
+    private WorkerRequest liveInspectionRequest(ResolvedLiveSourceContext context,boolean forceFresh) throws Exception {
+        WorkerRequest request=liveInspectionRequest(context);
+        if(forceFresh)request.inspectionCacheEpoch+=";request="+UUID.randomUUID();
         return request;
     }
 
@@ -3399,10 +3433,16 @@ final class ServerRuntime implements AutoCloseable {
     }
     Map<String,Object> inspectResource(String packageId,String action,String type,String resourceId,String query,int requestedLimit,String cursor,
                                        String sort,String direction,String sourceOriginPath,String principal) throws Exception {
+        return inspectResource(packageId,action,type,resourceId,query,requestedLimit,cursor,sort,direction,sourceOriginPath,false,principal);
+    }
+    Map<String,Object> inspectResource(String packageId,String action,String type,String resourceId,String query,int requestedLimit,String cursor,
+                                       String sort,String direction,String sourceOriginPath,boolean refresh,String principal) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
         if(!List.of("list","detail","source","source-file","file-index").contains(action))throw new IllegalArgumentException("Unsupported inspection action");
+        if(refresh&&(!"list".equals(action)||cursor!=null&&!cursor.isEmpty()))
+            throw new IllegalArgumentException("refresh is available only for the first resource list page");
         if(type!=null&&!List.of("case","template","flow","tool").contains(type))throw new IllegalArgumentException("Unsupported resource type");
         String normalizedSort=sort==null||sort.isBlank()?"name":sort;
         String normalizedDirection=direction==null||direction.isBlank()?"asc":direction;
@@ -3417,12 +3457,13 @@ final class ServerRuntime implements AutoCloseable {
         if(limit<1||limit>RESOURCE_MAX_PAGE_SIZE)throw new IllegalArgumentException("limit must be between 1 and 100");
         String cursorType="file-index".equals(action)?"files":type;
         Cursor prior=cursor==null||cursor.isEmpty()?null:decodeCursor(cursor,packageId,cursorType,normalizedQuery,normalizedSort,normalizedDirection,principal);
-        WorkerRequest request=liveInspectionRequest(context);
+        WorkerRequest request=liveInspectionRequest(context,refresh);
         request.inspectionAction=action;request.inspectionType=type;request.inspectionResourceId=resourceId;request.inspectionQuery=normalizedQuery;request.inspectionOffset=prior==null?0:prior.offset;request.inspectionLimit=limit;
         request.inspectionOrigin=sourceOriginPath;
         request.inspectionSort=normalizedSort;request.inspectionDirection=normalizedDirection;
         request.setExpectedExecutionRevisionDigest(prior==null?null:prior.revision);
         Map<String,Object> result=executeLiveInspection(context,request);
+        if(refresh)refreshLiveSourceCache(context);
         Object revision=result.remove("revisionDigest");
         if(revision instanceof String)result.put("_cacheRevision",inspectionCacheToken(List.of(packageId,principal,revision,sourcePublicationLifecycle.generation(packageId,null))));
         if("list".equals(action)||"file-index".equals(action)) {
@@ -6721,13 +6762,20 @@ final class ServerRuntime implements AutoCloseable {
                 candidateManifestSource,expectedManifestDigest);
     }
     Map<String,Object> inspectPackageConfiguration(String packageId,String action,String environment,String principal) throws Exception {
+        return inspectPackageConfiguration(packageId,action,environment,principal,false);
+    }
+    Map<String,Object> inspectPackageConfiguration(String packageId,String action,String environment,String principal,boolean refresh) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
+        if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         String selected=environment==null||environment.isBlank()?null:inspectionEnvironment(environment,"environment");
         ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,selected);Path root=context.packageRoot();
         if(!List.of("declared","effective","compare","source").contains(action))throw new IllegalArgumentException("Unsupported Package Configuration view");
-        WorkerRequest request=liveInspectionRequest(context);
+        if("effective".equals(action)||"compare".equals(action))context=context.withEnvironment(resolveLiveEnvironment(context,environment));
+        WorkerRequest request=liveInspectionRequest(context,refresh);
         request.inspectionType="package-configuration";request.inspectionAction=action;
-        Map<String,Object> result=executeLiveInspection(context,request);result.put("packageId",packageId);
+        Map<String,Object> result=executeLiveInspection(context,request);
+        if(refresh)refreshLiveSourceCache(context);
+        result.put("packageId",packageId);
         result.put("canEdit",false);
         return result;
     }
@@ -6778,6 +6826,13 @@ final class ServerRuntime implements AutoCloseable {
                                             String section,int offset,int limit,String inspectionPath,String inspectionOrigin,
                                             String inspectionQuery,boolean includeInherited,String inspectionReferenceId,
                                             boolean includeAllFields,String principal) throws Exception {
+        return inspectConfiguration(packageId,action,environment,otherEnvironment,section,offset,limit,inspectionPath,
+                inspectionOrigin,inspectionQuery,includeInherited,inspectionReferenceId,includeAllFields,principal,false);
+    }
+    Map<String,Object> inspectConfiguration(String packageId,String action,String environment,String otherEnvironment,
+                                            String section,int offset,int limit,String inspectionPath,String inspectionOrigin,
+                                            String inspectionQuery,boolean includeInherited,String inspectionReferenceId,
+                                            boolean includeAllFields,String principal,boolean refresh) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         boolean shared=packageId==null||packageId.isEmpty();
@@ -6793,6 +6848,9 @@ final class ServerRuntime implements AutoCloseable {
             throw new IllegalArgumentException("Configuration source origin is invalid");
         if(inspectionQuery!=null&&(inspectionQuery.length()>200||containsControl(inspectionQuery)))
             throw new IllegalArgumentException("Configuration query must contain at most 200 printable characters");
+        if(refresh&&(!"files".equals(action)||(inspectionPath!=null&&!inspectionPath.isBlank())
+                ||(inspectionQuery!=null&&!inspectionQuery.isBlank())||offset!=0))
+            throw new IllegalArgumentException("refresh is available only for the first unfiltered Configuration file listing");
         if(("source".equals(action)||"files".equals(action))&&(inspectionPath!=null&&inspectionPath.isBlank()))
             throw new IllegalArgumentException("Configuration path is invalid");
         if("source".equals(action)&&(inspectionPath==null||inspectionPath.isBlank()))
@@ -6824,7 +6882,7 @@ final class ServerRuntime implements AutoCloseable {
             context=context.withEnvironment(resolveLiveEnvironment(context,environment));
         }
         Path root=context.workerRoot();
-        WorkerRequest request=liveInspectionRequest(context);
+        WorkerRequest request=liveInspectionRequest(context,refresh);
         request.inspectionSharedConfiguration=shared;
         if(shared) {
             request.safeTextSources=config.inspection.safeTextSources.values().stream().flatMap(List::stream)
@@ -6839,6 +6897,7 @@ final class ServerRuntime implements AutoCloseable {
         request.inspectionPath=inspectionPath;request.inspectionOrigin=inspectionOrigin;request.inspectionQuery=inspectionQuery;
         request.inspectionReferenceId=inspectionReferenceId;
         Map<String,Object> inspected=executeLiveInspection(context,request);
+        if(refresh)refreshLiveSourceCache(context);
         if("source".equals(action))signConfigurationSourceReferences(scope,inspected);
         return inspected;
     }
@@ -7467,7 +7526,7 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     private String inspectionAffinity(Path root,WorkerRequest request) throws Exception {
-        return att.server.api.internal.InspectionCacheIdentity.requested(root,request);
+        return att.server.api.internal.InspectionRefreshIdentity.requested(root,request);
     }
     private InspectionWorker acquireInspectionWorker(String affinity) throws InterruptedException {
         int size=inspectionWorkerPool.size();
