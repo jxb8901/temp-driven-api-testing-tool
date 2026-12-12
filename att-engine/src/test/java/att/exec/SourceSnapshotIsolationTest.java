@@ -10,7 +10,9 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SourceSnapshotIsolationTest {
@@ -69,6 +71,50 @@ class SourceSnapshotIsolationTest {
         }
     }
 
+    @Test void managedSourceCommandPlanFailsClosedOnMacOSUntilManagedStoreBoundaryIsProven() throws Exception {
+        Path managed = Files.createDirectories(temporary.resolve("mac-managed-source"));
+        Files.createDirectories(managed.resolve("package"));
+        Files.createDirectories(managed.resolve("config"));
+        Path output = Files.createDirectories(temporary.resolve("mac-managed-output"));
+
+        java.io.IOException failure = assertThrows(java.io.IOException.class, () ->
+                SourceSnapshotIsolation.managedCommandPlan(
+                        Arrays.asList("/bin/echo", "synthetic"), managed, output, "Mac OS X"));
+
+        assertTrue(failure.getMessage().contains("macOS"),
+                "Managed direct-source planning must remain unavailable until its store boundary is proven");
+    }
+
+    @Test void managedLinuxCommandPlanFailsClosedUntilOwnedOutputAndStoreVisibilityAreEnforced() throws Exception {
+        Path managed = Files.createDirectories(temporary.resolve("linux-managed-source"));
+        Files.createDirectories(managed.resolve("package"));
+        Files.createDirectories(managed.resolve("config"));
+        Path output = Files.createDirectories(temporary.resolve("linux-store-sibling-output"));
+
+        java.io.IOException failure = assertThrows(java.io.IOException.class, () ->
+                SourceSnapshotIsolation.managedCommandPlan(
+                        Arrays.asList("/bin/echo", "synthetic"), managed, output, "Linux"));
+
+        assertTrue(failure.getMessage().contains("trusted Job ownership"));
+        assertTrue(failure.getMessage().contains("managed-store confidentiality"));
+        assertTrue(failure.getMessage().contains("per-Job output"));
+    }
+
+    @Test void managedSourceCommandPlanFailsClosedForUnsupportedPlatformsAndOverlappingOutput() throws Exception {
+        Path managed = Files.createDirectories(temporary.resolve("unsupported-managed-source"));
+        Files.createDirectories(managed.resolve("package"));
+        Files.createDirectories(managed.resolve("config"));
+        Path output = Files.createDirectories(temporary.resolve("unsupported-output"));
+        Path overlappingOutput = Files.createDirectories(managed.resolve("worker-output"));
+        Path incomplete = Files.createDirectories(temporary.resolve("incomplete-managed-source/package")).getParent();
+        assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
+                Arrays.asList("/bin/echo"), managed, output, "Windows"));
+        assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
+                Arrays.asList("/bin/echo"), managed, overlappingOutput, "Linux"));
+        assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
+                Arrays.asList("/bin/echo"), incomplete, output, "Linux"));
+    }
+
     private static boolean hasReadOnlyBind(List<String> command, Path source, Path destination) {
         for (int index = 0; index + 2 < command.size(); index++) {
             if ("--ro-bind".equals(command.get(index))
@@ -77,4 +123,5 @@ class SourceSnapshotIsolationTest {
         }
         return false;
     }
+
 }

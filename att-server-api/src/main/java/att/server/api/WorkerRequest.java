@@ -36,6 +36,10 @@ public class WorkerRequest {
     public String sourceSnapshotDirectory;
     /** Config path relative to the Config root inside sourceSnapshotArchivePath. */
     public String sourceSnapshotConfigPath;
+    /** Internal opaque managed-source handle. Never accepted from a public request body. */
+    public String managedSourceHandle;
+    /** Internal #449 logical source digest paired with {@code managedSourceHandle}. */
+    public String managedSourceDigest;
     public String environment;
     /** Internal Server-approved value-free configuration snapshot. */
     public Map<String,Object> configurationProvenance;

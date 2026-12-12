@@ -155,6 +155,9 @@ public final class WorkerMain {
         catch(Exception error) { return fail("WORKER_REQUEST_INVALID","Unable to decode Worker request"); }
         boolean snapshotFields=request.sourceSnapshotArchivePath!=null||request.sourceSnapshotArchiveSha256!=null
                 ||request.sourceSnapshotConfigPath!=null||request.sourceSnapshotDirectory!=null;
+        boolean managedFields=request.managedSourceHandle!=null||request.managedSourceDigest!=null;
+        if(managedFields)
+            return fail("WORKER_MANAGED_SOURCE_UNAVAILABLE","Managed source handoff is unavailable until trusted ownership and isolation are proven");
         if(!PROTOCOL.equals(request.protocolVersion)&&!SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion))
             return fail("WORKER_PROTOCOL_UNSUPPORTED","Unsupported protocolVersion; expected "+PROTOCOL+" or "+SOURCE_SNAPSHOT_PROTOCOL);
         if(SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion)&&!snapshotFields)

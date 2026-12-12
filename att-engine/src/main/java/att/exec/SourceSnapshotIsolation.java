@@ -106,6 +106,38 @@ public final class SourceSnapshotIsolation {
         return command;
     }
 
+    /**
+     * Refuses direct managed-source planning until trusted ownership and store/output isolation
+     * are integrated. This method does not authorize, start, or verify a process.
+     */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory) throws IOException {
+        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
+                System.getProperty("os.name", ""));
+    }
+
+    /** Package-private policy seam; it never produces a Worker launch command. */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, String operatingSystem) throws IOException {
+        if (workerCommand == null || workerCommand.isEmpty())
+            throw new IllegalArgumentException("A Worker command is required");
+        Path source = requiredDirectory(managedSourceDirectory, "managed source");
+        Path acceptedPackage = requiredDirectory(source.resolve("package"), "Package source");
+        Path acceptedConfig = requiredDirectory(source.resolve("config"), "Config source");
+        Path output = requiredDirectory(outputDirectory, "Worker output directory");
+        if (!acceptedPackage.getParent().equals(source) || !acceptedConfig.getParent().equals(source))
+            throw new IOException("Package and Config roots must be direct children of the managed source tree");
+        if (overlaps(source, output))
+            throw new IOException("Managed source paths overlap a writable Worker output path");
+
+        String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
+        if (os.contains("mac"))
+            throw new IOException("Direct managed-source isolation is unsupported on macOS until the managed-store and Job-output protection boundary is proven");
+        if (os.contains("linux"))
+            throw new IOException("Direct managed-source isolation is unavailable until trusted Job ownership, full managed-store confidentiality, and per-Job output boundaries are enforced");
+        throw new IOException("Managed source command planning requires a supported OS sandbox and a verified Job ownership boundary");
+    }
+
     public static boolean workerBoundaryDeclared() {
         return PROPERTY_VALUE.equals(System.getProperty(WORKER_PROPERTY));
     }
