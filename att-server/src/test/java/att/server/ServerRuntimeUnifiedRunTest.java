@@ -138,6 +138,14 @@ class ServerRuntimeUnifiedRunTest {
     }
 
     @Test void runApprovalRejectsChangedLiveCaseSelectionAgainstLegacyPreview() throws Exception {
+        workbookApproval(false);
+    }
+
+    @Test void validatedWorkbookReachesDurableMountedRequestWithoutDispatch() throws Exception {
+        workbookApproval(true);
+    }
+
+    private void workbookApproval(boolean admit) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
@@ -184,6 +192,45 @@ class ServerRuntimeUnifiedRunTest {
                     """);
             assertEquals(LiveSourceIdentity.definitionDigest(retained),live.at("/identity/definitionDigest").asText());
             assertTrue(runtime.store.jobIds(10).isEmpty());
+            if(admit) {
+                String id=approvedDraft.get("draftId").toString();
+                assertThrows(ServerRuntime.NotFoundException.class,()->runtime.managedCaseInput(id,"bob","p"));
+                var prepared=runtime.managedCaseInput(id,"alice","p");
+                var approval=prepared.approval();
+                var context=prepared.context();
+                var clock=java.time.Clock.systemUTC();
+                var sources=new ManagedSourcePromotionStore(temp.resolve("workbook-sources"));
+                String jobId="J0123456789ABCDEF";
+                // This log-only workbook has no File expressions.
+                byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(context.packageRoot())
+                        .encodeApprovedReferences();
+                try(var staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                        approval,context,sources.stagingParent(),plans,clock)) {
+                    var candidate=sources.promote(jobId,staged,approval,context,clock);
+                    var input=RunDefinition.parseRetained(prepared.spec().definition()).workerInput.deepCopy();
+                    input.remove("packageId");
+                    var request=ServerRuntime.JSON.treeToValue(input,att.server.api.WorkerRequest.class);
+                    request.command="run";
+                    Job job=new Job(jobId,"run","p","alice",request,
+                            new JobEvents(data.resolve("jobs").resolve(jobId).resolve("events.jsonl"),100));
+                    job.executionSpec=prepared.spec().json();
+                    String summary="{\"environment\":\"SIT\"}";
+                    var port=new ManagedSourceOwnershipPort(sources,candidate,approval,context,runtime.store,job,summary,clock);
+                    var binding=new JobSourceSnapshotOwnership.Binding(jobId,
+                            new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(),
+                                    candidate.sourceDigest(),candidate.filePlansSha256(),candidate.filePlansSize()));
+                    var result=JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                            port,runtime.store,binding,job,summary,java.util.Set.of());
+                    assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED,result.outcome());
+                    var wire=port.ownedCaseRunRequest();
+                    assertEquals(List.of("cases.default.C1"),wire.caseIds);
+                    assertEquals(approval.sourceDigest(),wire.managedSourceDigest);
+                    assertEquals(prepared.spec().revision(),wire.expectedExecutionRevisionDigest);
+                    assertFalse(JobSourceDispatchFence.mayStartWorker(runtime.store,sources,jobId));
+                    assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+                }
+                return;
+            }
             SourceFileTransaction mirrorTransaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
             Path registeredRoot=root.toRealPath();
             mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);

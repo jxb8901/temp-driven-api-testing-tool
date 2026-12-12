@@ -4640,6 +4640,36 @@ final class ServerRuntime implements AutoCloseable {
         RunDraft draft=runDrafts.get(id);if(draft==null)throw new NotFoundException();
         return runDraftView(runDraft(id,principal,draft.packageId));
     }
+    record ManagedCaseInput(ResolvedLiveSourceContext context,
+                            LiveSourceIdentity.ValidatedExecutionIdentity approval,JobExecutionSpec spec) { }
+
+    /** Read-only preflight. Only a server-retained Validate draft supplies the approval.
+     * Staging must still verify the captured bytes, and dispatch remains fenced. */
+    ManagedCaseInput managedCaseInput(String draftId,String principal,String packageId) throws Exception {
+        requireReplayConfirmation(draftId,principal);
+        RunDraft draft=runDraft(draftId,principal,packageId);
+        synchronized(draft) {
+            if(runDrafts.get(draftId)!=draft || draft.resourceDebugDraft!=null
+                    || !draft.workerInput.path("caseIds").isArray()
+                    || draft.workerInput.path("diagnosticMode").asBoolean(false))
+                throw new StaleDraftException();
+            var approval=identityFromApproval(draft.liveSourceApproval);
+            if(approval==null || !principal.equals(approval.principal())
+                    || !draft.expiresAt.equals(approval.expiresAt())
+                    || !approval.executionFingerprint().equals(LiveSourceIdentity.executionFingerprint(approval)))
+                throw new StaleDraftException();
+            var spec=capturePrevalidatedExecutionSpec("run",draft.workerInput,null);
+            if(spec==null || !draft.revision.equals(spec.revision())
+                    || !approval.definitionDigest().equals(LiveSourceIdentity.definitionDigest(spec.definition())))
+                throw new StaleDraftException();
+            var context=resolveLiveSourceContext(packageId,approval.environment());
+            validateLiveSourceContext(context);
+            LiveSourceIdentity.verifyContextBinding(approval,context);
+            LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+            return new ManagedCaseInput(context,approval,spec);
+        }
+    }
+
     Map<String,Object> submitRunDraft(JsonNode body,String principal,String persistedPrincipal) throws Exception {
         return submitRunDraft(body,principal,persistedPrincipal,null);
     }
