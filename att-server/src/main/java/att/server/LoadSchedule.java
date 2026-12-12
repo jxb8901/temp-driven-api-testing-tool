@@ -47,6 +47,8 @@ final class LoadSchedule {
     public String configurationStatus;
     /** Typed, value-free source provenance for this immutable execution snapshot. */
     public Map<String,Object> sourceProvenance;
+    /** Durable live-source replay identity. It stores no source bytes and no approval expiry. */
+    public Map<String,Object> liveSourceProvenance;
     /** Internal lease identity; never exposed in the Schedule API. */
     public String sourceLeaseId;
     public String autoPauseReason;
@@ -94,6 +96,7 @@ final class LoadSchedule {
         copy.sourceStatus=sourceStatus;copy.currentRevisionDigest=currentRevisionDigest;copy.autoPauseReason=autoPauseReason;copy.autoPausedAt=autoPausedAt;
         copy.currentSourceRevision=currentSourceRevision;copy.configurationStatus=configurationStatus;
         copy.sourceProvenance=sourceProvenance==null?null:ServerRuntime.JSON.convertValue(sourceProvenance,Map.class);
+        copy.liveSourceProvenance=liveSourceProvenance==null?null:ServerRuntime.JSON.convertValue(liveSourceProvenance,Map.class);
         copy.sourceLeaseId=sourceLeaseId;
         copy.tags=tags==null?List.of():List.copyOf(tags);
         copy.configuration=configuration==null?null:att.server.api.ConfigurationSnapshot.copy(configuration);

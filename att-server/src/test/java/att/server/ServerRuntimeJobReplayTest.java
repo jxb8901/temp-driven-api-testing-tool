@@ -1909,6 +1909,54 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void replayStrictNeverFallsBackAndCurrentRequiresAnExplicitDraftChoice() throws Exception {
+        Fixture fixture=fixture();
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            var definition=ServerRuntime.JSON.createObjectNode();definition.put("schemaVersion",RunDefinition.VERSION);
+            definition.put("executionType","run");definition.put("packageId","p");definition.put("environment","SIT");
+            definition.putObject("target").put("type","template").put("id","SIMPLE");definition.putObject("input");
+            Map<String,Object> validated=runtime.createRunDraft(definition,"alice");
+            String recordedRevision=String.valueOf(validated.get("revisionDigest"));
+            assertTrue(recordedRevision.matches("[a-f0-9]{64}"));
+
+            // Seed a completed source Job so this test exercises review policy without Worker dispatch or capture.
+            String original="J0000000000000452";
+            Job source=new Job(original,"run","p","alice",new WorkerRequest(),new JobEvents(temp.resolve(original+".jsonl"),100));
+            source.executionSpec=new JobExecutionSpec(definition,recordedRevision,null).json();
+            source.submittedBy="alice";source.executionPrincipal="alice";source.status="PASS";
+            source.finishedAt=Instant.now();source.resultJson=ServerRuntime.JSON.writeValueAsString(Map.of("status","PASS","exitCode",0));
+            runtime.store.insert(source,"{}");runtime.store.update(source);
+            long jobsBefore=jobCount(runtime,"alice");int schedulesBefore=runtime.loadSchedules().size();
+
+            Map<String,Object> stable=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
+            assertEquals(201,stable.get("status"),stable.toString());
+            JsonNode stableDraft=ServerRuntime.JSON.valueToTree(stable.get("body"));
+            assertEquals("strict",stableDraft.path("sourcePolicy").asText());
+            assertEquals(recordedRevision,stableDraft.path("currentRevision").asText());
+            assertEquals(jobsBefore,jobCount(runtime,"alice"));
+            assertEquals(schedulesBefore,runtime.loadSchedules().size());
+
+            Path changedTemplate=fixture.root.resolve("templates/SIMPLE/template.yaml");
+            Files.writeString(changedTemplate,Files.readString(changedTemplate)+"# source changed after the recorded revision\n");
+            Map<String,Object> omittedPolicy=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
+            assertApiError(omittedPolicy,409,"ATT-SERVER-REPLAY-REVISION-CONFLICT");
+            Map<String,Object> explicitStrict=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
+            assertApiError(explicitStrict,409,"ATT-SERVER-REPLAY-REVISION-CONFLICT");
+            assertEquals(jobsBefore,jobCount(runtime,"alice"),"A strict mismatch must not silently create a current replay or Job");
+            assertEquals(schedulesBefore,runtime.loadSchedules().size());
+
+            Map<String,Object> explicitCurrent=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","current"));
+            assertEquals(201,explicitCurrent.get("status"),explicitCurrent.toString());
+            JsonNode currentDraft=ServerRuntime.JSON.valueToTree(explicitCurrent.get("body"));
+            assertEquals("current",currentDraft.path("sourcePolicy").asText());
+            assertEquals(recordedRevision,currentDraft.path("originalRevision").asText());
+            assertNotEquals(recordedRevision,currentDraft.path("currentRevision").asText());
+            assertEquals(jobsBefore,jobCount(runtime,"alice"),"Replay draft validation is non-dispatchable");
+            assertEquals(schedulesBefore,runtime.loadSchedules().size(),"Replay draft validation does not create a Schedule");
+        }
+    }
+
     @Test void historicalJobReplayRemainsOperationalWhenLegacySourceEditingFlagIsTrue() throws Exception {
         Fixture fixture=fixture();
         Files.writeString(fixture.root.resolve("load/smoke.yaml"),replayScenarioYaml());
@@ -2483,6 +2531,154 @@ class ServerRuntimeJobReplayTest {
             String id=String.valueOf(runtime.rerunJob(original,replayConfirmation(review,true,null),"alice").get("jobId"));await(runtime,id);
             assertEquals("run",runtime.jobRecord(id).get("command"));assertFalse(runtime.jobReplay(id,"alice").containsKey("originatingScheduleId"));
         }
+    }
+
+    @Test void liveSourceProvenanceSurvivesRestartAndRejectsStrictMismatchWithoutFallback() throws Exception {
+        if(!liveReplayIdentityReady())return;
+        Fixture fixture=fixture();
+        String original;
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            original=submitSimpleRun(runtime,"alice");
+            JobExecutionSpec spec=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec"));
+            LiveSourceReplayProvenance provenance=spec.liveSourceProvenance();
+            assertNotNull(provenance,"A known Server commit must persist live-source replay provenance");
+            assertFalse(spec.json().contains(fixture.root.toString()));
+            assertFalse(spec.json().contains("once"));
+            assertFalse(provenance.view().containsKey("expiresAt"));
+            assertFalse(provenance.view().containsKey("packageRegistryGeneration"));
+            Map<String,Object> stable=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
+            assertEquals(201,stable.get("status"),stable.toString());
+        }
+        try(ServerRuntime runtime=fixture.open()) {
+            Map<String,Object> restarted=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
+            assertEquals(201,restarted.get("status"),restarted.toString());
+            long jobsBefore=jobCount(runtime,"alice");
+            Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
+            Files.writeString(changed,Files.readString(changed)+"# live source changed\n");
+            Map<String,Object> strict=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
+            assertApiError(strict,409,"ATT-SERVER-REPLAY-REVISION-CONFLICT");
+            assertEquals(jobsBefore,jobCount(runtime,"alice"));
+            Map<String,Object> current=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","current"));
+            assertEquals(201,current.get("status"),current.toString());
+            assertEquals(jobsBefore,jobCount(runtime,"alice"));
+        }
+    }
+
+    @Test void strictReplayKeepsRegistrationBindingAcrossUnrelatedRegistryChangeRestoreAndRepoint() throws Exception {
+        if(!liveReplayIdentityReady())return;
+        Fixture fixture=fixture();
+        String original;
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            original=submitSimpleRun(runtime,"alice");
+        }
+        Path extraRoot=Files.createDirectories(temp.resolve("extra-package")).toRealPath();
+        Files.writeString(extraRoot.resolve("package.yaml"),"schemaVersion: att-package/v1\n");
+        String yaml=Files.readString(fixture.server);
+        String extra=yaml.replace("allowedRoots: [","allowedRoots: ["+ServerRuntimeTestSupport.yaml(extraRoot)+", ")
+                .replace("    owner: ","    extra: "+ServerRuntimeTestSupport.yaml(extraRoot)+"\n    owner: ");
+        assertNotEquals(yaml,extra,"Registry fixture must accept an unrelated Package registration");
+        Files.writeString(fixture.server,extra);
+        try(ServerRuntime runtime=fixture.open()) {
+            assertNotNull(runtime.packageRoot("extra"));
+            Map<String,Object> unrelated=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
+            assertEquals(201,unrelated.get("status"),unrelated.toString());
+        }
+
+        Path repointRoot=Files.createDirectories(temp.resolve("repoint-package")).toRealPath();
+        try(var paths=Files.walk(fixture.root)) {
+            for(Path source:(Iterable<Path>)paths::iterator) {
+                Path target=repointRoot.resolve(fixture.root.relativize(source));
+                if(Files.isDirectory(source))Files.createDirectories(target);
+                else Files.copy(source,target);
+            }
+        }
+        String repointedYaml=Files.readString(fixture.server)
+                .replace("allowedRoots: [","allowedRoots: ["+ServerRuntimeTestSupport.yaml(repointRoot)+", ")
+                .replace("    p: "+ServerRuntimeTestSupport.yaml(fixture.root),"    p: "+ServerRuntimeTestSupport.yaml(repointRoot));
+        Files.writeString(fixture.server,repointedYaml);
+        try(ServerRuntime runtime=fixture.open()) {
+            assertNotNull(runtime.packageRoot("p"));
+            Map<String,Object> repointed=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
+            assertApiError(repointed,409,"ATT-SERVER-REPLAY-REGISTRATION-CHANGED");
+        }
+
+        Files.writeString(fixture.server,Files.readString(fixture.server).replace("    p: "+ServerRuntimeTestSupport.yaml(repointRoot),"    p: "+ServerRuntimeTestSupport.yaml(fixture.root)));
+        try(ServerRuntime runtime=fixture.open()) {
+            assertNotNull(runtime.packageRoot("p"));
+            Map<String,Object> restored=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
+            assertEquals(201,restored.get("status"),restored.toString());
+        }
+
+        Files.writeString(fixture.server,Files.readString(fixture.server).replace("    p: "+ServerRuntimeTestSupport.yaml(fixture.root)+"\n",""));
+        try(ServerRuntime runtime=fixture.open()) {
+            try { assertNull(runtime.packageRoot("p")); }
+            catch(RuntimeException missing) { assertNotNull(missing); }
+            Map<String,Object> revoked=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
+            assertTrue(((Number)revoked.get("status")).intValue()>=400,revoked.toString());
+            assertNotEquals(201,revoked.get("status"));
+        }
+    }
+
+    @Test void scheduleOccurrenceUsesRecordedLiveSourceAndMetadataEditKeepsIt() throws Exception {
+        if(!liveReplayIdentityReady())return;
+        Fixture fixture=fixture();
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            String original=submitSimpleRun(runtime,"alice");
+            Map<String,Object> review=runtime.createJobReplayDraft(original,"alice");
+            LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
+                    "name","live provenance","executionType","run","packageId","p","environment","SIT",
+                    "draftId",review.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false,"packageChangePolicy","strict")),"alice");
+            LoadSchedule stored=runtime.store.schedule(schedule.id);
+            assertNotNull(stored.liveSourceProvenance);
+            Map<String,Object> publicView=runtime.loadScheduleView(stored);
+            assertFalse(publicView.containsKey("liveSourceProvenance"));
+            assertFalse(publicView.containsKey("packageRootIdentity"));
+            runtime.updateLoadSchedule(schedule.id,ServerRuntime.JSON.valueToTree(Map.of("name","renamed live provenance")),"alice");
+            assertEquals(stored.liveSourceProvenance,runtime.store.schedule(schedule.id).liveSourceProvenance);
+            String scheduled=String.valueOf(runtime.triggerLoadSchedule(schedule.id,"alice").get("jobId"));
+            await(runtime,scheduled);
+            Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
+            Files.writeString(changed,Files.readString(changed)+"# schedule source changed\n");
+            Map<String,Object> rejected=runtime.triggerLoadSchedule(schedule.id,"alice");
+            assertNotEquals("submitted",String.valueOf(rejected.get("status")),rejected.toString());
+        }
+    }
+
+    private static boolean liveReplayIdentityReady() {
+        return ServerBuildInfo.GIT_COMMIT!=null&&!"unknown".equalsIgnoreCase(ServerBuildInfo.GIT_COMMIT);
+    }
+
+    private static String submitSimpleRun(ServerRuntime runtime,String principal) throws Exception {
+        var definition=ServerRuntime.JSON.createObjectNode();
+        definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");
+        definition.put("packageId","p");definition.put("environment","SIT");
+        definition.putObject("target").put("type","template").put("id","SIMPLE");definition.putObject("input");
+        Map<String,Object> draft=runtime.createRunDraft(definition,principal);
+        String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),principal,principal).get("jobId"));
+        await(runtime,id);
+        return id;
+    }
+
+    private static void awaitPackageRoot(ServerRuntime runtime,String packageId,Path expected) throws Exception {
+        long deadline=System.nanoTime()+Duration.ofSeconds(8).toNanos();
+        while(System.nanoTime()<deadline) {
+            Path root=runtime.packageRoot(packageId);
+            if(root!=null&&root.toRealPath().equals(expected.toRealPath()))return;
+            Thread.sleep(100);
+        }
+        fail("Package "+packageId+" did not resolve to the rewritten registration");
+    }
+
+    private static void awaitPackageMissing(ServerRuntime runtime,String packageId) throws Exception {
+        long deadline=System.nanoTime()+Duration.ofSeconds(8).toNanos();
+        while(System.nanoTime()<deadline) {
+            if(runtime.packageRoot(packageId)==null)return;
+            Thread.sleep(100);
+        }
+        fail("Package "+packageId+" remained registered after revocation");
     }
 
     private static void assertApiError(Map<String,Object> response,int status,String code) {
