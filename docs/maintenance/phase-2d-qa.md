@@ -5,29 +5,51 @@ This plan prepares the live-source integration checks owned by [issue #468](http
 
 ## Current status and comparison inputs
 
-This review branch is based on the verified current `4.7.0` tip
-`eb52c9fe5f13908c407530be5abcc2b9318a2760` (merge PR #470). It contains
-merged #469/#471 and the latest #466 QA record. This is the current integrated
-Phase 1 comparison candidate, but #466 explicitly does not declare overall
-Phase 1 acceptance; baseline acceptance remains pending.
+This review branch merges the current `4.7.0` tip
+`afd3178650f10fd5c8611547ae64ca1ee52f5ad6` (merge PR #481) on 2026-12-12.
+#472, #475, and #481 (#467) are merged into `4.7.0`. #466 still does not
+declare overall Phase 1 acceptance, so baseline acceptance remains pending.
 
 | Input | Current value | Status |
 | --- | --- | --- |
-| Phase 1 comparison baseline | Current integrated candidate: `4.7.0` at `eb52c9fe5f13908c407530be5abcc2b9318a2760` (merge #470). The exact #470 head's hosted run `48722369245` completed all eight jobs green on attempt 2. Open issue #466 closes the populated pending-draft/history evidence gap: durable history and all three active pointers were preserved; loss of M0's process-local unpublished draft is `EXPECTED REMOVAL`. R06 remains unresolved and was internally deferred only to Engine's next test cycle; R07's fresh M0-based hosted Java 8 check passed 20 tests. The external transaction-backed Package/Global Config update path remains a production blocker. The #466 record withholds overall Phase 1 acceptance. See [the final #466 evidence](phase-1c-qa.md). | PENDING acceptance |
-| Phase 2 candidate | Final integrated candidate containing accepted #448, #449, and #467 heads. | PENDING |
-| #448 current draft | PR [#472](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/472), current head `854262a0ce14d2a257630367840d94d9ac9afcb8`, based on `4.7.0` `eb52c9fe5f13908c407530be5abcc2b9318a2760`. Exact-head workflow run [48791736117](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48791736117) completed all eight jobs successfully. | Draft; pending review and acceptance |
-| #449 current draft | PR [#475](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/475), current head `e7c3492178c0e204115700fb92ea2a9d59b7cbfa`, stacked on #472 head `854262a0ce14d2a257630367840d94d9ac9afcb8`. Exact-head workflow [48794700417](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48794700417) failed only Java 17 Server unit/auth: `ApiServletIntegratedLimitsTest.packageFileIndexPagesCanonicalReferencesWithCallSitesAndRejectsStaleCursors` expected HTTP 409 but received 200. The other seven jobs passed. This is unresolved current-head behavior and must be diagnosed/retested; it is not a green stack gate. | Draft; pending review and acceptance |
-| #449 earlier draft | PR [#460](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/460) remains open at head `13c8d668635cf2254291e15f3cf5f630fa4a2588` on the older #448/#457 stack (`669e4f8dcf0830ff26ed9dc6b458c090521dcacd`). | Older draft; not the current comparison head |
-| #467 current review state | PR [#477](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/477), head `b1f81a102e08267bf797527a787be0eea22474ec`, still has merge base `05f535f833e8073bc1b6a30f1d3f3a7eb8e5f89e`; current #475 head is `e7c3492178c0e204115700fb92ea2a9d59b7cbfa`. GitHub compare reports the PR head and current #475 branch diverged (8 commits ahead, 6 behind), so it is not an integrated candidate. Its draft-only refresh/status projection and actual live-source digest/current-state behavior remain unverified through packaged API/UI. Browser invalidation must follow a successful scoped Server acknowledgement; denial or failed refresh must not invalidate the browser cache. Exact-head workflow [48780466161](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48780466161) failed Server/full-distribution (`ServerWarUiIT.packagedWarServesAuthenticatedUiAssetsUnderNonRootContext`, Playwright exit 1) and Java 8 CLI/Engine/Worker (`StageTemplateRunnerTest.primitiveArrayElementsAreRedactedWhenEchoedAlone`, expected assertion `false` but got `true` for value `5678`); frontend was cancelled and UI browser acceptance skipped. The other four jobs passed. Failure causes are not diagnosed here. A prior Quick LOAD fixture reported `ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH`; classify/retest that older fixture separately. | Draft; stale stack, review and integrated verification pending |
-| #468 QA review state | PR [#476](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/476) is the review-only matrix and synthetic fixture guide targeting `4.7.0`. Published head before this local update was `4cda836ede87a0309184e5f3c0c870be6150221c`; exact-head workflow [48792312558](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48792312558) completed with the Server/full-distribution job cancelled and the other seven jobs passing. This QA-only follow-up is committed locally and will get a fresh ordinary CI run when pushed. The runtime observations in [the isolated checkpoint](phase-2d-candidate-smoke-2026-12-11.md) remain preliminary, not product acceptance evidence. | Draft; review-only |
-| #449 approval route and identity wiring | Draft #475 computes a live-source identity for draft responses and sets `dispatchable=false`; it is not a final accepted approval route. Static inspection found no use of that handoff by the existing `submit`/Worker/Schedule dispatch path. The existing `JobSourceClosureStore.verifyCapturedTree` check is legacy behavior, not the #449 live-source verifier. Neither #475 nor #477 proves positive approval/status behavior or runtime isolation. | PENDING review and integrated verification |
+| Phase 1 comparison baseline | `4.7.0` before Phase 2 integration, at `eb52c9fe5f13908c407530be5abcc2b9318a2760` (merge #470). Its exact-head hosted run `48722369245` completed all eight jobs green on attempt 2. The #466 record withholds overall Phase 1 acceptance: R06 remains unresolved and internally deferred to Engine's next test cycle, and the external transaction-backed Package/Global Config update path remains a production blocker. See [the #466 evidence](phase-1c-qa.md). | PENDING acceptance |
+| Phase 2 candidate | `4.7.0` at `afd3178650f10fd5c8611547ae64ca1ee52f5ad6`, which contains the merged #448, #449, and #467 work. No push-triggered CI ran on this merge commit before this update. | Integrated; acceptance PENDING |
+| #448 | PR [#472](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/472) merged as `8c9992aa0a23999325a2cc74d6619a5a5e4d94ce`; final head `854262a0ce14d2a257630367840d94d9ac9afcb8`, run [48791736117](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48791736117), all eight jobs successful. | Merged |
+| #449 | PR [#475](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/475) merged as `82b34d00d8546ab8e6bf5a608529095bfcca2dd6`; final head `d68b2c8d76f1917357c15670a99fea5ec7d36520`, run [48823144627](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48823144627), all eight jobs successful. The earlier canonical-reference cursor failure was resolved before merge. | Merged |
+| #449 earlier draft | PR [#460](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/460) is still open as a draft at head `13c8d668` on the older stack. | Superseded by #475 |
+| #467 | PR [#477](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/477) was closed and superseded by PR [#481](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/481). #481 merged as `afd3178650f10fd5c8611547ae64ca1ee52f5ad6`; final head `0cc6566d7bcc3f8f21cf2a254fa15085f5230f0c`, run [48905731593](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48905731593), all eight jobs successful, including Server/full distribution and UI browser acceptance. The earlier packaged-WAR failure did not recur, but its root cause was not proven. A re-review recommended merge with refresh coalescing, watcher freshness limits, and the real-Server schema-mismatch retest carried to the #468/Phase 5 follow-up register. | Merged; follow-ups open |
+| #468 QA review state | PR [#476](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/476) targets `4.7.0`. Head `2b8bc153f3e99a743ce663fbfd2b7bb7c1e0ab57` ran [48798528035](https://github.com/jxb8901/temp-driven-api-testing-tool/actions/runs/48798528035) on the old `eb52c9fe` base, before #472/#475/#481 merged: seven jobs passed and Server/full distribution failed in `ServerWarUiIT.packagedWarServesAuthenticatedUiAssetsUnderNonRootContext` (`server-api-smoke.cjs` expected 2 canonical Source reference links, found 0). That base predates #475's coherent source-reference snapshot; whether the base caused the failure is not proven. This follow-up merges current `4.7.0` and reruns CI; see the PR checks for the exact-head result. | Review-only |
+| #449 approval route and identity wiring | Merged #475 computes `liveSourceApproval` on draft responses with `dispatchable=false`; #481 shows `Current`/`Stale`/`Unknown` from revalidation. Static inspection found no use of the handoff by the existing `submit`/Worker/Schedule dispatch path. Packaged API/UI observation of real digests and status on the integrated candidate is still required. | PENDING integrated verification |
 | Phase 3 execution capture/cutover | Owned by #447. | DEFERRED; do not run new live-source execution. |
 
-GitHub PR state, exact heads, and workflow summaries above were checked on
-2026-12-11 UTC. The #477 branch is behind and diverged from current #475; refresh
-the stack and checks before selecting any final paired comparison commits.
-The #468 review PR body is maintained against this snapshot and must be
-refreshed again when a later QA-only commit is published.
+GitHub PR state, exact heads, and workflow results above were checked on
+2026-12-12 UTC. This supersedes the 2026-12-11 snapshot that listed #472,
+#475, and #477 as drafts with failing or incomplete runs. Refresh this
+snapshot again when a later QA-only commit is published.
+
+### Local follow-up on 2026-12-12
+
+On Linux x86_64 with OpenJDK 21, the CLI built from this branch reran the six
+fixture Package validations with `cases=1` after the Flow and Case fixtures were
+renamed to the discoverable `flow.yaml` and `testcase.yaml` names. An extended
+run recorded in
+[`extended-validation-evidence-2026-12-12.json`](../../tools/ui-acceptance/issue-468/fixtures/extended-validation-evidence-2026-12-12.json)
+validated the payments fixture under SIT, UAT, and the alternate Config path,
+and applied each documented mutation alone. Findings that affect the matrix:
+
+- CLI selected validation is `BLOCKED` for these Native fixtures:
+  `validate --selected <path>` is rejected (`ATT-CLI-001`), and
+  `validate --selected --case ...` fails with `ATT-TC-001` on the valid
+  fixture. P2D-06's selected half needs the packaged Server validation API.
+- Debug discovery lists only the Template, not the Flow. LOAD discovery finds
+  no scenario because the fixture has no `load/load.yaml`; P2D-24 LOAD rows
+  need that fixture added.
+- Clearing the Tool script's executable bit fails Package validation with
+  `ATT-TOOL-EXEC-005`.
+
+These are local CLI observations on a dirty-to-clean checkout of this branch.
+They are not packaged WAR, API/UI, refresh, digest, status, approval, or
+dispatch evidence, and no matrix row changes to PASS.
 
 The Phase 2 comparison must use the exact Phase 1 integration commit accepted
 for this gate. Reuse #466's M0 evidence, comparison fixtures, and
@@ -52,15 +74,16 @@ remain Phase 5 work. Do not waive a baseline failure or a blocked direct Phase
 
 Static source inspection of #475 confirms that `LiveSourceIdentity` produces
 a non-dispatchable draft handoff and that no use from this handoff into the
-existing `submit`, Worker, or Schedule dispatch path was found. #477 adds a
-draft-only refresh/status projection; its `Unknown` state, browser-cache
-invalidation, and refresh epoch are not positive current/stale verification.
+existing `submit`, Worker, or Schedule dispatch path was found. Merged #481
+adds the refresh/status projection and invalidates the browser cache only after
+a successful scoped acknowledgement; its unit and browser tests are not the
+positive packaged current/stale verification this matrix requires.
 The required ordering is: Server accepts a scoped refresh, returns successful
 acknowledgement, then the browser invalidates its scoped cache; denial or a
 failed refresh must not invalidate the browser cache. Failed authorization
 must leave the refresh epoch unchanged. A timeout without a successful
-acknowledgement must not trigger client cache invalidation. The final #449
-approval route and identity wiring remain pending. Record the actual live-source digest and
+acknowledgement must not trigger client cache invalidation. Runtime approval
+route and identity wiring remain unverified on the packaged candidate. Record the actual live-source digest and
 displayed `Current`/`Stale`/`Unknown` state from the packaged API/UI on the
 final integrated candidate. Separately characterize
 the legacy `draftId`-only submit behavior, reject a client-supplied
@@ -72,9 +95,12 @@ identity.
 This branch is a reviewable test plan and synthetic fixture guide. A
 disposable local fixture preparation and `att.sh validate --package` smoke is
 recorded in
-[`preparation-smoke-evidence.json`](../../tools/ui-acceptance/issue-468/fixtures/preparation-smoke-evidence.json).
-The local CLI reports ATT `4.6.2`; this verifies fixture preparation and input
-validity only. It is not an integrated WAR, transaction-backed update,
+[`preparation-smoke-evidence.json`](../../tools/ui-acceptance/issue-468/fixtures/preparation-smoke-evidence.json)
+(the 2026-12-11 capture, before the fixture rename). The 2026-12-12 rerun and
+extended validation are summarized above.
+The local CLI reports ATT `4.6.2`; Package validation now counts the fixture
+Case (`cases=1`) after the 2026-12-12 fixture rename. This verifies fixture
+preparation and input validity only. It is not an integrated WAR, transaction-backed update,
 selected-target execution, API/UI refresh, SUT query, approval, or dispatch
 test. The combined packaged-WAR checks, full Phase 1/Phase 2 comparison, and
 positive approval/status verification remain pending; do not merge before
@@ -141,7 +167,7 @@ not a pass.
 | P2D-06 | Standalone Validate | Record current Validate outcome, target, and whether any Job or persistent source/archive path changes. | Validate the selected fixture Package and Global Config without a Job. Add one unrelated malformed Flow: selected-target validation still checks its required closure while full Package validation reports the unrelated semantic error. | NOT RUN |
 | P2D-07 | Execution preview, sensitive redaction, and live identity | Record Phase 1 preview/validation identity fields and current execution admission path. | Through the packaged API/UI, capture actual live-source digest, selected Definition identity, preview, approval state, and displayed `Current`/`Stale`/`Unknown`; compare UI status to the observed digest, not mocked report fields. Include a synthetic sensitive canary and assert public draft/status/validation responses omit the canary, credentials, and canonical roots. Explicitly assert sensitive/redacted drafts do not expose public `definitionDigest` or `executionFingerprint`; an unsalted public digest on a non-sensitive response is an identifier, not redaction or proof that source values are secret. No-op refresh preserves identity; changed selected input requires stale/revalidate. Handoff remains non-dispatchable until Phase 3. | PENDING #449 review / final candidate |
 | P2D-08 | Package source changes | Capture baseline identities for Manifest, Flow/Template, Testdata, File Expression content, Package SUT Metrics, and executable metadata. | Change each item separately in copied roots. Refresh/revalidate observes each in-scope edit and changes the appropriate identity; mode-only change is detected where the filesystem exposes executable metadata. | NOT RUN |
-| P2D-09 | Global Config changes | Capture baseline selected Config, helper, SIT/UAT overlay, and shared SUT Metrics identities. | Change the configured Global Config, selected helper/overlay, and shared metrics descriptor separately. Current live data is used and selected identity changes; unselected unrelated files do not create spurious identity changes unless declared dependencies. The existing fixture smoke validates only SIT and does not cover UAT or alternate Config roots. | NOT RUN |
+| P2D-09 | Global Config changes | Capture baseline selected Config, helper, SIT/UAT overlay, and shared SUT Metrics identities. | Change the configured Global Config, selected helper/overlay, and shared metrics descriptor separately. Current live data is used and selected identity changes; unselected unrelated files do not create spurious identity changes unless declared dependencies. The 2026-12-12 local run validated UAT and the alternate Config path with `VALIDATE` only; identity change after these edits is not yet observed through the packaged API/UI. | NOT RUN |
 | P2D-10 | Refresh ordering, expiry, and repeat reads | Record refresh response, cache scope, validation/Job history, and path-specific store sizes before requests. | Hold an old-epoch detail/projection response behind a deterministic barrier and submit a scoped refresh. Invalidate the browser cache only after a successful scoped Server acknowledgement; denial or failed refresh without a successful acknowledgement must not invalidate it. A timeout without an acknowledgement must not trigger client invalidation. An old response must not overwrite the new result. Leave a page open until its Current status expires and verify it becomes `Unknown` without polling or a prior response being promoted. Unchanged selected source remains `Current`, a changed selected source becomes `Stale`/revalidation-required, and unavailable or expired identity is `Unknown`. History remains; no Job, publication/import, or snapshot is created. Use barriers, not timing sleeps. | NOT RUN |
 | P2D-11 | Source errors, auth/scope changes, and races | Record #466 context/error baselines and existing stale-response behavior with exact cause evidence. | Exercise malformed/missing files, wrong Environment, unauthorized access, Package switch and Principal/role change during refresh, a deterministic two-observation source edit, and out-of-order responses. Verify an unauthorized refresh leaves both scoped UI cache and any shared/global epoch unchanged for the initiating and other authorized users/Packages. Public errors/status redact credentials and server filesystem roots. Re-run the older Quick LOAD fixture that reported `ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH`; classify that schema mismatch independently from direct refresh requirements. Results are safe/actionable; no fallback, cross-Package projection, old-Principal data, or stale approval acceptance. | NOT RUN |
 | P2D-12 | Logical digest | Record the Phase 1 digest/revision fields for identical paths/bytes and relocation if available; do not infer a live digest from legacy aliases. | Compare identical fixture copies at different roots/timestamps, then change selected bytes, executable bit, Manifest, Config logical path, or Environment. Obtain the digest from the actual packaged live-source API/UI observation and compare it with selected input bytes; do not accept mocked report fields. Identity is relocation/timestamp independent and changes for meaningful selected bytes/identity. Record selected paths; hashes alone do not prove external multi-file atomicity. | NOT RUN |
@@ -177,10 +203,9 @@ accepted #448/#449/#467 PR heads, #462/#443/#445 dispositions, #457 reuse
 decision, WAR hashes, JDK/Maven/Node/Playwright/Tomcat versions, fixture
 checksum, role/environment setup, matrix results, request IDs, sanitized logs,
 store-path observations, and owners/retest milestones for every non-PASS case.
-Hosted CI has completed for the review PR heads: #472 and #476 are green;
-#475 and #477 are failed or incomplete. The candidate WAR was
-assembled and deployed locally, but the browser was unauthenticated and no
-product API test ran. Full acceptance build evidence, paired WAR behavior,
+#472, #475, and #481 merged with all eight hosted jobs green on their final
+heads. The earlier local candidate WAR attempt deployed an unauthenticated
+Studio and ran no product API test. Full acceptance build evidence, paired WAR behavior,
 transaction-backed updates, exact baseline regressions, Debug refresh/status,
 and approval/dispatch boundary checks remain pending until the Phase 1
 baseline is accepted, the integrated Phase 2 candidate exists, and the local

@@ -173,3 +173,34 @@ environment and record the exact request IDs, HTTP status, redacted principal,
 source digest, displayed status, and Job/Schedule counts. If any request is
 unavailable, classify that matrix row `BLOCKED`; do not infer a pass from
 server startup, fixture validation, or empty counters.
+
+## 2026-12-12 follow-up
+
+#472, #475, and #481 are now merged into `4.7.0` at
+`afd3178650f10fd5c8611547ae64ca1ee52f5ad6`. The candidate above came from the
+closed #477 draft and is superseded; it is not the integrated candidate.
+
+On Linux x86_64 with OpenJDK 21 and a CLI built from the #476 branch, the six
+fixture Package validations were rerun after the Flow and Case fixtures were
+renamed to `flow.yaml` and `testcase.yaml`. All six passed with `cases=1`.
+The extended run in
+[`extended-validation-evidence-2026-12-12.json`](../../tools/ui-acceptance/issue-468/fixtures/extended-validation-evidence-2026-12-12.json)
+validated payments under SIT, UAT, and the alternate Config path and applied
+each mutation alone. The malformed Config, the unrelated invalid Flow, and a
+non-executable Tool script each fail Package validation with the expected
+diagnostic codes. Selected CLI validation of the Native Case or Flow is
+`BLOCKED`: no supported CLI selector accepts these fixtures.
+
+The authenticated packaged WAR/API/UI matrix was not run in this follow-up,
+and no Studio login, Debug draft, refresh, digest, status, approval, or
+dispatch was observed. Earlier local Server unit tests that need the Linux
+Worker source sandbox failed until `bubblewrap` was installed on this host;
+those local failures are not product results. Locally, `mvn -pl att-worker,att-server -am -Dit.test=ServerWarUiIT verify`
+passed all 8 `ServerWarUiIT` tests, including
+`packagedWarServesAuthenticatedUiAssetsUnderNonRootContext` with
+`server-api-smoke.cjs` finding both canonical Source reference links. The WAR
+was `att-server-4.6.2.war`, SHA-256
+`20d7ef3fdb0d91f6e648b5842cf353947a5ce5ec674f4250f1a96ae258d9679b`, built from the merged branch with the uncommitted
+QA doc edits present; fixture and docs changes do not enter the WAR. The
+exact-head hosted result is in the PR checks. The identical-length,
+preserved-mtime replacement case was not run.
