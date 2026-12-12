@@ -43,7 +43,7 @@ class JobSourceOwnershipHandoffCoordinatorTest {
         TestSourcePort port = new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT);
         try (JobStore store = new JobStore(config)) {
             Job original = job(config, JOB_ID);
-            original.executionSpec = executionSpec("definition-a");
+            original.executionSpec = executionSpec("suite.C1", "b".repeat(64));
             original.request.requestId = "first-correlation";
             original.request.expectedExecutionRevisionDigest = "a".repeat(64);
             original.request.expectedRevisionDigest = "a".repeat(64);
@@ -51,7 +51,7 @@ class JobSourceOwnershipHandoffCoordinatorTest {
             store.insertWithSourceOwnership(original, "{}", Set.of(), BINDING);
 
             Job exactRetry = job(config, JOB_ID);
-            exactRetry.executionSpec = original.executionSpec;
+            exactRetry.executionSpec = executionSpec("suite.C1", "d".repeat(64));
             exactRetry.request.requestId = "recovery-correlation";
             exactRetry.request.expectedExecutionRevisionDigest = "c".repeat(64);
             exactRetry.request.expectedRevisionDigest = "c".repeat(64);
@@ -228,6 +228,23 @@ class JobSourceOwnershipHandoffCoordinatorTest {
         definition.put("packageId", "p");
         definition.putObject("selection").putArray("caseIds").add(definitionName);
         return new JobExecutionSpec(definition, "e".repeat(64), null).json();
+    }
+
+    private static String executionSpec(String caseId, String sourceValidationFingerprint) throws Exception {
+        var definition = ServerRuntime.JSON.createObjectNode();
+        definition.put("schemaVersion", RunDefinition.VERSION);
+        definition.put("executionType", "run");
+        definition.put("packageId", "p");
+        definition.putObject("selection").putArray("caseIds").add(caseId);
+        var provenance = ServerRuntime.JSON.createObjectNode();
+        provenance.put("schemaVersion", "att-job-source-provenance/v1");
+        provenance.set("revisions", ServerRuntime.JSON.createObjectNode()
+                .put("schemaVersion", "att-source-revision-set/v1"));
+        provenance.put("validationFingerprint", sourceValidationFingerprint);
+        provenance.put("snapshotState", "RETAINED");
+        provenance.putArray("dependencyClosure");
+        return new JobExecutionSpec(definition, "e".repeat(64), null)
+                .withSourceProvenance(ServerRuntime.JSON.convertValue(provenance, Map.class)).json();
     }
 
     /** Contract test double only: it has no manifest, filesystem, lease, or crash-durability model. */
