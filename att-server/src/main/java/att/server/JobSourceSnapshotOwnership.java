@@ -214,6 +214,18 @@ final class JobSourceSnapshotOwnership {
         }
     }
 
+    /** Returns the persisted admission-intent digest, or null when the summary has no binding. */
+    static String admissionIntentDigest(String summary) {
+        if (summary == null || summary.isBlank()) return null;
+        try {
+            JsonNode parsed = ServerRuntime.JSON.readTree(summary);
+            if (parsed == null || !parsed.isObject() || parsed.get(SUMMARY_FIELD) == null) return null;
+            return decodeOwnership(parsed.get(SUMMARY_FIELD)).admissionIntentDigest();
+        } catch (Exception malformed) {
+            return null;
+        }
+    }
+
     /** Returns BOUND only when the persisted Job intent exactly matches this retry. */
     static Lookup fromRequestSummary(String summary, String expectedAdmissionIntentDigest) {
         if (expectedAdmissionIntentDigest == null || !SOURCE_DIGEST.matcher(expectedAdmissionIntentDigest).matches())

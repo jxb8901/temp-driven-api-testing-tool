@@ -1,0 +1,78 @@
+package att.server;
+
+import java.util.Objects;
+
+/**
+ * Rebuilds the durable ownership proof from the persisted Job row and manifest. It does not
+ * insert, queue, rerun, or delete. A failed read is thrown so startup retains the candidate.
+ */
+final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore.StartupOwnershipPort {
+    private final JobStore jobs;
+
+    ManagedSourceStartupOwnership(JobStore jobs) {
+        this.jobs = Objects.requireNonNull(jobs, "job store");
+    }
+
+    @Override
+    public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+            ManagedSourcePromotionStore.ManifestSnapshot manifest) throws Exception {
+        Objects.requireNonNull(manifest, "managed-source manifest");
+        JobStore.SourceOwnershipRow row = jobs.sourceOwnershipRow(manifest.jobId());
+        if (row == null) return absent();
+        JobSourceSnapshotOwnership.Lookup ownership = jobs.sourceOwnership(manifest.jobId());
+        if (ownership.state() == JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING
+                || ownership.state() == JobSourceSnapshotOwnership.LookupState.INVALID_METADATA)
+            return unknown();
+        if (ownership.state() != JobSourceSnapshotOwnership.LookupState.BOUND || ownership.binding() == null)
+            return unknown();
+        JobSourceSnapshotOwnership.Binding binding = ownership.binding();
+        if (!manifest.jobId().equals(binding.jobId())
+                || !manifest.handle().equals(binding.source().handle())
+                || !same(manifest.sourceDigest(), binding.source().sourceDigest()))
+            return conflict();
+        String intentDigest = JobSourceSnapshotOwnership.admissionIntentDigest(row.requestSummary());
+        if (intentDigest == null) return unknown();
+        if (!manifest.packageId().equals(row.packageId())
+                || !manifest.principal().equals(row.principal())
+                || !manifest.environment().equals(row.environment()))
+            return conflict();
+        String definition = definitionDigest(row.executionSpec());
+        if (definition == null) return unknown();
+        if (!same(definition, manifest.definitionDigest())) return conflict();
+        return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
+                new ManagedSourcePromotionStore.DurableOwnershipProof(binding.jobId(),
+                        binding.source().handle(), binding.source().sourceDigest(), intentDigest,
+                        manifest.executionFingerprint(), definition));
+    }
+
+    private static String definitionDigest(String executionSpec) {
+        if (executionSpec == null || executionSpec.isBlank()) return null;
+        try {
+            return LiveSourceIdentity.definitionDigest(JobExecutionSpec.parse(executionSpec).definition());
+        } catch (Exception unavailable) {
+            return null;
+        }
+    }
+
+    private static boolean same(String left, String right) {
+        return left != null && right != null && java.security.MessageDigest.isEqual(
+                left.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                right.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    }
+
+    private static ManagedSourcePromotionStore.DurableOwnershipLookup absent() {
+        return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                ManagedSourcePromotionStore.DurableOwnershipState.ABSENT_CONFIRMED, null);
+    }
+
+    private static ManagedSourcePromotionStore.DurableOwnershipLookup unknown() {
+        return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                ManagedSourcePromotionStore.DurableOwnershipState.UNKNOWN, null);
+    }
+
+    private static ManagedSourcePromotionStore.DurableOwnershipLookup conflict() {
+        return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                ManagedSourcePromotionStore.DurableOwnershipState.CONFLICT, null);
+    }
+}

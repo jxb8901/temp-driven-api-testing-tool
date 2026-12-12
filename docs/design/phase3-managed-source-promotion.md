@@ -3,7 +3,8 @@
 This is the selected contract for the uncalled #473 promotion and ownership-acknowledgement
 slice. Captured Package and Global Config trees stay in one private directory and are promoted
 by one same-filesystem `ATOMIC_MOVE`. There is no ZIP round trip, second source copy, Worker
-integration, queue operation, public route, or production wiring in this slice.
+root handoff, public route, or managed Job admission in this slice. Startup reconciliation and
+the Worker-start fence are wired; they do not queue or rerun work.
 
 The promotion manifest is versioned, private, and named by an opaque managed handle. Schema
 `att-managed-source-promotion/v2` binds that handle to the exact Job ID and #449 `sourceDigest`,
@@ -53,19 +54,50 @@ that succeeds before its acknowledgement is lost is recovered by the next exact 
 Job row is not inserted again. A scheduled retry normalizes the same schedule provenance before
 the intent digest is compared.
 
-The later #450 coordinator must keep one lock order: the store's canonical-root JVM mutex, the
-store's OS file lock, then the synchronized JobStore/H2 transaction. Code holding a JobStore
-monitor or H2 transaction must never call into the source store. Queue exposure remains forbidden
-until that coordinator and the production admission path exist. This slice returns an ownership
-acknowledgement only; it does not enqueue work.
+The #450 coordinator uses `ManagedSourceOwnershipPort` as its source-store port. The port holds
+the store lock, invokes the coordinator's H2 callback once, and writes `OWNED` only after that
+callback returns the exact binding. A first admission still rechecks freshness before the
+callback. Recovery of an already committed row reconfirms the same callback without a second
+insert, including after the approval has expired. `readyForQueue` stays false while the manifest
+is `PENDING_DB`, even if the Job row is already `QUEUED`. The coordinator result still grants no
+dispatch permission. Code holding a JobStore monitor or H2 transaction must never call into the
+source store.
 
-Recovery must reconcile the manifest and H2 row without executing work. An exact match can
-complete `PENDING_DB` to `OWNED`. A contradictory binding is `QUARANTINED`. An unavailable H2
-lookup, `PREPARING`, or unknown commit is retained; missing or ambiguous evidence never triggers
-deletion, automatic retry, queueing, or rerun. A crash after `OWNED` but before queue submission
-is also not an automatic rerun. Cleanup of rejected candidates requires a later explicit policy
-with proof that H2 ownership was not committed; this component has no deletion API for finalized
-trees.
+The combined coordinator path builds a workbook Worker request from the approved Run
+definition and rejects a Job whose semantic inputs are missing or additional. That check is not
+full approved-request equivalence for resource RUN, DEBUG, native Case or Suite, or LOAD. Those
+paths must use the server-validated draft request before managed admission can be enabled.
+Command, principal, and the persisted environment must match that approval before the H2
+callback writes a Job. The coordinator captures one normalized admission intent and the port
+rejects a Job that changes after that capture. A rejected admission writes no Job or replay row.
+
+`ServerRuntime` opens the managed-source store only when the filesystem supports private POSIX
+modes and directory synchronization. If that capability is unavailable, Server startup and
+legacy Jobs continue, the reason is logged, and any managed binding stays undispatched. Before
+the existing restart interrupt, startup reconciliation reads each manifest and the matching H2
+row. A retained, unknown, or failed entry is logged with its Job and handle even when the
+manifest was already `OWNED`. Successful reconciliation is the only outcome omitted from that
+log. The other entries continue.
+The in-memory draft
+is not required. An exact `PENDING_DB` row whose Job, handle, source digest, admission intent,
+definition digest, and recomputed execution fingerprint match can become `OWNED` after
+captured-tree integrity is checked. Expiry is not reapplied after the Job commit. A pending
+candidate with no Job row stays `PENDING_DB`. A contradictory binding, or an `OWNED` manifest
+whose Job row is confirmed absent, is `QUARANTINED`. An unavailable H2 lookup, `PREPARING`, or
+unknown commit is retained. Reconciliation never deletes, queues, or reruns.
+
+`ownershipRecorded` is a metadata and tree-integrity receipt. It is not Worker permission. The
+Worker start path asks `JobSourceDispatchFence` before a queued Job can run. A legacy Job with
+no managed binding keeps the existing source-lease check. A Job with a managed binding cannot
+start a Worker until a trusted managed-root resolver exists. A missing or changed owned tree,
+a mismatched definition, `PENDING_DB`, invalid metadata, or a failed read cannot be treated as
+runnable. Restart still interrupts stale `QUEUED`, `PREPARING`, and `RUNNING` Jobs and does not
+rerun them.
+
+Cleanup of rejected candidates requires a later explicit policy with proof that H2 ownership
+was not committed; this component has no deletion API for finalized trees. Production admission
+still does not submit managed Jobs through this path. Worker root selection, aggregate
+reservation, and process-fenced cleanup remain open.
 
 A crash at `PREPARING` may leave either the staging name or the managed name. The manifest does
 not persist absolute staging paths; restart recovery therefore retains any unreferenced staging
@@ -82,6 +114,7 @@ content/mode against the approved identity. No API in this slice returns a manag
 path.
 
 Focused tests cover atomic promotion, corrupt-manifest enumeration, expiry separation, real H2
-commit/readback, lost acknowledgement recovery, conflicting bindings, legacy Job rows, and
-registry change before first admission. They do not prove queue ordering, Worker root resolution,
-cross-process lock behavior, aggregate storage reservation, or production ServerRuntime wiring.
+commit/readback, lost acknowledgement recovery, startup reconstruction, the dispatch fence,
+conflicting bindings, legacy Job rows, and registry change before first admission. They do not
+prove Worker root resolution, cross-process lock behavior, aggregate storage reservation, or
+managed Job admission through `ServerRuntime`.

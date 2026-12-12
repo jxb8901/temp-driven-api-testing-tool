@@ -163,6 +163,20 @@ final class ManagedSourcePromotionStore {
     private final Path lockPath;
     private final ReentrantLock jvmLock;
 
+    /** Managed execution requires POSIX private modes and directory synchronization. */
+    static boolean storageSupported(Path parent) {
+        if (parent == null) return false;
+        try {
+            Path directory = parent.toAbsolutePath().normalize();
+            if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return false;
+            Files.getPosixFilePermissions(directory, LinkOption.NOFOLLOW_LINKS);
+            forceDirectoryStrict(directory);
+            return true;
+        } catch (IOException | UnsupportedOperationException | SecurityException unsupported) {
+            return false;
+        }
+    }
+
     ManagedSourcePromotionStore(Path requestedRoot) throws IOException {
         Objects.requireNonNull(requestedRoot, "managed-source store root");
         Path requested = requestedRoot.toAbsolutePath().normalize();
@@ -317,6 +331,10 @@ final class ManagedSourcePromotionStore {
                 if (lookup.state() == DurableOwnershipState.BOUND) {
                     requireDurableProof(intent, lookup.proof());
                     verifyCapturedTree(current, intent, approval);
+                    DurableOwnershipLookup recovered = invokeOwnershipPort(
+                            () -> h2.commitIfAbsentAndReadBound(intent),
+                            "Durable Job ownership could not be confirmed");
+                    requireBoundLookup(intent, recovered);
                 } else if (lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED) {
                     requireManagedTree(current, intent);
                     LiveSourceIdentity.verifyContextBinding(approval, context);
@@ -348,6 +366,10 @@ final class ManagedSourcePromotionStore {
                 DurableOwnershipLookup lookup = invokeOwnershipPort(
                         () -> h2.lookup(intent), "Existing Job ownership could not be read back");
                 requireBoundLookup(intent, lookup);
+                DurableOwnershipLookup recovered = invokeOwnershipPort(
+                        () -> h2.commitIfAbsentAndReadBound(intent),
+                        "Existing Job ownership could not be reconfirmed");
+                requireBoundLookup(intent, recovered);
                 verifyCapturedTree(current, intent, approval);
             } else {
                 throw new IOException("Only an exact pending or already owned source can be acknowledged");
@@ -390,6 +412,120 @@ final class ManagedSourcePromotionStore {
             verifyCapturedTree(manifest, intent, approval);
             return null;
         });
+    }
+
+    /**
+     * Startup reconstruction. Completes an exact PENDING_DB candidate to OWNED from the durable
+     * manifest and H2 binding. It does not need the in-memory draft, does not reapply admission
+     * expiry, and never authorizes dispatch, rerun, or deletion.
+     */
+    interface StartupOwnershipPort {
+        DurableOwnershipLookup lookup(ManifestSnapshot manifest) throws Exception;
+    }
+
+    record StartupRecovery(String handle, String jobId, State state, String diagnostic) { }
+
+    List<StartupRecovery> reconcileStartup(StartupOwnershipPort h2) throws IOException {
+        Objects.requireNonNull(h2, "startup ownership port");
+        ManifestEnumeration enumeration = listManifests();
+        List<StartupRecovery> recovered = new ArrayList<>();
+        for (ManifestIssue issue : enumeration.issues())
+            recovered.add(new StartupRecovery(issue.entryName(), null, null,
+                    "Unreadable managed-source metadata was retained"));
+        for (ManifestSnapshot listed : enumeration.manifests()) {
+            try {
+                recovered.add(reconcileOne(listed.handle(), h2));
+            } catch (IOException | RuntimeException failed) {
+                recovered.add(new StartupRecovery(listed.handle(), listed.jobId(), listed.state(),
+                        "Managed-source recovery failed for this entry and the candidate was retained"));
+            }
+        }
+        return List.copyOf(recovered);
+    }
+
+    private StartupRecovery reconcileOne(String handle, StartupOwnershipPort h2) throws IOException {
+        return withLock(() -> {
+            ManifestSnapshot current = readManifestUnlocked(handle);
+            if (current.state() == State.PREPARING || current.state() == State.QUARANTINED)
+                return new StartupRecovery(handle, current.jobId(), current.state(),
+                        "Managed-source candidate retained without dispatch");
+            DurableOwnershipLookup lookup;
+            try { lookup = h2.lookup(current); }
+            catch (Exception unavailable) {
+                return new StartupRecovery(handle, current.jobId(), current.state(),
+                        "H2 ownership could not be read; candidate retained");
+            }
+            if (lookup == null || lookup.state() == DurableOwnershipState.UNKNOWN)
+                return new StartupRecovery(handle, current.jobId(), current.state(),
+                        "H2 ownership is unknown; candidate retained");
+            if (lookup.state() == DurableOwnershipState.CONFLICT
+                    || (current.state() == State.OWNED && lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED)) {
+                writeManifest(copyState(current, State.QUARANTINED, current.managedTreePresent()));
+                return new StartupRecovery(handle, current.jobId(), State.QUARANTINED,
+                        "Managed-source ownership conflicts with the durable Job binding");
+            }
+            if (current.state() == State.PENDING_DB && lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED)
+                return new StartupRecovery(handle, current.jobId(), State.PENDING_DB,
+                        "Pending candidate has no committed Job and was not queued");
+            try {
+                OwnershipIntent intent = intentFrom(current, lookup.proof());
+                requireDurableProof(intent, lookup.proof());
+                LiveSourceIdentity.ValidatedExecutionIdentity approval = approvalFrom(current);
+                if (!sameDigest(LiveSourceIdentity.executionFingerprint(approval), current.executionFingerprint()))
+                    throw new IOException("Managed-source fingerprint does not match the durable approval");
+                verifyCapturedTree(current, intent, approval);
+                if (current.state() == State.PENDING_DB) writeManifest(copyOwned(current, intent));
+                else if (!sameDigest(current.admissionIntentDigest(), intent.admissionIntentDigest()))
+                    throw new IOException("Owned manifest is bound to a different admission intent");
+                return new StartupRecovery(handle, current.jobId(), State.OWNED,
+                        "Managed-source ownership reconciled without dispatch");
+            } catch (IOException invalid) {
+                writeManifest(copyState(current, State.QUARANTINED, current.managedTreePresent()));
+                return new StartupRecovery(handle, current.jobId(), State.QUARANTINED,
+                        "Managed-source ownership could not be reconstructed");
+            }
+        });
+    }
+
+    private static OwnershipIntent intentFrom(ManifestSnapshot manifest, DurableOwnershipProof proof)
+            throws IOException {
+        if (proof == null) throw new IOException("Durable ownership proof is missing");
+        return new OwnershipIntent(manifest.jobId(), manifest.handle(), manifest.sourceDigest(),
+                proof.admissionIntentDigest(), manifest.executionFingerprint(), manifest.definitionDigest());
+    }
+
+    static LiveSourceIdentity.ValidatedExecutionIdentity approvalFrom(ManifestSnapshot manifest) {
+        return new LiveSourceIdentity.ValidatedExecutionIdentity(manifest.sourceDigest(),
+                manifest.executionFingerprint(), manifest.definitionDigest(), manifest.packageId(),
+                manifest.packageRegistryRevision(), manifest.packageRegistryGeneration(),
+                manifest.globalConfigPath(), manifest.environment(), manifest.serverVersion(),
+                blankToNull(manifest.serverCommit()), blankToNull(manifest.workerSchemaRegistryDigest()),
+                manifest.packageLogicalPaths(), manifest.configLogicalPaths(), manifest.principal(),
+                manifest.expiresAt());
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    /** Captured tree integrity for an OWNED manifest. This does not authorize a Worker. */
+    boolean ownedTreeIntact(String handle) {
+        try {
+            return withLock(() -> {
+                ManifestSnapshot manifest = readManifestUnlocked(handle);
+                if (manifest.state() != State.OWNED || !manifest.managedTreePresent()
+                        || manifest.admissionIntentDigest() == null)
+                    return false;
+                LiveSourceIdentity.ValidatedExecutionIdentity approval = approvalFrom(manifest);
+                OwnershipIntent intent = new OwnershipIntent(manifest.jobId(), manifest.handle(),
+                        manifest.sourceDigest(), manifest.admissionIntentDigest(),
+                        manifest.executionFingerprint(), manifest.definitionDigest());
+                verifyCapturedTree(manifest, intent, approval);
+                return true;
+            });
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     ManifestSnapshot inspect(String handle) throws IOException {
