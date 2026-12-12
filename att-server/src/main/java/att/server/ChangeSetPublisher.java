@@ -50,23 +50,21 @@ final class ChangeSetPublisher implements AutoCloseable {
     static final int MAX_HISTORY_PAGE_SIZE = 100;
     static final int MAX_HISTORY_OFFSET = 100000;
     static final int MAX_HISTORY_RECORDS = 500;
-    static final int MAX_REVISION_FILES = 20000;
-    static final long MAX_REVISION_BYTES = 512L * 1024L * 1024L;
-    static final long MAX_REVISION_FILE_BYTES = 64L * 1024L * 1024L;
+    // Compatibility aliases: runtime revision capture still has callers on this symbol.
+    static final int MAX_REVISION_FILES = CentralSourceSnapshotPolicy.MAX_REVISION_FILES;
+    static final long MAX_REVISION_BYTES = CentralSourceSnapshotPolicy.MAX_REVISION_BYTES;
+    static final long MAX_REVISION_FILE_BYTES = CentralSourceSnapshotPolicy.MAX_REVISION_FILE_BYTES;
     private static final int MAX_WORKBOOK_ENTRIES = 512;
     private static final long MAX_WORKBOOK_EXPANDED_BYTES = 32L * 1024L * 1024L;
     private static final long MAX_WORKBOOK_EXPANSION_RATIO = 200L;
     private static final int MAX_REVIEW_DIFF_BYTES = 32 * 1024;
     private static final int MAX_REVIEW_DIFF_LINES = 400;
     private static final Pattern FILE_EXPRESSION = Pattern.compile("&\\{([^{}\\r\\n]{1,512})\\}");
-    private static final Set<String> TEXT_EXTENSIONS = set("yaml", "yml", "xml", "json", "csv", "tsv", "txt", "sql", "properties", "md", "xlsx", "xls");
+    private static final Set<String> TEXT_EXTENSIONS = CentralSourceSnapshotPolicy.TEXT_EXTENSIONS;
     private static final Set<String> BINARY_EXTENSIONS = set("xlsx", "xls");
     // Runtime source and validation closure is wider than the owner editing allowlist.
     // A referenced Tool script or binary File Expression can change execution even
     // when online editing of its extension is forbidden.
-    private static final Set<String> CENTRAL_REFERENCE_EXTENSIONS = set("yaml", "yml", "xml", "json", "csv", "tsv", "txt", "sql",
-            "properties", "md", "sh", "bash", "py", "js", "ts", "groovy", "rb", "pl", "ps1", "bat", "cmd", "xsd", "wsdl", "html",
-            "graphql", "gql");
 
     interface Access {
         Scope resolve(String domain, String scopeId, String actor, boolean systemSettingsWrite) throws Exception;
@@ -1308,17 +1306,8 @@ final class ChangeSetPublisher implements AutoCloseable {
     }
 
     private static boolean excludedDirectory(String domain, String path) {
-        String lower = path.toLowerCase(Locale.ROOT);
-        if (CENTRAL_RUNTIME_CONFIG.equals(domain) && !lower.equals("config") && !lower.startsWith("config/")) return true;
-        if (!CENTRAL_RUNTIME_CONFIG.equals(domain))
-            return att.server.api.source.PackageSourceRevision.excludedDirectory(path);
-        String[] parts = lower.split("/");
-        for (String part : parts) {
-            if (set("secrets", "credentials", "private", "auth", "roles", "security", "bootstrap",
-                    "schemas", "output", "jobs", "cache", "node_modules", ".npm", ".yarn", ".git", ".att", "target", "logs", "reports",
-                    "results", "artifacts", "work", "server").contains(part)) return true;
-        }
-        return false;
+        if (CENTRAL_RUNTIME_CONFIG.equals(domain)) return CentralSourceSnapshotPolicy.excludedDirectory(path);
+        return att.server.api.source.PackageSourceRevision.excludedDirectory(path);
     }
 
     private static boolean authorableExtension(String path, String domain) {
@@ -1340,49 +1329,25 @@ final class ChangeSetPublisher implements AutoCloseable {
     }
 
     static boolean centralPath(String path) {
-        if ("config/config.yaml".equals(path)) return true;
-        return path.startsWith("config/environments/") || path.startsWith("config/tools/")
-                || path.startsWith("config/toolgroups/") || path.startsWith("config/tool-groups/")
-                || path.startsWith("config/dbhelpers/") || path.startsWith("config/mqhelpers/")
-                || path.startsWith("config/httphelpers/") || path.startsWith("config/sshhelpers/");
+        return CentralSourceSnapshotPolicy.centralPath(path);
     }
 
     /** The bounded, value-free source closure retained for central Config revisions. */
     static boolean centralSnapshotFile(String path) {
-        String normalized = path.replace('\\', '/').toLowerCase(Locale.ROOT);
-        // This bounded reference index is consumed by safe source inspection to link a
-        // config/config.yaml reference to its helper file. Keep it in pinned revisions,
-        // but do not add it to centralPath(): it is metadata, not an authorable category.
-        return "config/source-references.yaml".equals(normalized)
-                || centralPath(normalized) && centralReferencedTextExtension(normalized)
-                || !excludedDirectory(CENTRAL_RUNTIME_CONFIG, normalized)
-                && authorableExtension(normalized, CENTRAL_RUNTIME_CONFIG);
+        return CentralSourceSnapshotPolicy.centralSnapshotFile(path);
     }
 
     static boolean centralSnapshotReferenceFile(String path) {
-        String normalized = path.replace('\\', '/').toLowerCase(Locale.ROOT);
-        return normalized.startsWith("config/") && !excludedDirectory(CENTRAL_RUNTIME_CONFIG, normalized)
-                && centralReferencedTextExtension(normalized);
+        return CentralSourceSnapshotPolicy.centralSnapshotReferenceFile(path);
     }
 
     static boolean centralReferencedTextExtension(String path) {
-        String value = path.toLowerCase(Locale.ROOT);
-        int dot = value.lastIndexOf('.');
-        return dot >= 0 && CENTRAL_REFERENCE_EXTENSIONS.contains(value.substring(dot + 1));
+        return CentralSourceSnapshotPolicy.centralReferencedTextExtension(path);
     }
 
     /** Directory traversal predicate paired with centralSnapshotFile; unrelated ATT_HOME trees are skipped. */
     static boolean centralSnapshotDirectory(String path) {
-        String normalized = path.replace('\\', '/').toLowerCase(Locale.ROOT);
-        if (normalized.isEmpty()) return true;
-        if (excludedDirectory(CENTRAL_RUNTIME_CONFIG, normalized)) return false;
-        if ("config".equals(normalized)) return true;
-        for (String prefix : List.of("config/environments", "config/tools", "config/toolgroups",
-                "config/tool-groups", "config/dbhelpers", "config/mqhelpers", "config/httphelpers",
-                "config/sshhelpers")) {
-            if (normalized.equals(prefix) || normalized.startsWith(prefix + "/")) return true;
-        }
-        return false;
+        return CentralSourceSnapshotPolicy.centralSnapshotDirectory(path);
     }
 
     private static void rejectDirectTestcaseSnapshot(Scope scope, RevisionState base, String path,
