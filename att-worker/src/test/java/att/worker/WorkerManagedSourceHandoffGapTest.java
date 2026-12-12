@@ -4,6 +4,7 @@ import att.exec.SourceSnapshotIsolation;
 import att.server.api.WorkerRequest;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,8 +39,8 @@ class WorkerManagedSourceHandoffGapTest {
         Path packageRoot=Files.createDirectories(staged.resolve("package/templates"));
         Path configRoot=Files.createDirectories(staged.resolve("config"));
         Path config=configRoot.resolve("config.yaml");
-        Files.writeString(packageRoot.resolve("use.yaml"),"name: approved\n");
-        Files.writeString(config,"schemaVersion: att-runtime/v1\nenvironment: SIT\n");
+        Files.write(packageRoot.resolve("use.yaml"),"name: approved\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(config,"schemaVersion: att-runtime/v1\nenvironment: SIT\n".getBytes(StandardCharsets.UTF_8));
         Path resolvedPackageRoot=staged.resolve("package");
 
         WorkerRequest request=new WorkerRequest();
@@ -48,10 +49,10 @@ class WorkerManagedSourceHandoffGapTest {
         request.registeredPackageId="R0123456789ABCDEF0123456789ABCDEF";
         request.packageRoot=resolvedPackageRoot.toString();
         request.config=config.toString();
-        request.expectedExecutionRevisionDigest="a".repeat(64);
+        request.expectedExecutionRevisionDigest=repeatedHex('a');
         request.sourceSnapshotDirectory=staged.toString();
         // A managed-tree digest is not the archive digest required by the current v2 envelope.
-        request.sourceSnapshotArchiveSha256="b".repeat(64);
+        request.sourceSnapshotArchiveSha256=repeatedHex('b');
         request.sourceSnapshotConfigPath="config/config.yaml";
 
         IOException failure=assertThrows(IOException.class,()->WorkerSourceSnapshot.stage(request));
@@ -86,5 +87,11 @@ class WorkerManagedSourceHandoffGapTest {
             if (prior == null) System.clearProperty(SourceSnapshotIsolation.WORKER_PROPERTY);
             else System.setProperty(SourceSnapshotIsolation.WORKER_PROPERTY, prior);
         }
+    }
+
+    private static String repeatedHex(char value) {
+        char[] characters = new char[64];
+        java.util.Arrays.fill(characters, value);
+        return new String(characters);
     }
 }
