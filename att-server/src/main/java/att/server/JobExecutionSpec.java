@@ -46,6 +46,16 @@ final class JobExecutionSpec {
         }
         return this;
     }
+    JobExecutionSpec withLiveSourceProvenance(Map<String,Object> provenance) {
+        if (provenance != null) {
+            value.set("liveSourceProvenance", ServerRuntime.JSON.valueToTree(provenance));
+            validate();
+        }
+        return this;
+    }
+    LiveSourceReplayProvenance liveSourceProvenance() {
+        return value.has("liveSourceProvenance") ? LiveSourceReplayProvenance.parse(value.get("liveSourceProvenance")) : null;
+    }
     String revision(){return value.path("revision").asText();}
     private void validate() {
         String version=value.path("schemaVersion").asText();
@@ -53,9 +63,10 @@ final class JobExecutionSpec {
         if((!currentVersion&&!legacyVersion)||!"reject-package-changes".equals(value.path("revisionPolicy").asText())
                 ||!value.path("revision").asText().matches("[a-f0-9]{64}")||!value.path("definition").isObject())
             throw new IllegalArgumentException("Unsupported execution snapshot");
-        value.fieldNames().forEachRemaining(field->{if(!Set.of("schemaVersion","revisionPolicy","revision","definition","sourcePath","configuration","replay","scheduleSnapshot","sourceProvenance","nativeSuiteRetry").contains(field))throw new IllegalArgumentException("Unknown execution snapshot field");});
+        value.fieldNames().forEachRemaining(field->{if(!Set.of("schemaVersion","revisionPolicy","revision","definition","sourcePath","configuration","replay","scheduleSnapshot","sourceProvenance","liveSourceProvenance","nativeSuiteRetry").contains(field))throw new IllegalArgumentException("Unknown execution snapshot field");});
         if(value.has("configuration"))configuration();
         if(value.has("sourceProvenance"))validateSourceProvenance(value.path("sourceProvenance"));
+        if(value.has("liveSourceProvenance"))LiveSourceReplayProvenance.parse(value.get("liveSourceProvenance"));
         if(value.has("replay"))validateReplay(value.path("replay"),currentVersion);
         if(value.has("nativeSuiteRetry"))validateNativeSuiteRetry(value.path("nativeSuiteRetry"),value.path("definition"));
         if(value.has("scheduleSnapshot")) {
