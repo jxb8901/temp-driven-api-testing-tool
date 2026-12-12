@@ -91,26 +91,19 @@ final class ManagedSourceJobOwnershipAdapter implements ManagedSourcePromotionSt
         return readback;
     }
 
-    private boolean matchesApprovedJob(ManagedSourcePromotionStore.OwnershipIntent intent) {
+    boolean matchesApprovedJob(ManagedSourcePromotionStore.OwnershipIntent intent) {
         if (!intent.jobId().equals(job.id) || !approval.packageId().equals(job.packageId)
                 || !approval.principal().equals(job.principal)
                 || !same(intent.definitionDigest(), approval.definitionDigest())
                 || !same(intent.executionFingerprint(), approval.executionFingerprint())
                 || !same(intent.sourceDigest(), approval.sourceDigest()))
             return false;
-        if (job.request != null) {
-            if (job.request.command != null && !job.request.command.isBlank()
-                    && !job.command.equalsIgnoreCase(job.request.command))
-                return false;
-            if (job.request.environment != null && !job.request.environment.isBlank()
-                    && !approval.environment().equals(job.request.environment))
-                return false;
-        }
         String summaryEnvironment = summaryEnvironment();
-        if (summaryEnvironment != null && !approval.environment().equals(summaryEnvironment))
+        if (summaryEnvironment == null || !approval.environment().equals(summaryEnvironment))
             return false;
         String recomputed = definitionDigest(job.executionSpec);
-        return recomputed != null && same(recomputed, approval.definitionDigest());
+        return recomputed != null && same(recomputed, approval.definitionDigest())
+                && ApprovedExecutionRequest.matches(job, approval);
     }
 
     private boolean persistedJobMatchesApproval(JobStore.SourceOwnershipRow row) {

@@ -107,6 +107,8 @@ final class ServerRuntime implements AutoCloseable {
     private final SourcePublicationBarrier sourcePublicationBarrier;
     private final SourceFileTransaction sourceFileTransaction;
     private final JobSourceClosureStore jobSourceClosures;
+    private final ManagedSourcePromotionStore managedSources;
+    private final String managedSourceUnavailable;
     private final SourcePublicationLifecycle sourcePublicationLifecycle;
     private final ConcurrentHashMap<String,String> observedSourceRevisionIds=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,SourceFileTransaction.AuditRecord> pendingConfigActivationAudits=new ConcurrentHashMap<>();
@@ -245,6 +247,10 @@ final class ServerRuntime implements AutoCloseable {
     ServerRuntime(ServerConfig config,String workerLibs) throws Exception {
         this(config,workerLibs,ProcessBuilder::start);
     }
+    ServerRuntime(ServerConfig config,String workerLibs,Boolean managedStorageSupported) throws Exception {
+        this(config,workerLibs,ProcessBuilder::start,Clock.systemUTC(),defaultArtifactPublisher(config.archiveCompression),
+                null,ref->System.getenv("ATT_SECRET_"+ref),managedStorageSupported);
+    }
     ServerRuntime(ServerConfig config,String workerLibs,WorkerProcessLauncher processLauncher) throws Exception {
         this(config,workerLibs,processLauncher,Clock.systemUTC());
     }
@@ -261,6 +267,10 @@ final class ServerRuntime implements AutoCloseable {
     }
     ServerRuntime(ServerConfig config,String workerLibs,WorkerProcessLauncher processLauncher,Clock clock,ArtifactPublisher artifactPublisher,
                   LoadProgressPersistence loadProgressPersistence,Function<String,String> secretResolver) throws Exception {
+        this(config,workerLibs,processLauncher,clock,artifactPublisher,loadProgressPersistence,secretResolver,null);
+    }
+    ServerRuntime(ServerConfig config,String workerLibs,WorkerProcessLauncher processLauncher,Clock clock,ArtifactPublisher artifactPublisher,
+                  LoadProgressPersistence loadProgressPersistence,Function<String,String> secretResolver,Boolean managedStorageSupported) throws Exception {
         if(Runtime.version().feature()<17)throw new IllegalStateException("ATT Server requires Java 17 or later; detected Java "+Runtime.version().feature());
         this.config=config;this.artifactPublisher=java.util.Objects.requireNonNull(artifactPublisher);this.workerLibs=workerLibs==null?null:Paths.get(workerLibs).toAbsolutePath().normalize();this.workerSchemaRegistryDigest=WorkerRuntimeClasspath.schemaRegistryDigestIfPresent(this.workerLibs);this.processLauncher=processLauncher;this.clock=java.util.Objects.requireNonNull(clock);this.store=new JobStore(config);this.loadProgressPersistence=loadProgressPersistence==null?this.store::updateLoadProgress:loadProgressPersistence;
         this.loadSlots=new Semaphore(config.maxConcurrentLoad,true);this.admissionSlots=new Semaphore(config.maxConcurrent+config.queuedLimit,true);
@@ -304,6 +314,19 @@ final class ServerRuntime implements AutoCloseable {
         this.sutMetrics.setBusinessCallExecutor(this::openBusinessCallSession);
         try{this.auth=new AuthService(config,store);}catch(Exception failed){sutMetrics.close();store.close();throw failed;}
         jobSourceClosures=new JobSourceClosureStore(config.dataDir);
+        ManagedSourcePromotionStore openedSources=null;
+        String unavailableSources=null;
+        if(!managedSourceStorageAllowed(config.dataDir,managedStorageSupported)) {
+            unavailableSources="Managed-source storage is unavailable on this filesystem; legacy Jobs continue and managed Jobs stay undispatched.";
+            java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(unavailableSources);
+        } else try {
+            openedSources=new ManagedSourcePromotionStore(config.dataDir.resolve("managed-sources"));
+        } catch(Exception failed) {
+            unavailableSources="Managed-source storage could not be opened; legacy Jobs continue and managed Jobs stay undispatched.";
+            java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,unavailableSources,failed);
+        }
+        managedSources=openedSources;
+        managedSourceUnavailable=unavailableSources;
         sourcePublicationLifecycle=new SourcePublicationLifecycle(this::invalidateSourceScope);
         packageRegistry=new PackageRegistry(config,clock,
                 java.time.Duration.ofMillis(PackageRegistry.DEBOUNCE_MILLIS),
@@ -681,6 +704,17 @@ final class ServerRuntime implements AutoCloseable {
         } catch(Exception failed) {close();throw failed;}
     }
     private void recover() throws Exception {
+        if(managedSources!=null)try{
+            java.util.List<ManagedSourcePromotionStore.StartupRecovery> recovered=managedSources.reconcileStartup(new ManagedSourceStartupOwnership(store));
+            lastManagedSourceRecovery=java.util.List.copyOf(recovered);
+            for(ManagedSourcePromotionStore.StartupRecovery entry:recovered) {
+                if(entry.diagnostic()!=null&&entry.diagnostic().contains("reconciled without dispatch"))continue;
+                java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                        "Managed-source recovery job="+(entry.jobId()==null?"unknown":entry.jobId())
+                                +" handle="+entry.handle()+" state="+(entry.state()==null?"UNKNOWN":entry.state())
+                                +" "+entry.diagnostic());
+            }
+        } catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Managed-source startup recovery did not finish; stale Jobs will still be interrupted and not rerun",failed);}
         for(Map<String,Object> stale:store.staleWorkers()) {
             try {
                 long pid=((Number)stale.get("pid")).longValue();ProcessHandle.of(pid).ifPresent(handle->{
@@ -1762,9 +1796,29 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private boolean sourceDispatchValid(Job job) {
+        if(!JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id))return false;
         return job.sourceLeaseId==null||jobSourceClosures.verifyDispatch(job.sourceLeaseId,
                 JobSourceClosureStore.JOB_OWNER_PREFIX+job.id,job.request.sourceSnapshotArchivePath,
                 job.request.sourceSnapshotArchiveSha256,job.request.sourceSnapshotConfigPath);
+    }
+
+    /** Metadata receipt only. An interrupted or OWNED managed Job is still not Worker-runnable. */
+    boolean managedSourceOwnershipRecorded(String jobId) {
+        return JobSourceDispatchFence.ownershipRecorded(store,managedSources,jobId);
+    }
+
+    boolean managedSourceMayDispatch(String jobId) {
+        return JobSourceDispatchFence.mayStartWorker(store,managedSources,jobId);
+    }
+
+    String managedSourceUnavailableReason() { return managedSourceUnavailable; }
+
+    private volatile java.util.List<ManagedSourcePromotionStore.StartupRecovery> lastManagedSourceRecovery=java.util.List.of();
+    java.util.List<ManagedSourcePromotionStore.StartupRecovery> lastManagedSourceRecovery() { return lastManagedSourceRecovery; }
+
+    private static boolean managedSourceStorageAllowed(Path dataDir,Boolean override) {
+        if(override!=null)return override;
+        return ManagedSourcePromotionStore.storageSupported(dataDir);
     }
 
     private static void validatePinnedPackageRevisionRoot(Path root) throws Exception {

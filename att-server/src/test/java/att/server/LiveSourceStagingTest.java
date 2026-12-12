@@ -266,7 +266,7 @@ class LiveSourceStagingTest {
         assertDoesNotThrow(()->store.acknowledgeOwnership(candidate,approval,fixture.context,intentDigest,
                         Clock.fixed(EXPIRY,ZoneOffset.UTC),h2),
                 "An existing OWNED row can be read back after approval expiry without a second admission");
-        assertEquals(1,commitCalls.get(),"An OWNED retry never repeats the Job admission transaction");
+        assertEquals(2,commitCalls.get(),"An OWNED retry reconfirms the Job row without a second admission");
         assertEquals(3,readCalls.get());
 
         Path capturedFile=managedRoot.resolve("managed").resolve(candidate.handle())
@@ -358,7 +358,7 @@ class LiveSourceStagingTest {
 
         store.acknowledgeOwnership(candidate,approval,fixture.context,"a".repeat(64),
                 Clock.fixed(EXPIRY,ZoneOffset.UTC),h2);
-        assertEquals(0,commitCalls.get(),"Recovery of exact BOUND ownership must not repeat admission");
+        assertEquals(1,commitCalls.get(),"Recovery reconfirms the existing BOUND row through the same H2 callback");
         assertEquals(ManagedSourcePromotionStore.State.OWNED,store.inspect(candidate.handle()).state());
     }
 
@@ -715,6 +715,7 @@ class LiveSourceStagingTest {
         att.server.api.WorkerRequest request=new att.server.api.WorkerRequest();
         request.command="run";
         request.environment=approval.environment();
+        request.caseIds=java.util.List.of("suite.C1");
         Job job=new Job(jobId,"run","pkg",principal,request,
                 new JobEvents(Files.createTempFile("ownership-events-",".jsonl"),32));
         job.executionSpec=new JobExecutionSpec(definition,"a".repeat(64),null).json();

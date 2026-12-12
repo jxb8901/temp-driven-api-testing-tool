@@ -136,7 +136,11 @@ final class LiveSourceIdentity {
         identity.put("definitionDigest", definitionDigest);
         identity.put("principal", principal);
         identity.put("expiresAt", expiresAt.toString());
-        String fingerprint = sha256Hex(canonicalJson(identity));
+        String fingerprint = executionFingerprint(new ValidatedExecutionIdentity(afterDigest, "0".repeat(64),
+                definitionDigest, context.packageId(), context.packageRegistryRevision(),
+                context.packageRegistryGeneration(), configPath, environment, context.serverVersion(),
+                context.serverCommit(), context.workerSchemaRegistryDigest(), packagePaths, configPaths,
+                principal, expiresAt));
         return new ValidatedExecutionIdentity(afterDigest, fingerprint, definitionDigest, context.packageId(),
                 context.packageRegistryRevision(), context.packageRegistryGeneration(), configPath,
                 environment, context.serverVersion(), context.serverCommit(), context.workerSchemaRegistryDigest(),
@@ -426,6 +430,28 @@ final class LiveSourceIdentity {
             if (!sorted.add(path)) throw new IOException("Selected source path list contains a duplicate");
         }
         return List.copyOf(sorted);
+    }
+
+    /** Recomputes the #449 execution fingerprint from durable approval fields. */
+    static String executionFingerprint(ValidatedExecutionIdentity approval) throws IOException {
+        Objects.requireNonNull(approval, "approval");
+        ObjectNode identity = ServerRuntime.JSON.createObjectNode();
+        identity.put("schemaVersion", VERSION);
+        identity.put("sourceDigest", approval.sourceDigest());
+        identity.put("packageId", approval.packageId());
+        identity.put("packageRegistryRevision", approval.packageRegistryRevision());
+        identity.put("packageRegistryGeneration", approval.packageRegistryGeneration());
+        identity.put("globalConfigPath", approval.globalConfigPath());
+        identity.put("environment", approval.environment());
+        identity.put("serverVersion", approval.serverVersion());
+        nullable(identity, "serverCommit", approval.serverCommit());
+        nullable(identity, "workerSchemaRegistryDigest", approval.workerSchemaRegistryDigest());
+        identity.set("packageLogicalPaths", ServerRuntime.JSON.valueToTree(approval.packageLogicalPaths()));
+        identity.set("configLogicalPaths", ServerRuntime.JSON.valueToTree(approval.configLogicalPaths()));
+        identity.put("definitionDigest", approval.definitionDigest());
+        identity.put("principal", approval.principal());
+        identity.put("expiresAt", approval.expiresAt().toString());
+        return sha256Hex(canonicalJson(identity));
     }
 
     static String definitionDigest(JsonNode definition) throws IOException {
