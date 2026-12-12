@@ -71,21 +71,20 @@ class SourceSnapshotIsolationTest {
         }
     }
 
-    @Test void managedSourceCommandPlanRequestsReadOnlyDirectTreeWithoutAnArchive() throws Exception {
-        Path managed = Files.createDirectories(temporary.resolve("managed-source"));
+    @Test void managedSourceCommandPlanFailsClosedOnMacOSUntilManagedStoreBoundaryIsProven() throws Exception {
+        Path managed = Files.createDirectories(temporary.resolve("mac-managed-source"));
         Files.createDirectories(managed.resolve("package"));
         Files.createDirectories(managed.resolve("config"));
-        Path output = Files.createDirectories(temporary.resolve("managed-output"));
-        Path fakeSandbox = executable(temporary.resolve("sandbox-exec"));
-        List<String> command = SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo", "synthetic"), managed, output, "Mac OS X", fakeSandbox, null);
+        Path output = Files.createDirectories(temporary.resolve("mac-managed-output"));
+        Path fakeSandbox = executable(temporary.resolve("mac-sandbox-exec"));
 
-        assertTrue(command.get(0).endsWith("/sandbox-exec"));
-        assertEquals("-p", command.get(1));
-        assertTrue(command.get(2).contains("(deny file-write* (subpath \"" + managed.toRealPath() + "\"))"));
-        assertTrue(command.contains("-D" + SourceSnapshotIsolation.WORKER_PROPERTY + "=os-read-only-v1"));
-        assertFalse(command.stream().anyMatch(value -> value.toLowerCase(java.util.Locale.ROOT).endsWith(".zip")),
-                "A direct managed tree boundary does not introduce an archive fallback");
+        java.io.IOException failure = assertThrows(java.io.IOException.class, () ->
+                SourceSnapshotIsolation.managedCommandPlan(
+                        Arrays.asList("/bin/echo", "synthetic"), managed, output,
+                        "Mac OS X", fakeSandbox, null));
+
+        assertTrue(failure.getMessage().contains("macOS"),
+                "A candidate sandbox executable does not establish protected managed-store access");
     }
 
     @Test void linuxManagedSourceCommandPlanReadOnlyBindsTheManagedTreeAndKeepsOutputWritable() throws Exception {
@@ -109,14 +108,16 @@ class SourceSnapshotIsolationTest {
         Files.createDirectories(managed.resolve("package"));
         Files.createDirectories(managed.resolve("config"));
         Path output = Files.createDirectories(temporary.resolve("unsupported-output"));
+        Path overlappingOutput = Files.createDirectories(managed.resolve("worker-output"));
         Path incomplete = Files.createDirectories(temporary.resolve("incomplete-managed-source/package")).getParent();
+        Path fakeBubblewrap = executable(temporary.resolve("bwrap"));
 
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
                 Arrays.asList("/bin/echo"), managed, output, "Windows", null, null));
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo"), managed, managed.resolve("worker-output"), "Mac OS X", null, null));
+                Arrays.asList("/bin/echo"), managed, overlappingOutput, "Linux", null, fakeBubblewrap));
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo"), incomplete, output, "Mac OS X", null, null));
+                Arrays.asList("/bin/echo"), incomplete, output, "Linux", null, fakeBubblewrap));
     }
 
     private static Path executable(Path path) throws Exception {

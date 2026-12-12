@@ -107,8 +107,9 @@ public final class SourceSnapshotIsolation {
     }
 
     /**
-     * Builds a candidate command plan that requests a read-only boundary around a direct source tree.
-     * This method neither authorizes the source path nor starts or verifies the sandboxed process.
+     * Builds an uncalled Linux command-plan candidate for a direct managed source tree.
+     * Direct managed-source planning fails closed on macOS until its store and Job-output
+     * protection boundary is proven. This method does not authorize, start, or verify a process.
      */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
                                            Path outputDirectory) throws IOException {
@@ -116,7 +117,7 @@ public final class SourceSnapshotIsolation {
                 System.getProperty("os.name", ""), null, null);
     }
 
-    /** Package-private platform/tool seam for deterministic command-plan tests. */
+    /** Package-private test seam for Linux plan inspection; does not run or prove the sandbox. */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
                                            Path outputDirectory, String operatingSystem,
                                            Path macSandbox, Path bubblewrap) throws IOException {
@@ -135,13 +136,7 @@ public final class SourceSnapshotIsolation {
         String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
         List<String> effectiveWorkerCommand = new ArrayList<String>(workerCommand);
         if (os.contains("mac")) {
-            Path sandbox = macSandbox == null
-                    ? executable(Paths.get("/usr/bin/sandbox-exec"), "macOS Worker source sandbox")
-                    : executable(macSandbox, "macOS Worker source sandbox");
-            command.add(sandbox.toString());
-            command.add("-p");
-            command.add(managedMacProfile(source));
-            appendWorkerCommand(command, workerCommand);
+            throw new IOException("Direct managed-source isolation is unsupported on macOS until the managed-store and Job-output protection boundary is proven");
         } else if (os.contains("linux")) {
             if (effectiveWorkerCommand.get(0).isEmpty())
                 throw new IOException("Unable to identify the Worker Java executable");
@@ -312,10 +307,6 @@ public final class SourceSnapshotIsolation {
     private static String macProfile(Path source, Path archive) throws IOException {
         return "(version 1) (allow default) (deny file-write* (subpath \"" + profilePath(source)
                 + "\")) (deny file-write* (subpath \"" + profilePath(archive) + "\"))";
-    }
-
-    private static String managedMacProfile(Path source) throws IOException {
-        return "(version 1) (allow default) (deny file-write* (subpath \"" + profilePath(source) + "\"))";
     }
 
     private static String profilePath(Path path) throws IOException {
