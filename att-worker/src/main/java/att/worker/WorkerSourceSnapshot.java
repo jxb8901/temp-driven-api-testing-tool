@@ -151,6 +151,9 @@ final class WorkerSourceSnapshot implements AutoCloseable {
                 || request.managedSourceDigest == null || !request.managedSourceDigest.matches("[a-f0-9]{64}")
                 || request.managedFilePlansSha256 == null || !request.managedFilePlansSha256.matches("[a-f0-9]{64}"))
             throw new IOException("The managed Worker source request is incomplete");
+        if (request.expectedExecutionRevisionDigest == null
+                || !request.expectedExecutionRevisionDigest.matches("[a-f0-9]{64}"))
+            throw new IOException("Managed source execution requires an approved execution revision");
         if (!SourceSnapshotIsolation.workerBoundaryDeclared()
                 || !SourceSnapshotIsolation.managedWorkerBoundaryDeclared())
             throw new IOException("Managed source execution requires a Server-mounted OS isolation boundary");
@@ -171,12 +174,17 @@ final class WorkerSourceSnapshot implements AutoCloseable {
             throw new IOException("The approved File-expression plans are unavailable");
         List<String> names=new ArrayList<String>();
         try (java.util.stream.Stream<Path> children=Files.list(directory)) {
-            children.forEach(path->names.add(path.getFileName().toString()));
+            children.limit(4).forEach(path->names.add(path.getFileName().toString()));
         }
         Collections.sort(names);
         if (!java.util.Arrays.asList("config","file-plans.bin","package").equals(names))
             throw new IOException("The mounted managed-source tree contains an unexpected entry");
-        String plansDigest=digestFile(plans);
+        checkManagedLimits(packageRoot,configRoot);
+        byte[] compiledPlans;
+        try(InputStream input=Files.newInputStream(plans,LinkOption.NOFOLLOW_LINKS)) {
+            compiledPlans=readBounded(input,128L*1024L*1024L);
+        }
+        String plansDigest=digest(compiledPlans);
         if (!request.managedFilePlansSha256.equals(plansDigest))
             throw new IOException("The approved File-expression plans failed their integrity check");
         String packageId=request.registeredPackageId;
@@ -191,7 +199,6 @@ final class WorkerSourceSnapshot implements AutoCloseable {
             throw new IOException("The Worker Config file is unavailable in the managed tree");
         AutoCloseable planRegistration=null;
         try {
-            byte[] compiledPlans=Files.readAllBytes(plans);
             FileExpressionResolver.FileExpressionSnapshot restored=
                     FileExpressionResolver.FileExpressionSnapshot.open(packageRoot,compiledPlans);
             planRegistration=FileExpressionResolver.registerApprovedSnapshot(packageRoot,restored);
@@ -307,10 +314,32 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         return hex(digest.digest());
     }
 
+    // Match the admission limits across both source domains before allocating digest entries.
+    static void checkManagedLimits(Path packageRoot,Path configRoot) throws IOException {
+        SimpleFileVisitor<Path> budget=new SimpleFileVisitor<Path>() {
+            int files, directories;
+            long bytes;
+            @Override public FileVisitResult preVisitDirectory(Path path,BasicFileAttributes attrs) throws IOException {
+                if(++directories>40002)throw new IOException("Managed source exceeds its directory limit");
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult visitFile(Path path,BasicFileAttributes attrs) throws IOException {
+                if(!attrs.isRegularFile() || ++files>20000 || attrs.size()>64L*1024*1024
+                        || (bytes+=attrs.size())>512L*1024*1024)
+                    throw new IOException("Managed source contains an unsupported file or exceeds its limits");
+                return FileVisitResult.CONTINUE;
+            }
+        };
+        Files.walkFileTree(packageRoot,budget);
+        Files.walkFileTree(configRoot,budget);
+    }
+
     void verifyUnchanged() throws IOException {
         if(managed) {
+            checkManagedLimits(packageRoot,configRoot);
             Path plans=directory.resolve("file-plans.bin");
-            if(changedDuringExecution||!packageTreeDigest.equals(treeDigest(packageRoot))
+            if(changedDuringExecution||!Files.isRegularFile(plans,LinkOption.NOFOLLOW_LINKS)
+                    ||Files.size(plans)>128L*1024L*1024L||!packageTreeDigest.equals(treeDigest(packageRoot))
                     ||!configTreeDigest.equals(treeDigest(configRoot))
                     ||!packageExecutableDigest.equals(executableDigestTree(packageRoot))
                     ||!configExecutableDigest.equals(executableDigestTree(configRoot))
@@ -342,8 +371,11 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         if(executionThread==null)throw new IllegalArgumentException("Worker execution thread is required");
         WatchService watcher=FileSystems.getDefault().newWatchService();
         try {
-            registerDirectories(packageRoot,watcher);
-            registerDirectories(configRoot,watcher);
+            if(managed)registerDirectories(directory,watcher);
+            else {
+                registerDirectories(packageRoot,watcher);
+                registerDirectories(configRoot,watcher);
+            }
         } catch(IOException|RuntimeException failure) {
             try { watcher.close(); } catch(IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;

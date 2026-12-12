@@ -103,6 +103,9 @@ class WorkerManagedSourceHandoffGapTest {
             request.managedSourceHandle="M0123456789abcdef0123456789abcdef";
             request.managedSourceDigest=repeatedHex('a');
             request.managedFilePlansSha256=repeatedHex('b');
+            IOException missing=assertThrows(IOException.class,()->WorkerSourceSnapshot.stage(request));
+            assertEquals("Managed source execution requires an approved execution revision",missing.getMessage());
+            request.expectedExecutionRevisionDigest=repeatedHex('c');
 
             IOException failure=assertThrows(IOException.class,()->WorkerSourceSnapshot.stage(request));
 
@@ -115,6 +118,23 @@ class WorkerManagedSourceHandoffGapTest {
             restoreProperty(SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY,priorManaged);
             restoreProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY,priorRoot);
         }
+    }
+
+    @Test void managedSourcesEnforcePerFileAndCombinedLimitsBeforeHashing() throws Exception {
+        Path pkg=Files.createDirectory(temp.resolve("package"));
+        Path config=Files.createDirectory(temp.resolve("config"));
+        long limit=64L*1024*1024;
+        try(java.io.RandomAccessFile file=new java.io.RandomAccessFile(config.resolve("config.yaml").toFile(),"rw")) {
+            file.setLength(limit+1);
+            assertThrows(IOException.class,()->WorkerSourceSnapshot.checkManagedLimits(pkg,config));
+            file.setLength(limit);
+        }
+        for(int i=0;i<7;i++)try(java.io.RandomAccessFile file=new java.io.RandomAccessFile(pkg.resolve("input"+i).toFile(),"rw")) {
+            file.setLength(limit);
+        }
+        WorkerSourceSnapshot.checkManagedLimits(pkg,config);
+        Files.write(pkg.resolve("extra"),new byte[]{1});
+        assertThrows(IOException.class,()->WorkerSourceSnapshot.checkManagedLimits(pkg,config));
     }
 
     private static String repeatedHex(char value) {
