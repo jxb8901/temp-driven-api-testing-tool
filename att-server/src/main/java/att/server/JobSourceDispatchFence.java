@@ -27,7 +27,11 @@ final class JobSourceDispatchFence {
                     || !jobId.equals(manifest.jobId())
                     || !binding.source().handle().equals(manifest.handle())
                     || !binding.source().sourceDigest().equals(manifest.sourceDigest())
-                    || !intentDigest.equals(manifest.admissionIntentDigest()))
+                    || !intentDigest.equals(manifest.admissionIntentDigest())
+                    || !manifest.filePlansIdentityRecorded()
+                    || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                            manifest.filePlansSha256(), manifest.filePlansSize(),
+                            binding.source().filePlansSha256(), binding.source().filePlansSize()))
                 return false;
             String definition = definitionDigest(row.executionSpec());
             if (definition == null || !definition.equals(manifest.definitionDigest()))

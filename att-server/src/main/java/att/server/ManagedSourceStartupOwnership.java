@@ -28,7 +28,11 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
         JobSourceSnapshotOwnership.Binding binding = ownership.binding();
         if (!manifest.jobId().equals(binding.jobId())
                 || !manifest.handle().equals(binding.source().handle())
-                || !same(manifest.sourceDigest(), binding.source().sourceDigest()))
+                || !same(manifest.sourceDigest(), binding.source().sourceDigest())
+                || !manifest.filePlansIdentityRecorded()
+                || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                        manifest.filePlansSha256(), manifest.filePlansSize(),
+                        binding.source().filePlansSha256(), binding.source().filePlansSize()))
             return conflict();
         String intentDigest = JobSourceSnapshotOwnership.admissionIntentDigest(row.requestSummary());
         if (intentDigest == null) return unknown();
@@ -43,7 +47,8 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
                 ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                 new ManagedSourcePromotionStore.DurableOwnershipProof(binding.jobId(),
                         binding.source().handle(), binding.source().sourceDigest(), intentDigest,
-                        manifest.executionFingerprint(), definition));
+                        manifest.executionFingerprint(), definition,
+                        binding.source().filePlansSha256(), binding.source().filePlansSize()));
     }
 
     private static String definitionDigest(String executionSpec) {

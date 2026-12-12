@@ -14,9 +14,16 @@ import java.util.Objects;
  * This component does not enqueue Jobs, start a Worker, or enable managed-direct isolation.
  */
 final class ManagedWorkerSourceResolver {
+    /**
+     * {@code filePlansSha256}/{@code filePlansSize} are the durable ownership identity
+     * verified against the owned tree during resolution; {@code filePlansPath} is null
+     * only when no plans were approved. Prelaunch must compare any Worker-request
+     * checksum against this identity, not recompute trust from the payload.
+     */
     record ResolvedManagedWorkerSource(ManagedWorkerSourceHandoff handoff, Path storeRoot,
                                        Path managedTree, Path packageRoot, Path configRoot,
-                                       Path configPath) { }
+                                       Path configPath, Path filePlansPath,
+                                       String filePlansSha256, long filePlansSize) { }
 
     private ManagedWorkerSourceResolver() { }
 
@@ -37,7 +44,8 @@ final class ManagedWorkerSourceResolver {
 
         ManagedSourcePromotionStore.FinalizedCandidate candidate =
                 new ManagedSourcePromotionStore.FinalizedCandidate(
-                        handoff.jobId(), handoff.handle(), handoff.sourceDigest());
+                        handoff.jobId(), handoff.handle(), handoff.sourceDigest(),
+                        handoff.filePlansSha256(), handoff.filePlansSize());
         store.verifyOwnedCapture(candidate, approval, admissionIntentDigest, h2);
 
         Path storeRoot = store.storeRoot();
@@ -50,8 +58,17 @@ final class ManagedWorkerSourceResolver {
         if (!configPath.startsWith(configRoot) || Files.isSymbolicLink(configPath)
                 || !Files.isRegularFile(configPath, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Owned managed Config file is unavailable");
+        Path filePlansPath = null;
+        if (handoff.filePlansSha256() != null) {
+            Path plans = managedTree.resolve(ManagedSourcePromotionStore.FILE_PLANS_NAME);
+            if (Files.isSymbolicLink(plans) || !Files.isRegularFile(plans, LinkOption.NOFOLLOW_LINKS)
+                    || !plans.toRealPath().getParent().equals(managedTree))
+                throw new IOException("Owned managed file plans are unavailable");
+            filePlansPath = plans.toRealPath();
+        }
         return new ResolvedManagedWorkerSource(handoff, storeRoot, managedTree, packageRoot,
-                configRoot, configPath.toRealPath());
+                configRoot, configPath.toRealPath(), filePlansPath,
+                handoff.filePlansSha256(), handoff.filePlansSize());
     }
 
     /**

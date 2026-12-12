@@ -85,7 +85,7 @@ class SourceSnapshotIsolationTest {
                 "Managed direct-source planning must remain unavailable until its store boundary is proven");
     }
 
-    @Test void managedLinuxCommandPlanMasksProtectedRootsAndMountsOnlyTheOwnedTreeAndOutput() throws Exception {
+    @Test void managedLinuxCommandPlanHidesProtectedRootsAndMountsOnlyTheOwnedTreeAndOutput() throws Exception {
         Path data = Files.createDirectories(temporary.resolve("linux-data"));
         Path packageRegistry = Files.createDirectories(temporary.resolve("linux-packages"));
         Path configRoot = Files.createDirectories(temporary.resolve("linux-config"));
@@ -113,11 +113,30 @@ class SourceSnapshotIsolationTest {
         }
         assertTrue(hasReadOnlyBind(command, managed.toRealPath(), Paths.get(SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT)));
         assertTrue(hasBind(command, output.toRealPath(), Paths.get(SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT)));
-        assertTrue(command.contains("--tmpfs"));
-        assertTrue(hasArgumentAfter(command, "--tmpfs", data.toRealPath().toString()));
-        assertTrue(hasArgumentAfter(command, "--tmpfs", packageRegistry.toRealPath().toString()));
-        assertTrue(hasArgumentAfter(command, "--tmpfs", configRoot.toRealPath().toString()));
-        assertTrue(hasArgumentAfter(command, "--tmpfs", home.toRealPath().toString()));
+        // The layout starts from an empty tmpfs root instead of binding the host root
+        // read-only, so /att-managed-source and /att-output can be created inside the
+        // sandbox and protected host paths are absent rather than masked.
+        assertFalse(hasReadOnlyBind(command, Paths.get("/"), Paths.get("/")),
+                "The host root must not be bound into the managed sandbox");
+        assertTrue(hasArgumentAfter(command, "--tmpfs", "/"));
+        assertTrue(command.indexOf("--tmpfs") < command.indexOf(SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT),
+                "The tmpfs root must be mounted before the managed source destination is created");
+        for (Path protectedRoot : Arrays.asList(data, packageRegistry, configRoot, home)) {
+            assertFalse(hasArgumentAfter(command, "--tmpfs", protectedRoot.toRealPath().toString()),
+                    "Protected roots are absent from the empty root, not tmpfs-masked");
+            assertFalse(hasReadOnlyBind(command, protectedRoot.toRealPath(), protectedRoot.toRealPath()),
+                    "Protected roots must not be bound into the managed sandbox");
+        }
+        // A runtime path that would expose a protected tree, and a relative classpath
+        // entry that cannot be bound, both fail closed.
+        assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
+                Arrays.asList("/bin/java", "-cp", data.toRealPath().toString(), "att.worker.WorkerMain"),
+                managed, output, new SourceSnapshotIsolation.ProtectedRoots(data, Arrays.asList(packageRegistry), configRoot, home),
+                "Linux", "/usr/bin/bwrap"));
+        assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
+                Arrays.asList("/bin/java", "-cp", "worker-libs/*", "att.worker.WorkerMain"),
+                managed, output, new SourceSnapshotIsolation.ProtectedRoots(data, Arrays.asList(packageRegistry), configRoot, home),
+                "Linux", "/usr/bin/bwrap"));
         assertTrue(command.contains("-D" + SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY + "=os-read-only-v1"));
         assertTrue(command.contains("-D" + SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY + "="
                 + SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT));
@@ -150,13 +169,28 @@ class SourceSnapshotIsolationTest {
         Files.createDirectory(tree.resolve("config"));
         Path file=Files.createDirectory(tree.resolve("package")).resolve("fixture");
         Files.write(file,new byte[]{42});
+        // Runtime dependency delivery: one classpath JAR outside the protected roots must
+        // be readable inside, while its sibling secret file must stay hidden.
+        Path runtime=Files.createDirectory(temporary.resolve("runtime"));
+        Path runtimeJar=runtime.resolve("runtime-fixture.jar");
+        try(java.util.jar.JarOutputStream jar=new java.util.jar.JarOutputStream(Files.newOutputStream(runtimeJar))) {
+            jar.putNextEntry(new java.util.jar.JarEntry("runtime-fixture.txt"));
+            jar.write(new byte[]{43});
+            jar.closeEntry();
+        }
+        Path runtimeSecret=Files.write(runtime.resolve("secret.txt"),new byte[]{9});
+        Path siblingOutput=Files.createDirectories(data.resolve("jobs/two/output"));
+        Files.write(siblingOutput.resolve("result"),new byte[]{8});
+        String classpath=Paths.get(MountCheck.class.getProtectionDomain().getCodeSource().getLocation().toURI())
+                +java.io.File.pathSeparator+runtimeJar.toRealPath();
         List<String> worker=new ArrayList<String>(Arrays.asList(
                 Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
-                Paths.get(MountCheck.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(),
-                MountCheck.class.getName()));
+                classpath,MountCheck.class.getName()));
         for(Path root:Arrays.asList(data,live,config,home)) {
             worker.add(Files.write(root.resolve("private-fixture"),new byte[]{7}).toRealPath().toString());
         }
+        worker.add(runtimeSecret.toRealPath().toString());
+        worker.add(siblingOutput.resolve("result").toRealPath().toString());
         List<String> plan=SourceSnapshotIsolation.managedCommandPlan(worker,tree,output,
                 new SourceSnapshotIsolation.ProtectedRoots(data,Arrays.asList(live),config,home),
                 System.getProperty("os.name"));
@@ -168,6 +202,11 @@ class SourceSnapshotIsolationTest {
             assertEquals(0,child.exitValue());
             assertEquals(42,Files.readAllBytes(file)[0]);
             assertEquals(42,Files.readAllBytes(output.resolve("result"))[0]);
+            assertEquals(42,Files.readAllBytes(output.resolve("descendant-result"))[0]);
+            assertEquals(8,Files.readAllBytes(siblingOutput.resolve("result"))[0],
+                    "A sibling Job output must be neither visible nor writable");
+            assertFalse(Files.exists(tree.resolve("package/evil")),
+                    "Neither the Worker nor its descendants may write the managed source");
         } finally {
             if(child.isAlive())child.destroyForcibly().waitFor();
         }
@@ -176,11 +215,32 @@ class SourceSnapshotIsolationTest {
     public static final class MountCheck {
         public static void main(String[] args) throws Exception {
             if(System.getenv("ATT_FIXTURE_PARENT_ONLY")!=null)throw new AssertionError("Inherited environment");
-            for(String hidden:args)if(!Files.notExists(Paths.get(hidden)))throw new AssertionError("Visible fixture");
+            for(String hidden:args)if(!Files.notExists(Paths.get(hidden)))throw new AssertionError("Visible fixture: "+hidden);
             Path input=Paths.get("/att-managed-source/package/fixture");
             byte[] bytes=Files.readAllBytes(input);
             if(!Files.getFileStore(input).isReadOnly())throw new AssertionError("Writable source mount");
             Files.write(Paths.get("/att-output/result"),bytes);
+            // The classpath JAR bound as a runtime dependency must be readable, proving
+            // positive Worker execution with delivered runtime dependencies.
+            try(java.io.InputStream resource=MountCheck.class.getResourceAsStream("/runtime-fixture.txt")) {
+                if(resource==null||resource.read()!=43)throw new AssertionError("Runtime dependency not delivered");
+            }
+            // The tmpfs root itself is not writable; only /tmp and /att-output are.
+            try {
+                Files.write(Paths.get("/att-evil"),bytes);
+                throw new AssertionError("Writable sandbox root");
+            } catch(java.io.IOException expected) { }
+            Path temporaryFile=Files.write(Paths.get("/tmp/att-mount-check"),bytes);
+            Files.delete(temporaryFile);
+            // Descendants inherit the same boundary: they can read the source and write
+            // the Job output, but cannot write the source or see protected fixtures.
+            Process descendant=new ProcessBuilder("/bin/sh","-c",
+                    "cat /att-managed-source/package/fixture > /att-output/descendant-result"
+                    +" && ! touch /att-managed-source/package/evil 2>/dev/null"
+                    +" && test ! -e \"$1\"","sh",args[0])
+                    .redirectErrorStream(true).start();
+            if(!descendant.waitFor(30,java.util.concurrent.TimeUnit.SECONDS)||descendant.exitValue()!=0)
+                throw new AssertionError("Descendant escaped or could not use the managed boundary");
         }
     }
 

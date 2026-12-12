@@ -216,7 +216,8 @@ class ManagedSourceOwnershipHandoffTest {
     private static JobSourceSnapshotOwnership.Binding binding(
             ManagedSourcePromotionStore.FinalizedCandidate candidate) {
         return new JobSourceSnapshotOwnership.Binding(candidate.jobId(),
-                new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(), candidate.sourceDigest()));
+                new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(), candidate.sourceDigest(),
+                        candidate.filePlansSha256(), candidate.filePlansSize()));
     }
 
     private ManagedSourcePromotionStore.FinalizedCandidate promote(Fixture fixture,

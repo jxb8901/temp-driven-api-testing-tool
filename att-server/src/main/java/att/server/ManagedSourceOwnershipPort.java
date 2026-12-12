@@ -55,6 +55,9 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
                 || !candidate.jobId().equals(exactBinding.jobId())
                 || !candidate.handle().equals(exactBinding.source().handle())
                 || !candidate.sourceDigest().equals(exactBinding.source().sourceDigest())
+                || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                        candidate.filePlansSha256(), candidate.filePlansSize(),
+                        exactBinding.source().filePlansSha256(), exactBinding.source().filePlansSize())
                 || !intent.jobId().equals(candidate.jobId()))
             return quarantined("Managed source candidate does not match the ownership binding.");
         try {
@@ -78,7 +81,14 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
             if (manifest.state() != ManagedSourcePromotionStore.State.OWNED
                     || !candidate.jobId().equals(manifest.jobId())
                     || !candidate.handle().equals(exactBinding.source().handle())
-                    || !candidate.sourceDigest().equals(manifest.sourceDigest()))
+                    || !candidate.sourceDigest().equals(manifest.sourceDigest())
+                    || !manifest.filePlansIdentityRecorded()
+                    || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                            candidate.filePlansSha256(), candidate.filePlansSize(),
+                            manifest.filePlansSha256(), manifest.filePlansSize())
+                    || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                            candidate.filePlansSha256(), candidate.filePlansSize(),
+                            exactBinding.source().filePlansSha256(), exactBinding.source().filePlansSize()))
                 return false;
             String intentDigest = manifest.admissionIntentDigest();
             if (intentDigest == null) return false;
@@ -158,11 +168,16 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
             if (definition == null || !definition.equals(approval.definitionDigest())
                     || !definition.equals(intent.definitionDigest()))
                 return conflict();
+            if (!ManagedSourcePromotionStore.sameFilePlansIdentity(
+                    intent.filePlansSha256(), intent.filePlansSize(),
+                    binding.source().filePlansSha256(), binding.source().filePlansSize()))
+                return conflict();
             return new ManagedSourcePromotionStore.DurableOwnershipLookup(
                     ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                     new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(), intent.handle(),
                             intent.sourceDigest(), intent.admissionIntentDigest(),
-                            approval.executionFingerprint(), definition));
+                            approval.executionFingerprint(), definition,
+                            binding.source().filePlansSha256(), binding.source().filePlansSize()));
         }
     }
 
