@@ -64,7 +64,7 @@ The local socket restriction means the embedded-Tomcat test cannot substitute fo
 1. Pin the exact integrated candidate SHA and record the merge SHAs for #485/#486/#487. Confirm those changes have independent reviews and that no uncommitted source edits are included.
 2. Link #474's actual integrated evidence and unresolved findings. Its owner must report the exact tested SHA, environment, packaged artifact, real workflow coverage, isolation/ownership evidence, and explicitly deferred tests. Missing evidence stays BLOCKED.
 3. Use a non-root account, a unique temporary ATT home, a temporary H2 data directory, copied/synthetic Package and Global Config fixtures, and non-production credentials. Use local inert fixture URLs only. Keep the original fixture and any legacy copy read-only.
-4. Do not run the actual migration, delete historical stores, submit real Jobs, run a LOAD, or reproduce a fault/exploit in this task. If a Phase 4 requirement cannot be established with a disposable unit/integration fixture, mark it BLOCKED and assign its future owner; do not turn a synthetic pass into production-path evidence.
+4. Do not run the actual migration, delete historical stores, submit production Jobs, send traffic to an external service, or reproduce a fault/exploit. After the integrated Phase 3 handoff exists, Phase 4 storage verification must include separately controlled inert local Job fixtures on a disposable install. Use only loopback fixture endpoints and copied/synthetic Package/Config trees; shut down the fixture server and remove only its scratch install after saving evidence. If the candidate or runner cannot support that direct check, mark it BLOCKED rather than substituting synthetic ownership metadata.
 5. Record candidate SHA, WAR/distribution SHA-256, Java/Maven/Tomcat versions, test command, test IDs, environment, stdout/stderr, counts, and sanitized artifact paths. Do not retain credentials, source bodies, or secret values in evidence.
 
 ### Test register
@@ -77,12 +77,13 @@ The local socket restriction means the embedded-Tomcat test cannot substitute fo
 | P4D-03 | Safe read-only API behavior: rerun P4D-02 plus the [focused in-process servlet check](#focused-in-process-servlet-check) | Exercise only GET views for registered Package and Shared Config, Manifest, source/visual/dependency, File-expression references, Testdata, Tool/Group, LOAD/SUT Metrics. Expected: successful authorized reads; Studio read-view paths use only GET; Refresh/Validate follow their documented non-publishing contract; no authoring endpoint requests, secret/server-path disclosure, or source publish/history write. Record request list, redaction assertions, and cache/auth headers. | PASS only for the baseline SUT catalog subset; full candidate matrix NOT_RUN |
 | P4D-04 | Studio read-only request contract: from att-web/frontend execute the [frontend read-only request command](#frontend-read-only-request-test) | Store Vitest report. Expect all methods GET and no calls to authoring-source, change-sets, source-history, drafts, native-testcase-preview, editors, or retired resource mutation paths. Follow with the packaged UI route on the integrated candidate. | PASS as part of baseline frontend suite; candidate NOT_RUN |
 | P4D-05 | Packaged runtime smoke: run the [packaged-WAR UI command](#packaged-war-ui-command) | Run only this packaged, non-root-context static/authenticated UI test on a runner that permits loopback. It must not invoke a Job or Schedule. Save WAR SHA, context path, role, requested URLs/statuses, and Tomcat stop result. Separately run P4D-02 on the same candidate to prove retired routes through the API contract. | BLOCKED on this Mac sandbox; not run against a Phase 4 candidate |
-| P4D-06 | Fresh scratch start/restart + source-store comparison | Use an empty scratch install and a separate sanitized legacy fixture. Capture the filesystem manifest and read-only H2 counts before first start, after read-only View/Refresh/Validate, after clean stop, and after restart. In the empty install expect no revision/history/archive writes from these operations. In the legacy copy expect every pre-existing legacy path/row and source byte to remain unchanged. Save both manifests, H2 query output, logs, and candidate SHA. | NOT_RUN; do not use production or real legacy data |
+| P4D-06 | Fresh scratch start/restart + source-store comparison | Use an empty scratch install and a separate sanitized legacy fixture. Get the actual Package and registered Global Config roots and resolved managed source/staging/metadata roots from candidate configuration/runtime; do not infer them from `dataDir`. Run the [manifest fixture test](#manifest-fixture-test), then capture `lstat` manifests and read-only H2 counts before first start, after read-only View/Refresh/Validate, after clean stop, and after restart. The manifest records regular-file hashes/bytes, `lstat` modes/executable bits, and symlink targets without following links; it covers revision/history/archive paths plus `data/source-transactions`. For a fresh install expect no revision/history/archive/journal writes from these read-only operations. For a legacy copy expect every pre-existing legacy path, row, byte, mode, and link target to remain unchanged. Any added journal/tree or changed mode/link target is a diff and fails this row. Save before/after manifests, H2 query output, logs, resolved roots, and candidate SHA. | NOT_RUN; use scratch copies only |
 | P4D-07 | Legacy readable paths | With a sanitized copy only, verify the documented reader can list historical Job/source provenance, permitted old archive-backed Job/Schedule/Replay records, artifacts and testcase XML snapshots. Verify missing/corrupt legacy source has an explicit error and never silently resolves latest source. Preserve live-versus-active divergence unchanged and report it; do not reconcile it. Save record IDs, status/error codes, archive digest, and file hashes. | NOT_RUN; wait for the integrated Phase 3 handoff and the integrated 4B reader boundary |
-| P4D-08 | Active Job ownership and cleanup without executing a Job | After the [Phase 3 handoff](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/474) supplies integrated ownership evidence, use real temporary H2/JobStore and source-store fixtures with synthetic Job ownership metadata only; launch no Worker, Tool, descendant, or Job. Assert a queued/running fixture has one bound source tree and cannot be retargeted; terminal metadata alone does not release it while owner/process evidence remains; safe terminal + explicit quiescent owner release removes only that fixture tree. Record H2 owner rows, handle/digest, pre/post tree count/bytes, and cleanup result. Do not use fake OS PIDs to claim process-quiescence proof. | NOT_RUN; current Phase 3 evidence is synthetic and does not prove the production ownership/cleanup boundary |
-| P4D-09 | Baseline-based regression classification | Compare equivalent #466 baseline and integrated candidate for directly affected read/auth/config, Validate, RUN/DEBUG/LOAD forms, Schedule/Replay readers, Job history/artifacts, CLI, and operational settings. Use PASS/FIXED/KNOWN-FAIL/BLOCKED/REGRESSION/EXPECTED REMOVAL exactly as #466 defines. | NOT_RUN; candidate absent |
-| P4D-10 | EN/ZH terminology and config audit | After the [Phase 4C contract/config issue #487](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/487) is complete, inspect API/DTO/schema/config/defaults/examples and English/Traditional Chinese docs. Confirm no supported editing/publication/active-revision knob can restore a writer; keep trusted roots, environment and auth policy, Job provenance, temporary limits, and required legacy-reader compatibility. Save changed-file list and key/field matrix. | BLOCKED: #487 remains open; PR #490 is a scoped compatibility test/documentation increment and changes no production DTO, route, or defaults. |
-| P4D-11 | Phase 4D decision | All directly affected contract, security and data-safety checks pass; no new/worsened/unclassified regression; any blocked row has a named owner and retest milestone. Phase 5 migration work is still separate and release remains unauthorized. | NOT_RUN |
+| P4D-08 | Active Job ownership and cleanup fixture | After the [Phase 3 handoff](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/474) supplies integrated ownership evidence, use a temporary H2/JobStore and the real promotion/ownership adapters against disposable source trees. Verify a persisted queued/running owner binds exactly one tree, cannot be retargeted, and survives a server restart/reconciliation; terminal status alone cannot release it while the process/owner fence remains; confirmed quiescent terminal release removes only that tree. Record H2 owner rows, handle/digest, tree count/bytes and cleanup outcome. Do not use fake OS PIDs as process-quiescence proof. This fixture test supplements, but cannot replace, P4D-09. | NOT_RUN; Phase 3 production ownership/recovery is not yet integrated |
+| P4D-09 | New local Job storage-effect smoke | On the exact integrated Phase 3 + Phase 4 candidate in a disposable non-root packaged install, start a loopback inert fixture service and submit one RUN through the supported API/UI path. Observe DB and filesystem at accepted/queued, running, terminal, and restart checkpoints. Expect one managed temporary tree per active Job, stable accepted-byte digest, no old revision/archive/history write, and no terminal source tree/owner leak. Repeat representative DEBUG, LOAD, scheduled occurrence, and strict/latest replay only where their Phase 2/3 callers use the changed admission path; record each workflow separately and do not substitute a second soak. Save API responses, Job IDs, H2 before/after rows, manifest diffs, worker-process ownership/cleanup evidence and logs. Production Jobs and external service calls are prohibited. If no packaged candidate, trusted worker isolation, or safe loopback fixture exists, this direct row is BLOCKED and Phase 4 acceptance is blocked. | NOT_RUN; requires integrated Phase 3 dispatch and isolated fixture candidate |
+| P4D-10 | Baseline-based regression classification | Compare equivalent #466 baseline and integrated candidate for directly affected read/auth/config, Validate, RUN/DEBUG/LOAD forms, Schedule/Replay readers, Job history/artifacts, CLI, and operational settings. Use PASS/FIXED/KNOWN-FAIL/BLOCKED/REGRESSION/EXPECTED REMOVAL exactly as #466 defines. | NOT_RUN; candidate absent |
+| P4D-11 | EN/ZH terminology and config audit | After the [Phase 4C contract/config issue #487](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/487) is complete, inspect API/DTO/schema/config/defaults/examples and English/Traditional Chinese docs. Confirm no supported editing/publication/active-revision knob can restore a writer; keep trusted roots, environment and auth policy, Job provenance, temporary limits, and required legacy-reader compatibility. Save changed-file list and key/field matrix. | BLOCKED: #487 remains open; PR #490 is a scoped compatibility test/documentation increment and changes no production DTO, route, or defaults. |
+| P4D-12 | Phase 4D decision | All directly affected contract, security and data-safety checks pass; P4D-09 runs on the integrated candidate; no new/worsened/unclassified regression; any blocked row has a named owner and retest milestone. Phase 5 migration work is still separate and release remains unauthorized. | NOT_RUN |
 
 Exact future commands:
 
@@ -118,83 +119,70 @@ mvn -B -Datt.skipServerUnitTests=true -Datt.skipFrontendUnitTests=true -Datt.ski
 
 The Packaged-WAR selector is intentionally limited to the static/authenticated UI test; do not run the whole ServerWarUiIT class for this task because it also contains Job/LOAD/Schedule execution methods.
 
-For fixture-only ownership metadata checks after the [Phase 3 handoff](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/474) prerequisite is met, use the focused classes named in the [fixture-only ownership command](#fixture-only-ownership-command) only if they remain in the integrated candidate; replace selectors with the retained/replacement tests named by the Phase 4B diff. These run against temporary H2 and source-store fixtures and must not start a Worker:
+For temporary ownership-boundary fixtures after the [Phase 3 handoff](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/474), use the focused classes named in the [ownership fixture command](#ownership-fixture-command) only if they remain in the integrated candidate; replace selectors with the retained/replacement tests named by the Phase 4B diff. These fixtures do not by themselves establish real OS process quiescence.
 
-### Fixture-only ownership command
+### Ownership fixture command
 
 ~~~sh
 export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 mvn -B -Dtest=JobSourceSnapshotOwnershipTest,JobStoreSourceSnapshotOwnershipTest,ManagedSourceOwnershipHandoffTest,ManagedSourceStartupRecoveryTest -Dsurefire.failIfNoSpecifiedTests=false test
 ~~~
 
+### New local Job storage smoke command
+
+After the integrated candidate adds the packaged fixture smoke, run only that selector against a disposable install. The test must submit an inert local RUN through the packaged API and assert accepted/queued/running/terminal/restart storage effects; the direct smoke is required evidence and remains blocked if this selector or equivalent reviewed test is unavailable.
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -B -pl att-server -Datt.skipServerUnitTests=true -Datt.skipFrontendUnitTests=true -Datt.skipJava8ModuleTests=true -Dit.test=ServerWarManagedSourceStorageIT#newLocalRunOwnsOneTreeAndCleansTerminalSource verify
+~~~
+
 Route families to enumerate in P4D-02 are the retired Package authoring-source, native-testcase-preview, change-sets and source-history paths; Config authoring-source, change-sets and source-history paths; and the authoring-only POST/DELETE routes under admin SUT Metrics sources, profiles, metric-sources, and groups. Include the legacy flags set true. For read-only coverage include File-expression references as well as the Package/Shared Config, Manifest, Source, Visual, Dependencies, Testdata, Tool/Group, LOAD and SUT Metrics views.
 
 ### Scratch filesystem and H2 evidence recipe
 
-Use separate empty-install and legacy-copy scratch roots beneath /tmp. Keep evidence output outside the server data directory. Before and after each read-only run, produce sorted file lists and SHA-256 digests for:
+Use separate empty-install and legacy-copy scratch roots beneath /tmp. Keep evidence output outside every scanned root. Read the effective Package root, registered Global Config root, and resolved managed source, staging, and metadata roots from the candidate's loaded configuration/runtime and pass those exact absolute paths. The manifest tool intentionally requires each path; it does not guess a Config or managed-root location from dataDir. Before and after each read-only run, produce deterministic manifests for:
 
-- Package and configured Global Config live roots;
+- Package and the actual registered Global Config live roots;
 - sibling .&lt;source-root&gt;.att-source-revisions-* directories;
-- data/package-source-history;
-- data/job-source-closures (including any snapshots and lease records);
-- data/managed-sources and other Phase 3 owner-managed temporary trees.
+- data/package-source-history and data/source-transactions (including new writer journals);
+- data/job-source-closures (including snapshots and lease records);
+- resolved managed source, staging, and ownership/manifest metadata roots.
 
-Use the read-only [Python 3 source-state hashing command](#source-state-hashing-recipe) before and after the same scratch operation. It hashes paths and file bytes without opening or changing the server DB. Record directory/file counts and total bytes per category. For a fresh install, source-revision, publication-history, and legacy archive counts must remain zero during View/Refresh/Validate. For a legacy copy, counts and per-file hashes must match before and after. A new temporary source tree is allowed only for an accepted active Job in a separately authorized fixture run; this task does not create one.
+Run the [manifest fixture test](#manifest-fixture-test), then run the [source-state manifest command](#source-state-manifest-command) before and after the same scratch operation. It hashes regular-file bytes and uses lstat to capture modes, executable bits and symlink targets without following links. It does not open or mutate the server DB. Compare the two JSON manifests and investigate every added, removed, or changed entry. For a fresh install, source-revision, publication-history, source-transaction, and legacy archive counts must remain zero during View/Refresh/Validate. For a legacy copy, every pre-existing path, byte, mode, link target, and relevant H2 row must match before/after. A new temporary source tree is allowed only in the separate P4D-09 active-Job fixture run and must be gone after safe terminal cleanup.
 
-### Source-state hashing recipe
+### Manifest fixture test
 
 ~~~sh
-python3 - "$PACKAGE_ROOT" "$CONFIG_ROOT" "$DATA_DIR" "$EVIDENCE_DIR/source-state.json" <<'PY'
-import hashlib
-import json
-import sys
-from pathlib import Path
-
-package, config, data, output = map(Path, sys.argv[1:])
-categories = {
-    "package_live": [package],
-    "config_live": [config],
-    "source_revision_store": sorted(package.parent.glob(f".{package.name}.att-source-revisions-*"))
-        + sorted(config.parent.glob(f".{config.name}.att-source-revisions-*")),
-    "publication_history": [data / "package-source-history"],
-    "legacy_job_source": [data / "job-source-closures"],
-    "temporary_managed_source": [data / "managed-sources"],
-}
-result = {}
-for name, roots in categories.items():
-    entries = []
-    seen = set()
-    for root in roots:
-        if root in seen:
-            continue
-        seen.add(root)
-        if not root.exists() and not root.is_symlink():
-            entries.append({"path": str(root), "kind": "missing"})
-            continue
-        paths = [root]
-        if root.is_dir() and not root.is_symlink():
-            paths.extend(sorted(root.rglob("*")))
-        for path in paths:
-            rel = path.relative_to(root) if path != root else Path(".")
-            if path.is_symlink():
-                entries.append({"path": str(Path(root.name) / rel), "kind": "symlink"})
-            elif path.is_dir():
-                entries.append({"path": str(Path(root.name) / rel), "kind": "directory"})
-            elif path.is_file():
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                entries.append({"path": str(Path(root.name) / rel), "kind": "file",
-                                "bytes": path.stat().st_size, "sha256": digest})
-    files = [entry for entry in entries if entry["kind"] == "file"]
-    result[name] = {
-        "entries": entries,
-        "directory_count": sum(entry["kind"] == "directory" for entry in entries),
-        "file_count": len(files),
-        "file_bytes": sum(entry["bytes"] for entry in files),
-    }
-output.parent.mkdir(parents=True, exist_ok=True)
-output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-PY
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+python3 -B tools/test_source_state_manifest.py
 ~~~
+
+The fixture verifies that a mode-only executable-bit change and a newly added source-transaction journal are detected. It also verifies symlink targets are recorded without hashing or traversing the target.
+
+### Source-state manifest command
+
+Run once before and once after, changing only the output path. Use the exact registered Config and runtime-resolved managed roots for the disposable candidate. Place output under EVIDENCE_DIR, outside all scanned roots.
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+python3 -B tools/source_state_manifest.py \
+  --package-root "$PACKAGE_ROOT" \
+  --registered-config-root "$REGISTERED_CONFIG_ROOT" \
+  --data-dir "$DATA_DIR" \
+  --managed-source-root "$RESOLVED_MANAGED_SOURCE_ROOT" \
+  --managed-staging-root "$RESOLVED_MANAGED_STAGING_ROOT" \
+  --managed-metadata-root "$RESOLVED_MANAGED_METADATA_ROOT" \
+  --output "$EVIDENCE_DIR/source-state-before.json"
+~~~
+
+After the same read-only operation, repeat with source-state-after.json and compare:
+
+~~~sh
+diff -u "$EVIDENCE_DIR/source-state-before.json" "$EVIDENCE_DIR/source-state-after.json"
+~~~
+
+An empty diff is required for P4D-06. Changes in P4D-09 are judged against the explicit active/terminal Job expectations and cannot be waived globally.
 
 The current JobStore H2 URL is jdbc:h2:file:&lt;dataDir&gt;/db/att-server; its file is normally db/att-server.mv.db. Query the closed scratch DB in H2 read-only mode and save deterministic, ordered results for:
 
