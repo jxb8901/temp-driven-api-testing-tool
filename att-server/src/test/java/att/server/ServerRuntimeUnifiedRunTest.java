@@ -138,14 +138,18 @@ class ServerRuntimeUnifiedRunTest {
     }
 
     @Test void runApprovalRejectsChangedLiveCaseSelectionAgainstLegacyPreview() throws Exception {
-        workbookApproval(false);
+        workbookApproval(false,false);
     }
 
     @Test void validatedWorkbookReachesDurableMountedRequestWithoutDispatch() throws Exception {
-        workbookApproval(true);
+        workbookApproval(true,false);
     }
 
-    private void workbookApproval(boolean admit) throws Exception {
+    @Test void submitValidatedWorkbookChecksCaptureAndReleasesBeforeQueue() throws Exception {
+        workbookApproval(false,true);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
@@ -192,6 +196,31 @@ class ServerRuntimeUnifiedRunTest {
                     """);
             assertEquals(LiveSourceIdentity.definitionDigest(retained),live.at("/identity/definitionDigest").asText());
             assertTrue(runtime.store.jobIds(10).isEmpty());
+            if(submit) {
+                assertFalse(live.has("casePlans"));
+                var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",approvedDraft.get("draftId")));
+                class StopBeforeIsolation extends RuntimeException { }
+                var candidate=new AtomicReference<String>();
+                runtime.beforeValidatedCaseIsolation=id->{candidate.set(id);throw new StopBeforeIsolation();};
+                assertThrows(StopBeforeIsolation.class,()->runtime.submitRunDraft(body,"alice","alice"));
+                assertNotNull(candidate.get());
+                assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
+                        ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+candidate.get()));
+                try(var staging=Files.list(data.resolve("managed-sources/staging"))) {
+                    assertEquals(0,staging.count());
+                }
+                byte[] original=Files.readAllBytes(workbook);
+                assertTrue(runtime.store.jobIds(10).isEmpty());
+                writeCaseWorkbook(workbook,List.of("C2"));
+                assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(body,"alice","alice"));
+                String first=candidate.get();
+                Files.write(workbook,original);
+                assertThrows(StopBeforeIsolation.class,()->runtime.submitRunDraft(body,"alice","alice"));
+                assertNotEquals(first,candidate.get());
+                assertTrue(runtime.store.jobIds(10).isEmpty());
+                assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+                return;
+            }
             if(admit) {
                 String id=approvedDraft.get("draftId").toString();
                 assertThrows(ServerRuntime.NotFoundException.class,()->runtime.managedCaseInput(id,"bob","p"));

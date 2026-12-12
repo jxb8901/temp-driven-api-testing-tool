@@ -190,6 +190,8 @@ final class ServerRuntime implements AutoCloseable {
     private LoadScheduleScheduler loadScheduleScheduler;
     @FunctionalInterface interface ScheduledAdmissionHook { void beforeJobAdmission(LoadSchedule schedule) throws Exception; }
     volatile ScheduledAdmissionHook scheduledAdmissionHook = schedule -> { };
+    // Observation point after capture. No ability to grant isolation or dispatch.
+    volatile java.util.function.Consumer<String> beforeValidatedCaseIsolation = id -> { };
     private final WorkerProcessLauncher processLauncher;
     private final Clock clock;
     private final long startedAtNanos=System.nanoTime();
@@ -1375,6 +1377,13 @@ final class ServerRuntime implements AutoCloseable {
                                       String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,
                                       String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
                                       JobProvenance provenance,String requestId) throws Exception {
+        return submit(command,input,principal,serverIssuedDraft,scheduleOccurrenceId,scheduleIssued,rerunOfJobId,
+                replayIntent,prevalidatedSpec,fileBackedReplay,provenance,requestId,null);
+    }
+    private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft,
+                                      String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,
+                                      String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
+                                      JobProvenance provenance,String requestId,ManagedCaseInput validatedCase) throws Exception {
         admissionLifecycle.readLock().lock();
         sourcePublicationBarrier.readLock().lock();
         JobSourceClosureStore.SourceProvenance sourceProvenance=null;
@@ -1670,6 +1679,18 @@ final class ServerRuntime implements AutoCloseable {
                                 sourceProvenance.dependencies,sourceProvenance.compiledFilePlans);
                     }
                     workerSnapshot=jobSourceClosures.snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                    if(validatedCase!=null) {
+                        if(!validatedCase.plans().equals(CasePlans.from(sourceProvenance.compiledFilePlans)))
+                            throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case file plans changed.");
+                        if(managedSources==null)throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                                "The protected Case staging directory is unavailable.");
+                        try(var staged=JobSourceClosureStore.stageApprovedSourceForVerification(validatedCase.approval(),
+                                validatedCase.context(),managedSources.stagingParent(),sourceProvenance.compiledFilePlans,clock)) {
+                            LiveSourceIdentity.verifyLegacyProjection(validatedCase.approval(),staged,workerSnapshot);
+                        } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
+                            throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case sources changed.",stale);
+                        }
+                    }
                     request.sourceSnapshotArchivePath=workerSnapshot.archivePath.toString();
                     request.sourceSnapshotArchiveSha256=workerSnapshot.archiveSha256;
                     request.sourceSnapshotDirectory=workerSnapshot.directory.toString();
@@ -1680,6 +1701,7 @@ final class ServerRuntime implements AutoCloseable {
                 } catch(Exception failure) {
                     throw sourceSnapshotAdmissionFailure(requestId,failure);
                 }
+                if(validatedCase!=null)beforeValidatedCaseIsolation.accept(id);
                 try { verifySourceSnapshotIsolation(workerSnapshot); }
                 catch(java.io.IOException unavailable) {
                     logSubmissionFailure(requestId,"source-snapshot.isolation",unavailable);
@@ -4641,7 +4663,17 @@ final class ServerRuntime implements AutoCloseable {
         return runDraftView(runDraft(id,principal,draft.packageId));
     }
     record ManagedCaseInput(ResolvedLiveSourceContext context,
-                            LiveSourceIdentity.ValidatedExecutionIdentity approval,JobExecutionSpec spec) { }
+                            LiveSourceIdentity.ValidatedExecutionIdentity approval,JobExecutionSpec spec,
+                            CasePlans plans) { }
+
+    record CasePlans(String sha256,int size) {
+        static CasePlans from(byte[] payload) throws Exception {
+            if(payload==null||payload.length==0||payload.length>ManagedSourcePromotionStore.MAX_FILE_PLANS_BYTES)
+                throw new StaleDraftException();
+            return new CasePlans(java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(payload)),payload.length);
+        }
+    }
 
     /** Read-only preflight. Only a server-retained Validate draft supplies the approval.
      * Staging must still verify the captured bytes, and dispatch remains fenced. */
@@ -4649,25 +4681,33 @@ final class ServerRuntime implements AutoCloseable {
         requireReplayConfirmation(draftId,principal);
         RunDraft draft=runDraft(draftId,principal,packageId);
         synchronized(draft) {
-            if(runDrafts.get(draftId)!=draft || draft.resourceDebugDraft!=null
-                    || !draft.workerInput.path("caseIds").isArray()
-                    || draft.workerInput.path("diagnosticMode").asBoolean(false))
-                throw new StaleDraftException();
-            var approval=identityFromApproval(draft.liveSourceApproval);
-            if(approval==null || !principal.equals(approval.principal())
-                    || !draft.expiresAt.equals(approval.expiresAt())
-                    || !approval.executionFingerprint().equals(LiveSourceIdentity.executionFingerprint(approval)))
-                throw new StaleDraftException();
-            var spec=capturePrevalidatedExecutionSpec("run",draft.workerInput,null);
-            if(spec==null || !draft.revision.equals(spec.revision())
-                    || !approval.definitionDigest().equals(LiveSourceIdentity.definitionDigest(spec.definition())))
-                throw new StaleDraftException();
-            var context=resolveLiveSourceContext(packageId,approval.environment());
-            validateLiveSourceContext(context);
-            LiveSourceIdentity.verifyContextBinding(approval,context);
-            LiveSourceIdentity.requireNotExpired(approval,clock.instant());
-            return new ManagedCaseInput(context,approval,spec);
+            return verifiedCaseInput(draft,principal,packageId);
         }
+    }
+
+    private ManagedCaseInput verifiedCaseInput(RunDraft draft,String principal,String packageId) throws Exception {
+        if(runDrafts.get(draft.id)!=draft || draft.resourceDebugDraft!=null
+                || !draft.workerInput.path("caseIds").isArray()
+                || draft.workerInput.path("diagnosticMode").asBoolean(false))
+            throw new StaleDraftException();
+        var approval=identityFromApproval(draft.liveSourceApproval);
+        if(approval==null || !principal.equals(approval.principal())
+                || !draft.expiresAt.equals(approval.expiresAt())
+                || !approval.executionFingerprint().equals(LiveSourceIdentity.executionFingerprint(approval)))
+            throw new StaleDraftException();
+        var spec=capturePrevalidatedExecutionSpec("run",draft.workerInput,null);
+        if(spec==null || !draft.revision.equals(spec.revision())
+                || !approval.definitionDigest().equals(LiveSourceIdentity.definitionDigest(spec.definition())))
+            throw new StaleDraftException();
+        var context=resolveLiveSourceContext(packageId,approval.environment());
+        validateLiveSourceContext(context);
+        LiveSourceIdentity.verifyContextBinding(approval,context);
+        LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+        if(!(draft.liveSourceApproval.get("casePlans") instanceof CasePlans plans)
+                || !approval.sourceDigest().equals(LiveSourceIdentity.sourceDigest(context,
+                        approval.packageLogicalPaths(),approval.configLogicalPaths())))
+            throw new StaleDraftException();
+        return new ManagedCaseInput(context,approval,spec,plans);
     }
 
     Map<String,Object> submitRunDraft(JsonNode body,String principal,String persistedPrincipal) throws Exception {
@@ -4679,13 +4719,21 @@ final class ServerRuntime implements AutoCloseable {
         RunDraft draft=runDraft(draftId,principal,required(body,"packageId"));
         synchronized(draft) {
             if(runDrafts.get(draft.id)!=draft)throw new NotFoundException();
-            JobExecutionSpec retained=draft.resourceDebugDraft!=null&&draft.resourceDebugDraft.containsSensitiveValues
+            // Reuse the trusted approval on the existing snapshot route. A non-dispatchable
+            // approval never grants permission to promote a managed Job or launch v3.
+            ManagedCaseInput validated=draft.liveSourceApproval!=null
+                    && "validated".equals(draft.liveSourceApproval.get("status"))
+                    && draft.workerInput.path("caseIds").isArray()
+                    && !draft.workerInput.path("diagnosticMode").asBoolean(false)
+                    ?verifiedCaseInput(draft,principal,draft.packageId):null;
+            JobExecutionSpec retained=validated!=null?validated.spec()
+                    :draft.resourceDebugDraft!=null&&draft.resourceDebugDraft.containsSensitiveValues
                     ?null:capturePrevalidatedExecutionSpec("run",draft.workerInput,null);
             ObjectNode internal=((ObjectNode)draft.workerInput).deepCopy();internal.put("expectedRevisionDigest",draft.revision);bindRegistryDraftForAdmission(internal,draft.id);
             try {
                 String retrySourceJobId=internal.path("nativeSuiteRetry").path("sourceJobId").asText(null);
                 Map<String,Object> accepted=submit("run",internal,persistedPrincipal,true,null,false,retrySourceJobId,
-                        null,retained,false,null,requestId);
+                        null,retained,false,null,requestId,validated);
                 runDrafts.remove(draft.id,draft);
                 registryBoundDrafts.remove(draft.id);
                 return accepted;
@@ -6340,7 +6388,7 @@ final class ServerRuntime implements AutoCloseable {
                     liveExecutionRevision,executionRequest);
             stage="checking the repeated selected dependency closure";
             SelectedLiveSourcePaths verifiedPaths=selectedLiveSourcePaths(verified,context,executionRequest);
-            if(!firstPaths.equals(verifiedPaths)
+            if(!firstPaths.equals(verifiedPaths)||!java.util.Objects.equals(first.plans(),verified.plans())
                     ||!java.util.Objects.equals(first.resolution().effectiveFingerprint,
                             verified.resolution().effectiveFingerprint)
                     ||!sameRevisionIdentity(first.resolution().revisions.environment,
@@ -6363,6 +6411,7 @@ final class ServerRuntime implements AutoCloseable {
             Map<String,Object> handoff=new LinkedHashMap<>();
             handoff.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);handoff.put("status","validated");
             handoff.put("dispatchable",Boolean.FALSE);handoff.put("identity",identity.handoffView());
+            if(verified.plans()!=null)handoff.put("casePlans",verified.plans());
             return Collections.unmodifiableMap(handoff);
         } catch(LiveSourceApprovalUnavailable unavailable) {
             logLiveSourceApprovalUnavailable(stage,unavailable);
@@ -6480,7 +6529,11 @@ final class ServerRuntime implements AutoCloseable {
             contents.checkDeadline();
             verifyLiveSourceClosure(context,revisions,closure,executionRevision);
             validateLiveSourceContext(context);
-            return new LiveSourceClosure(closure,List.copyOf(paths));
+            CasePlans plans=selection!=null&&"run".equals(selection.command)
+                    &&selection.caseIds!=null&&!selection.caseIds.isEmpty()
+                    &&!Boolean.TRUE.equals(selection.diagnosticMode)?CasePlans.from(contents.takePayload()):null;
+            contents.checkDeadline();
+            return new LiveSourceClosure(closure,List.copyOf(paths),plans);
         }
     }
 
@@ -6551,7 +6604,7 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private record LiveSourceClosure(att.server.api.source.SourceManagementContracts.EffectiveResolution resolution,
-                                     List<String> selectedSourcePaths) { }
+                                     List<String> selectedSourcePaths,CasePlans plans) { }
     private record SelectedLiveSourcePaths(List<String> packagePaths,List<String> configPaths) { }
     private static final class LiveSourceApprovalUnavailable extends Exception {
         final String code;

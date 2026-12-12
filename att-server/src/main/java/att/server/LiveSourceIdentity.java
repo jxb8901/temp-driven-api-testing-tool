@@ -227,6 +227,32 @@ final class LiveSourceIdentity {
      */
     static void verifyCaptured(ValidatedExecutionIdentity approval,
                               JobSourceClosureStore.SourceSnapshot captured, Instant now) throws IOException {
+        verifySnapshotNamespace(approval,captured);
+        verifyCaptured(approval, captured.packageRoot, captured.configRoot, now);
+    }
+
+    /** The retained ZIP preserves executable flags but not all POSIX permissions.
+     * Only a separately verified managed capture can establish the full approval digest. */
+    static void verifyLegacyProjection(ValidatedExecutionIdentity approval,
+            JobSourceClosureStore.StagedSourceTrees staged, JobSourceClosureStore.SourceSnapshot snapshot)
+            throws IOException {
+        verifySnapshotNamespace(approval,snapshot);
+        verifyProjectedFiles(staged.packageRoot,snapshot.packageRoot,approval.packageLogicalPaths());
+        verifyProjectedFiles(staged.configRoot,snapshot.configRoot,approval.configLogicalPaths());
+    }
+
+    private static void verifyProjectedFiles(Path staged,Path projected,List<String> paths) throws IOException {
+        verifyExactCaptureNamespace(projected,paths,"Legacy snapshot");
+        for(String path:paths) {
+            Path source=resolveSelectedFile(staged,path);
+            Path target=resolveSelectedFile(projected,path);
+            if(Files.isExecutable(source)!=Files.isExecutable(target)||Files.mismatch(source,target)!=-1)
+                throw new StaleLiveSourceException("Legacy snapshot differs from approved Case input");
+        }
+    }
+
+    private static void verifySnapshotNamespace(ValidatedExecutionIdentity approval,
+            JobSourceClosureStore.SourceSnapshot captured) throws IOException {
         Objects.requireNonNull(approval, "approval");
         Objects.requireNonNull(captured, "captured snapshot");
         if (captured.directory == null || captured.packageRoot == null || captured.configRoot == null
@@ -251,7 +277,6 @@ final class LiveSourceIdentity {
                 || !sameLogicalPaths(approval.configLogicalPaths(), captured.configLogicalPaths))
             throw new StaleLiveSourceException("Managed source snapshot namespace does not match the validated approval");
 
-        verifyCaptured(approval, captured.packageRoot, captured.configRoot, now);
     }
 
     private static boolean sameLogicalPaths(List<String> approved, List<String> captured) {
