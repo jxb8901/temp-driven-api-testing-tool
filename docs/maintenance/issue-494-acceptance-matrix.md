@@ -41,3 +41,15 @@ Record candidate commit, branch, module versions, WAR/runtime/CLI/Client SHA-256
 For each row attach the command or workflow, exact candidate SHA and artifact checksum, fixture identity, expected/actual result, timestamp, redacted output/report, and retest/defect link. Do not infer PASS from a green unrelated CI job, a mock, a doc-only PR, or issue closure. The current matrix deliberately leaves final-candidate acceptance **BLOCKED / NOT RUN** until #453 and #474 are integrated and their real runtime evidence is available.
 
 Refs #494, #493, #495, #496, #453, #474, #463.
+
+## Local control evidence on this branch
+
+The focused local contract selection passed four tests on the Phase 5 source tree: `ServerConfigTest#legacySourceEditingFlagsAndEnvironmentPolicyRemainParsedAndEnforced`, `ApiServletIntegratedLimitsTest#centralExternalConfigEditsStayUnreviewedAcrossRestartAndPauseNewJobs`, `ApiServletIntegratedLimitsTest#nativeSourceWorkbookArchiveIsOmittedWhenLegacyFlagIsFalse`, and `SourceFileTransactionTest#startupRecoveryCanPreservePackagePointerForLiveSourceReads`. The Maven reactor also ran the existing UI suite (63 files / 602 tests passed). These results verify the named local controls only; they do not change final-candidate rows above from **NOT RUN / BLOCKED**.
+
+The command used was:
+
+```sh
+mvn -pl att-worker,att-server -am \
+  -Dtest=ServerConfigTest#legacySourceEditingFlagsAndEnvironmentPolicyRemainParsedAndEnforced,ApiServletIntegratedLimitsTest#centralExternalConfigEditsStayUnreviewedAcrossRestartAndPauseNewJobs,ApiServletIntegratedLimitsTest#nativeSourceWorkbookArchiveIsOmittedWhenLegacyFlagIsFalse,SourceFileTransactionTest#startupRecoveryCanPreservePackagePointerForLiveSourceReads \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```

@@ -41,3 +41,15 @@
 每列附上 command/workflow、確切候選 SHA 和產物 checksum、fixture 身份、預期/實際結果、時間、已遮罩的輸出/報告及重測/缺陷連結。不可把無關的 CI 綠燈、mock、純文件 PR 或 issue 關閉推定為 PASS。本矩陣目前將最終候選 acceptance 留在 **BLOCKED / NOT RUN**，直到 #453 與 #474 整合並提供真實 runtime 證據。
 
 Refs #494、#493、#495、#496、#453、#474、#463。
+
+## 本分支的本機控制證據
+
+Phase 5 source tree 的聚焦 contract selection 共通過四項測試：`ServerConfigTest#legacySourceEditingFlagsAndEnvironmentPolicyRemainParsedAndEnforced`、`ApiServletIntegratedLimitsTest#centralExternalConfigEditsStayUnreviewedAcrossRestartAndPauseNewJobs`、`ApiServletIntegratedLimitsTest#nativeSourceWorkbookArchiveIsOmittedWhenLegacyFlagIsFalse` 及 `SourceFileTransactionTest#startupRecoveryCanPreservePackagePointerForLiveSourceReads`。Maven reactor 亦執行現有 UI suite，63 個檔案／602 項測試通過。這些結果只核實列出的本機控制，不會把上方最終候選列由 **NOT RUN / BLOCKED** 改為通過。
+
+執行命令：
+
+```sh
+mvn -pl att-worker,att-server -am \
+  -Dtest=ServerConfigTest#legacySourceEditingFlagsAndEnvironmentPolicyRemainParsedAndEnforced,ApiServletIntegratedLimitsTest#centralExternalConfigEditsStayUnreviewedAcrossRestartAndPauseNewJobs,ApiServletIntegratedLimitsTest#nativeSourceWorkbookArchiveIsOmittedWhenLegacyFlagIsFalse,SourceFileTransactionTest#startupRecoveryCanPreservePackagePointerForLiveSourceReads \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```
