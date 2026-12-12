@@ -19,5 +19,5 @@ export interface ManifestProjection {
   diagnostics?: string[];
 }
 export interface PackageManifestApi {
-  getPackageManifest(packageId: string, view: ManifestView, environment?: string, signal?: AbortSignal): Promise<ManifestProjection>;
+  getPackageManifest(packageId: string, view: ManifestView, environment?: string, signal?: AbortSignal, refresh?: boolean): Promise<ManifestProjection>;
 }

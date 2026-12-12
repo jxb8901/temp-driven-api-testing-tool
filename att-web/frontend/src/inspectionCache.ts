@@ -79,9 +79,15 @@ export class InspectionQueryCache {
       const path = String(JSON.parse(key)[2]);
       if (path.startsWith(marker) && path !== exceptPath) { flight.controller.abort(); this.flights.delete(key); }
     }
-    this.views.clear(); this.revisions.delete(packageId);
+    this.views.delete('explorer:' + packageId); this.revisions.delete(packageId);
     if (notify) this.notify();
   }
+  /**
+   * A Global Config refresh can change effective projections for any Package and
+   * Environment. Drop the active session's inspection data and requests while
+   * retaining the authenticated context and session epoch.
+   */
+  invalidateGlobalConfiguration() { this.clear(); }
   revision(packageId: string, revision: string, path?: string) {
     const previous = this.revisions.get(packageId);
     if (previous && previous !== revision) this.invalidatePackage(packageId, path);

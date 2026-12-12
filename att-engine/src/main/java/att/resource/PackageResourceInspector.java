@@ -1545,9 +1545,15 @@ public final class PackageResourceInspector implements AutoCloseable {
         for (int attempt = 0; attempt < 3; attempt++) {
             long version = watch.version();
             Index cached = cachedIndex;
-            if (cached != null && cachedIndexVersion == version) { InspectionMetrics.JVM.add(INDEX_HIT, 1); return cached; }
+            if (cached != null && cachedIndexVersion == version && cachedSnapshotIsFresh(cached, watch)) {
+                InspectionMetrics.JVM.add(INDEX_HIT, 1); return cached;
+            }
             InspectionMetrics.JVM.add(INDEX_MISS, 1);
+            Map<Path,FileStamp> directoriesBefore = watch.directoryStamps();
+            if (directoriesBefore == null) { cacheUnavailable = true; close(); return buildIndex(); }
             Index built = buildIndex();
+            if (!built.cacheSnapshotSupported) { cacheUnavailable = true; close(); return built; }
+            if (!built.cacheSnapshotStable) continue;
             try {
                 watch.registerFileParents(built.files);
                 watch.registerFileParents(built.validationSourceFiles);
@@ -1558,13 +1564,25 @@ public final class PackageResourceInspector implements AutoCloseable {
                 return built;
             }
             long after = watch.version();
-            if (after == version) {
+            Map<Path,FileStamp> directoriesAfter = watch.directoryStamps();
+            if (after == version && sameStampMaps(directoriesBefore, directoriesAfter)) {
+                built.watchedDirectoryStamps = directoriesAfter;
                 cachedIndex = built;
                 cachedIndexVersion = after;
                 return built;
             }
         }
         throw new ResourceLimitException();
+    }
+
+    private boolean cachedSnapshotIsFresh(Index index, PackageWatch watch) {
+        if (!index.cacheSnapshotSupported || !index.cacheSnapshotStable
+                || !sameFileStamps(index.sourceFileStamps)) return false;
+        return sameStampMaps(index.watchedDirectoryStamps, watch.directoryStamps());
+    }
+
+    private static boolean sameStampMaps(Map<Path,FileStamp> expected, Map<Path,FileStamp> actual) {
+        return expected != null && actual != null && expected.equals(actual);
     }
 
     private Index buildIndex() throws Exception {
@@ -1619,19 +1637,39 @@ public final class PackageResourceInspector implements AutoCloseable {
             att.config.PackageConfig manifest=att.config.PackageConfig.load(packageRoot);
             index.packageManifestDigest=manifest.digest();
             Map<Path,FileStamp> sharedConfigStamps=sharedConfigFileStamps(index.sharedConfigFiles);
+            Map<Path,FileStamp> sourceStampsBefore = cacheEnabled ? indexedFileStamps(index, manifest) : Collections.<Path,FileStamp>emptyMap();
             index.revisionDigest = digestFiles(index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
+            Map<Path,FileStamp> sourceStampsAfter = cacheEnabled ? indexedFileStamps(index, manifest) : Collections.<Path,FileStamp>emptyMap();
+            boolean manifestStable = !cacheEnabled || manifest.digest().equals(att.config.PackageConfig.load(packageRoot).digest());
+            index.cacheSnapshotSupported = !cacheEnabled || sourceStampsBefore != null && sourceStampsAfter != null;
+            index.cacheSnapshotStable = !cacheEnabled || index.cacheSnapshotSupported && manifestStable
+                    && sourceStampsBefore.equals(sourceStampsAfter);
+            if (index.cacheSnapshotSupported) index.sourceFileStamps = sourceStampsAfter;
             index.sharedConfigStamps=sharedConfigStamps;
             index.sharedConfigStable=sharedConfigStamps!=null&&sameFileStamps(sharedConfigStamps);
         }
         FileStamp configStampAfter=validationConfigStamp();
         index.configStamp=configStampAfter;
         index.validationConfigStable=configStampBefore.equals(configStampAfter);
+        if(cacheEnabled&&!index.validationConfigStable)index.cacheSnapshotStable=false;
         Collections.sort(index.ordered, new Comparator<Resource>() {
             @Override public int compare(Resource left, Resource right) {
                 return left.resourceId.compareTo(right.resourceId);
             }
         });
         return index;
+    }
+
+    private Map<Path,FileStamp> indexedFileStamps(Index index, att.config.PackageConfig manifest) {
+        try {
+            Set<Path> files = new TreeSet<Path>(index.files);
+            if (manifest.present())
+                files.add(resources.resolvePackageRelative(att.config.PackageConfig.FILE_NAME, PackageResourceResolver.Kind.FILE).canonicalPath());
+            if (files.size() > MAX_PACKAGE_SOURCE_FILES) return null;
+            Map<Path,FileStamp> stamps = new LinkedHashMap<Path,FileStamp>();
+            for (Path file : files) stamps.put(file, fileStamp(file));
+            return Collections.unmodifiableMap(stamps);
+        } catch (Exception unavailableOrChanged) { return null; }
     }
 
     private void indexExecutionClosure(Index index, FrameworkConfig config, Path templatesRoot,
@@ -2311,7 +2349,7 @@ public final class PackageResourceInspector implements AutoCloseable {
                     index.validationSourceRevisionComputed=true;
                     validationSourceRevisionBuildCount++;
                     index.validationSourceRevisionDigest=validationSourceRevision(index,current);
-                    try { packageWatch().registerFileParents(index.validationSourceFiles); }
+                    try { registerValidationSourceDirectories(index); }
                     catch(Exception unavailable) { /* bounded file stamps still guard these descriptors */ }
                 }
                 if(index.validationSourceRevisionDigest==null
@@ -2320,6 +2358,23 @@ public final class PackageResourceInspector implements AutoCloseable {
                 return index.validationSourceRevisionDigest;
             }
         } catch(Exception changedOrUnavailable) { return null; }
+    }
+
+    private void registerValidationSourceDirectories(Index index) throws Exception {
+        PackageWatch watch=packageWatch();
+        Map<Path,FileStamp> previous=index.watchedDirectoryStamps;
+        watch.registerFileParents(index.validationSourceFiles);
+        Map<Path,FileStamp> current=watch.directoryStamps();
+        boolean previousDirectoriesUnchanged=previous!=null&&current!=null;
+        if(previousDirectoriesUnchanged)for(Map.Entry<Path,FileStamp> directory:previous.entrySet())
+            if(!directory.getValue().equals(current.get(directory.getKey()))) {previousDirectoriesUnchanged=false;break;}
+        if(previousDirectoriesUnchanged&&sameFileStamps(index.sourceFileStamps)
+                &&validationSourceFilesUnchanged(index)) {
+            index.watchedDirectoryStamps=current;
+        } else {
+            cachedIndex=null;
+            cachedIndexVersion=Long.MIN_VALUE;
+        }
     }
 
     private boolean sharedConfigSourcesUnchanged(Index index) {
@@ -2345,6 +2400,22 @@ public final class PackageResourceInspector implements AutoCloseable {
                 if(!source.getValue().equals(fileStamp(source.getKey())))return false;
             return true;
         } catch(Exception changedOrUnavailable) { return false; }
+    }
+
+    private static Map<Path,FileStamp> directoryStamps(Collection<Path> directories) {
+        if (directories == null || directories.size() > PackageWatch.MAX_WATCHED_DIRECTORIES + 1) return null;
+        try {
+            Map<Path,FileStamp> stamps = new LinkedHashMap<Path,FileStamp>();
+            for (Path directory : directories) stamps.put(directory, directoryStamp(directory));
+            return Collections.unmodifiableMap(stamps);
+        } catch (Exception changedOrUnavailable) { return null; }
+    }
+
+    private static FileStamp directoryStamp(Path directory) throws Exception {
+        if (Files.isSymbolicLink(directory)) throw new IllegalArgumentException("Watched directory is a symbolic link");
+        BasicFileAttributes attributes = Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isDirectory()) throw new IllegalArgumentException("Watched path is not a directory");
+        return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey());
     }
 
     private FileStamp validationConfigStamp() throws Exception {
@@ -4114,6 +4185,14 @@ public final class PackageResourceInspector implements AutoCloseable {
             }
         }
 
+        synchronized Map<Path,FileStamp> directoryStamps() {
+            Set<Path> snapshot = new TreeSet<Path>(watchedDirectories);
+            // The package root may not otherwise be watched, but its metadata detects
+            // package.yaml changes and new top-level inventory roots without walking it.
+            snapshot.add(root);
+            return PackageResourceInspector.directoryStamps(snapshot);
+        }
+
         private void registerDirectory(Path directory) throws Exception {
             if (!isAllowed(directory) || Files.isSymbolicLink(directory)
                     || watchedDirectories.contains(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return;
@@ -4165,6 +4244,10 @@ public final class PackageResourceInspector implements AutoCloseable {
         final Map<String, Path> quickLoadPolicies = new TreeMap<String, Path>();
         String revisionDigest,validationSourceRevisionDigest,packageManifestDigest;
         FileStamp configStamp;
+        Map<Path,FileStamp> sourceFileStamps = Collections.emptyMap();
+        Map<Path,FileStamp> watchedDirectoryStamps = Collections.emptyMap();
+        boolean cacheSnapshotSupported = true;
+        boolean cacheSnapshotStable = true;
         boolean prewarmCompatible;
         volatile FileIndexSnapshot packageFileIndex;
 

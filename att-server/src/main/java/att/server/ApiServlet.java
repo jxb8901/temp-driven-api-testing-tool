@@ -196,7 +196,7 @@ public final class ApiServlet extends HttpServlet {
             if(resourceRequest){resourceGet(req,res,path,requestId,principal);return;}
             if(loadCatalogRequest){loadCatalogGet(req,res,path,requestId,principal);return;}
             if(path.matches("/packages/[^/]+/package-configuration(?:/(?:declared|effective|compare|source))?")) {
-                manifestGet(req,res,path,requestId,principalExact(req));return;
+                manifestGet(req,res,path,requestId,packageConfigurationPrincipal(req));return;
             }
             if("/registry".equals(path)) {
                 Map<String,Object> response=runtime.packageRegistryView();response.put("requestId",requestId);
@@ -1010,6 +1010,8 @@ public final class ApiServlet extends HttpServlet {
             else if(parts.length==7&&"quick-load-form".equals(parts[6])){action="quick-load-form";kind=parts[4];resourceId=parts[5];}
             else if(parts.length==6){action="detail";kind=parts[4];resourceId=parts[5];}
             else throw new ServerRuntime.NotFoundException();
+            boolean refresh=parseOptionalBoolean(req.getParameter("refresh"),"refresh");
+            if(refresh&&!"list".equals(action))throw new IllegalArgumentException("refresh is available only for resource list requests");
             if("list".equals(action)){kind=req.getParameter("type");resourceId=null;}
             if(resourceId!=null&&(resourceId.isEmpty()||resourceId.length()>512))throw new IllegalArgumentException("resourceId is invalid");
             String sourceOrigin="source-file".equals(action)?req.getParameter("origin"):null;
@@ -1018,7 +1020,7 @@ public final class ApiServlet extends HttpServlet {
             Map<String,Object> result="debug-form".equals(action)
                     ?runtime.inspectDebugForm(packageId,kind,resourceId,req.getParameter("environment"),principal)
                     :"quick-load-form".equals(action)?runtime.inspectQuickLoadForm(packageId,kind,resourceId,req.getParameter("model"),req.getParameter("environment"),principal)
-                    :runtime.inspectResource(packageId,action,kind,resourceId,query,limit,cursor,sort,direction,sourceOrigin,principal);
+                    :runtime.inspectResource(packageId,action,kind,resourceId,query,limit,cursor,sort,direction,sourceOrigin,refresh,principal);
             Object cacheRevision=result.remove("_cacheRevision");
             if(cacheRevision instanceof String)res.setHeader("X-ATT-Inspection-Revision",(String)cacheRevision);
             res.setHeader("Cache-Control","no-store");
@@ -1101,6 +1103,9 @@ public final class ApiServlet extends HttpServlet {
             else if(parts.length==5&&"files".equals(parts[4])) action="files";
             else if(parts.length==5&&"source".equals(parts[4])) action="source";
             else throw new ServerRuntime.NotFoundException();
+            boolean refresh=parseOptionalBoolean(req.getParameter("refresh"),"refresh");
+            if(refresh&& !"files".equals(action))
+                throw new IllegalArgumentException("refresh is available only for Configuration file reads");
             String environment="effective".equals(action)||"testdata-records".equals(action)?req.getParameter("environment"):"compare".equals(action)?req.getParameter("left"):null;
             String otherEnvironment="compare".equals(action)?req.getParameter("right"):null;
             String section="effective".equals(action)||"compare".equals(action)?req.getParameter("section"):
@@ -1115,6 +1120,9 @@ public final class ApiServlet extends HttpServlet {
                             ?"preview-generated":null;
             String inspectionReferenceId="source".equals(action)?req.getParameter("referenceId"):null;
             boolean includeAllFields=parseOptionalBoolean(req.getParameter("includeAllFields"),"includeAllFields");
+            if(refresh&&((inspectionPath!=null&&!inspectionPath.isBlank())
+                    ||(inspectionQuery!=null&&!inspectionQuery.isBlank())||offset!=0))
+                throw new IllegalArgumentException("refresh is available only for the first unfiltered Configuration file listing");
             if(includeAllFields) {
                 if(!Set.of("effective","compare").contains(action))throw new IllegalArgumentException("includeAllFields is available only for effective or compare configuration views");
                 if(!configurationAdmin(req,res,requestId))return;
@@ -1123,7 +1131,7 @@ public final class ApiServlet extends HttpServlet {
             }
             res.setHeader("Cache-Control","no-store");
             Map<String,Object> result=runtime.inspectConfiguration(packageId,action,environment,otherEnvironment,section,
-                    offset,limit,inspectionPath,inspectionOrigin,inspectionQuery,includeInherited,inspectionReferenceId,includeAllFields,principal);
+                    offset,limit,inspectionPath,inspectionOrigin,inspectionQuery,includeInherited,inspectionReferenceId,includeAllFields,principal,refresh);
             if("declared".equals(action)||"effective".equals(action)||"compare".equals(action)) {
                 ConfigurationInspection.Response response=ServerRuntime.JSON.convertValue(result,ConfigurationInspection.Response.class);
                 response.requestId=requestId;json(res,200,response);
@@ -1183,7 +1191,9 @@ public final class ApiServlet extends HttpServlet {
     private void manifestGet(HttpServletRequest req,HttpServletResponse res,String path,String requestId,String actor) throws IOException {
         String[] parts=path.split("/");String action=parts.length==4?"effective":parts[4];
         try {
-            Map<String,Object> result=runtime.inspectPackageConfiguration(segment(path,2),action,req.getParameter("environment"),actor);
+            boolean refresh=parseOptionalBoolean(req.getParameter("refresh"),"refresh");
+            if(actor==null||actor.isBlank()) { error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","Authentication is required",requestId);return; }
+            Map<String,Object> result=runtime.inspectPackageConfiguration(segment(path,2),action,req.getParameter("environment"),actor,refresh);
             result.put("requestId",requestId);res.setHeader("Cache-Control","no-store");json(res,200,result);
         } catch(ServerRuntime.NotFoundException e){error(res,404,"ATT-SERVER-NOT-FOUND","Package source was not found",requestId);}
           catch(ServerRuntime.InspectionCapacityException e){error(res,503,"ATT-SERVER-INSPECTION-CAPACITY","Package inspection capacity is full",requestId);}
@@ -1206,6 +1216,13 @@ public final class ApiServlet extends HttpServlet {
     private static String path(HttpServletRequest r){String p=r.getPathInfo();return p==null||p.isEmpty()?"/":p;}
     private static String segment(String path,int index){String[] parts=path.split("/");return parts.length>index?parts[index]:"";}
     static String principal(HttpServletRequest req){Object value=req.getServletContext().getAttribute(ServerBootstrap.RUNTIME);if(value instanceof ServerRuntime runtime&&"local".equals(runtime.config.authMode)){Object identity=req.getAttribute(AuthService.IDENTITY);return identity instanceof String?(String)identity:null;}if(value instanceof ServerRuntime runtime&&!runtime.config.authenticationRequired)return RequestIdentity.ANONYMOUS;Principal p=req.getUserPrincipal();if(p==null)return null;String name=p.getName();if(name==null||name.isBlank()||name.length()>256)return null;for(int i=0;i<name.length();i++)if(Character.isISOControl(name.charAt(i)))return null;return name.trim();}
+    private static String packageConfigurationPrincipal(HttpServletRequest req) {
+        String exact=principalExact(req);
+        if(exact!=null)return exact;
+        Object value=req.getServletContext().getAttribute(ServerBootstrap.RUNTIME);
+        if(value instanceof ServerRuntime runtime&&!runtime.config.authenticationRequired)return RequestIdentity.ANONYMOUS;
+        return null;
+    }
     private static String principalExact(HttpServletRequest req){
         Object value=req.getServletContext().getAttribute(ServerBootstrap.RUNTIME);
         if(value instanceof ServerRuntime runtime&&"local".equals(runtime.config.authMode)) {

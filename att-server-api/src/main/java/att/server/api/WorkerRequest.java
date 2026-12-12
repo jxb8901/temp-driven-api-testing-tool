@@ -42,6 +42,8 @@ public class WorkerRequest {
     public String registeredPackageId;
     /** Internal identity for the trusted Package Registry snapshot used by this inspection. */
     public String packageRegistryRevision;
+    /** In-memory live-source refresh epoch; never supplied by public request bodies or persisted. */
+    public String inspectionCacheEpoch;
     public String outputDirectory;
     public String runId;
     public String debugId;

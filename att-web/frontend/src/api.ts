@@ -121,6 +121,10 @@ function isInspectionQuery(path: string, init: RequestInit): boolean {
     || /^packages\/[^/]+\/load-catalog(?:\/(?:source|detail))?$/.test(route)
     || /^packages\/[^/]+\/configuration(?:\/(?:effective|compare|files|source))?$/.test(route);
 }
+function isExplicitInspectionRefresh(path: string, init: RequestInit): boolean {
+  if (!isInspectionQuery(path, init)) return false;
+  return new URLSearchParams(path.split('?')[1] || '').get('refresh') === 'true';
+}
 let capabilitiesFlight: { epoch: number; promise: Promise<void> } | undefined;
 async function verifyInspectionContext() {
   const epoch = inspectionCache.epoch;
@@ -154,6 +158,10 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     return transport<T>(path, init);
   }
   if (init.signal?.aborted) throw new DOMException('Inspection request cancelled', 'AbortError');
+  // Refresh requests are explicit freshness operations. They still verify the
+  // active auth context above, but neither read from nor populate the browser
+  // query cache; an acknowledged caller invalidates dependent projections.
+  if (isExplicitInspectionRefresh(path, init)) return transport<T>(path, { ...init, cache: 'no-store' });
   return inspectionCache.query(path, signal => transport<T>(path, { ...init, signal, cache: 'no-store' }), init.signal || undefined);
 }
 async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -208,7 +216,10 @@ async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   const revision = response.headers.get('X-ATT-Inspection-Revision');
   const packageMatch = /^packages\/([^/]+)\//.exec(path);
-  if (revision && packageMatch && !init.signal?.aborted) inspectionCache.revision(decodeURIComponent(packageMatch[1]), revision, path);
+  // Explicit refresh callers coordinate Package subscriber invalidation after
+  // the cached response has resolved through their acknowledgement gate.
+  if (revision && packageMatch && !init.signal?.aborted && !isExplicitInspectionRefresh(path, init))
+    inspectionCache.revision(decodeURIComponent(packageMatch[1]), revision, path);
   return body as T;
 }
 
@@ -543,6 +554,7 @@ export const api = {
       limit: query.limit,
       sort: query.sort,
       direction: query.direction,
+      refresh: query.refresh || undefined,
     }), { signal });
   },
   listPackageFileIndex(packageId: string, query: { query?: string; cursor?: string; limit?: number }, signal?: AbortSignal): Promise<PackageFileIndexPage> {
@@ -559,8 +571,8 @@ export const api = {
   getResourceSourceFile(identity: ResourceIdentity, referenceId: string, signal?: AbortSignal, origin?: string): Promise<SourceProjection> {
     return request<SourceProjection>(resourceSourceFilePath(identity, referenceId, origin), { signal });
   },
-  getPackageManifest(packageId: string, view: ManifestView, environment?: string, signal?: AbortSignal): Promise<ManifestProjection> {
-    return request('packages/' + encodeURIComponent(packageId) + '/package-configuration/' + view + queryString({ environment }), { signal });
+  getPackageManifest(packageId: string, view: ManifestView, environment?: string, signal?: AbortSignal, refresh = false): Promise<ManifestProjection> {
+    return request('packages/' + encodeURIComponent(packageId) + '/package-configuration/' + view + queryString({ environment, refresh: refresh || undefined }), { signal });
   },
   getConfigurationActivationStatus(signal?: AbortSignal): Promise<ConfigurationActivationStatus> {
     return request('configuration/activation-status', { signal });
@@ -589,8 +601,8 @@ export const api = {
       includeAllFields: query.includeAllFields || undefined,
     }), { signal });
   },
-  listConfigurationFiles(packageId: string, path?: string, search?: string, offset = 0, signal?: AbortSignal): Promise<ConfigurationFilePage> {
-    return request<ConfigurationFilePage>((packageId ? 'packages/' + encodeURIComponent(packageId) + '/configuration/files' : 'configuration/files') + queryString({ path, query: search, offset, limit: 100 }), { signal });
+  listConfigurationFiles(packageId: string, path?: string, search?: string, offset = 0, signal?: AbortSignal, refresh = false): Promise<ConfigurationFilePage> {
+    return request<ConfigurationFilePage>((packageId ? 'packages/' + encodeURIComponent(packageId) + '/configuration/files' : 'configuration/files') + queryString({ path, query: search, offset, limit: 100, refresh: refresh || undefined }), { signal });
   },
   getConfigurationFileSource(packageId: string, path: string, origin?: string, signal?: AbortSignal, referenceId?: string): Promise<SourceProjection> {
     return request<SourceProjection>((packageId ? 'packages/' + encodeURIComponent(packageId) + '/configuration/source' : 'configuration/source') + queryString({ path, origin, referenceId }), { signal });
