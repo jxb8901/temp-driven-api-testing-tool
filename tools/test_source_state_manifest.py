@@ -18,6 +18,7 @@ class SourceStateManifestTest(unittest.TestCase):
             base = Path(temporary)
             package = base / "package[1]"
             package.mkdir()
+            (base / "config").mkdir()
             revisions = base / ".package[1].att-source-revisions-id"
             revisions.mkdir()
             pointer = revisions / "active"
@@ -32,6 +33,16 @@ class SourceStateManifestTest(unittest.TestCase):
             evidence = base / "before.json"
             subprocess.run(command + [evidence], check=True, capture_output=True)
             original = evidence.read_bytes()
+            for option in ("--package-root", "--registered-config-root", "--data-dir",
+                           "--managed-source-root", "--managed-staging-root", "--managed-metadata-root"):
+                linked = command.copy()
+                linked[linked.index(option) + 1] = alias
+                result = subprocess.run(linked + [base / "invalid.json"], capture_output=True)
+                self.assertEqual(2, result.returncode)
+                self.assertIn(b"symbolic link", result.stderr)
+                self.assertFalse((base / "invalid.json").exists())
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                build_manifest({"source_transactions": [alias]})
             stores = json.loads(original)["categories"]["source_revision_store"]
             self.assertEqual([str(revisions)], [store["root"] for store in stores])
             for output in (evidence, revisions / "new", alias / "new", pointer):

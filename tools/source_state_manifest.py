@@ -62,6 +62,8 @@ def _record(path: Path, root: Path) -> dict[str, object]:
 def snapshot_tree(root: Path) -> list[dict[str, object]]:
     """List one tree without following symlinks, recording lstat modes and targets."""
     root = _absolute(root)
+    if root.is_symlink():
+        raise ValueError(f"Refusing symbolic link as a scan root: {root}")
     records: list[dict[str, object]] = []
     pending = [root]
     while pending:
@@ -166,6 +168,10 @@ def main() -> int:
     output = _absolute(args.output)
     scanned_roots = [package, config, data, _absolute(args.managed_source_root),
                      _absolute(args.managed_staging_root), _absolute(args.managed_metadata_root)]
+    if not package.is_dir() or not config.is_dir():
+        parser.error("Package and registered Config directories must exist")
+    if any(root.is_symlink() for root in scanned_roots):
+        parser.error("A scan root cannot be a symbolic link")
     revisions = _source_revision_roots(package) + _source_revision_roots(config)
     destination = output.resolve()
     if any(_is_within(output, root) or _is_within(destination, root.resolve())
@@ -183,7 +189,10 @@ def main() -> int:
         "managed_staging": [_absolute(args.managed_staging_root)],
         "managed_metadata": [_absolute(args.managed_metadata_root)],
     }
-    manifest = build_manifest(categories)
+    try:
+        manifest = build_manifest(categories)
+    except ValueError as error:
+        parser.error(str(error))
     output.parent.mkdir(parents=True, exist_ok=True)
     try:
         with output.open("x", encoding="utf-8") as stream:

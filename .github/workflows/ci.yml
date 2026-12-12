@@ -390,6 +390,9 @@ jobs:
       - name: Verify loghelper argument forms
         run: bash tools/test_loghelper_arguments.sh
 
+      - name: Verify source-state evidence fixtures
+        run: python3 -B tools/test_source_state_manifest.py
+
       - name: Verify documentation release gate
         run: python3 tools/verify_documentation.py
 
