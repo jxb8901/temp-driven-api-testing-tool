@@ -56,7 +56,10 @@ final class ManagedSourceJobOwnershipAdapter implements ManagedSourcePromotionSt
         JobSourceSnapshotOwnership.Binding binding = ownership.binding();
         if (!intent.jobId().equals(binding.jobId())
                 || !intent.handle().equals(binding.source().handle())
-                || !same(intent.sourceDigest(), binding.source().sourceDigest()))
+                || !same(intent.sourceDigest(), binding.source().sourceDigest())
+                || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                        intent.filePlansSha256(), intent.filePlansSize(),
+                        binding.source().filePlansSha256(), binding.source().filePlansSize()))
             return conflict();
         String recomputedDefinition = definitionDigest(row.executionSpec());
         if (recomputedDefinition == null || !same(recomputedDefinition, intent.definitionDigest())
@@ -66,7 +69,8 @@ final class ManagedSourceJobOwnershipAdapter implements ManagedSourcePromotionSt
                 ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                 new ManagedSourcePromotionStore.DurableOwnershipProof(binding.jobId(),
                         binding.source().handle(), binding.source().sourceDigest(), prepared.digest(),
-                        approval.executionFingerprint(), recomputedDefinition));
+                        approval.executionFingerprint(), recomputedDefinition,
+                        binding.source().filePlansSha256(), binding.source().filePlansSize()));
     }
 
     @Override
@@ -83,7 +87,8 @@ final class ManagedSourceJobOwnershipAdapter implements ManagedSourcePromotionSt
             return conflict();
         JobSourceSnapshotOwnership.Binding binding = new JobSourceSnapshotOwnership.Binding(
                 intent.jobId(), new JobSourceSnapshotOwnership.FinalizedManagedSource(
-                        intent.handle(), intent.sourceDigest()));
+                        intent.handle(), intent.sourceDigest(),
+                        intent.filePlansSha256(), intent.filePlansSize()));
         store.insertWithSourceOwnership(job, requestSummary, Set.of(), binding, prepared);
         ManagedSourcePromotionStore.DurableOwnershipLookup readback = lookup(intent);
         if (loseCommitAcknowledgement)

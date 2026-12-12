@@ -354,7 +354,7 @@ class LiveSourceStagingTest {
                         ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                         new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(),intent.handle(),
                                 intent.sourceDigest(),intent.admissionIntentDigest(),intent.executionFingerprint(),
-                                wrongDefinition));
+                                wrongDefinition,intent.filePlansSha256(),intent.filePlansSize()));
             }
         };
 
@@ -554,7 +554,7 @@ class LiveSourceStagingTest {
             assertEquals(ManagedSourcePromotionStore.DurableOwnershipState.UNKNOWN,
                     h2.lookup(new ManagedSourcePromotionStore.OwnershipIntent(candidate.jobId(),candidate.handle(),
                             candidate.sourceDigest(),intentDigest,approval.executionFingerprint(),
-                            approval.definitionDigest())).state());
+                            approval.definitionDigest(),candidate.filePlansSha256(),candidate.filePlansSize())).state());
         }
     }
 
@@ -618,7 +618,7 @@ class LiveSourceStagingTest {
             assertEquals(ManagedSourcePromotionStore.DurableOwnershipState.CONFLICT,
                     changedAdapter.lookup(new ManagedSourcePromotionStore.OwnershipIntent(
                             candidate.jobId(),candidate.handle(),candidate.sourceDigest(),intentDigest,
-                            approval.executionFingerprint(),approval.definitionDigest())).state());
+                            approval.executionFingerprint(),approval.definitionDigest(),candidate.filePlansSha256(),candidate.filePlansSize())).state());
         }
     }
 
@@ -697,7 +697,7 @@ class LiveSourceStagingTest {
                 ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                 new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(),intent.handle(),
                         intent.sourceDigest(),intent.admissionIntentDigest(),intent.executionFingerprint(),
-                        intent.definitionDigest()));
+                        intent.definitionDigest(),intent.filePlansSha256(),intent.filePlansSize()));
     }
 
     private static char firstHex(String value) { return value.charAt(0); }

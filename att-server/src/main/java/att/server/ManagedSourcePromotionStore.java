@@ -42,8 +42,16 @@ import java.util.concurrent.locks.ReentrantLock;
  * queue, Worker, public route, or production wiring.
  */
 final class ManagedSourcePromotionStore {
-    static final String MANIFEST_VERSION = "att-managed-source-promotion/v2";
+    static final String MANIFEST_VERSION = "att-managed-source-promotion/v3";
     private static final String LEGACY_MANIFEST_VERSION = "att-managed-source-promotion/v1";
+    private static final String PREVIOUS_MANIFEST_VERSION = "att-managed-source-promotion/v2";
+    static final String FILE_PLANS_NAME = "file-plans.bin";
+    /** Mirrors the staging bound in JobSourceClosureStore for approved compiled plans. */
+    static final long MAX_FILE_PLANS_BYTES = 128L * 1024L * 1024L;
+    /** Recorded absence of compiled plans; distinct from a legacy unknown identity. */
+    static final long FILE_PLANS_ABSENT = -1L;
+    /** Legacy manifest/binding predates plan identity; managed use must fail closed. */
+    static final long FILE_PLANS_UNKNOWN = -2L;
     private static final String JOB_ID_PATTERN = "J[A-F0-9]{16}";
     private static final String HANDLE_PATTERN = "M[a-f0-9]{32}";
     private static final String DIGEST_PATTERN = "[a-f0-9]{64}";
@@ -55,15 +63,26 @@ final class ManagedSourcePromotionStore {
 
     enum State { PREPARING, PENDING_DB, OWNED, QUARANTINED }
 
-    record FinalizedCandidate(String jobId, String handle, String sourceDigest) { }
+    /**
+     * Promoted candidate. {@code filePlansSha256}/{@code filePlansSize} are the approved
+     * compiled File-expression plan identity captured from the staged bytes at promotion;
+     * a null digest with {@link #FILE_PLANS_ABSENT} records that no plans were approved.
+     */
+    record FinalizedCandidate(String jobId, String handle, String sourceDigest,
+                              String filePlansSha256, long filePlansSize) {
+        FinalizedCandidate {
+            validateFilePlansIdentity(filePlansSha256, filePlansSize, false);
+        }
+    }
 
     /** Exact intent shared with H2; the intent digest is not a second source-content digest. */
     record OwnershipIntent(String jobId, String handle, String sourceDigest,
                            String admissionIntentDigest, String executionFingerprint,
-                           String definitionDigest) {
+                           String definitionDigest, String filePlansSha256, long filePlansSize) {
         OwnershipIntent {
             validateOwnershipIdentity(jobId, handle, sourceDigest, admissionIntentDigest,
                     executionFingerprint, definitionDigest);
+            validateFilePlansIdentity(filePlansSha256, filePlansSize, false);
         }
     }
 
@@ -75,10 +94,11 @@ final class ManagedSourcePromotionStore {
      */
     record DurableOwnershipProof(String jobId, String handle, String sourceDigest,
                                  String admissionIntentDigest, String executionFingerprint,
-                                 String definitionDigest) {
+                                 String definitionDigest, String filePlansSha256, long filePlansSize) {
         DurableOwnershipProof {
             validateOwnershipIdentity(jobId, handle, sourceDigest, admissionIntentDigest,
                     executionFingerprint, definitionDigest);
+            validateFilePlansIdentity(filePlansSha256, filePlansSize, true);
         }
     }
 
@@ -132,10 +152,14 @@ final class ManagedSourcePromotionStore {
                             String executionFingerprint, String definitionDigest,
                             String admissionIntentDigest,
                             List<String> packageLogicalPaths, List<String> configLogicalPaths,
-                            boolean managedTreePresent) {
+                            boolean managedTreePresent, String filePlansSha256, long filePlansSize,
+                            boolean filePlansIdentityRecorded) {
         ManifestSnapshot {
             packageLogicalPaths = List.copyOf(packageLogicalPaths);
             configLogicalPaths = List.copyOf(configLogicalPaths);
+            validateFilePlansIdentity(filePlansSha256, filePlansSize, !filePlansIdentityRecorded);
+            if (!filePlansIdentityRecorded && (filePlansSha256 != null || filePlansSize != FILE_PLANS_UNKNOWN))
+                throw new IllegalArgumentException("Unrecorded file-plan identity must remain unknown");
         }
     }
 
@@ -265,6 +289,7 @@ final class ManagedSourcePromotionStore {
         LiveSourceIdentity.verifyContextBinding(approval, context);
         LiveSourceIdentity.requireNotExpired(approval, clock.instant());
         LiveSourceIdentity.verifyCaptured(approval, staged.packageRoot, staged.configRoot, clock.instant());
+        FilePlansIdentity filePlans = captureFilePlansIdentity(candidate);
         forceStagedDirectories(candidate);
 
         FileStore stagedFileStore = Files.getFileStore(candidate);
@@ -279,7 +304,7 @@ final class ManagedSourcePromotionStore {
             destination = managedDirectory.resolve(handle);
         } while (Files.exists(destination, LinkOption.NOFOLLOW_LINKS));
 
-        ManifestSnapshot preparing = snapshot(jobId, handle, approval, State.PREPARING, false);
+        ManifestSnapshot preparing = snapshot(jobId, handle, approval, State.PREPARING, false, filePlans);
         writeManifest(preparing);
         boolean moved = false;
         try {
@@ -291,12 +316,14 @@ final class ManagedSourcePromotionStore {
             LiveSourceIdentity.verifyContextBinding(approval, context);
             LiveSourceIdentity.verifyCaptured(approval, destination.resolve("package"),
                     destination.resolve("config"), clock.instant());
+            requireFilePlansIdentity(destination, filePlans.sha256(), filePlans.size());
             LiveSourceIdentity.requireNotExpired(approval, clock.instant());
             forceDirectoryStrict(destination);
 
             ManifestSnapshot pending = copyState(preparing, State.PENDING_DB, true);
             writeManifest(pending);
-            return new FinalizedCandidate(jobId, handle, approval.sourceDigest());
+            return new FinalizedCandidate(jobId, handle, approval.sourceDigest(),
+                    filePlans.sha256(), filePlans.size());
         } catch (IOException | RuntimeException failure) {
             if (moved || Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
                 try { writeManifest(copyState(preparing, State.QUARANTINED, true)); }
@@ -340,11 +367,13 @@ final class ManagedSourcePromotionStore {
         Objects.requireNonNull(h2, "durable H2 ownership port");
         OwnershipIntent intent = new OwnershipIntent(candidate.jobId(), candidate.handle(),
                 candidate.sourceDigest(), admissionIntentDigest, approval.executionFingerprint(),
-                approval.definitionDigest());
+                approval.definitionDigest(), candidate.filePlansSha256(), candidate.filePlansSize());
         return withLock(() -> {
             ManifestSnapshot current = readManifestUnlocked(intent.handle());
             requireCandidateMatches(candidate, current);
             requireManifestMatchesApproval(current, approval);
+            if (!current.filePlansIdentityRecorded())
+                throw new IOException("Managed-source file-plan identity was not durably recorded");
             if (current.state() == State.PENDING_DB) {
                 DurableOwnershipLookup lookup = invokeOwnershipPort(
                         () -> h2.lookup(intent), "Existing Job ownership could not be read safely");
@@ -362,6 +391,8 @@ final class ManagedSourcePromotionStore {
                     LiveSourceIdentity.verifyCaptured(approval,
                             managedDirectory.resolve(intent.handle()).resolve("package"),
                             managedDirectory.resolve(intent.handle()).resolve("config"), clock.instant());
+                    requireFilePlansIdentity(managedDirectory.resolve(intent.handle()),
+                            intent.filePlansSha256(), intent.filePlansSize());
                     LiveSourceIdentity.requireNotExpired(approval, clock.instant());
                     DurableOwnershipLookup committed = invokeOwnershipPort(
                             () -> h2.commitIfAbsentAndReadBound(intent),
@@ -419,11 +450,13 @@ final class ManagedSourcePromotionStore {
         Objects.requireNonNull(h2, "durable H2 ownership port");
         OwnershipIntent intent = new OwnershipIntent(candidate.jobId(), candidate.handle(),
                 candidate.sourceDigest(), admissionIntentDigest, approval.executionFingerprint(),
-                approval.definitionDigest());
+                approval.definitionDigest(), candidate.filePlansSha256(), candidate.filePlansSize());
         withLock(() -> {
             ManifestSnapshot manifest = readManifestUnlocked(intent.handle());
             requireCandidateMatches(candidate, manifest);
             requireManifestMatchesApproval(manifest, approval);
+            if (!manifest.filePlansIdentityRecorded())
+                throw new IOException("Managed-source file-plan identity was not durably recorded");
             if (manifest.state() != State.OWNED
                     || !intent.admissionIntentDigest().equals(manifest.admissionIntentDigest()))
                 throw new IOException("Managed-source ownership is not durably acknowledged");
@@ -512,7 +545,8 @@ final class ManagedSourcePromotionStore {
             throws IOException {
         if (proof == null) throw new IOException("Durable ownership proof is missing");
         return new OwnershipIntent(manifest.jobId(), manifest.handle(), manifest.sourceDigest(),
-                proof.admissionIntentDigest(), manifest.executionFingerprint(), manifest.definitionDigest());
+                proof.admissionIntentDigest(), manifest.executionFingerprint(), manifest.definitionDigest(),
+                manifest.filePlansSha256(), manifest.filePlansSize());
     }
 
     static LiveSourceIdentity.ValidatedExecutionIdentity approvalFrom(ManifestSnapshot manifest) {
@@ -535,12 +569,14 @@ final class ManagedSourcePromotionStore {
             return withLock(() -> {
                 ManifestSnapshot manifest = readManifestUnlocked(handle);
                 if (manifest.state() != State.OWNED || !manifest.managedTreePresent()
-                        || manifest.admissionIntentDigest() == null)
+                        || manifest.admissionIntentDigest() == null
+                        || !manifest.filePlansIdentityRecorded())
                     return false;
                 LiveSourceIdentity.ValidatedExecutionIdentity approval = approvalFrom(manifest);
                 OwnershipIntent intent = new OwnershipIntent(manifest.jobId(), manifest.handle(),
                         manifest.sourceDigest(), manifest.admissionIntentDigest(),
-                        manifest.executionFingerprint(), manifest.definitionDigest());
+                        manifest.executionFingerprint(), manifest.definitionDigest(),
+                        manifest.filePlansSha256(), manifest.filePlansSize());
                 verifyCapturedTree(manifest, intent, approval);
                 return true;
             });
@@ -603,7 +639,8 @@ final class ManagedSourcePromotionStore {
         JsonNode node = ServerRuntime.JSON.readTree(Files.readAllBytes(path));
         String schemaVersion = node == null ? null : requiredText(node, "schemaVersion");
         if (node == null || (!MANIFEST_VERSION.equals(schemaVersion)
-                && !LEGACY_MANIFEST_VERSION.equals(schemaVersion))
+                && !LEGACY_MANIFEST_VERSION.equals(schemaVersion)
+                && !PREVIOUS_MANIFEST_VERSION.equals(schemaVersion))
                 || !handle.equals(requiredText(node, "handle")))
             throw new IOException("Managed-source promotion metadata version or key is invalid");
         String jobId = requiredText(node, "jobId");
@@ -615,6 +652,19 @@ final class ManagedSourcePromotionStore {
         catch (IllegalArgumentException invalid) { throw new IOException("Managed-source promotion state is invalid", invalid); }
         String admissionIntentDigest = LEGACY_MANIFEST_VERSION.equals(schemaVersion)
                 ? null : optionalNullableText(node, "admissionIntentDigest");
+        // v1/v2 manifests predate file-plan identity: unknown, never silently absent.
+        boolean filePlansRecorded = MANIFEST_VERSION.equals(schemaVersion)
+                && requiredBoolean(node, "filePlansIdentityRecorded");
+        String filePlansSha256 = null;
+        long filePlansSize = FILE_PLANS_UNKNOWN;
+        if (filePlansRecorded) {
+            filePlansSha256 = optionalNullableText(node, "filePlansSha256");
+            filePlansSize = requiredLong(node, "filePlansSize", FILE_PLANS_ABSENT);
+            try { validateFilePlansIdentity(filePlansSha256, filePlansSize, false); }
+            catch (IllegalArgumentException invalid) {
+                throw new IOException("Managed-source file-plan identity is invalid", invalid);
+            }
+        }
         if (admissionIntentDigest != null) requireDigest(admissionIntentDigest);
         if (state == State.OWNED && admissionIntentDigest == null)
             throw new IOException("Owned managed-source metadata has no admission intent binding");
@@ -636,7 +686,8 @@ final class ManagedSourcePromotionStore {
                 optionalText(node, "workerSchemaRegistryDigest"), expiresAt,
                 requiredText(node, "principal"), requiredText(node, "executionFingerprint"),
                 requiredText(node, "definitionDigest"), admissionIntentDigest,
-                packagePaths, configPaths, treePresent);
+                packagePaths, configPaths, treePresent, filePlansSha256, filePlansSize,
+                filePlansRecorded);
     }
 
     private void writeManifest(ManifestSnapshot manifest) throws IOException {
@@ -663,6 +714,10 @@ final class ManagedSourcePromotionStore {
         node.put("definitionDigest", manifest.definitionDigest());
         if (manifest.admissionIntentDigest() == null) node.putNull("admissionIntentDigest");
         else node.put("admissionIntentDigest", manifest.admissionIntentDigest());
+        node.put("filePlansIdentityRecorded", manifest.filePlansIdentityRecorded());
+        if (manifest.filePlansSha256() == null) node.putNull("filePlansSha256");
+        else node.put("filePlansSha256", manifest.filePlansSha256());
+        node.put("filePlansSize", manifest.filePlansSize());
         ArrayNode packagePaths = node.putArray("packageLogicalPaths");
         manifest.packageLogicalPaths().forEach(packagePaths::add);
         ArrayNode configPaths = node.putArray("configLogicalPaths");
@@ -731,7 +786,7 @@ final class ManagedSourcePromotionStore {
 
     private ManifestSnapshot snapshot(String jobId, String handle,
                                       LiveSourceIdentity.ValidatedExecutionIdentity approval,
-                                      State state, boolean treePresent) {
+                                      State state, boolean treePresent, FilePlansIdentity filePlans) {
         return new ManifestSnapshot(jobId, handle, approval.sourceDigest(), state, approval.packageId(),
                 approval.packageRegistryRevision(), approval.packageRegistryGeneration(),
                 approval.globalConfigPath(), approval.environment(), approval.serverVersion(),
@@ -739,7 +794,8 @@ final class ManagedSourcePromotionStore {
                 approval.workerSchemaRegistryDigest() == null ? "" : approval.workerSchemaRegistryDigest(),
                 approval.expiresAt(), approval.principal(),
                 approval.executionFingerprint(), approval.definitionDigest(), null,
-                approval.packageLogicalPaths(), approval.configLogicalPaths(), treePresent);
+                approval.packageLogicalPaths(), approval.configLogicalPaths(), treePresent,
+                filePlans.sha256(), filePlans.size(), true);
     }
 
     private static ManifestSnapshot copyState(ManifestSnapshot source, State state, boolean treePresent) {
@@ -748,7 +804,8 @@ final class ManagedSourcePromotionStore {
                 source.globalConfigPath(), source.environment(), source.serverVersion(), source.serverCommit(),
                 source.workerSchemaRegistryDigest(), source.expiresAt(), source.principal(),
                 source.executionFingerprint(), source.definitionDigest(), source.admissionIntentDigest(),
-                source.packageLogicalPaths(), source.configLogicalPaths(), treePresent);
+                source.packageLogicalPaths(), source.configLogicalPaths(), treePresent,
+                source.filePlansSha256(), source.filePlansSize(), source.filePlansIdentityRecorded());
     }
 
     private static ManifestSnapshot copyOwned(ManifestSnapshot source, OwnershipIntent intent) {
@@ -757,7 +814,8 @@ final class ManagedSourcePromotionStore {
                 source.globalConfigPath(), source.environment(), source.serverVersion(), source.serverCommit(),
                 source.workerSchemaRegistryDigest(), source.expiresAt(), source.principal(),
                 source.executionFingerprint(), source.definitionDigest(), intent.admissionIntentDigest(),
-                source.packageLogicalPaths(), source.configLogicalPaths(), true);
+                source.packageLogicalPaths(), source.configLogicalPaths(), true,
+                source.filePlansSha256(), source.filePlansSize(), source.filePlansIdentityRecorded());
     }
 
     private static List<String> readPaths(JsonNode node, String name) throws IOException {
@@ -795,10 +853,21 @@ final class ManagedSourcePromotionStore {
     }
 
     private static long requiredLong(JsonNode node, String field) throws IOException {
+        return requiredLong(node, field, 0L);
+    }
+
+    private static long requiredLong(JsonNode node, String field, long minimum) throws IOException {
         JsonNode value = node.get(field);
-        if (value == null || !value.canConvertToLong() || value.asLong() < 0)
+        if (value == null || !value.canConvertToLong() || value.asLong() < minimum)
             throw new IOException("Managed-source metadata field is invalid: " + field);
         return value.asLong();
+    }
+
+    private static boolean requiredBoolean(JsonNode node, String field) throws IOException {
+        JsonNode value = node.get(field);
+        if (value == null || !value.isBoolean())
+            throw new IOException("Managed-source metadata field is invalid: " + field);
+        return value.asBoolean();
     }
 
     private static void requireCandidateMatches(FinalizedCandidate candidate, ManifestSnapshot manifest)
@@ -808,7 +877,10 @@ final class ManagedSourcePromotionStore {
         requireDigest(candidate.sourceDigest());
         if (!candidate.jobId().equals(manifest.jobId()) || !candidate.handle().equals(manifest.handle())
                 || !MessageDigest.isEqual(candidate.sourceDigest().getBytes(java.nio.charset.StandardCharsets.US_ASCII),
-                manifest.sourceDigest().getBytes(java.nio.charset.StandardCharsets.US_ASCII)))
+                manifest.sourceDigest().getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+                || (manifest.filePlansIdentityRecorded()
+                        && !sameFilePlansIdentity(candidate.filePlansSha256(), candidate.filePlansSize(),
+                                manifest.filePlansSha256(), manifest.filePlansSize())))
             throw new IOException("Managed-source handle does not match its Job ownership binding");
     }
 
@@ -840,7 +912,9 @@ final class ManagedSourcePromotionStore {
                 || !sameDigest(intent.sourceDigest(), proof.sourceDigest())
                 || !sameDigest(intent.admissionIntentDigest(), proof.admissionIntentDigest())
                 || !sameDigest(intent.executionFingerprint(), proof.executionFingerprint())
-                || !sameDigest(intent.definitionDigest(), proof.definitionDigest()))
+                || !sameDigest(intent.definitionDigest(), proof.definitionDigest())
+                || !sameFilePlansIdentity(intent.filePlansSha256(), intent.filePlansSize(),
+                        proof.filePlansSha256(), proof.filePlansSize()))
             throw new IOException("H2 ownership readback does not match the exact managed-source intent");
     }
 
@@ -880,9 +954,100 @@ final class ManagedSourcePromotionStore {
     private void verifyCapturedTree(ManifestSnapshot manifest, OwnershipIntent intent,
             LiveSourceIdentity.ValidatedExecutionIdentity approval) throws IOException {
         requireManagedTree(manifest, intent);
+        if (!manifest.filePlansIdentityRecorded())
+            throw new IOException("Managed-source file-plan identity was not durably recorded");
+        if (!sameFilePlansIdentity(intent.filePlansSha256(), intent.filePlansSize(),
+                manifest.filePlansSha256(), manifest.filePlansSize()))
+            throw new IOException("Managed-source file-plan identity does not match its ownership binding");
         Path tree = managedDirectory.resolve(intent.handle());
         LiveSourceIdentity.verifyOwnedCaptured(approval, tree.resolve("package"),
                 tree.resolve("config"), new VerifiedOwnedCapture(intent));
+        // The plans payload sits outside the selected Package/Config digest, so its exact
+        // bytes are verified against the durable manifest/intent identity here, never
+        // against a launch-time checksum recomputed from the payload itself.
+        requireFilePlansIdentity(tree, manifest.filePlansSha256(), manifest.filePlansSize());
+    }
+
+    /** Approved compiled-plan identity: null digest + FILE_PLANS_ABSENT means none approved. */
+    record FilePlansIdentity(String sha256, long size) { }
+
+    private static void validateFilePlansIdentity(String sha256, long size, boolean unknownAllowed) {
+        boolean absent = sha256 == null && size == FILE_PLANS_ABSENT;
+        boolean present = sha256 != null && sha256.matches(DIGEST_PATTERN)
+                && size >= 1 && size <= MAX_FILE_PLANS_BYTES;
+        boolean unknown = unknownAllowed && sha256 == null && size == FILE_PLANS_UNKNOWN;
+        if (!absent && !present && !unknown)
+            throw new IllegalArgumentException("Managed-source file-plan identity is invalid");
+    }
+
+    static boolean sameFilePlansIdentity(String leftDigest, long leftSize,
+                                         String rightDigest, long rightSize) {
+        if (leftSize != rightSize) return false;
+        if (leftDigest == null || rightDigest == null) return leftDigest == rightDigest;
+        return sameDigest(leftDigest, rightDigest);
+    }
+
+    /** Digests the staged plans payload (if any) before promotion records its identity. */
+    private static FilePlansIdentity captureFilePlansIdentity(Path tree) throws IOException {
+        requireExactTreeEntries(tree, true);
+        Path plans = tree.resolve(FILE_PLANS_NAME);
+        if (!Files.exists(plans, LinkOption.NOFOLLOW_LINKS))
+            return new FilePlansIdentity(null, FILE_PLANS_ABSENT);
+        return digestFilePlans(plans);
+    }
+
+    /** Fails closed unless the tree's plans payload exactly matches the durable identity. */
+    private static void requireFilePlansIdentity(Path tree, String expectedSha256, long expectedSize)
+            throws IOException {
+        requireExactTreeEntries(tree, expectedSha256 != null);
+        if (expectedSha256 == null) return;
+        FilePlansIdentity actual = digestFilePlans(tree.resolve(FILE_PLANS_NAME));
+        if (!sameFilePlansIdentity(expectedSha256, expectedSize, actual.sha256(), actual.size()))
+            throw new IOException("Managed-source file plans do not match the durable ownership identity");
+    }
+
+    private static FilePlansIdentity digestFilePlans(Path plans) throws IOException {
+        if (Files.isSymbolicLink(plans) || !Files.isRegularFile(plans, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Managed-source file plans are unavailable");
+        verifyPrivateFile(plans);
+        long size = Files.size(plans);
+        if (size < 1 || size > MAX_FILE_PLANS_BYTES)
+            throw new IOException("Managed-source file plans are unavailable or oversized");
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (java.security.NoSuchAlgorithmException unavailable) {
+            throw new IOException("SHA-256 is unavailable", unavailable);
+        }
+        long total = 0;
+        byte[] buffer = new byte[8192];
+        try (java.io.InputStream input = Files.newInputStream(plans, LinkOption.NOFOLLOW_LINKS)) {
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                total += count;
+                if (total > MAX_FILE_PLANS_BYTES)
+                    throw new IOException("Managed-source file plans are unavailable or oversized");
+                digest.update(buffer, 0, count);
+            }
+        }
+        if (total != size)
+            throw new IOException("Managed-source file plans changed while being verified");
+        return new FilePlansIdentity(java.util.HexFormat.of().formatHex(digest.digest()), total);
+    }
+
+    /** The owned tree contains exactly package/, config/ and optionally file-plans.bin. */
+    private static void requireExactTreeEntries(Path tree, boolean plansMayBePresent) throws IOException {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(tree)) {
+            for (Path entry : entries) names.add(entry.getFileName().toString());
+        }
+        java.util.Set<String> expected = plansMayBePresent
+                ? java.util.Set.of("package", "config", FILE_PLANS_NAME)
+                : java.util.Set.of("package", "config");
+        boolean plansPresent = names.contains(FILE_PLANS_NAME);
+        if (!names.containsAll(java.util.Set.of("package", "config"))
+                || !expected.containsAll(names)
+                || (!plansMayBePresent && plansPresent))
+            throw new IOException("Managed-source tree contains unexpected entries");
     }
 
     private void requireManagedTree(ManifestSnapshot manifest, OwnershipIntent intent) throws IOException {

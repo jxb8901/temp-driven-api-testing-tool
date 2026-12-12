@@ -168,7 +168,7 @@ class ManagedWorkerSourceResolverTest {
                 ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                 new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(),intent.handle(),
                         intent.sourceDigest(),intent.admissionIntentDigest(),intent.executionFingerprint(),
-                        intent.definitionDigest()));
+                        intent.definitionDigest(),intent.filePlansSha256(),intent.filePlansSize()));
     }
 
     private JobStore jobStore(Path data) throws Exception {
