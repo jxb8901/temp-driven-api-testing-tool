@@ -183,6 +183,7 @@ class ManagedWorkerSourceResolverTest {
         att.server.api.WorkerRequest request=new att.server.api.WorkerRequest();
         request.command="run";
         request.environment=approval.environment();
+        request.caseIds=java.util.List.of("suite.C1");
         Job job=new Job(jobId,"run","pkg",approval.principal(),request,
                 new JobEvents(Files.createTempFile("managed-worker-events-",".jsonl"),32));
         job.executionSpec=new JobExecutionSpec(definition,"a".repeat(64),null).json();
