@@ -1,6 +1,6 @@
 # Phase 3C managed Worker source handoff
 
-Status: review proposal for #451. The current code only constructs an uncalled Linux command-plan candidate and keeps the existing Worker fail-closed boundary. It adds no managed Worker resolver, Job admission, dispatch, or production OS-isolation path.
+Status: review proposal for #451. The current code refuses to produce a managed-direct Worker command plan on every platform and keeps the existing v1/v2 archive boundary unchanged. It adds no managed Worker resolver, Job admission, dispatch, or production OS-isolation path.
 
 ## One source identity
 
@@ -26,22 +26,21 @@ ManagedWorkerSourceHandoff {
 
 The #480 owner record is authoritative for the Job/handle/`sourceDigest` binding. The trusted resolver must also load and verify the exact approved execution definition and admission intent from the persisted Job record; those values are not caller-supplied roots or another digest. A resolver returns canonical Package and Config roots only from a durable `OWNED` record. The Worker reuses the canonical #449/#484 selected-closure verifier for namespace, bytes, and modes. The verifier used after ownership must not apply the admission expiry check.
 
-## Isolation plan and platform limits
+## Isolation gate and platform limits
 
-`SourceSnapshotIsolation.managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory)` is package-private and has no production caller.
+`SourceSnapshotIsolation.managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory)` is package-private, has no production caller, and returns no command on any platform.
 
-- Direct managed-root planning fails closed on macOS. The prior allow-by-default candidate profile only denied writes below the source subtree; it did not establish protection for ancestors, managed-store metadata, other Jobs, or the writable-output scope.
-- Linux can produce an uncalled bubblewrap argument candidate with a read-only filesystem view, a separate writable output mount, and isolated `/tmp`. This command vector is not proof of OS enforcement, and this helper does not validate the managed-store root or prove that the writable output belongs to this Job. The output root must come from trusted per-Job Server state; direct-mode support remains gated on a proven managed-store/metadata boundary and actual descendant/alias/output tests.
-- Unsupported platforms, incomplete Package/Config root layouts, and output paths overlapping the managed tree fail closed.
+- Managed-direct planning fails closed on macOS and Linux. The previous Linux candidate mounted the host filesystem read-only, which did not hide other Jobs or metadata, and accepted a writable output path without proving Job ownership. The helper now emits no launch arguments until a trusted resolver can prove the exact owned handle, full managed-store visibility boundary, and per-Job output scope.
+- Unsupported platforms, incomplete Package/Config root layouts, and output paths overlapping the selected managed tree also fail closed.
 
-The focused plan tests inspect arguments with disposable directories and fake sandbox executables. They do not start bubblewrap, modify files through a sandbox, or prove ancestor, metadata, cross-Job, alias, output, or descendant isolation. Actual platform enforcement and representative queued/long-running RUN/DEBUG/LOAD acceptance remain #474 integration gates.
+Focused policy tests use disposable directories to verify Linux and macOS direct plans are refused, plus unsupported-platform and malformed-root rejection. They do not start a Worker or sandbox, or prove ancestor, metadata, cross-Job, alias, output, or descendant isolation. Actual platform enforcement and representative queued/long-running RUN/DEBUG/LOAD acceptance remain #474 integration gates.
 
 ## Integration gates
 
 1. #480 must persist the exact approved execution definition and admission intent with the Job/handle/`sourceDigest` binding, and confirm durable ownership before queue exposure.
 2. #484 must expose an integrity verifier independent of admission expiry while preserving the existing admission-expiry check before ownership.
 3. #451 must resolve only durable `OWNED` sources, verify the shared logical `sourceDigest`, derive roots from trusted storage, and leave v1/v2 archive handling and fail-closed downgrade checks intact.
-4. #474 must prove the real OS boundary, allowed per-Job outputs, parent/store metadata protection, descendant quiescence, and cleanup behavior. macOS remains unsupported until its boundary is established; Linux plan tests alone do not enable product execution.
+4. #474 must prove the real OS boundary, allowed per-Job outputs, parent/store metadata protection, descendant quiescence, and cleanup behavior. Managed-direct mode remains unavailable on both macOS and Linux until those boundaries are established.
 5. Connect every local RUN/DEBUG/LOAD dispatch path only after those contracts exist. No public endpoint, feature switch, new digest/manifest, live-source fallback, Job creation from this helper, or production dispatch is part of this checkpoint.
 
 The earlier hosted `ServerJobStorageTest.failedOptionalLoadReportRetriesDoNotFenceAgeManualOrStorageRetention` failure is still unclassified against a baseline and is not waived.

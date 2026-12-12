@@ -107,20 +107,18 @@ public final class SourceSnapshotIsolation {
     }
 
     /**
-     * Builds an uncalled Linux command-plan candidate for a direct managed source tree.
-     * Direct managed-source planning fails closed on macOS until its store and Job-output
-     * protection boundary is proven. This method does not authorize, start, or verify a process.
+     * Refuses direct managed-source planning until trusted ownership and store/output isolation
+     * are integrated. This method does not authorize, start, or verify a process.
      */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
                                            Path outputDirectory) throws IOException {
         return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
-                System.getProperty("os.name", ""), null, null);
+                System.getProperty("os.name", ""));
     }
 
-    /** Package-private test seam for Linux plan inspection; does not run or prove the sandbox. */
+    /** Package-private policy seam; it never produces a Worker launch command. */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
-                                           Path outputDirectory, String operatingSystem,
-                                           Path macSandbox, Path bubblewrap) throws IOException {
+                                           Path outputDirectory, String operatingSystem) throws IOException {
         if (workerCommand == null || workerCommand.isEmpty())
             throw new IllegalArgumentException("A Worker command is required");
         Path source = requiredDirectory(managedSourceDirectory, "managed source");
@@ -132,66 +130,12 @@ public final class SourceSnapshotIsolation {
         if (overlaps(source, output))
             throw new IOException("Managed source paths overlap a writable Worker output path");
 
-        List<String> command = new ArrayList<String>();
         String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
-        List<String> effectiveWorkerCommand = new ArrayList<String>(workerCommand);
-        if (os.contains("mac")) {
+        if (os.contains("mac"))
             throw new IOException("Direct managed-source isolation is unsupported on macOS until the managed-store and Job-output protection boundary is proven");
-        } else if (os.contains("linux")) {
-            if (effectiveWorkerCommand.get(0).isEmpty())
-                throw new IOException("Unable to identify the Worker Java executable");
-            boolean tempConfigured = false;
-            for (int index = 1; index < effectiveWorkerCommand.size(); index++) {
-                if (effectiveWorkerCommand.get(index).startsWith("-Djava.io.tmpdir=")) {
-                    effectiveWorkerCommand.set(index, "-Djava.io.tmpdir=/tmp");
-                    tempConfigured = true;
-                    break;
-                }
-            }
-            if (!tempConfigured) effectiveWorkerCommand.add(1, "-Djava.io.tmpdir=/tmp");
-            Path bwrap = bubblewrap == null
-                    ? executableOnPath("bwrap", "Linux Worker source sandbox (bubblewrap)")
-                    : executable(bubblewrap, "Linux Worker source sandbox (bubblewrap)");
-            command.add(bwrap.toString());
-            command.add("--die-with-parent");
-            command.add("--new-session");
-            command.add("--unshare-user");
-            command.add("--unshare-pid");
-            command.add("--disable-userns");
-            command.add("--cap-drop");
-            command.add("ALL");
-            command.add("--ro-bind");
-            command.add("/");
-            command.add("/");
-            command.add("--dev");
-            command.add("/dev");
-            command.add("--proc");
-            command.add("/proc");
-            command.add("--tmpfs");
-            command.add("/tmp");
-            command.add("--bind");
-            command.add(output.toString());
-            command.add(output.toString());
-            command.add("--ro-bind");
-            command.add(source.toString());
-            command.add(source.toString());
-            appendWorkerExecutableMount(command, effectiveWorkerCommand, acceptedPackage);
-            appendWorkerClasspathMounts(command, effectiveWorkerCommand, acceptedPackage);
-            command.add("--chdir");
-            command.add(acceptedPackage.toString());
-            command.add("--");
-            appendWorkerCommand(command, effectiveWorkerCommand);
-        } else {
-            throw new IOException("Managed source command planning requires a supported OS sandbox; this platform is not supported");
-        }
-
-        int separator = command.indexOf("--");
-        int workerIndex = separator < 0 ? command.lastIndexOf(effectiveWorkerCommand.get(0)) : separator + 1;
-        if (workerIndex < 0 || workerIndex >= command.size()
-                || !effectiveWorkerCommand.get(0).equals(command.get(workerIndex)))
-            throw new IOException("Unable to identify the Worker Java executable");
-        command.add(workerIndex + 1, "-D" + WORKER_PROPERTY + "=" + PROPERTY_VALUE);
-        return command;
+        if (os.contains("linux"))
+            throw new IOException("Direct managed-source isolation is unavailable until trusted Job ownership, full managed-store confidentiality, and per-Job output boundaries are enforced");
+        throw new IOException("Managed source command planning requires a supported OS sandbox and a verified Job ownership boundary");
     }
 
     public static boolean workerBoundaryDeclared() {

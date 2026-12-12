@@ -76,31 +76,28 @@ class SourceSnapshotIsolationTest {
         Files.createDirectories(managed.resolve("package"));
         Files.createDirectories(managed.resolve("config"));
         Path output = Files.createDirectories(temporary.resolve("mac-managed-output"));
-        Path fakeSandbox = executable(temporary.resolve("mac-sandbox-exec"));
 
         java.io.IOException failure = assertThrows(java.io.IOException.class, () ->
                 SourceSnapshotIsolation.managedCommandPlan(
-                        Arrays.asList("/bin/echo", "synthetic"), managed, output,
-                        "Mac OS X", fakeSandbox, null));
+                        Arrays.asList("/bin/echo", "synthetic"), managed, output, "Mac OS X"));
 
         assertTrue(failure.getMessage().contains("macOS"),
-                "A candidate sandbox executable does not establish protected managed-store access");
+                "Managed direct-source planning must remain unavailable until its store boundary is proven");
     }
 
-    @Test void linuxManagedSourceCommandPlanReadOnlyBindsTheManagedTreeAndKeepsOutputWritable() throws Exception {
+    @Test void managedLinuxCommandPlanFailsClosedUntilOwnedOutputAndStoreVisibilityAreEnforced() throws Exception {
         Path managed = Files.createDirectories(temporary.resolve("linux-managed-source"));
         Files.createDirectories(managed.resolve("package"));
         Files.createDirectories(managed.resolve("config"));
-        Path output = Files.createDirectories(temporary.resolve("linux-managed-output"));
-        Path fakeBubblewrap = executable(temporary.resolve("bwrap"));
-        List<String> command = SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo", "synthetic"), managed, output, "Linux", null, fakeBubblewrap);
+        Path output = Files.createDirectories(temporary.resolve("linux-store-sibling-output"));
 
-        assertTrue(command.get(0).endsWith("/bwrap"));
-        assertTrue(hasReadOnlyBind(command, managed.toRealPath(), managed.toRealPath()));
-        assertTrue(hasWritableBind(command, output.toRealPath(), output.toRealPath()));
-        assertTrue(command.contains("-Djava.io.tmpdir=/tmp"));
-        assertTrue(command.contains("-D" + SourceSnapshotIsolation.WORKER_PROPERTY + "=os-read-only-v1"));
+        java.io.IOException failure = assertThrows(java.io.IOException.class, () ->
+                SourceSnapshotIsolation.managedCommandPlan(
+                        Arrays.asList("/bin/echo", "synthetic"), managed, output, "Linux"));
+
+        assertTrue(failure.getMessage().contains("trusted Job ownership"));
+        assertTrue(failure.getMessage().contains("managed-store confidentiality"));
+        assertTrue(failure.getMessage().contains("per-Job output"));
     }
 
     @Test void managedSourceCommandPlanFailsClosedForUnsupportedPlatformsAndOverlappingOutput() throws Exception {
@@ -110,20 +107,12 @@ class SourceSnapshotIsolationTest {
         Path output = Files.createDirectories(temporary.resolve("unsupported-output"));
         Path overlappingOutput = Files.createDirectories(managed.resolve("worker-output"));
         Path incomplete = Files.createDirectories(temporary.resolve("incomplete-managed-source/package")).getParent();
-        Path fakeBubblewrap = executable(temporary.resolve("bwrap"));
-
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo"), managed, output, "Windows", null, null));
+                Arrays.asList("/bin/echo"), managed, output, "Windows"));
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo"), managed, overlappingOutput, "Linux", null, fakeBubblewrap));
+                Arrays.asList("/bin/echo"), managed, overlappingOutput, "Linux"));
         assertThrows(java.io.IOException.class, () -> SourceSnapshotIsolation.managedCommandPlan(
-                Arrays.asList("/bin/echo"), incomplete, output, "Linux", null, fakeBubblewrap));
-    }
-
-    private static Path executable(Path path) throws Exception {
-        Files.write(path, "#!/bin/sh\nexit 0\n".getBytes(StandardCharsets.UTF_8));
-        assertTrue(path.toFile().setExecutable(true));
-        return path;
+                Arrays.asList("/bin/echo"), incomplete, output, "Linux"));
     }
 
     private static boolean hasReadOnlyBind(List<String> command, Path source, Path destination) {
@@ -135,12 +124,4 @@ class SourceSnapshotIsolationTest {
         return false;
     }
 
-    private static boolean hasWritableBind(List<String> command, Path source, Path destination) {
-        for (int index = 0; index + 2 < command.size(); index++) {
-            if ("--bind".equals(command.get(index))
-                    && source.toString().equals(command.get(index + 1))
-                    && destination.toString().equals(command.get(index + 2))) return true;
-        }
-        return false;
-    }
 }
