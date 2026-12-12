@@ -68,6 +68,23 @@ final class ManagedSourcePromotionStore {
         }
     }
 
+    enum ManifestIssueKind { UNSAFE_ENTRY, INVALID_HANDLE, UNREADABLE_OR_INVALID }
+
+    record ManifestIssue(String entryName, ManifestIssueKind kind) { }
+
+    /**
+     * Best-effort per-entry view for recovery tooling. Only validated manifests appear in
+     * {@code manifests}; issues retain their on-disk entries and must never be treated as
+     * absent, admissible, or safe to delete. Failure to enumerate the metadata directory
+     * itself still fails the whole operation.
+     */
+    record ManifestEnumeration(List<ManifestSnapshot> manifests, List<ManifestIssue> issues) {
+        ManifestEnumeration {
+            manifests = List.copyOf(manifests);
+            issues = List.copyOf(issues);
+        }
+    }
+
     private final Path root;
     private final Path stagingDirectory;
     private final Path managedDirectory;
@@ -206,14 +223,23 @@ final class ManagedSourcePromotionStore {
         return withLock(() -> readManifestUnlocked(handle));
     }
 
-    List<ManifestSnapshot> listManifests() throws IOException {
+    ManifestEnumeration listManifests() throws IOException {
         return withLock(() -> {
             List<Path> files = new ArrayList<>();
+            List<ManifestIssue> issues = new ArrayList<>();
             try (DirectoryStream<Path> entries = Files.newDirectoryStream(metadataDirectory, "*.json")) {
                 for (Path entry : entries) {
-                    if (Files.isSymbolicLink(entry) || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS))
-                        throw new IOException("Managed-source metadata entry is unsafe");
-                    files.add(entry);
+                    String filename = entry.getFileName().toString();
+                    try {
+                        if (Files.isSymbolicLink(entry)
+                                || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                            issues.add(new ManifestIssue(filename, ManifestIssueKind.UNSAFE_ENTRY));
+                            continue;
+                        }
+                        files.add(entry);
+                    } catch (SecurityException inaccessible) {
+                        issues.add(new ManifestIssue(filename, ManifestIssueKind.UNSAFE_ENTRY));
+                    }
                 }
             }
             files.sort(Comparator.comparing(path -> path.getFileName().toString()));
@@ -221,10 +247,19 @@ final class ManagedSourcePromotionStore {
             for (Path file : files) {
                 String filename = file.getFileName().toString();
                 String handle = filename.substring(0, filename.length() - ".json".length());
-                requireHandle(handle);
-                snapshots.add(readManifestUnlocked(handle));
+                try {
+                    requireHandle(handle);
+                } catch (IOException invalidHandle) {
+                    issues.add(new ManifestIssue(filename, ManifestIssueKind.INVALID_HANDLE));
+                    continue;
+                }
+                try {
+                    snapshots.add(readManifestUnlocked(handle));
+                } catch (IOException | SecurityException unreadable) {
+                    issues.add(new ManifestIssue(filename, ManifestIssueKind.UNREADABLE_OR_INVALID));
+                }
             }
-            return List.copyOf(snapshots);
+            return new ManifestEnumeration(snapshots, issues);
         });
     }
 

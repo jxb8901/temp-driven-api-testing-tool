@@ -39,6 +39,13 @@ does not persist absolute staging paths; restart recovery therefore retains any 
 staging tree and never guesses which capture it belongs to. A later explicit reconciler can
 quarantine the manifest, but cleanup still needs a separately approved policy.
 
+`listManifests()` returns validated snapshots alongside per-entry issue codes. An unreadable,
+malformed, unsafe, or invalidly named entry is reported without hiding other valid manifests;
+its bytes and any managed tree are left untouched. An issue is not equivalent to an absent
+candidate and cannot authorize admission. Failure to enumerate the metadata directory itself
+still fails the operation. This is only a safe enumeration primitive: it does not reconcile H2,
+quarantine entries, remove temporary metadata, or run a production recovery loop.
+
 Worker source roots must be resolved server-side only after checking the durable H2 binding,
 `OWNED` manifest state, handle, Job ID, digest, exact logical namespace, and captured-tree
 content/mode against the approved identity. No API in this slice returns a managed filesystem
@@ -46,6 +53,7 @@ path. The staged candidate can be discarded by its caller only before rename; af
 all failures retain the final tree and write `QUARANTINED` where possible.
 
 Focused tests here cover successful atomic promotion to `PENDING_DB`, restart metadata reading,
-quarantine retention, expiry after rename, and rejecting candidates outside the private staging
-root. They do not prove H2 crash recovery, OS lock behavior across processes, queue behavior,
-Worker root resolution, or filesystem guarantees on every supported deployment filesystem.
+quarantine retention, per-entry corrupt-manifest reporting without hiding healthy entries or
+changing suspect data, expiry after rename, and rejecting candidates outside the private
+staging root. They do not prove H2 crash recovery, OS lock behavior across processes, queue
+behavior, Worker root resolution, or filesystem guarantees on every supported deployment filesystem.

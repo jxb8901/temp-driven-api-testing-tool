@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -162,6 +164,37 @@ class LiveSourceStagingTest {
         assertTrue(quarantined.managedTreePresent(),"Quarantine retains the candidate for reconciliation");
     }
 
+    @Test void manifestEnumerationReportsCorruptEntryAndPreservesHealthyAndSuspectData() throws Exception {
+        Fixture fixture=fixture(temp.resolve("manifest-enumeration"));
+        Path managedRoot=temp.resolve("manifest-enumeration-store");
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(managedRoot);
+        ManagedSourcePromotionStore.FinalizedCandidate suspect=promoteFixture(
+                fixture,store,"J0123456789ABCDEF");
+        ManagedSourcePromotionStore.FinalizedCandidate healthy=promoteFixture(
+                fixture,store,"J1111111111111111");
+        Path suspectManifest=managedRoot.resolve("metadata").resolve(suspect.handle()+".json");
+        byte[] corruptBytes="{not-json\n".getBytes(StandardCharsets.UTF_8);
+        Files.write(suspectManifest,corruptBytes);
+
+        ManagedSourcePromotionStore.ManifestEnumeration enumeration=store.listManifests();
+
+        assertEquals(List.of(healthy.handle()),enumeration.manifests().stream()
+                .map(ManagedSourcePromotionStore.ManifestSnapshot::handle).toList());
+        assertEquals(1,enumeration.issues().size());
+        assertEquals(suspect.handle()+".json",enumeration.issues().get(0).entryName());
+        assertEquals(ManagedSourcePromotionStore.ManifestIssueKind.UNREADABLE_OR_INVALID,
+                enumeration.issues().get(0).kind());
+        assertArrayEquals(corruptBytes,Files.readAllBytes(suspectManifest),
+                "Enumeration reports corrupt metadata without modifying or deleting it");
+        assertThrows(IOException.class,()->store.inspect(suspect.handle()),
+                "An unreadable manifest cannot be inspected as an admissible candidate");
+        ManagedSourcePromotionStore.ManifestSnapshot healthyManifest=store.inspect(healthy.handle());
+        assertEquals(ManagedSourcePromotionStore.State.PENDING_DB,healthyManifest.state());
+        assertTrue(healthyManifest.managedTreePresent());
+        assertTrue(Files.isDirectory(managedRoot.resolve("managed").resolve(suspect.handle())),
+                "The suspect managed tree is retained for reconciliation");
+    }
+
     @Test void expiryAfterAtomicMoveQuarantinesAndRetainsCandidate() throws Exception {
         Fixture fixture=fixture(temp.resolve("promotion-expiry"));
         Instant expiresAt=NOW.plusSeconds(2);
@@ -176,7 +209,9 @@ class LiveSourceStagingTest {
                             new AdvancingClock(NOW,Duration.ofSeconds(1))));
         }
         assertFalse(Files.exists(stagedPath),"The staging name has moved even though final approval expired");
-        List<ManagedSourcePromotionStore.ManifestSnapshot> manifests=store.listManifests();
+        ManagedSourcePromotionStore.ManifestEnumeration enumeration=store.listManifests();
+        assertTrue(enumeration.issues().isEmpty());
+        List<ManagedSourcePromotionStore.ManifestSnapshot> manifests=enumeration.manifests();
         assertEquals(1,manifests.size());
         assertEquals(ManagedSourcePromotionStore.State.QUARANTINED,manifests.get(0).state());
         assertEquals(approval.sourceDigest(),manifests.get(0).sourceDigest());
@@ -195,7 +230,8 @@ class LiveSourceStagingTest {
             assertThrows(IOException.class,()->store.promote("J0123456789ABCDEF",staged,approval,
                     fixture.context,fixedClock()));
             assertTrue(Files.exists(stagedPath),"A rejected candidate remains under its caller-owned staging path");
-            assertTrue(store.listManifests().isEmpty());
+            assertTrue(store.listManifests().manifests().isEmpty());
+            assertTrue(store.listManifests().issues().isEmpty());
         }
         assertFalse(Files.exists(stagedPath),"The caller can still clean its unpromoted candidate");
     }
@@ -212,6 +248,16 @@ class LiveSourceStagingTest {
         ResolvedLiveSourceContext context=new ResolvedLiveSourceContext("pkg",packageRoot,"registry-1",9,
                 configRoot,config,"SIT",null,"4.7.0","commit-a","schema-a");
         return new Fixture(packageRoot,configRoot,config,context);
+    }
+
+    private ManagedSourcePromotionStore.FinalizedCandidate promoteFixture(Fixture fixture,
+            ManagedSourcePromotionStore store,String jobId) throws Exception {
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(
+                fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,store.stagingParent(),fixedClock())) {
+            return store.promote(jobId,staged,approval,fixture.context,fixedClock());
+        }
     }
 
     private static LiveSourceIdentity.ValidatedExecutionIdentity approval(Fixture fixture,List<String> packagePaths,
