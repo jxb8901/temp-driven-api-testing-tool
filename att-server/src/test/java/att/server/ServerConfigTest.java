@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ServerConfigTest {
@@ -46,6 +47,32 @@ class ServerConfigTest {
         assertTrue(ServerConfig.load(file).centralConfigurationEditingEnabled);
         Files.writeString(file,"server:\n  dataDir: "+yaml(temp.resolve("central-config-data"))+"\n  centralConfigurationEditingEnabled: 'true'\n"+tail);
         assertThrows(IllegalArgumentException.class,()->ServerConfig.load(file));
+    }
+
+    @Test void legacySourceEditingFlagsAndEnvironmentPolicyRemainParsedAndEnforced() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("legacy-policy-packages"));
+        Path shared=Files.createDirectory(allowed.resolve("shared"));
+        Path file=temp.resolve("legacy-policy-server.yaml");
+        Files.writeString(file,"server:\n  dataDir: "+yaml(temp.resolve("legacy-policy-data"))+"\n"
+                +"  centralConfigurationEditingEnabled: true\n  packageConfiguration:\n"
+                +"    sourceEditingEnabled: true\n    allowedEnvironments: [SIT, UAT]\n"
+                +"    requireExplicitEnvironments: [UAT]\nworkers: {}\npackages:\n"
+                +"  allowedRoots: ["+yaml(allowed)+"]\n  entries:\n    shared:\n"
+                +"      path: "+yaml(shared)+"\n      editors: [alice]\n");
+
+        ServerConfig parsed=ServerConfig.load(file);
+        assertTrue(parsed.centralConfigurationEditingEnabled);
+        assertTrue(parsed.packageConfiguration.sourceEditingEnabled);
+        assertEquals(List.of("alice"),parsed.packageEditors.get("shared"));
+        assertEquals(Set.of("sit","uat"),parsed.packageConfiguration.allowedEnvironments);
+        assertEquals(Set.of("uat"),parsed.packageConfiguration.requireExplicitEnvironments);
+
+        parsed.packageConfiguration.authorizeEnvironment("sit",false);
+        parsed.packageConfiguration.authorizeEnvironment("UAT",true);
+        assertThrows(PackageConfigurationPolicy.EnvironmentDeniedException.class,
+                ()->parsed.packageConfiguration.authorizeEnvironment("UAT",false));
+        assertThrows(PackageConfigurationPolicy.EnvironmentDeniedException.class,
+                ()->parsed.packageConfiguration.authorizeEnvironment("PROD",true));
     }
 
     @Test void eventJournalByteBudgetDefaultsAndRejectsOutOfRangeValues() throws Exception {
