@@ -284,7 +284,8 @@ describe('Explorer source viewer', () => {
       expect(container.textContent).toContain('Current source identityStale');
       await act(async () => root.render(app('alice:USER:session-2:policy-1')));
       await settle();
-      expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+      expect(container.textContent).not.toContain('Current source identity');
+      expect(container.querySelector('[aria-label="Safe effective Debug preview"]')).toBeNull();
       await refreshAndValidate();
       expect(container.textContent).toContain('Current source identityUnknown outside this validation');
       await refreshAndValidate();
@@ -293,8 +294,64 @@ describe('Explorer source viewer', () => {
       window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}#route-two`);
       await act(async () => root.render(app('alice:USER:session-2:policy-1')));
       await settle();
-      expect(container.textContent).toContain('Current source identityUnknown outside this validation');
+      expect(container.textContent).not.toContain('Current source identity');
+      expect(container.querySelector('[aria-label="Safe effective Debug preview"]')).toBeNull();
+      expect(container.textContent).toContain('The validation context changed. Validate the Debug input again before starting.');
       expect(submitRun).not.toHaveBeenCalled();
+      expect(submitDebug).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, '', originalUrl);
+    }
+  });
+
+  it.each([
+    ['authenticated session', (setAuth: (key: string) => void) => setAuth('alice:USER:session-2:policy-1')],
+    ['route hash', () => window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}#route-two`)],
+  ])('drops a pending Debug validation when the %s changes before it responds', async (_scope, changeScope) => {
+    const template = resource('template', 'checkout');
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const pending = deferred<{ draftId: string; previewYaml: string; expiresAt: string }>();
+    const previewRun = vi.fn()
+      .mockImplementationOnce(() => pending.promise)
+      .mockImplementation(async () => ({ draftId: 'R-new-scope', previewYaml: 'scope: new', expiresAt }));
+    const submitRun = vi.fn(async () => ({ jobId: 'JOB-new' }));
+    const submitDebug = vi.fn(async () => ({ jobId: 'must-not-run' }));
+    const getDebugForm = vi.fn(async () => ({ target: { type: 'template' as const, id: 'checkout' }, input: {} }));
+    const api = apiWith({
+      listResources: vi.fn(async () => ({ items: [template], total: 1, nextCursor: null })),
+      getResource: vi.fn(async () => ({ resource: template, definition: { name: 'Checkout' } })),
+      getDebugForm, previewRun, submitRun, submitDebug,
+    });
+    let authContextKey = 'alice:USER:session-1:policy-1';
+    const app = () => <AppShellContext.Provider value={{ authContextKey } as never}><ExplorerPage
+      api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'checkout' }} environment="UAT"
+      registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} /></AppShellContext.Provider>;
+    const originalUrl = window.location.href;
+    try {
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}#route-one`);
+      await render(app());
+      click(button('Run this target'));
+      await settle();
+      click(button('Validate and preview'));
+      await settle();
+      expect(button('Validating…').disabled).toBe(true);
+
+      changeScope(key => { authContextKey = key; });
+      await act(async () => root.render(app()));
+      await settle();
+      await act(async () => { pending.resolve({ draftId: 'R-old-scope', previewYaml: 'scope: old', expiresAt }); });
+      await settle();
+      expect(container.textContent).not.toContain('scope: old');
+      expect(container.querySelector('[aria-label="Safe effective Debug preview"]')).toBeNull();
+      expect(button('Validate and preview').disabled).toBe(false);
+
+      click(button('Validate and preview'));
+      await settle();
+      expect(container.textContent).toContain('scope: new');
+      click(button('Run Now'));
+      await settle();
+      expect(submitRun).toHaveBeenCalledTimes(1);
+      expect(submitRun).toHaveBeenCalledWith(expect.objectContaining({ draftId: 'R-new-scope' }));
       expect(submitDebug).not.toHaveBeenCalled();
     } finally {
       window.history.replaceState({}, '', originalUrl);

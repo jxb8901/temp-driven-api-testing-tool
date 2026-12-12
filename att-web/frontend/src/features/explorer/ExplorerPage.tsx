@@ -321,6 +321,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   listStateRef.current = { packageId, query, typeFilter, sortKey, sortDirection };
   const dirtyRef = useRef(false);
   const debugValidationGeneration = useRef(0);
+  const previewRequestSequence = useRef(0);
   const unregisterDirtyRef = useRef<(() => void) | null>(null);
   const detailIdentityKey = useRef('');
   const onRefreshRegistryRef = useRef(onRefreshRegistry);
@@ -329,6 +330,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   const liveSourceDraftRouteKind = api.previewRun ? 'run' : 'debug';
   const liveSourceIdentityScopeKey = JSON.stringify([window.location.hash, packageId, environment, selectedRouteKey,
     liveSourceDraftRouteKind, sessionEpoch, authContextKey]);
+  const previousLiveSourceIdentityScopeKey = useRef(liveSourceIdentityScopeKey);
   const identity = useMemo<ResourceIdentity | null>(() => resourceRoute && isResourceType(resourceRoute.type)
     ? { packageId, type: resourceRoute.type, resourceId: resourceRoute.resourceId } : null,
   [packageId, resourceRoute?.type, resourceRoute?.resourceId]);
@@ -347,6 +349,12 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
     lastValidatedLiveSourceApproval.current = null;
     liveSourceRefreshAckScope.current = null;
     setLiveSourceStatus(null);
+    if (previousLiveSourceIdentityScopeKey.current === liveSourceIdentityScopeKey) return;
+    previousLiveSourceIdentityScopeKey.current = liveSourceIdentityScopeKey;
+    // A validation issued under the previous route, session, or principal must not restore its draft.
+    debugValidationGeneration.current++; previewRequestSequence.current++;
+    setDraft(null); setPreviewLoading(false);
+    setDebugStatus(previous => previous ? 'The validation context changed. Validate the Debug input again before starting.' : previous);
   }, [liveSourceIdentityScopeKey]);
 
   useEffect(() => {
@@ -585,7 +593,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
       if (!controller.signal.aborted) { setDebugError(userError(error, 'Debug defaults')); setDebugStatus('Debug defaults are unavailable.'); }
     });
     return () => controller.abort();
-  }, [api, debugOpen, identity?.packageId, identity?.type, identity?.resourceId, environment, detail?.resourceId]);
+  }, [api, debugOpen, identity?.packageId, identity?.type, identity?.resourceId, environment, detail?.resourceId, sessionEpoch, authContextKey]);
 
   const setBusinessInput = (value: JsonObject) => {
     debugValidationGeneration.current++;
@@ -598,6 +606,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
     if (!debugForm || !identity) { setDebugError('Open Debug for a Template, Flow, or Tool first.'); return null; }
     if (!formValid) { setDebugError('Correct the typed fields or Advanced JSON before validating.'); return null; }
     const generation = ++debugValidationGeneration.current;
+    const previewRequest = ++previewRequestSequence.current;
     const refreshWasAcknowledged = liveSourceRefreshAckScope.current === liveSourceIdentityScopeKey;
     if (refreshWasAcknowledged) liveSourceRefreshAckScope.current = null;
     const previousValidated = lastValidatedLiveSourceApproval.current?.scopeKey === liveSourceIdentityScopeKey
@@ -629,8 +638,10 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
       });
       setDraft(nextDraft); setDebugStatus(nextDraft.redacted ? 'Validation passed. Sensitive preview values remain hidden.' : 'Validation passed.');
       return nextDraft;
-    } catch (error) { setDebugError(userError(error, 'Debug preview')); setDebugStatus('Debug preview failed.'); return null; }
-    finally { setPreviewLoading(false); }
+    } catch (error) {
+      if (generation !== debugValidationGeneration.current) return null;
+      setDebugError(userError(error, 'Debug preview')); setDebugStatus('Debug preview failed.'); return null;
+    } finally { if (previewRequest === previewRequestSequence.current) setPreviewLoading(false); }
   };
 
   const scheduleDebug = async () => {
