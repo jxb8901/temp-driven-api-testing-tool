@@ -1,0 +1,227 @@
+# Phase 4D test plan and Phase 5 migration handoff
+
+As of 2026-12-12. Scope: #453 only. This is a test plan and inventory, not Phase 4 acceptance, migration approval, or release authorization.
+
+## Checkpoint and decision
+
+| Item | Evidence |
+| --- | --- |
+| Repository and worktree | jxb8901/temp-driven-api-testing-tool; /Users/jeffrey/dev/att-issue-453-phase4d-test-plan |
+| Requested baseline | 4.7.0 branch at c46cd6fc98f45e5183365d7c57ba9e31ef42da11 |
+| Initial worktree state | Clean; branch codex/issue-453-phase4d-test-plan |
+| Local runtime | macOS 26.1 ARM64, Maven 3.9.16, host Java 26.0.1. Maven's frontend plugin provisioned Node 22.22.2 / npm 10.9.0 for its build. The repository parent POM still reports version 4.6.2 at this checkpoint. |
+| Phase 4 status | #485, #486, and #487 are open. No integrated Phase 4 candidate is present at the pinned baseline. |
+| Phase 3 handoff status | #474 is open. Its draft PR #478 is open and unmerged at head 1ceb5f01393cbb8b9ae5a1d67ea6b9ab2c58d3c1, based on 8c9992aa0a23999325a2cc74d6619a5a5e4d94ce. The PR body reports 9 synthetic harness tests at checkpoint 0a69256d6fc4a86971beb86079b96092e475fbcf. It explicitly leaves RUN, DEBUG, LOAD, Quick LOAD, scheduled occurrences, and strict/latest replay pending integration; it does not exercise H2, ServerRuntime submission, queue/Worker integration, OS sandbox enforcement, or a real WAR. The PR has no submitted reviews. |
+| Acceptance decision | NOT_RUN. Require independently reviewed 4A/4B/4C integration and a complete #474 handoff before Phase 4 acceptance. Do not infer Phase 3 acceptance from the synthetic harness. |
+
+PR #482's current handoff text also leaves managed-direct Worker dispatch disabled and names #474's OS-enforced isolation, sibling-store visibility, writable-output, and descendant-cleanup proof as outstanding. Treat that as a Phase 3 prerequisite owned by its current assignees; this task did not inspect or change Phase 3 branches.
+
+## Baseline checks run here
+
+These results characterize the requested baseline only. They do not test the Phase 4 deletion candidate.
+
+| Result | Command / evidence | Meaning |
+| --- | --- | --- |
+| PASS, baseline only | Command below | Full Maven reactor test-phase succeeded. The selected in-process servlet test passed 1/1. The Maven lifecycle also built the frontend and passed 63 Vitest files / 602 tests; bundle budget was 151172 / 153600 gzip bytes. The servlet fixture verified retired SUT Metrics POST/DELETE requests return 410 with ATT-SOURCE-AUTHORING-RETIRED, while an authorized reader GET returns 200, private/no-store, and redacts URL/token values. It used disposable test data and ran no Job or external service request. |
+| BLOCKED, baseline only | Command below | Embedded Tomcat could not bind its ephemeral localhost socket: java.net.SocketException: Operation not permitted. No HTTP request reached the fixture. This is a sandbox limitation, not a product failure. |
+| NOT_RUN | Packaged-WAR UI/API smoke, fresh/restart filesystem and H2 comparison, old archive read, active-owner cleanup, 4A/4B/4C candidate regression, migration, and formal acceptance | No integrated candidate was available. This task did not run real Jobs, mutate legacy data, reproduce faults/exploits, or run final acceptance. |
+
+Successful in-process servlet check:
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -B -Dtest=ApiServletIntegratedLimitsTest#sutMetricsRoutesEnforceAdminWritesBoundBodiesAndFilterSourcesForReaders -Dsurefire.failIfNoSpecifiedTests=false test
+~~~
+
+Embedded-Tomcat check attempted but blocked by the sandbox:
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -B -Dtest=AuthenticationIntegrationTest#retiredSourceAuthoringPreservesAuthenticationCsrfAndReadContracts -Dsurefire.failIfNoSpecifiedTests=false test
+~~~
+
+The local socket restriction means the embedded-Tomcat test cannot substitute for packaged runtime evidence. Maven test did not run Failsafe's ServerWarUiIT. Save test reports and sanitized output with the candidate SHA when these checks are rerun on an authorized host.
+
+## Test protocol
+
+### Preconditions
+
+1. Pin the exact integrated candidate SHA and record the merge SHAs for #485/#486/#487. Confirm those changes have independent reviews and that no uncommitted source edits are included.
+2. Link #474's actual integrated evidence and unresolved findings. Its owner must report the exact tested SHA, environment, packaged artifact, real workflow coverage, isolation/ownership evidence, and explicitly deferred tests. Missing evidence stays BLOCKED.
+3. Use a non-root account, a unique temporary ATT home, a temporary H2 data directory, copied/synthetic Package and Global Config fixtures, and non-production credentials. Use local inert fixture URLs only. Keep the original fixture and any legacy copy read-only.
+4. Do not run the actual migration, delete historical stores, submit real Jobs, run a LOAD, or reproduce a fault/exploit in this task. If a Phase 4 requirement cannot be established with a disposable unit/integration fixture, mark it BLOCKED and assign its future owner; do not turn a synthetic pass into production-path evidence.
+5. Record candidate SHA, WAR/distribution SHA-256, Java/Maven/Tomcat versions, test command, test IDs, environment, stdout/stderr, counts, and sanitized artifact paths. Do not retain credentials, source bodies, or secret values in evidence.
+
+### Test register
+
+| ID | Check and exact entry point | Prerequisites and expected evidence | Status at this checkpoint |
+| --- | --- | --- | --- |
+| P4D-00 | Pin and inspect candidate: git status --porcelain=v1; git rev-parse HEAD; git diff --check &lt;BASELINE_SHA&gt;..HEAD | Integrated 4A/4B/4C commits. Save exact SHA, clean status, review links, git diff --name-status, and symbol/call-site inventory. Count before/after classes, routes, writers, config options, DTO fields, dependencies, and modules; state why every remaining adapter/reader stays. Do not set an arbitrary line-count target. | BLOCKED: no integrated Phase 4 candidate |
+| P4D-01 | Build distribution: see command below | Save successful Maven summary, WAR at att-server/target/att-server-&lt;version&gt;.war, assembled modules/local/server archives under att-dist/target, and SHA-256 for each. This is a build check, not test or acceptance evidence. | NOT_RUN on candidate |
+| P4D-02 | Retired route/auth boundary: see command below | On a runner permitted to bind localhost, use old editing flags set true in the disposable config. Enumerate old Package and Config authoring/history/change-set URLs and authoring-only POST/DELETE routes; expect authenticated retired operations to return 410 / ATT-SOURCE-AUTHORING-RETIRED, with the existing unauthenticated/unauthorized auth boundary preserved. Capture route, role, method, status, error code, and before/after fixture inventory. | BLOCKED locally by Socket.bind restriction; baseline servlet subset passed |
+| P4D-03 | Safe read-only API behavior: rerun P4D-02 plus the in-process servlet check above | Exercise only GET views for registered Package and Shared Config, Manifest, source/visual/dependency, File-expression references, Testdata, Tool/Group, LOAD/SUT Metrics. Expected: successful authorized reads; Studio read-view paths use only GET; Refresh/Validate follow their documented non-publishing contract; no authoring endpoint requests, secret/server-path disclosure, or source publish/history write. Record request list, redaction assertions, and cache/auth headers. | PASS only for the baseline SUT catalog subset; full candidate matrix NOT_RUN |
+| P4D-04 | Studio read-only request contract: from att-web/frontend run command below | Store Vitest report. Expect all methods GET and no calls to authoring-source, change-sets, source-history, drafts, native-testcase-preview, editors, or retired resource mutation paths. Follow with the packaged UI route on the integrated candidate. | PASS as part of baseline frontend suite; candidate NOT_RUN |
+| P4D-05 | Packaged runtime smoke: see command below | Run only this packaged, non-root-context static/authenticated UI test on a runner that permits loopback. It must not invoke a Job or Schedule. Save WAR SHA, context path, role, requested URLs/statuses, and Tomcat stop result. Separately run P4D-02 on the same candidate to prove retired routes through the API contract. | BLOCKED on this Mac sandbox; not run against a Phase 4 candidate |
+| P4D-06 | Fresh scratch start/restart + source-store comparison | Use an empty scratch install and a separate sanitized legacy fixture. Capture the filesystem manifest and read-only H2 counts before first start, after read-only View/Refresh/Validate, after clean stop, and after restart. In the empty install expect no revision/history/archive writes from these operations. In the legacy copy expect every pre-existing legacy path/row and source byte to remain unchanged. Save both manifests, H2 query output, logs, and candidate SHA. | NOT_RUN; do not use production or real legacy data |
+| P4D-07 | Legacy readable paths | With a sanitized copy only, verify the documented reader can list historical Job/source provenance, permitted old archive-backed Job/Schedule/Replay records, artifacts and testcase XML snapshots. Verify missing/corrupt legacy source has an explicit error and never silently resolves latest source. Preserve live-versus-active divergence unchanged and report it; do not reconcile it. Save record IDs, status/error codes, archive digest, and file hashes. | NOT_RUN; wait for #474 and the integrated 4B reader boundary |
+| P4D-08 | Active Job ownership and cleanup without executing a Job | After #474 supplies integrated ownership evidence, use real temporary H2/JobStore and source-store fixtures with synthetic Job ownership metadata only; launch no Worker, Tool, descendant, or Job. Assert a queued/running fixture has one bound source tree and cannot be retargeted; terminal metadata alone does not release it while owner/process evidence remains; safe terminal + explicit quiescent owner release removes only that fixture tree. Record H2 owner rows, handle/digest, pre/post tree count/bytes, and cleanup result. Do not use fake OS PIDs to claim process-quiescence proof. | NOT_RUN; current #474 evidence is synthetic and does not prove the production ownership/cleanup boundary |
+| P4D-09 | Baseline-based regression classification | Compare equivalent #466 baseline and integrated candidate for directly affected read/auth/config, Validate, RUN/DEBUG/LOAD forms, Schedule/Replay readers, Job history/artifacts, CLI, and operational settings. Use PASS/FIXED/KNOWN-FAIL/BLOCKED/REGRESSION/EXPECTED REMOVAL exactly as #466 defines. | NOT_RUN; candidate absent |
+| P4D-10 | EN/ZH terminology and config audit | After #487, inspect API/DTO/schema/config/defaults/examples and English/Traditional Chinese docs. Confirm no supported editing/publication/active-revision knob can restore a writer; keep trusted roots, environment and auth policy, Job provenance, temporary limits, and required legacy-reader compatibility. Save changed-file list and key/field matrix. | BLOCKED pending #487 |
+| P4D-11 | Phase 4D decision | All directly affected contract, security and data-safety checks pass; no new/worsened/unclassified regression; any blocked row has a named owner and retest milestone. Phase 5 migration work is still separate and release remains unauthorized. | NOT_RUN |
+
+Exact future commands:
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -B -DskipTests -Datt.skipFrontendUnitTests=true -Datt.skipJava8ModuleTests=true -Datt.skipServerUnitTests=true -pl att-dist -am package
+~~~
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -B -Dtest=AuthenticationIntegrationTest#retiredSourceAuthoringPreservesAuthenticationCsrfAndReadContracts -Dsurefire.failIfNoSpecifiedTests=false test
+~~~
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+cd att-web/frontend
+npm ci
+npm test -- src/ReadOnlyStudio.test.tsx
+~~~
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -B -Datt.skipServerUnitTests=true -Datt.skipFrontendUnitTests=true -Datt.skipJava8ModuleTests=true -Dit.test=ServerWarUiIT#packagedWarServesAuthenticatedUiAssetsUnderNonRootContext verify
+~~~
+
+The Packaged-WAR selector is intentionally limited to the static/authenticated UI test; do not run the whole ServerWarUiIT class for this task because it also contains Job/LOAD/Schedule execution methods.
+
+For fixture-only ownership metadata checks after the #474 prerequisite is met, use the focused classes below only if they remain in the integrated candidate; replace selectors with the retained/replacement tests named by the 4B diff. These run against temporary H2 and source-store fixtures and must not start a Worker:
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -B -Dtest=JobSourceSnapshotOwnershipTest,JobStoreSourceSnapshotOwnershipTest,ManagedSourceOwnershipHandoffTest,ManagedSourceStartupRecoveryTest -Dsurefire.failIfNoSpecifiedTests=false test
+~~~
+
+Route families to enumerate in P4D-02 are the retired Package authoring-source, native-testcase-preview, change-sets and source-history paths; Config authoring-source, change-sets and source-history paths; and the authoring-only POST/DELETE routes under admin SUT Metrics sources, profiles, metric-sources, and groups. Include the legacy flags set true. For read-only coverage include File-expression references as well as the Package/Shared Config, Manifest, Source, Visual, Dependencies, Testdata, Tool/Group, LOAD and SUT Metrics views.
+
+### Scratch filesystem and H2 evidence recipe
+
+Use separate empty-install and legacy-copy scratch roots beneath /tmp. Keep evidence output outside the server data directory. Before and after each read-only run, produce sorted file lists and SHA-256 digests for:
+
+- Package and configured Global Config live roots;
+- sibling .&lt;source-root&gt;.att-source-revisions-* directories;
+- data/package-source-history;
+- data/job-source-closures (including any snapshots and lease records);
+- data/managed-sources and other Phase 3 owner-managed temporary trees.
+
+Use the read-only Python 3 command below before and after the same scratch operation. It hashes paths and file bytes without opening or changing the server DB. Record directory/file counts and total bytes per category. For a fresh install, source-revision, publication-history, and legacy archive counts must remain zero during View/Refresh/Validate. For a legacy copy, counts and per-file hashes must match before and after. A new temporary source tree is allowed only for an accepted active Job in a separately authorized fixture run; this task does not create one.
+
+~~~sh
+python3 - "$PACKAGE_ROOT" "$CONFIG_ROOT" "$DATA_DIR" "$EVIDENCE_DIR/source-state.json" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+package, config, data, output = map(Path, sys.argv[1:])
+categories = {
+    "package_live": [package],
+    "config_live": [config],
+    "source_revision_store": sorted(package.parent.glob(f".{package.name}.att-source-revisions-*"))
+        + sorted(config.parent.glob(f".{config.name}.att-source-revisions-*")),
+    "publication_history": [data / "package-source-history"],
+    "legacy_job_source": [data / "job-source-closures"],
+    "temporary_managed_source": [data / "managed-sources"],
+}
+result = {}
+for name, roots in categories.items():
+    entries = []
+    seen = set()
+    for root in roots:
+        if root in seen:
+            continue
+        seen.add(root)
+        if not root.exists() and not root.is_symlink():
+            entries.append({"path": str(root), "kind": "missing"})
+            continue
+        paths = [root]
+        if root.is_dir() and not root.is_symlink():
+            paths.extend(sorted(root.rglob("*")))
+        for path in paths:
+            rel = path.relative_to(root) if path != root else Path(".")
+            if path.is_symlink():
+                entries.append({"path": str(Path(root.name) / rel), "kind": "symlink"})
+            elif path.is_dir():
+                entries.append({"path": str(Path(root.name) / rel), "kind": "directory"})
+            elif path.is_file():
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                entries.append({"path": str(Path(root.name) / rel), "kind": "file",
+                                "bytes": path.stat().st_size, "sha256": digest})
+    files = [entry for entry in entries if entry["kind"] == "file"]
+    result[name] = {
+        "entries": entries,
+        "directory_count": sum(entry["kind"] == "directory" for entry in entries),
+        "file_count": len(files),
+        "file_bytes": sum(entry["bytes"] for entry in files),
+    }
+output.parent.mkdir(parents=True, exist_ok=True)
+output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+~~~
+
+The current JobStore H2 URL is jdbc:h2:file:&lt;dataDir&gt;/db/att-server; its file is normally db/att-server.mv.db. Query the closed scratch DB in H2 read-only mode and save deterministic, ordered results for:
+
+~~~sql
+SELECT metric, n FROM (
+  SELECT 'jobs' AS metric, COUNT(*) AS n FROM jobs
+  UNION ALL SELECT 'active_jobs', COUNT(*) FROM jobs WHERE status IN ('QUEUED','RUNNING')
+  UNION ALL SELECT 'worker_process_rows', COUNT(*) FROM job_worker_processes
+  UNION ALL SELECT 'publication_history_rows', COUNT(*) FROM source_publication_audit
+  UNION ALL SELECT 'validation_revision_refs', COUNT(*) FROM validation_records WHERE source_revision IS NOT NULL
+  UNION ALL SELECT 'saved_scenario_revision_refs', COUNT(*) FROM saved_load_scenarios WHERE source_revision IS NOT NULL
+  UNION ALL SELECT 'schedules', COUNT(*) FROM load_schedules
+  UNION ALL SELECT 'schedule_occurrences', COUNT(*) FROM load_schedule_executions
+) AS counts ORDER BY metric;
+~~~
+
+Run the query with the H2 shell and a read-only URL:
+
+~~~sh
+H2_JAR=$(find "$HOME/.m2/repository/com/h2database/h2" -name 'h2-2.2.224.jar' -print -quit)
+java -cp "$H2_JAR" org.h2.tools.Shell \
+  -url "jdbc:h2:file:$DATA_DIR/db/att-server;ACCESS_MODE_DATA=r" \
+  -user sa -password "" \
+  -sql "SELECT metric, n FROM (SELECT 'jobs' AS metric, COUNT(*) AS n FROM jobs UNION ALL SELECT 'active_jobs', COUNT(*) FROM jobs WHERE status IN ('QUEUED','RUNNING') UNION ALL SELECT 'worker_process_rows', COUNT(*) FROM job_worker_processes UNION ALL SELECT 'publication_history_rows', COUNT(*) FROM source_publication_audit UNION ALL SELECT 'validation_revision_refs', COUNT(*) FROM validation_records WHERE source_revision IS NOT NULL UNION ALL SELECT 'saved_scenario_revision_refs', COUNT(*) FROM saved_load_scenarios WHERE source_revision IS NOT NULL UNION ALL SELECT 'schedules', COUNT(*) FROM load_schedules UNION ALL SELECT 'schedule_occurrences', COUNT(*) FROM load_schedule_executions) counts ORDER BY metric"
+~~~
+
+Also retain ordered row keys and selected non-secret identity fields for legacy records so row-count equality cannot hide a rewrite or rebinding. Provenance digests in validation, Job, or Schedule rows may legitimately change when those operations are explicitly exercised; compare their IDs and values and do not classify a digest/provenance write as a persistent revision store. In this no-Job run, Job and schedule counts and source-publication history must not grow. Do not use a whole .mv.db binary hash as the only equality test: the #466 restart control observed a changed H2 file hash across clean restart/read-only inspection while the relevant audit rows and fields remained stable. A schema-only change must be reported separately from a source-data mutation.
+
+Do not count normal Job results, reports, testcase XML, audit events, or a temporary active-Job tree as retired source history. Conversely, an unchanged feature flag or an unchanged old directory does not prove that new requests stopped writing to it.
+
+## Phase 5 migration handoff inventory
+
+This is an inventory to validate against the integrated 4A/4B/4C diff and a sanitized database/filesystem copy. It is not a deletion list.
+
+| Inventory area | Observed baseline locations / fields | Required Phase 5 decision and evidence |
+| --- | --- | --- |
+| Live authority and active divergence | Registered Package roots and configured Global Config; SourceRevisionStore uses sibling directories named .&lt;root-name&gt;.att-source-revisions-&lt;20-hex&gt; with identity/active revision metadata. | For each Package/config root, record owner, path, digest, active-pointer identity and whether live bytes diverge. Never silently rebind, reconcile, or discard either side. Resolve divergence only with an operator-reviewed mapping and a backup. |
+| Publication/history and old drafts | data/package-source-history; H2 source_publication_audit rows (transaction, principal, action, domain/scope, before/after revision, snapshot IDs, validation revision, activation status, restore source). Current code's pending authoring drafts are in-memory; verify installed-version data separately. | Enumerate files and row identities; identify durable audit/restore obligations, pending/in-memory draft limitations, retention owner and export/backup requirement. Keep audit/history read-only until explicit migration approval. |
+| Legacy Job source archives and readers | data/job-source-closures, including snapshots/leases; WorkerRequest sourceSnapshotArchivePath/sourceSnapshotArchiveSha256/sourceSnapshotDirectory; old Worker archive readers. | Map every persisted Job/schedule/occurrence to its source owner, digest, archive, status and retention. Preserve supported old readers for accepted/running/historical records; missing/corrupt source must fail explicitly, never fall back to current live source. |
+| Temporary Phase 3 source ownership | data/managed-sources and current job-source-closures lifecycle metadata; jobs and job_worker_processes hold Job/process ownership facts; source provenance and execution specification are persisted with Job records. | Keep the new temporary owner store distinct from retired permanent revisions. Prove no active Worker/descendant owns a path before cleanup; account for PID reuse, restart/orphan recovery, cancellation and uncertain commit. Phase 4 must preserve the verified Phase 3 boundary. |
+| H2 operational and provenance records | data/db/att-server; jobs, job_worker_processes, validation_records.source_revision, saved_load_scenarios.source_revision, load_schedules.schedule_json, load_schedule_executions, source_publication_audit, audit, result/artifact metadata. | Identify which fields are legacy source references versus durable operational provenance/results. Record rows and consumers. Do not drop, rewrite, truncate, or reinterpret them in Phase 4. |
+| Other retained outputs | Job results/reports/artifacts, testcase XML snapshots, LOAD scenario definitions, SUT metrics history, audit and runtime/operational settings. | Explicitly classify as non-source data when applicable. Preserve existing bytes and readers; the word snapshot/draft/revision alone is not a deletion criterion. |
+| Retired API/config/UI contracts | ApiServlet retired-route patterns; old source-authoring flags; WorkerRequest authoring fields; SourceManagementContracts revision DTOs; Studio authoring routes/state. | For each route/key/field record removed, ignored/deprecated, or legacy-read-only status; all old true flags must remain unable to enable writes. Preserve auth, CSRF, redaction, trusted roots, allowed environments and ordinary operational settings. |
+
+### Backup, rollback, retention, and deletion constraints
+
+- Before any Phase 5 migration, create an approved consistent backup of the H2 database and every source/archive/output tree referenced by its rows. Quiesce the server or use its supported consistent H2 backup method; do not treat copying a live database file as a consistent backup.
+- Restore the DB, Package/Config source roots, legacy revision/history files, Job archives, outputs, and compatible reader version as one mapped recovery point. A database-only restore can orphan a source owner; a filesystem-only restore can point a Job at the wrong bytes.
+- Record active Jobs, worker/process start times, schedule IDs and versions, scheduled occurrences, replay policy, archive hashes, source digests, data retention settings, and live/active divergences before proposing cleanup.
+- Keep old readers and required historical bytes until no active/accepted Job, supported replay/schedule path, audit obligation, retention rule, or rollback window references them. Physical table/directory deletion and automatic reconciliation require a separately reviewed, operator-approved Phase 5 plan and a tested rollback.
+- This Phase 4D artifact performs no migration, rewrite, backup of user data, or deletion.
+
+## #466 classification and release gate
+
+Apply #466 only to unaffected pre-existing regressions with matching cause evidence. PASS/PASS is PASS; FAIL-to-PASS is FIXED; PASS-to-FAIL is REGRESSION; FAIL/FAIL can be KNOWN-FAIL only when the cause and impact match and the workflow is unaffected. A blocked test remains BLOCKED. A directly affected, security, isolation, or data-safety failure cannot be waived as baseline. Unknown cause, worse impact, or a changed failure is unresolved and blocks the relevant gate.
+
+Phase 4D remains NOT_RUN until the integrated candidate has exact #474 evidence, complete 4A/4B/4C inventories, focused regression results, and the scratch filesystem/H2 comparison. Phase 5 owns destructive migration, comprehensive final regression, performance/soak, and any release decision.
