@@ -32,6 +32,32 @@ class CentralSourceSnapshotPolicyTest {
         assertFalse(CentralSourceSnapshotPolicy.centralSnapshotDirectory("output"));
     }
 
+    @Test void preservesPreExtractionNestedExclusionWorkbookAndNormalizationOutcomes() {
+        // These expected outcomes come from the original ChangeSetPublisher predicates,
+        // independent of the compatibility-delegate equivalence test below.
+        assertFalse(CentralSourceSnapshotPolicy.centralSnapshotDirectory("config/tools/team/private"));
+        assertFalse(CentralSourceSnapshotPolicy.centralSnapshotDirectory("config/environments/prod/secrets"));
+        assertFalse(CentralSourceSnapshotPolicy.centralSnapshotDirectory("config/tools/team/.git"));
+        assertFalse(CentralSourceSnapshotPolicy.centralSnapshotReferenceFile(
+                "config/tools/team/private/credentials.yaml"));
+        assertFalse(CentralSourceSnapshotPolicy.centralSnapshotReferenceFile(
+                "config/environments/prod/security/policy.json"));
+
+        assertTrue(CentralSourceSnapshotPolicy.centralSnapshotFile("config/tools/workbooks/settlement.xlsx"));
+        assertTrue(CentralSourceSnapshotPolicy.centralSnapshotFile("config/tools/workbooks/settlement.xls"));
+        assertFalse(CentralSourceSnapshotPolicy.centralSnapshotReferenceFile("config/tools/workbooks/settlement.xlsx"));
+        assertFalse(CentralSourceSnapshotPolicy.centralSnapshotReferenceFile("config/tools/workbooks/settlement.xls"));
+
+        assertTrue(CentralSourceSnapshotPolicy.centralPath("config/tools/runner.py"));
+        assertFalse(CentralSourceSnapshotPolicy.centralPath("CONFIG/TOOLS/runner.py"));
+        assertTrue(CentralSourceSnapshotPolicy.centralSnapshotFile("CONFIG\\TOOLS\\runner.PY"));
+        assertTrue(CentralSourceSnapshotPolicy.centralSnapshotReferenceFile("CONFIG\\TOOLS\\runner.PY"));
+        assertFalse(CentralSourceSnapshotPolicy.centralSnapshotDirectory("CONFIG\\TOOLS\\team\\logs"));
+        assertTrue(CentralSourceSnapshotPolicy.centralSnapshotDirectory("CONFIG\\TOOLS\\team"));
+        assertTrue(CentralSourceSnapshotPolicy.centralReferencedTextExtension("runner.PY"));
+        assertFalse(CentralSourceSnapshotPolicy.centralReferencedTextExtension("settlement.XLSX"));
+    }
+
     @Test void existingChangeSetEntryPointsDelegateWithoutChangingTheirResults() {
         List<String> paths = List.of("", "config", "config/config.yaml", "config/source-references.yaml",
                 "config/tools/runner.sh", "config/schemas/private.json", "CONFIG\\TOOLS\\runner.PY",

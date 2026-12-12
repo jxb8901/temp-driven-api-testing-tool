@@ -36,7 +36,7 @@ The call graph below was first recorded against `a040`; current-base changes and
 
 ## Tests to preserve and run
 
-- `CentralSourceSnapshotPolicyTest` (new): limit values, boundary paths and compatibility-delegate equivalence.
+- `CentralSourceSnapshotPolicyTest` (new): limit values, boundary paths, explicit pre-extraction outcomes for nested exclusions, workbook extensions and normalization, plus compatibility-delegate equivalence.
 - `SourceFileTransactionTest`: bounded central snapshot, included reference metadata/helper files, excluded output/schema trees and recovery behavior.
 - `AuthenticationIntegrationTest` and `ApiServletIntegratedLimitsTest`: retired route 401/403/410, CSRF/origin checks and allowed safe reads.
 - `ServerRuntimeInspectionTest`, `ServerRuntimeValidationAggregationTest`, `SourceCandidateValidatorTest`: safe inspection and execution validation.
@@ -61,6 +61,7 @@ These results were obtained before the current-base merge and are kept separate 
 Run on branch `codex/issue-485-retired-authoring-current`, whose merge commit is `183008745c2c09005333002a39f760eaa6bd9629`:
 
 - `mvn -pl att-worker,att-server -am -Dtest=CentralSourceSnapshotPolicyTest,SourceFileTransactionTest,ChangeSetPublisherTest,ConfigImpactAnalyzerTest,ServerRuntimeInspectionTest,ServerRuntimeValidationAggregationTest,SourceCandidateValidatorTest -Datt.skipFrontendUnitTests=true -Dsurefire.failIfNoSpecifiedTests=false test` — **PASS**, 100 focused server/engine tests across the seven selected suites. Frontend typecheck/build passed; Vitest was skipped by the explicit flag.
+- `mvn -pl att-server -am -Dtest=CentralSourceSnapshotPolicyTest -Datt.skipFrontendUnitTests=true -Dsurefire.failIfNoSpecifiedTests=false test` — **PASS**, 4 policy tests, including the review-requested explicit old-behavior outcomes.
 - `mvn -pl att-worker,att-server -am -Dtest=AuthenticationIntegrationTest#retiredSourceAuthoringPreservesAuthenticationCsrfAndReadContracts -Datt.skipFrontendUnitTests=true -Dsurefire.failIfNoSpecifiedTests=false test` — the ordinary sandbox attempt could not bind the local embedded Tomcat port (`SocketException: Operation not permitted`) and failed before the first HTTP request with `localhost:-1`. After approved escalation scoped to this test's localhost ephemeral Tomcat server, the same command **PASSed**: 1 test, 0 failures/errors; Tomcat bound `http-nio-auto-1-61525` and the authenticated retirement/read-contract requests completed.
 - The run generated the untracked snapshot store `packages/.default.att-source-revisions-66f488d548bbab7948a3`. It was verified to contain only the test-generated store, with no symlinks or filesystem flags, then removed after restoring owner write permissions. The final worktree is clean; no tracked source or legacy data was deleted.
 
