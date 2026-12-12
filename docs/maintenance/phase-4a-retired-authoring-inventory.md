@@ -3,10 +3,13 @@
 ## Scope and pinned baseline
 
 - Issue: [#485 — Delete retired source authoring and publication implementation](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/485), under #463 Option B.
-- Local isolated branch: `codex/issue-485-retired-authoring-inventory`.
-- Reviewed base: [`a040a83837ed7adac4aacfa04442acfa5d907330`](https://github.com/jxb8901/temp-driven-api-testing-tool/commit/a040a83837ed7adac4aacfa04442acfa5d907330); this checkout started clean at that SHA.
-- At the 2026-12-12 recheck, remote `4.7.0` was one commit ahead at [`8eb5c6bc8202c453a55622581b100a9186578991`](https://github.com/jxb8901/temp-driven-api-testing-tool/commit/8eb5c6bc8202c453a55622581b100a9186578991), `[473][Phase 3A] Stage approved source for ownership handoff (#484)`. That delta changes `JobSourceClosureStore`, `JobStore`, live-source identity and promotion/ownership code, plus related tests and documentation. This inventory and candidate change stay on `a040`; no consumer from that later delta is changed here. Porting and retesting on the newer tip remains separate work.
+- Initial isolated inventory branch: `codex/issue-485-retired-authoring-inventory`.
+- Initial reviewed base: [`a040a83837ed7adac4aacfa04442acfa5d907330`](https://github.com/jxb8901/temp-driven-api-testing-tool/commit/a040a83837ed7adac4aacfa04442acfa5d907330); the original checkout started clean at that SHA.
+- Current isolated branch: `codex/issue-485-retired-authoring-current`, with local candidate commit `99d36692a310bba11aea4e4eb3772de41e924581` whose exact parent is current `4.7.0` tip [`c46cd6fc98f45e5183365d7c57ba9e31ef42da11`](https://github.com/jxb8901/temp-driven-api-testing-tool/commit/c46cd6fc98f45e5183365d7c57ba9e31ef42da11).
+- The current tip is three commits ahead of `a040`: [`8eb5c6b`](https://github.com/jxb8901/temp-driven-api-testing-tool/commit/8eb5c6bc8202c453a55622581b100a9186578991) (#484), [`d96b98f`](https://github.com/jxb8901/temp-driven-api-testing-tool/commit/d96b98fcf39e6a39e761a464a60933c691ae3084) (#480), and [`c46cd6f`](https://github.com/jxb8901/temp-driven-api-testing-tool/commit/c46cd6fc98f45e5183365d7c57ba9e31ef42da11) (#482). Their delta changes `ServerRuntime`, `JobSourceClosureStore`, `JobStore`, live-source identity, promotion/ownership code, Worker handoff, tests and documentation. None of the four candidate paths overlaps that delta. The candidate was cherry-picked onto `c46` without copying older `ServerRuntime` or `JobSource*` files; runtime constants/path wrappers remain in `ChangeSetPublisher` and its consumers are unchanged.
 - [#474 Phase 3E](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/474) remains open. Destructive removal of shared runtime and recovery paths is blocked until its integrated replacement evidence is available.
+
+The call graph below was first recorded against `a040`; current-base changes and validation are recorded after the table.
 
 ## Call graph and disposition
 
@@ -40,13 +43,15 @@
 - `ReadOnlyStudio.test.tsx`, `ConfigurationWorkspace.test.tsx`, `PackageManifestWorkspace.test.tsx`, `ExplorerPage.test.tsx`, plus `tools/ui-acceptance/source-authoring.cjs` and `package-manifest.cjs`.
 - Preserve `ServerRuntimePackageManifestTest` operational-origin cases, `SourceAuthorizationPolicyTest`, `ServerRuntimeSourceWorkbookAuthorizationTest` and Job/Schedule/replay regression coverage.
 
-## Candidate validation on the pinned checkout
+## Current-base review and validation
 
-Run on branch `codex/issue-485-retired-authoring-inventory`, base `a040a83837ed7adac4aacfa04442acfa5d907330`:
+The `99d3669` commit changes exactly four files: `CentralSourceSnapshotPolicy.java` (new), `ChangeSetPublisher.java`, `CentralSourceSnapshotPolicyTest.java` (new), and this inventory. Its diff against `c46cd6f` passes `git diff --check`. Current-base runtime uses remain on the `c46` versions; `SourceRevisionStore.java:699–770` still calls the compatibility path predicates and file limit. `JobSourceClosureStore` and the new managed-source ownership/handoff files are untouched.
+
+Run on branch `codex/issue-485-retired-authoring-current`, parent `c46cd6fc98f45e5183365d7c57ba9e31ef42da11`:
 
 - `mvn -pl att-worker,att-server -am -Dtest=CentralSourceSnapshotPolicyTest,SourceFileTransactionTest,ServerRuntimeInspectionTest,ServerRuntimeValidationAggregationTest,SourceCandidateValidatorTest -Dsurefire.failIfNoSpecifiedTests=false test` — **PASS**. Engine/server: 65 tests passed; frontend typecheck/build and full Vitest: 63 files, 602 tests passed. `git diff --check` passed.
 - `mvn -pl att-worker,att-server -am -Dtest=ChangeSetPublisherTest,ConfigImpactAnalyzerTest -Datt.skipFrontendUnitTests=true -Dsurefire.failIfNoSpecifiedTests=false test` — **PASS**, 35 tests.
-- Attempted `AuthenticationIntegrationTest#retiredSourceAuthoringPreservesAuthenticationCsrfAndReadContracts` after building `att-worker`. Tomcat logged startup, but the sandbox connector reported port `-1`; the test stopped before its first request with `unsupported URI http://localhost:-1/...`. This does **not** verify the 410 route at runtime. A broader initial attempt also hit the missing `att-worker/target/classes` prerequisite and `SocketException: Operation not permitted` in local HTTP fixtures. No permission escalation or network workaround was attempted.
-- Safe inspection, central snapshot behavior and validation are covered by the passing tests above. The authenticated 401/403/410 route behavior remains code-reviewed and covered by existing tests, but was not successfully exercised here because the local HTTP test server could not provide a bound port.
+- `mvn -pl att-worker,att-server -am -Dtest=AuthenticationIntegrationTest#retiredSourceAuthoringPreservesAuthenticationCsrfAndReadContracts -Datt.skipFrontendUnitTests=true -Dsurefire.failIfNoSpecifiedTests=false test` — the normal sandbox run could not bind the local test port (`SocketException: Operation not permitted`, then port `-1`) and stopped before the first HTTP request. After the approved, auto-reviewed escalation scoped to this test's localhost ephemeral Tomcat server, the same test **PASSed**: 1 test, 0 failures/errors. Tomcat bound `http-nio-auto-1-60695`; the authenticated retired-route requests completed against that local server.
+- The tests created one untracked immutable revision-store copy at `packages/.default.att-source-revisions-66f488d548bbab7948a3`. After confirming it was test-generated, contained no symlinks or immutable flags, and was the only untracked path, its owner permissions were restored and that exact temporary copy was removed. The final worktree is clean; no tracked source data or legacy data was deleted.
 
-No data cleanup, feature reactivation, production deployment, Phase 3 implementation, merge or formal acceptance is part of this inventory.
+No legacy data cleanup, feature reactivation, production deployment, Phase 3 implementation, merge or formal acceptance is part of this inventory.
