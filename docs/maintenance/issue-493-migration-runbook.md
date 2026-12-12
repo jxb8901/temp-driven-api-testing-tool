@@ -6,7 +6,7 @@ This is a non-destructive preparation runbook for [#493](https://github.com/jxb8
 
 ## Verified storage facts and boundaries
 
-The current 4.7.0 code records the following formats. They are inventory inputs; do not edit or fabricate them to perform an upgrade.
+The 4.7.0 integration-base source at `464204d47e280f434631ac957623be65e0f25e19` records the following formats. Its Maven project version still reads 4.6.2; this work does not assert that a 4.7.0 package was built. These are inventory inputs; do not edit or fabricate them to perform an upgrade.
 
 | Item | Observed location or format | Migration consequence |
 | --- | --- | --- |
