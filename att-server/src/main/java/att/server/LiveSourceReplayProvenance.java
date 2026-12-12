@@ -3,6 +3,7 @@ package att.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -55,6 +56,45 @@ final class LiveSourceReplayProvenance {
                 identity.workerSchemaRegistryDigest(), identity.packageLogicalPaths(), identity.configLogicalPaths());
         provenance.recordedIdentity();
         return provenance;
+    }
+
+    /**
+     * Bind replay identity to the source tree already accepted for this operation. The current
+     * registry context contributes trusted registration/build metadata and the configured
+     * Global Config path; its live Package/Config bytes are never hashed here.
+     */
+    static LiveSourceReplayProvenance fromAcceptedCapture(ResolvedLiveSourceContext registryContext,
+            JsonNode normalizedDefinition, String principal, JobSourceClosureStore.SourceSnapshot accepted,
+            List<String> requestedPackagePaths, List<String> requestedConfigPaths,
+            Clock clock, String packageRootIdentity) throws java.io.IOException {
+        if (registryContext == null || registryContext.packageId() == null || accepted == null || clock == null)
+            throw new java.io.IOException("Accepted source replay context is unavailable");
+        if (accepted.revisions == null || accepted.revisions.packageRegistration == null)
+            throw new java.io.IOException("Accepted source registration identity is unavailable");
+        List<String> requestedPackages = LiveSourceIdentity.validateLogicalPaths(requestedPackagePaths, false);
+        List<String> requestedConfigs = LiveSourceIdentity.validateLogicalPaths(requestedConfigPaths, false);
+        List<String> packagePaths = LiveSourceIdentity.validateLogicalPaths(accepted.packageLogicalPaths, false);
+        List<String> configPaths = LiveSourceIdentity.validateLogicalPaths(accepted.configLogicalPaths, false);
+        if (!requestedPackages.equals(packagePaths) || !requestedConfigs.equals(configPaths)
+                || accepted.packageRoot == null || accepted.configRoot == null || accepted.workerConfigPath == null
+                || accepted.configRelativePath == null || !packagePaths.equals(accepted.packageLogicalPaths)
+                || !configPaths.equals(accepted.configLogicalPaths)
+                || !registryContext.packageId().equals(accepted.revisions.packageRegistration.scopeId)
+                || !registryContext.packageRegistryRevision().equals(accepted.revisions.packageRegistration.revision)
+                || !LiveSourceIdentity.logicalConfigPath(registryContext.globalConfigRoot(),
+                        registryContext.globalConfigPath()).equals(accepted.configRelativePath))
+            throw new java.io.IOException("Accepted source does not match the trusted Package/Config context");
+
+        ResolvedLiveSourceContext acceptedContext = new ResolvedLiveSourceContext(registryContext.packageId(),
+                accepted.packageRoot, registryContext.packageRegistryRevision(), registryContext.packageRegistryGeneration(),
+                accepted.configRoot, accepted.workerConfigPath, registryContext.environment(), null,
+                registryContext.serverVersion(), registryContext.serverCommit(),
+                registryContext.workerSchemaRegistryDigest());
+        String digest = LiveSourceIdentity.sourceDigest(acceptedContext, packagePaths, configPaths);
+        LiveSourceIdentity.ValidatedExecutionIdentity identity = LiveSourceIdentity.bind(acceptedContext, principal,
+                normalizedDefinition, clock.instant().plusSeconds(60), packagePaths, configPaths, digest, digest);
+        LiveSourceIdentity.verifyCaptured(identity, accepted, clock.instant());
+        return from(identity, packageRootIdentity);
     }
 
     static LiveSourceReplayProvenance parse(JsonNode node) {

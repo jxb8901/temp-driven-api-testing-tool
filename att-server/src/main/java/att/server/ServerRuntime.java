@@ -887,21 +887,19 @@ final class ServerRuntime implements AutoCloseable {
                 &&workerSchemaRegistryDigest!=null&&workerSchemaRegistryDigest.matches("[a-f0-9]{64}");
     }
 
-    private Map<String,Object> captureLiveSourceProvenance(String packageId,String environment,JsonNode definition,
-            List<String> packagePaths,List<String> configPaths,String principal) {
+    Map<String,Object> captureAcceptedSourceProvenance(String packageId,String environment,JsonNode definition,
+            List<String> packagePaths,List<String> configPaths,String principal,PackageRegistry.Snapshot registry,
+            JobSourceClosureStore.SourceSnapshot accepted) {
         if(!liveReplayBuildIdentityAvailable()||packageId==null||definition==null||packagePaths==null||configPaths==null
-                ||packagePaths.isEmpty()||configPaths.isEmpty())return null;
+                ||packagePaths.isEmpty()||configPaths.isEmpty()||registry==null||accepted==null)return null;
         try {
-            ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,environment);
-            List<String> packages=LiveSourceIdentity.validateLogicalPaths(packagePaths,false);
-            List<String> configs=LiveSourceIdentity.validateLogicalPaths(configPaths,false);
-            String digest=LiveSourceIdentity.sourceDigest(context,packages,configs);
-            Instant expires=clock.instant().plusSeconds(60);
-            LiveSourceIdentity.ValidatedExecutionIdentity identity=LiveSourceIdentity.bind(context,principal,definition,
-                    expires,packages,configs,digest,digest);
-            return LiveSourceReplayProvenance.from(identity,packageRootIdentity(packageId)).view();
+            Path registeredPackage=registry.packages.get(packageId);
+            if(registeredPackage==null)return null;
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(registry,packageId,environment);
+            return LiveSourceReplayProvenance.fromAcceptedCapture(context,definition,principal,accepted,
+                    packagePaths,configPaths,clock,packageRootIdentity(registeredPackage)).view();
         } catch(Exception unavailable) {
-            logSubmissionFailure(null,"live-source.provenance",unavailable);
+            logSubmissionFailure(null,"accepted-source.provenance",unavailable);
             return null;
         }
     }
@@ -1695,8 +1693,8 @@ final class ServerRuntime implements AutoCloseable {
                 if(executionSpec!=null) {
                     JobExecutionSpec captured=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view());
                     String environment=configuration.get("environment") instanceof String?(String)configuration.get("environment"):request.environment;
-                    Map<String,Object> live=captureLiveSourceProvenance(packageId,environment,captured.definition(),
-                            sourceProvenance.packageLogicalPaths,sourceProvenance.configLogicalPaths,principal);
+                    Map<String,Object> live=captureAcceptedSourceProvenance(packageId,environment,captured.definition(),
+                            sourceProvenance.packageLogicalPaths,sourceProvenance.configLogicalPaths,principal,registry,workerSnapshot);
                     if(live!=null)captured=captured.withLiveSourceProvenance(live);
                     executionSpec=captured.json();
                 }
@@ -1959,6 +1957,10 @@ final class ServerRuntime implements AutoCloseable {
 
     boolean managedSourceMayDispatch(String jobId) {
         return JobSourceDispatchFence.mayStartWorker(store,managedSources,jobId);
+    }
+
+    JobSourceClosureStore.SourceSnapshot sourceSnapshotForOwner(String owner) throws Exception {
+        return jobSourceClosures.snapshotForOwner(owner);
     }
 
     String managedSourceUnavailableReason() { return managedSourceUnavailable; }
@@ -6838,9 +6840,11 @@ final class ServerRuntime implements AutoCloseable {
                     provenance.dependencies,provenance.compiledFilePlans);
             schedule.sourceLeaseId=lease.leaseId();schedule.sourceProvenance=provenance.view();
             schedule.configuration=configuration;schedule.packageRootIdentity=packageRootIdentity(registry.packages.get(schedule.packageId));
-            schedule.liveSourceProvenance=captureLiveSourceProvenance(schedule.packageId,schedule.environment,scheduleExecutionDefinition(schedule),
-                    provenance.packageLogicalPaths,provenance.configLogicalPaths,
-                    schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()?schedule.createdBy:schedule.executionPrincipal);
+            JobSourceClosureStore.SourceSnapshot accepted=jobSourceClosures.snapshotForOwner(owner);
+            schedule.liveSourceProvenance=captureAcceptedSourceProvenance(schedule.packageId,schedule.environment,
+                    scheduleExecutionDefinition(schedule),provenance.packageLogicalPaths,provenance.configLogicalPaths,
+                    schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()?schedule.createdBy:schedule.executionPrincipal,
+                    registry,accepted);
             schedule.sourceStatus=null;schedule.currentSourceRevision=null;schedule.configurationStatus=null;
             return lease;
         } catch(Exception failure) {

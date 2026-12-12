@@ -27,6 +27,20 @@ Those PRs are merged, but [Phase 4A issue #485](https://github.com/jxb8901/temp-
 | Phase 3 handoff status | #474 is open. Its draft PR #478 is open and unmerged at head 1ceb5f01393cbb8b9ae5a1d67ea6b9ab2c58d3c1, based on 8c9992aa0a23999325a2cc74d6619a5a5e4d94ce. The PR body reports 9 synthetic harness tests at checkpoint 0a69256d6fc4a86971beb86079b96092e475fbcf. It explicitly leaves RUN, DEBUG, LOAD, Quick LOAD, scheduled occurrences, and strict/latest replay pending integration; it does not exercise H2, ServerRuntime submission, queue/Worker integration, OS sandbox enforcement, or a real WAR. The PR has no submitted reviews. |
 | Acceptance decision | NOT_RUN. Require independently reviewed 4A/4B/4C integration and a complete #474 handoff before Phase 4 acceptance. Do not infer Phase 3 acceptance from the synthetic harness. |
 
+## Branch-local replay provenance correction
+
+New Job and Schedule replay provenance is now derived from the exact accepted `JobSourceClosureStore.SourceSnapshot`; live Package/Config bytes are not re-read to produce the recorded digest. The accepted package/config path lists must match the requested closure, and the captured tree is reverified before provenance is saved. A disposable divergence unit test passes, including rejection of a requested path outside the accepted closure. The Job/Schedule integration tests are **BLOCKED locally** before admission: macOS `SourceSnapshotIsolation.verifyAvailable` reports that the OS-enforced Worker source boundary is unavailable, so neither test accepted a Job or started a Worker. This correction does not integrate the Phase 3 dispatch/ownership path or satisfy Phase 4 acceptance.
+
+Exact local checks:
+
+~~~sh
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+mvn -pl att-server -am -Dtest=LiveSourceReplayProvenanceTest -Dsurefire.failIfNoSpecifiedTests=false -Datt.gitCommit=0123456789abcdef0123456789abcdef01234567 test
+mvn -pl att-server -am -Dtest='ServerRuntimeJobReplayTest#liveSourceProvenanceSurvivesRestartAndRejectsStrictMismatchWithoutFallback+scheduleOccurrenceUsesRecordedLiveSourceAndMetadataEditKeepsIt' -Dsurefire.failIfNoSpecifiedTests=false -Datt.gitCommit=0123456789abcdef0123456789abcdef01234567 test
+~~~
+
+The first command passed 1/1 test. The second command executed 2 tests and both stopped at the source-isolation precondition before Job acceptance. `-Datt.gitCommit` supplies a known test-build identity so the existing replay tests do not short-circuit.
+
 PR #482's current handoff text also leaves managed-direct Worker dispatch disabled and names #474's OS-enforced isolation, sibling-store visibility, writable-output, and descendant-cleanup proof as outstanding. Treat that as a Phase 3 prerequisite owned by its current assignees; this task did not inspect or change Phase 3 branches.
 
 ## Baseline checks run here
