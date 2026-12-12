@@ -515,6 +515,7 @@ class WorkerMainTest {
         // A tree path and digest are not the managed-handle contract. Until #473/#450
         // publish the shared resolver/owner binding, a partial v2 envelope must fail closed.
         requests.put("att-worker/v2 partial snapshot","{\"protocolVersion\":\"att-worker/v2\",\"jobId\":\"J-snapshot-partial\",\"command\":\"run\",\"packageRoot\":\".\",\"sourceSnapshotDirectory\":\"/unresolved-managed-source\",\"sourceSnapshotArchiveSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceSnapshotConfigPath\":\"config/config.yaml\"}");
+        requests.put("managed handle envelope","{\"protocolVersion\":\"att-worker/v2\",\"jobId\":\"J-managed-handle\",\"command\":\"run\",\"packageRoot\":\".\",\"managedSourceHandle\":\"M0123456789abcdef0123456789abcdef\",\"managedSourceDigest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}");
         requests.put("v1 snapshot downgrade","{\"protocolVersion\":\"att-worker/v1\",\"jobId\":\"J-snapshot-v1\",\"command\":\"run\",\"packageRoot\":\".\",\"sourceSnapshotArchivePath\":\"unused.zip\"}");
         for(Map.Entry<String,String> entry:requests.entrySet()) {
             Process process=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
@@ -526,8 +527,10 @@ class WorkerMainTest {
             JsonNode diagnostic=mapper.readTree(lines[1]);
             assertEquals("DIAGNOSTIC",diagnostic.path("type").asText(),entry.getKey());
             assertEquals(mapper.readTree(entry.getValue()).path("jobId").asText(),diagnostic.path("jobId").asText(),entry.getKey());
-            assertEquals(entry.getKey().startsWith("v1")?"WORKER_SOURCE_SNAPSHOT_PROTOCOL_REQUIRED":"WORKER_SOURCE_SNAPSHOT_INVALID",
-                    diagnostic.path("code").asText(),entry.getKey()+"\n"+stdout);
+            String expected=entry.getKey().startsWith("v1")?"WORKER_SOURCE_SNAPSHOT_PROTOCOL_REQUIRED"
+                    :entry.getKey().startsWith("managed")?"WORKER_MANAGED_SOURCE_UNAVAILABLE"
+                    :"WORKER_SOURCE_SNAPSHOT_INVALID";
+            assertEquals(expected,diagnostic.path("code").asText(),entry.getKey()+"\n"+stdout);
             assertFalse(stdout.contains("\"status\":\"PASS\""),entry.getKey()+" must not fall back to packageRoot");
         }
     }

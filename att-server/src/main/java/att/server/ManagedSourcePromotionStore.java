@@ -200,6 +200,27 @@ final class ManagedSourcePromotionStore {
     /** Only the private store's staging directory is accepted by the promotion operation. */
     Path stagingParent() { return stagingDirectory; }
 
+    /** Canonical managed-store root used by later trusted Worker resolution. */
+    Path storeRoot() { return root; }
+
+    /**
+     * Returns the canonical owned tree for one handle after the manifest is {@code OWNED}.
+     * This path is store-derived; callers must still prove H2 ownership and captured integrity
+     * before treating it as Worker authority.
+     */
+    Path ownedManagedTree(String handle) throws IOException {
+        requireHandle(handle);
+        return withLock(() -> {
+            ManifestSnapshot manifest = readManifestUnlocked(handle);
+            if (manifest.state() != State.OWNED)
+                throw new IOException("Managed source is not durably owned");
+            Path tree = managedDirectory.resolve(handle);
+            if (Files.isSymbolicLink(tree) || !Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Owned managed-source tree is unavailable");
+            return tree.toRealPath();
+        });
+    }
+
     /**
      * Durably promotes one already verified capture using one same-filesystem atomic rename.
      * The manifest becomes PENDING_DB before this method returns; it never claims DB ownership.

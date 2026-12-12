@@ -1318,6 +1318,7 @@ final class ServerRuntime implements AutoCloseable {
         pinned.set("configurationProvenance",JSON.valueToTree(configuration));
         input=pinned;
         WorkerRequest request=applyWorkerPolicy(JSON.treeToValue(input,WorkerRequest.class));
+        request.managedSourceHandle=null;request.managedSourceDigest=null;
         request.requestId=requestId;
         request.normalizeExpectedExecutionRevisionDigest();
         request.configurationProvenance=configuration;request.registeredPackageId=packageId;
@@ -1639,6 +1640,11 @@ final class ServerRuntime implements AutoCloseable {
                 finishQuietly(job,"ERROR",3,"ATT-SOURCE-REVISION-STALE","The approved source snapshot is unavailable; validate the execution again.");
                 return;
             }
+            if(ManagedWorkerSourceResolver.requested(job.request)) {
+                finishQuietly(job,"ERROR",3,"ATT-MANAGED-SOURCE-HANDOFF-UNAVAILABLE",
+                        "Managed source execution is unavailable until trusted ownership and OS isolation are proven.");
+                return;
+            }
             // Inspector work must not hold the cancellation/process-publication lock.
             String warmRevision=prewarmRevision(job);
             Path approvedRoot=acceptedPackageRoot(job);
@@ -1654,6 +1660,11 @@ final class ServerRuntime implements AutoCloseable {
                     if(closing){finishQuietly(job,"ERROR",143,"ATT-SERVER-INTERRUPTED","Server shutdown stopped the queued Worker");return;}
                     if(!sourceDispatchValid(job)) {
                         finishQuietly(job,"ERROR",3,"ATT-SOURCE-REVISION-STALE","The approved source snapshot is unavailable; validate the execution again.");
+                        return;
+                    }
+                    if(ManagedWorkerSourceResolver.requested(job.request)) {
+                        finishQuietly(job,"ERROR",3,"ATT-MANAGED-SOURCE-HANDOFF-UNAVAILABLE",
+                                "Managed source execution is unavailable until trusted ownership and OS isolation are proven.");
                         return;
                     }
                     transition(job,"PREPARING");
@@ -5411,6 +5422,7 @@ final class ServerRuntime implements AutoCloseable {
     }
     WorkerRequest applyWorkerPolicy(WorkerRequest request) {
         request.executionEnvironment=null;
+        request.managedSourceHandle=null;request.managedSourceDigest=null;
         if(!"inspect".equals(request.command))request.packageManifestSource=null;
         request.liveOutputMaxEntryChars=config.liveOutput.maxEntryChars;request.liveOutputMaxEntryLines=config.liveOutput.maxEntryLines;
         return request;
@@ -6377,6 +6389,7 @@ final class ServerRuntime implements AutoCloseable {
         request.configurationProvenance=null;
         request.sourceSnapshotArchivePath=null;request.sourceSnapshotArchiveSha256=null;
         request.sourceSnapshotDirectory=null;request.sourceSnapshotConfigPath=null;
+        request.managedSourceHandle=null;request.managedSourceDigest=null;
         request.sourceOperation=null;request.sourceOperationArtifactDirectory=null;
         request.sourceOperationPackageId=null;request.sourceOperationEnvironment=null;
         request.sourceOperationRevisions=null;request.sourceOperationValidationFingerprint=null;
