@@ -881,6 +881,147 @@ final class ServerRuntime implements AutoCloseable {
         catch(StaleCursorException stale){throw new JobConflictException("ATT-SERVER-REPLAY-REVISION-CONFLICT","The original Package revision is unavailable. Strict replay is blocked; review with the current Package or restore the original source separately.");}
     }
 
+    private boolean liveReplayBuildIdentityAvailable() {
+        return ServerBuildInfo.GIT_COMMIT!=null&&!ServerBuildInfo.GIT_COMMIT.isBlank()
+                &&!"unknown".equalsIgnoreCase(ServerBuildInfo.GIT_COMMIT.trim())
+                &&workerSchemaRegistryDigest!=null&&workerSchemaRegistryDigest.matches("[a-f0-9]{64}");
+    }
+
+    private Map<String,Object> captureLiveSourceProvenance(String packageId,String environment,JsonNode definition,
+            List<String> packagePaths,List<String> configPaths,String principal) {
+        if(!liveReplayBuildIdentityAvailable()||packageId==null||definition==null||packagePaths==null||configPaths==null
+                ||packagePaths.isEmpty()||configPaths.isEmpty())return null;
+        try {
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,environment);
+            List<String> packages=LiveSourceIdentity.validateLogicalPaths(packagePaths,false);
+            List<String> configs=LiveSourceIdentity.validateLogicalPaths(configPaths,false);
+            String digest=LiveSourceIdentity.sourceDigest(context,packages,configs);
+            Instant expires=clock.instant().plusSeconds(60);
+            LiveSourceIdentity.ValidatedExecutionIdentity identity=LiveSourceIdentity.bind(context,principal,definition,
+                    expires,packages,configs,digest,digest);
+            return LiveSourceReplayProvenance.from(identity,packageRootIdentity(packageId)).view();
+        } catch(Exception unavailable) {
+            logSubmissionFailure(null,"live-source.provenance",unavailable);
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String,Object> replayDraftApproval(String draftId) {
+        if(draftId==null)return null;
+        RunDraft run=runDrafts.get(draftId);
+        if(run!=null)return run.liveSourceApproval;
+        AdvancedLoadDraftState load=advancedLoadDrafts.get(draftId);
+        if(load!=null)return load.liveSourceApproval;
+        CatalogLoadDraftState catalog=catalogLoadDrafts.get(draftId);
+        return catalog==null?null:catalog.liveSourceApproval;
+    }
+
+    @SuppressWarnings("unchecked")
+    private LiveSourceIdentity.ValidatedExecutionIdentity identityFromApproval(Map<String,Object> approval) {
+        if(approval==null||!"validated".equals(approval.get("status"))||!(approval.get("identity") instanceof Map<?,?> raw))
+            return null;
+        Map<String,Object> identity=(Map<String,Object>)raw;
+        try {
+            return new LiveSourceIdentity.ValidatedExecutionIdentity(
+                    String.valueOf(identity.get("sourceDigest")),String.valueOf(identity.get("executionFingerprint")),
+                    String.valueOf(identity.get("definitionDigest")),String.valueOf(identity.get("packageId")),
+                    String.valueOf(identity.get("packageRegistryRevision")),
+                    identity.get("packageRegistryGeneration") instanceof Number generation?generation.longValue():-1,
+                    String.valueOf(identity.get("globalConfigPath")),String.valueOf(identity.get("environment")),
+                    String.valueOf(identity.get("serverVersion")),String.valueOf(identity.get("serverCommit")),
+                    String.valueOf(identity.get("workerSchemaRegistryDigest")),
+                    identity.get("packageLogicalPaths") instanceof List<?> packages?(List<String>)packages:List.of(),
+                    identity.get("configLogicalPaths") instanceof List<?> configs?(List<String>)configs:List.of(),
+                    String.valueOf(identity.get("principal")),Instant.parse(String.valueOf(identity.get("expiresAt"))));
+        } catch(RuntimeException invalid) { return null; }
+    }
+
+    private void requireReplayRegistration(LiveSourceReplayProvenance recorded,String packageId) throws Exception {
+        Path configured=packageRegistry.snapshot().packages.get(packageId);
+        if(configured==null||!recorded.sameRegistration(packageRootIdentity(configured)))
+            throw new JobConflictException("ATT-SERVER-REPLAY-REGISTRATION-CHANGED",
+                    "The original Package registration is no longer the trusted registration. Strict replay is blocked; restore the original registration or choose the current Package explicitly.");
+    }
+
+    private void enforceLiveReplayPolicy(String sourcePolicy,JobExecutionSpec spec,String draftId,String packageId,
+            JsonNode definition,String principal) throws Exception {
+        LiveSourceReplayProvenance recorded=spec.liveSourceProvenance();
+        if(recorded==null)return;
+        if("strict".equals(sourcePolicy))requireReplayRegistration(recorded,packageId);
+        LiveSourceIdentity.ValidatedExecutionIdentity fresh=identityFromApproval(replayDraftApproval(draftId));
+        if(fresh==null)fresh=freshRecordedPathIdentity(packageId,optionalText(definition,"environment"),definition,principal,recorded);
+        else try {
+            // The draft approval hashes its Worker-shaped definition. Replay equivalence uses the
+            // retained execution definition, which is the same canonical document stored on the Job.
+            String definitionDigest=LiveSourceIdentity.definitionDigest(definition);
+            fresh=new LiveSourceIdentity.ValidatedExecutionIdentity(fresh.sourceDigest(),fresh.executionFingerprint(),
+                    definitionDigest,fresh.packageId(),fresh.packageRegistryRevision(),fresh.packageRegistryGeneration(),
+                    fresh.globalConfigPath(),fresh.environment(),fresh.serverVersion(),fresh.serverCommit(),
+                    fresh.workerSchemaRegistryDigest(),fresh.packageLogicalPaths(),fresh.configLogicalPaths(),
+                    fresh.principal(),fresh.expiresAt());
+        } catch(Exception invalid) { fresh=null; }
+        LiveSourceReplayPolicy.Decision decision="strict".equals(sourcePolicy)
+                ?LiveSourceReplayPolicy.strictMatch(recorded.recordedIdentity(),fresh,clock.instant())
+                :LiveSourceReplayPolicy.acceptExplicitLatest(fresh,clock.instant());
+        if(decision==LiveSourceReplayPolicy.Decision.UNAVAILABLE)
+            throw new JobConflictException("ATT-SERVER-REPLAY-IDENTITY-UNAVAILABLE",
+                    "Current live-source identity is unavailable. Strict replay does not fall back to the current Package.");
+        if("strict".equals(sourcePolicy)&&decision!=LiveSourceReplayPolicy.Decision.SOURCE_DEFINITION_MATCH)
+            throw new JobConflictException("ATT-SERVER-REPLAY-REVISION-CONFLICT",
+                    "The current live source or execution definition no longer matches the recorded identity. Strict replay is blocked; restore the original source or choose the current Package explicitly.");
+        if("current".equals(sourcePolicy)&&decision!=LiveSourceReplayPolicy.Decision.LATEST_REVALIDATED)
+            throw new JobConflictException("ATT-SERVER-REPLAY-DRAFT-STALE",
+                    "The current Package must be validated again before an explicit current replay.");
+    }
+
+    private JsonNode scheduleExecutionDefinition(LoadSchedule schedule) {
+        if(schedule.runInput!=null) {
+            ObjectNode definition=JSON.valueToTree(schedule.runInput);
+            if(!definition.has("executionType"))definition.put("executionType","debug".equals(schedule.effectiveJobType())?"run":schedule.effectiveJobType());
+            return definition;
+        }
+        return loadExecutionDefinition(schedule.packageId,schedule.environment,schedule.inlineScenario);
+    }
+
+    private LiveSourceIdentity.ValidatedExecutionIdentity freshScheduleIdentity(LoadSchedule schedule,
+            LiveSourceReplayProvenance recorded,String principal) throws Exception {
+        return freshRecordedPathIdentity(schedule.packageId,schedule.environment,scheduleExecutionDefinition(schedule),principal,recorded);
+    }
+
+    private LiveSourceIdentity.ValidatedExecutionIdentity freshRecordedPathIdentity(String packageId,String environment,
+            JsonNode definition,String principal,LiveSourceReplayProvenance recorded) {
+        try {
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,environment);
+            String digest=LiveSourceIdentity.sourceDigest(context,recorded.packageLogicalPaths,recorded.configLogicalPaths);
+            return LiveSourceIdentity.bind(context,principal,definition,clock.instant().plusSeconds(60),
+                    recorded.packageLogicalPaths,recorded.configLogicalPaths,digest,digest);
+        } catch(Exception unavailable) { return null; }
+    }
+
+    private void enforceScheduleLivePolicy(LoadSchedule original,LoadSchedule execution,String principal,boolean latestRevalidated) throws Exception {
+        LiveSourceReplayProvenance recorded=LiveSourceReplayProvenance.parse(original.liveSourceProvenance);
+        if(recorded==null)return;
+        if(!latestRevalidated) {
+            Path configured=packageRegistry.snapshot().packages.get(original.packageId);
+            if(configured==null||!recorded.sameRegistration(packageRootIdentity(configured)))
+                throw new IllegalArgumentException("Schedule package registration changed; review a replacement schedule");
+        }
+        LiveSourceIdentity.ValidatedExecutionIdentity fresh;
+        try { fresh=freshScheduleIdentity(latestRevalidated?execution:original,recorded,principal); }
+        catch(Exception unavailable) {
+            throw new ScheduleSourceChangedException(original.expectedRevisionDigest,original.expectedRevisionDigest,
+                    effectivePackageChangePolicy(original));
+        }
+        LiveSourceReplayPolicy.Decision decision=latestRevalidated
+                ?LiveSourceReplayPolicy.acceptExplicitLatest(fresh,clock.instant())
+                :LiveSourceReplayPolicy.strictMatch(recorded.recordedIdentity(),fresh,clock.instant());
+        if(decision==LiveSourceReplayPolicy.Decision.UNAVAILABLE||(!latestRevalidated&&decision!=LiveSourceReplayPolicy.Decision.SOURCE_DEFINITION_MATCH)
+                ||(latestRevalidated&&decision!=LiveSourceReplayPolicy.Decision.LATEST_REVALIDATED))
+            throw new ScheduleSourceChangedException(original.expectedRevisionDigest,fresh==null?original.expectedRevisionDigest:fresh.sourceDigest(),
+                    effectivePackageChangePolicy(original));
+    }
+
     private final Object replayLock=new Object();
     private final Map<String,ReplayReview> replayReviews=new java.util.concurrent.ConcurrentHashMap<>();
     private record InvalidatedReplayIntent(String source,String principal,String sourcePolicy,String code,Instant expiresAt) {}
@@ -948,7 +1089,7 @@ final class ServerRuntime implements AutoCloseable {
             if(sourceSutSnapshot!=null)sutMetrics.authorizeSnapshot(sourceSutSnapshot,principal,sutAdminPrincipal(principal));
             Map<String,Object> draft=null;String validationCode=null;List<Map<String,Object>> diagnostics=Collections.emptyList();
             try {
-                if(run)draft=createRunDraft(definition,principal,true,null);
+                if(run)draft=createRunDraft(definition,principal,true,null,true);
                 else if(spec.value.has("sourcePath")) {
                     if(replayPackageRoot==null)throw new NotFoundException();validatePackageRoot(replayPackageRoot);
                     String path=safeRelative(spec.value.path("sourcePath").asText(),"scenario");validatePackagePath(replayPackageRoot,path,"scenario");
@@ -966,7 +1107,7 @@ final class ServerRuntime implements AutoCloseable {
                     draft=catalogLoadDraftView(retained);
                     if(sourceSutSnapshot!=null)draft.put("sutMetrics",sutMetrics.previewSnapshot(sourceSutSnapshot));
                 } else {
-                    ObjectNode input=definition.deepCopy();input.remove("executionType");draft=createAdvancedLoadDraft(input,principal,null,false,sourceSutSnapshot);
+                    ObjectNode input=definition.deepCopy();input.remove("executionType");draft=createAdvancedLoadDraft(input,principal,null,false,sourceSutSnapshot,true);
                     JsonNode normalized=JSON.valueToTree(draft.get("scenario"));if(normalized.isObject())definition.set("scenario",normalized);
                 }
             } catch(ReplayInputMissingException missing){validationCode="ATT-SERVER-REPLAY-INPUT-MISSING";diagnostics=List.of(replayDiagnostic(validationCode,"inputs",missing.getMessage()));}
@@ -986,7 +1127,8 @@ final class ServerRuntime implements AutoCloseable {
             if(configuration==null||configuration.isEmpty())throw new IllegalStateException("Replay validation did not resolve current configuration");
             String effectiveEnvironment=configuration.get("environment") instanceof String?(String)configuration.get("environment"):environment;
             if(effectiveEnvironment!=null)definition.put("environment",effectiveEnvironment);
-            if("strict".equals(sourcePolicy)&&!selectedRevision.equals(spec.revision()))verifyStrictReplayRevision(packageId,effectiveEnvironment,spec.revision());
+            if("strict".equals(sourcePolicy)&&!selectedRevision.equals(spec.revision())&&spec.liveSourceProvenance()==null)verifyStrictReplayRevision(packageId,effectiveEnvironment,spec.revision());
+            enforceLiveReplayPolicy(sourcePolicy,spec,draftId,packageId,definition,principal);
             requireReplayReviewCapacity(principal);
             String intent=UUID.randomUUID().toString();Instant expires=clock.instant().plusMillis(DRAFT_TTL_MILLIS);
             String registryRevision=registryBoundDrafts.get(draftId);
@@ -1144,9 +1286,10 @@ final class ServerRuntime implements AutoCloseable {
             if(review.validationCode!=null)throw new JobConflictException("ATT-SERVER-REPLAY-DRAFT-INVALID","The replay draft must pass validation before it can be accepted.");
             if(requestedPolicy!=null&&!requestedPolicy.equals(review.sourcePolicy))throw new JobConflictException("ATT-SERVER-REPLAY-INTENT-MISMATCH","The confirmation intent belongs to a different source policy.");
             Map<String,String> record=ownedExecutionSpec(id,principal);JobExecutionSpec spec=JobExecutionSpec.parse(record.get("spec"));
-            if("strict".equals(review.sourcePolicy))verifyStrictReplayRevision(review.packageId,optionalText(review.definition,"environment"),review.originalRevision);
-            else try {verifyPackageRevision(review.packageId,optionalText(review.definition,"environment"),review.selectedRevision);}
+            if("strict".equals(review.sourcePolicy)&&spec.liveSourceProvenance()==null)verifyStrictReplayRevision(review.packageId,optionalText(review.definition,"environment"),review.originalRevision);
+            else if(!"strict".equals(review.sourcePolicy)) try {verifyPackageRevision(review.packageId,optionalText(review.definition,"environment"),review.selectedRevision);}
                 catch(StaleCursorException stale){throw new JobConflictException("ATT-SERVER-REPLAY-DRAFT-STALE","The Package changed after replay validation. Your edits are still available; validate them again.");}
+            enforceLiveReplayPolicy(review.sourcePolicy,spec,review.draftId,review.packageId,review.definition,principal);
             if(!review.configurationDigest.equals(replayConfigurationDigest(review.configuration)))throw new JobConflictException("ATT-SERVER-REPLAY-DRAFT-STALE","The validated configuration changed. Review the draft again.");
             ObjectNode input;
             if("run".equals(review.executionType))input=runDraft(review.draftId,principal,review.packageId).workerInput.deepCopy();
@@ -1549,7 +1692,14 @@ final class ServerRuntime implements AutoCloseable {
                     throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
                             "The OS-enforced Worker source boundary is unavailable; no Job was accepted.",unavailable);
                 }
-                if(executionSpec!=null)executionSpec=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view()).json();
+                if(executionSpec!=null) {
+                    JobExecutionSpec captured=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view());
+                    String environment=configuration.get("environment") instanceof String?(String)configuration.get("environment"):request.environment;
+                    Map<String,Object> live=captureLiveSourceProvenance(packageId,environment,captured.definition(),
+                            sourceProvenance.packageLogicalPaths,sourceProvenance.configLogicalPaths,principal);
+                    if(live!=null)captured=captured.withLiveSourceProvenance(live);
+                    executionSpec=captured.json();
+                }
             }
             jobPath=config.dataDir.resolve("jobs").resolve(id);Files.createDirectories(jobPath.resolve("output"));final Path activeJobPath=jobPath;
             if(sutSnapshot!=null)sutMetrics.writeSnapshot(id,sutSnapshot);
@@ -6688,6 +6838,9 @@ final class ServerRuntime implements AutoCloseable {
                     provenance.dependencies,provenance.compiledFilePlans);
             schedule.sourceLeaseId=lease.leaseId();schedule.sourceProvenance=provenance.view();
             schedule.configuration=configuration;schedule.packageRootIdentity=packageRootIdentity(registry.packages.get(schedule.packageId));
+            schedule.liveSourceProvenance=captureLiveSourceProvenance(schedule.packageId,schedule.environment,scheduleExecutionDefinition(schedule),
+                    provenance.packageLogicalPaths,provenance.configLogicalPaths,
+                    schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()?schedule.createdBy:schedule.executionPrincipal);
             schedule.sourceStatus=null;schedule.currentSourceRevision=null;schedule.configurationStatus=null;
             return lease;
         } catch(Exception failure) {
@@ -7909,7 +8062,7 @@ final class ServerRuntime implements AutoCloseable {
         view.put("revisionPolicy",schedule.expectedRevisionDigest!=null?effectivePackageChangePolicy(schedule):"validate-current-package");
         view.put("effectivePackageChangePolicy",effectivePackageChangePolicy(schedule));view.put("serverPackageChangePolicy",config.scheduling.packageChangePolicy);
         view.put("storedRevisionDigest",schedule.expectedRevisionDigest);view.remove("packageRootIdentity");
-        view.remove("sourceLeaseId");
+        view.remove("sourceLeaseId");view.remove("liveSourceProvenance");
         if(schedule.sourceProvenance!=null)projectSnapshotAvailability(view,scheduleSourceOwner(schedule.id,schedule.snapshotVersion));
         view.remove("inlineScenario");view.remove("inlineDebugInput");view.remove("inlineDebugTestdataPaths");view.remove("debugResourceId");view.remove("expectedRevisionDigest");view.remove("catalogSnapshot");
         view.put("jobType",schedule.effectiveJobType());
@@ -8177,6 +8330,8 @@ final class ServerRuntime implements AutoCloseable {
                 history.add(Map.of("previousVersion",prior.snapshotVersion,"version",replacement.snapshotVersion,"actor",principal,"at",replacement.updatedAt,"revisionDigest",review.revision(),"changeSummary","Package scenario settings replaced"));
                 if(history.size()>20)history=new ArrayList<>(history.subList(history.size()-20,history.size()));replacement.snapshotHistory=history;
                 requireLiveDraft(review.expiresAt());verifyPackageRevision(review.packageId(),replacement.environment,review.revision());
+                if(replacement.executionPrincipal==null||replacement.executionPrincipal.isBlank())replacement.executionPrincipal=executionPrincipal;
+                if(replacement.createdBy==null||replacement.createdBy.isBlank())replacement.createdBy=prior.createdBy;
                 var sourceLease=captureScheduleSource(replacement);LoadSchedule saved;
                 try {saved=store.updateScheduleAuthorized(replacement,prior.updatedAt,"local".equals(config.authMode)?principal:null);if(saved==null)throw new NotFoundException();}
                 catch(Exception failure){sourceLease.close();throw failure;}
@@ -8541,6 +8696,7 @@ final class ServerRuntime implements AutoCloseable {
                     store.recordScheduleSourceChange(original,current,false,clock.instant().toString());
                     store.audit(principal,"SCHEDULE_SOURCE_REVALIDATED",null,original.packageId,"schedule="+original.id+";stored="+original.expectedRevisionDigest+";current="+current+";policy="+policy+";source="+(original.packageChangePolicy==null?"server":"schedule"));
                     if(execution.configuration==null)refreshScheduleConfiguration(execution,original,root);
+                    enforceScheduleLivePolicy(original,execution,principal,true);
                     return execution;
                 }
             }
@@ -8564,6 +8720,7 @@ final class ServerRuntime implements AutoCloseable {
         if("package-revision-changed".equals(original.sourceStatus))
             store.recordScheduleSourceRestored(original,original.expectedRevisionDigest,clock.instant().toString());
         if(execution.configuration==null)refreshScheduleConfiguration(execution,original,root);
+        enforceScheduleLivePolicy(original,execution,principal,false);
         return execution;
         } finally { sourcePublicationBarrier.readLock().unlock(); }
     }
@@ -10938,6 +11095,7 @@ final class ServerRuntime implements AutoCloseable {
         final String id,principal,packageId,environment,resourceId,revisionDigest,model,previewYaml;
         final Map<String,Object> scenario,configuration;
         final Instant expiresAt;
+        Map<String,Object> liveSourceApproval;
         CatalogLoadDraftState(String id,String principal,String packageId,String environment,String resourceId,
                               String revisionDigest,String model,Map<String,Object> scenario,String previewYaml,Map<String,Object> configuration,Instant expiresAt) {
             this.id=id;this.principal=principal;this.packageId=packageId;this.environment=environment;
