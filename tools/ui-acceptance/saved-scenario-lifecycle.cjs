@@ -87,7 +87,11 @@ const { launchBrowser, selectFixture, startFixture, stopFixture } = require('./b
     saved = page.getByRole('region', { name: 'Saved scenarios' }); const resumed = saved.getByRole('row').filter({ hasText: 'Traffic' }); await resumed.waitFor();
     records.get('LS1').revision = 3; // A concurrent edit occurs after this list was loaded.
     await resumed.getByRole('button', { name: 'Validate / Review' }).click();
-    await saved.getByText(/Saved Scenario changed/).waitFor(); assert.equal(jobs, 0);
+    await review.getByRole('alert').filter({ hasText: /Saved Scenario changed/ }).waitFor();
+    assert.equal(await page.getByText(/Saved Scenario changed/).count(), 1);
+    assert.equal(await review.getByRole('button', { name: 'Run', exact: true }).isDisabled(), true);
+    assert.equal(await review.getByRole('button', { name: 'Schedule', exact: true }).isDisabled(), true);
+    assert.equal(jobs, 0); assert.equal(schedules, 1);
     await page.reload(); saved = page.getByRole('region', { name: 'Saved scenarios' });
     await saved.getByRole('row').filter({ hasText: 'Traffic' }).getByRole('button', { name: 'Validate / Review' }).click();
     await review.waitFor(); assert.match(await review.innerText(), /Revision 3/); await review.getByRole('button', { name: 'Run', exact: true }).click();

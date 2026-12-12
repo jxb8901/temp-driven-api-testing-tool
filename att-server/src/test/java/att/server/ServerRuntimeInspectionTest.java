@@ -61,6 +61,11 @@ class ServerRuntimeInspectionTest {
             assertThrows(IllegalArgumentException.class,()->runtime.inspectResource("p","list","template",null,null,1,String.valueOf(first.get("nextCursor"))+"x","alice"));
             assertThrows(IllegalArgumentException.class,()->runtime.inspectResource("p","list","template",null,null,1,String.valueOf(first.get("nextCursor")),"bob"));
             assertThrows(IllegalArgumentException.class,()->runtime.inspectResource("p","list","template",null,null,1,String.valueOf(first.get("nextCursor")),"name","desc",null,"alice"));
+            Map<String,Object> refreshed=runtime.inspectResource("p","list","template",null,null,1,null,"name","asc",null,true,"alice");
+            assertNotNull(refreshed.get("items"),"an explicit scoped refresh should return a fresh bounded page");
+            assertThrows(IllegalArgumentException.class,()->runtime.inspectResource("p","list","template",null,null,1,
+                    String.valueOf(first.get("nextCursor")),"name","asc",null,true,"alice"),
+                    "refresh must start from page one and cannot reuse a pre-refresh cursor");
             assertEquals(1,inspectorStarts.get(),"pagination, detail, and source requests should reuse the bounded inspection Worker process");
         } finally {runtime.close();}
     }
