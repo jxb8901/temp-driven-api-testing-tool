@@ -7,6 +7,14 @@ import './validation.css';
 
 function text(en: string, zh: string, locale: UiLocale): string { return locale === 'zh-Hant' ? zh : en; }
 function field(value: unknown): string { return typeof value === 'string' ? value : typeof value === 'number' ? String(value) : ''; }
+function sourceDigest(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value) ? value.toLowerCase() : undefined;
+}
+function sourceIdentity(context: Record<string, unknown> | undefined) {
+  const current = sourceDigest(context?.currentSourceDigest);
+  const validated = sourceDigest(context?.validatedSourceDigest);
+  return { current, validated, state: !current || !validated ? 'UNKNOWN' : current === validated ? 'CURRENT' : 'STALE' } as const;
+}
 function resourceOf(diagnostic: ValidationDiagnostic): string {
   return field(diagnostic.resourceId) || field(diagnostic.target) || field(diagnostic.resource) || field(diagnostic.template);
 }
@@ -110,9 +118,10 @@ function safeSection(section: ValidationSection): Record<string, unknown> {
 
 /** Copy only the public report contract and context fields that are safe to identify as Server supplied. */
 export function safeValidationReportCopy(report: ValidationReportData): string {
-  const allowedContext = new Set(['packageId', 'environment', 'revision', 'packageRevision', 'manifestRevision', 'sourceRevision', 'runtimeConfigRevision', 'configurationRevision']);
+  const allowedContext = new Set(['packageId', 'environment', 'revision', 'packageRevision', 'manifestRevision', 'sourceRevision', 'runtimeConfigRevision', 'configurationRevision', 'currentSourceDigest', 'validatedSourceDigest']);
   const context = Object.fromEntries(Object.entries(report.context || {})
-    .filter(([key, value]) => allowedContext.has(key) && ['string', 'number', 'boolean'].includes(typeof value))
+    .filter(([key, value]) => allowedContext.has(key) && ['string', 'number', 'boolean'].includes(typeof value)
+      && (!key.toLowerCase().includes('digest') || Boolean(sourceDigest(value))))
     .map(([key, value]) => [key, typeof value === 'string' ? safeDiagnosticText(value) : value]));
   return JSON.stringify({
     schemaVersion: report.schemaVersion,
@@ -197,6 +206,7 @@ export function ValidationReport({ report, scope, packageId, environment, effect
   const serverContext = Object.entries(report.context || {}).filter(([key, value]) =>
     ['packageId', 'environment', 'revision', 'packageRevision', 'manifestRevision', 'sourceRevision', 'runtimeConfigRevision', 'configurationRevision'].includes(key)
     && ['string', 'number'].includes(typeof value));
+  const identity = sourceIdentity(report.context);
 
   async function copyReport() {
     setCopyNotice(''); setCopyError('');
@@ -230,8 +240,17 @@ export function ValidationReport({ report, scope, packageId, environment, effect
       <div><dt>{text('Server request ID', 'Server 請求 ID', locale)}</dt><dd>{report.requestId || text('Not supplied', '未提供', locale)}</dd></div>
       <div><dt>{text('Sections: pass / fail / warn / skip', '區段：通過 / 失敗 / 警告 / 略過', locale)}</dt><dd>{`${report.counts.pass} / ${report.counts.fail} / ${report.counts.warn} / ${report.counts.skip}`}</dd></div>
       <div><dt>{text('Diagnostics: errors / warnings', '診斷：錯誤 / 警告', locale)}</dt><dd>{`${report.counts.errors} / ${report.counts.warnings}`}</dd></div>
-      {serverContext.map(([key, value]) => <div key={key}><dt>{text('Server context', 'Server context', locale)} · {key}</dt><dd>{safeDiagnosticText(String(value))}</dd></div>)}
+      {serverContext.map(([key, value]) => <div key={key}><dt>{text('Recorded validation context', '已記錄的驗證情境', locale)} · {key}</dt><dd>{safeDiagnosticText(String(value))}</dd></div>)}
     </dl>
+    <section className="att-validation-source-identity" data-state={identity.state} role="status" aria-label={text('Live source identity status', '即時來源身分狀態', locale)}>
+      <h3>{text('Live source identity', '即時來源身分', locale)} · {identity.state}</h3>
+      <dl>
+        <div><dt>{text('Current source digest', '目前來源摘要', locale)}</dt><dd>{identity.current || text('Unknown', '未知', locale)}</dd></div>
+        <div><dt>{text('Validated source digest', '已驗證來源摘要', locale)}</dt><dd>{identity.validated || text('Unknown', '未知', locale)}</dd></div>
+      </dl>
+      {identity.state === 'STALE' && <p>{text('The current live source differs from the last validated source. Revalidate before treating this result as current.', '目前即時來源與最近一次驗證的來源不同。請重新驗證後再將此結果視為目前狀態。', locale)}</p>}
+      {identity.state === 'UNKNOWN' && <p>{text('This report preserves its validation context, but the current live-source identity is unavailable. Revalidate to read the current source; a prior revision value is not treated as current identity.', '此報告保留其驗證情境，但目前即時來源身分無法取得。請重新驗證以讀取目前來源；先前的 revision 值不會被視為目前身分。', locale)}</p>}
+    </section>
     {!report.complete && <p className="att-validation-incomplete" role="alert">{text('This report is PARTIAL or incomplete and must not be treated as a valid result.', '此報告為 PARTIAL 或不完整，不可視為驗證通過。', locale)}</p>}
     {copyNotice && <p role="status">{copyNotice}</p>}{copyError && <p role="alert">{copyError}</p>}
     <section className="att-validation-sections" aria-label={text('Hierarchical validation sections', '階層式驗證區段', locale)}>

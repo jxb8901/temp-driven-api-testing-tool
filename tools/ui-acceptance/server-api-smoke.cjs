@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { launchBrowser } = require('./browser-support.cjs');
+const { readSourceReferenceSnapshot } = require('./source-reference-snapshot.cjs');
 
 async function inspectEditor(locator, tokenSelector) {
   return locator.evaluate((element, selector) => {
@@ -311,18 +312,54 @@ async function main() {
     await page.getByText(/Some file references could not be verified/).waitFor();
     await page.getByRole('button', { name: 'Switch to light theme' }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    // The source projection warning is rendered before CodeMirror finishes
+    // applying its safe-reference decorations. Wait for the actual authored
+    // Source DOM state that the assertions below depend on.
+    const canonicalFileReferences = (flowSourceProjection.fileReferences || []).filter(reference =>
+      reference?.available === true
+      && reference.logicalPath === 'templates/SCHEDULED/payload/request.xml'
+      && /^[0-9a-f]{64}$/.test(reference.referenceId || ''));
+    assert.equal(canonicalFileReferences.length, 1,
+      'the authorized Source response must identify exactly one canonical safe file reference');
+    const canonicalReferenceId = canonicalFileReferences[0].referenceId;
     const sourceFileLinks = page.locator('.att-explorer-source [data-att-reference]');
-    await sourceFileLinks.first().waitFor();
-    assert.equal(await sourceFileLinks.count(), 2, 'Both referring Actions remain linked in the authored Source');
-    const referenceIds = await sourceFileLinks.evaluateAll(elements => elements.map(element => element.getAttribute('data-att-reference')));
-    assert.equal(new Set(referenceIds).size, 1, 'Repeated authored file references resolve to one canonical safe file');
+    let referenceSnapshot;
+    try {
+      const referenceSnapshotHandle = await page.waitForFunction(readSourceReferenceSnapshot, {
+        referenceId: canonicalReferenceId,
+        authoredPath: '../../SCHEDULED/payload/request.xml',
+      }, { timeout: 15000 });
+      referenceSnapshot = await referenceSnapshotHandle.jsonValue();
+    } catch (error) {
+      if (error instanceof Error) {
+        const metadata = await page.evaluate(() => {
+          const panel = document.querySelector('#att-explorer-panel-source');
+          const content = panel?.querySelector('.att-explorer-source .cm-content');
+          return {
+            route: location.hash,
+            sourcePanelMounted: Boolean(panel),
+            sourcePanelVisible: Boolean(panel && !panel.hidden),
+            renderedLineCount: content?.querySelectorAll('.cm-line').length ?? 0,
+            renderedReferenceCount: content?.querySelectorAll('[data-att-reference]').length ?? 0,
+          };
+        }).catch(() => ({ route: '', sourcePanelMounted: false, sourcePanelVisible: false,
+          renderedLineCount: 0, renderedReferenceCount: 0 }));
+        const diagnostic = `Source reference metadata: ${JSON.stringify({
+          ...metadata, projectedReferenceCount: flowSourceProjection.fileReferences?.length ?? 0,
+        })}`;
+        error.message += `\n${diagnostic}`;
+        error.stack = `${error.stack || error}\n${diagnostic}`;
+      }
+      throw error;
+    }
+    assert.equal(referenceSnapshot.references.length, 2, 'Both referring Actions remain linked in one Source DOM observation');
+    assert.ok(referenceSnapshot.references.every(reference => reference.referenceId === canonicalReferenceId),
+      'Repeated authored file references resolve to the one Server-issued canonical safe file');
+    assert.ok(referenceSnapshot.references.every(reference => reference.authoredPath === '../../SCHEDULED/payload/request.xml'
+      && reference.role === 'link' && reference.tabIndex === 0 && reference.connected && reference.line > 0),
+    'Both links must retain the intended authored path and safe keyboard-accessible link semantics');
     const fileLink = sourceFileLinks.first();
-    assert.equal(await fileLink.getAttribute('data-att-file'), '../../SCHEDULED/payload/request.xml');
-    const referenceLine = await fileLink.evaluate(element => {
-      const lines = Array.from(element.closest('.cm-content')?.querySelectorAll('.cm-line') || []);
-      return lines.findIndex(line => line.contains(element)) + 1;
-    });
-    assert.ok(referenceLine > 0, 'the projected source reference should have a CodeMirror line');
+    const referenceLine = referenceSnapshot.references[0].line;
     const goToLine = page.locator('.att-explorer-source .att-code-goto input');
     await goToLine.fill(String(referenceLine));
     await page.locator('.att-explorer-source .att-code-editor').getByRole('button', { name: 'Go' }).click();
@@ -613,8 +650,7 @@ async function main() {
     assert.deepEqual(sourceAuthoringRequests, [], 'safe Tool, Package, Runtime Config, and Environment inspection must never call source authoring routes');
     process.stdout.write('Packaged-WAR Playwright API smoke passed under /tools/att; source references, Configuration, Testdata, and Quick Load used the real Server API.\n');
   } catch (error) {
-    const state = await page.locator('.att-load-catalog').innerText({ timeout: 1000 }).catch(() => 'Catalog not mounted');
-    throw new Error(`${error.message}\nInspection requests: ${JSON.stringify(inspectionRequests)}\nPackage resource requests: ${JSON.stringify(packageResourceRequests)}\nPage errors: ${pageErrors.join(' | ')}\nCatalog state: ${state}`);
+    throw error;
   } finally {
     await context.close();
     await browser.close();

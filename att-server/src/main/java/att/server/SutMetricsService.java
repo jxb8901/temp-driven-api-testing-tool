@@ -120,6 +120,7 @@ final class SutMetricsService implements AutoCloseable {
     interface BusinessCallExecutor {
         BusinessCallSession open(String jobId, Map<String, Object> snapshot) throws Exception;
     }
+
     static final class BusinessCallNativeTimeoutException extends Exception {
         BusinessCallNativeTimeoutException() { super("The configured business metric call timed out."); }
     }
@@ -579,6 +580,27 @@ final class SutMetricsService implements AutoCloseable {
         }
     }
 
+    /** One bounded parse of the trusted live Global Config used by a read-side operation. */
+    static final class LiveConfiguredCatalog {
+        private final CatalogView catalog;
+        private final Path configPath;
+        private final Path runtimeRoot;
+        private final String environment;
+        private final String configSha256;
+
+        private LiveConfiguredCatalog(CatalogView catalog, Path configPath, Path runtimeRoot,
+                                      String environment, String configSha256) {
+            this.catalog = catalog;
+            this.configPath = configPath;
+            this.runtimeRoot = runtimeRoot;
+            this.environment = environment;
+            this.configSha256 = configSha256;
+        }
+
+        String environment() { return environment; }
+        String configSha256() { return configSha256; }
+    }
+
     private static final class PackageCatalog {
         private final CatalogView view;
         private final String packageId, environment, manifestDigest, packageRevision, runtimeConfigRevision,
@@ -608,8 +630,14 @@ final class SutMetricsService implements AutoCloseable {
     /** Resolves only the selected Package's explicit metric inventories and safe metadata. */
     Map<String, Object> packageCatalog(Path packageRoot, String packageId, String environment,
                                        String principal, boolean admin) {
-        refreshConfiguredCatalog(false);
-        PackageCatalog catalog = buildPackageCatalog(packageRoot, packageId, environment, principal, admin, null);
+        return packageCatalog(packageRoot, packageId, environment, principal, admin, null);
+    }
+
+    /** Read-only Package catalog using the exact live Package and Global Config context. */
+    Map<String, Object> packageCatalog(Path packageRoot, String packageId, String environment,
+                                       String principal, boolean admin, BusinessCallContext liveContext) {
+        if (liveContext == null) refreshConfiguredCatalog(false);
+        PackageCatalog catalog = buildPackageCatalog(packageRoot, packageId, environment, principal, admin, liveContext);
         List<Map<String, Object>> metricSources = new ArrayList<>();
         for (Map<String, Object> source : catalog.view.metricSources.values()) {
             Map<String, Object> connection = objectOrEmpty(source.get("connection"));
@@ -1158,6 +1186,49 @@ final class SutMetricsService implements AutoCloseable {
         return response;
     }
 
+    private Map<String, Object> liveCatalogResponse(String schemaVersion,List<Map<String,Object>> items,
+                                                     CatalogView liveCatalog) {
+        Map<String,Object> response=fields("schemaVersion",schemaVersion,"items",items);
+        boolean configured=!liveCatalog.sources.isEmpty()||!liveCatalog.metricSources.isEmpty()
+                ||!liveCatalog.groups.isEmpty()||!liveCatalog.profiles.isEmpty();
+        response.put("configuration",fields("origin","server.runtimeConfigPath","state","LIVE",
+                "configured",configured));
+        return response;
+    }
+
+    LiveConfiguredCatalog loadLiveConfiguredCatalog(Path configPath,Path runtimeRoot) throws Exception {
+        RuntimeConfigSource source=checkedLiveConfigSource(configPath,runtimeRoot);
+        byte[] bytes=readRuntimeConfigBytes(source.configPath);
+        att.config.FrameworkConfigLoader.SutMetricsRuntimeConfiguration loaded=
+                new att.config.FrameworkConfigLoader().loadSutMetricsRuntimeConfiguration(source.configPath,
+                        source.root,new String(bytes,StandardCharsets.UTF_8));
+        if (loaded.environments().isEmpty())
+            throw new IllegalArgumentException("The configured Global Config has no Environment.");
+        String environment=loaded.environments().values().iterator().next().environment();
+        ConfiguredCatalog catalog=buildConfiguredCatalog(loaded);
+        CatalogView view=new CatalogView(catalog.sources,catalog.metricSources,catalog.groups,catalog.profiles);
+        return new LiveConfiguredCatalog(view,source.configPath,source.root,environment,loaded.configSha256());
+    }
+
+    void validateLiveConfiguredCatalog(LiveConfiguredCatalog observed) throws Exception {
+        if (observed == null) throw new IllegalArgumentException("A live SUT Metrics catalog observation is required.");
+        RuntimeConfigSource current=checkedLiveConfigSource(observed.configPath,observed.runtimeRoot);
+        byte[] bytes=readRuntimeConfigBytes(current.configPath);
+        if(!observed.configSha256.equals(sha256(bytes)))throw new LiveSourceChangedException();
+    }
+
+    private RuntimeConfigSource checkedLiveConfigSource(Path configPath,Path runtimeRoot) throws Exception {
+        RuntimeConfigSource source=new RuntimeConfigSource(configPath,runtimeRoot);
+        if(source.configPath==null||source.root==null||Files.isSymbolicLink(source.root)
+                ||!Files.isDirectory(source.root,LinkOption.NOFOLLOW_LINKS)||!Files.isReadable(source.root)
+                ||!Files.isExecutable(source.root)||Files.isSymbolicLink(source.configPath)
+                ||!Files.isRegularFile(source.configPath,LinkOption.NOFOLLOW_LINKS)
+                ||!Files.isReadable(source.configPath)||!source.configPath.startsWith(source.root)
+                ||source.configPath.equals(source.root))
+            throw new IllegalArgumentException("The configured Global Config is unavailable or outside its trusted root.");
+        return source;
+    }
+
     private Map<String, Object> runtimeConfigStatus() {
         Map<String, Object> status = fields("origin", "server.runtimeConfigPath",
                 "state", runtimeConfigDiagnosticCode == null ? "ACTIVE" : "LAST_KNOWN_GOOD",
@@ -1181,48 +1252,103 @@ final class SutMetricsService implements AutoCloseable {
         ReadOnlyCatalogException() { super("SUT Metrics definitions are read-only through this API and come from the selected Runtime Config source."); }
     }
 
+    static final class LiveSourceChangedException extends RuntimeException {
+        LiveSourceChangedException() { super("The configured Global Config changed during the live SUT Metrics operation."); }
+    }
+
     Map<String, Object> listSources(String principal, boolean admin) {
         refreshConfiguredCatalog(false);
         synchronized (catalogLock) {
-            List<Map<String, Object>> result = new ArrayList<>();
-            for (Map<String, Object> source : sources.values()) if (admin || sourceAllowed(source, principal)) result.add(sourceView(source, admin));
-            result.sort(Comparator.comparing(value -> String.valueOf(value.get("id"))));
-            return catalogResponse("att-sut-metrics-sources/v1", result);
+            return listSources(principal,admin,globalCatalogView(),false);
         }
+    }
+
+    Map<String,Object> listSources(String principal,boolean admin,Path configPath,Path runtimeRoot) throws Exception {
+        return listSources(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String,Object> listSources(String principal,boolean admin,LiveConfiguredCatalog liveCatalog) {
+        return listSources(principal,admin,liveCatalog.catalog,true);
+    }
+
+    private Map<String,Object> listSources(String principal,boolean admin,CatalogView catalog,boolean live) {
+        List<Map<String,Object>> result=new ArrayList<>();
+        for(Map<String,Object> source:catalog.sources.values())if(admin||sourceAllowed(source,principal))result.add(sourceView(source,admin));
+        result.sort(Comparator.comparing(value->String.valueOf(value.get("id"))));
+        return live?liveCatalogResponse("att-sut-metrics-sources/v1",result,catalog)
+                :catalogResponse("att-sut-metrics-sources/v1",result);
     }
 
     Map<String, Object> listProfiles(String principal, boolean admin) {
         refreshConfiguredCatalog(false);
         synchronized (catalogLock) {
-            List<Map<String, Object>> result = new ArrayList<>();
-            for (Map<String, Object> profile : profiles.values()) {
-                if (admin || profileReadable(profile, principal)) result.add(profileView(profile, admin));
-            }
-            result.sort(Comparator.comparing(value -> String.valueOf(value.get("id"))));
-            return catalogResponse("att-sut-metrics-profiles/v1", result);
+            return listProfiles(principal,admin,globalCatalogView(),false);
         }
+    }
+
+    Map<String,Object> listProfiles(String principal,boolean admin,Path configPath,Path runtimeRoot) throws Exception {
+        return listProfiles(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String,Object> listProfiles(String principal,boolean admin,LiveConfiguredCatalog liveCatalog) {
+        return listProfiles(principal,admin,liveCatalog.catalog,true);
+    }
+
+    private Map<String,Object> listProfiles(String principal,boolean admin,CatalogView catalog,boolean live) {
+        List<Map<String,Object>> result=new ArrayList<>();
+        for(Map<String,Object> profile:catalog.profiles.values())
+            if(admin||profileReadable(profile,principal))result.add(profileView(profile,admin));
+        result.sort(Comparator.comparing(value->String.valueOf(value.get("id"))));
+        return live?liveCatalogResponse("att-sut-metrics-profiles/v1",result,catalog)
+                :catalogResponse("att-sut-metrics-profiles/v1",result);
     }
 
     Map<String, Object> listMetricSources(String principal, boolean admin) {
         refreshConfiguredCatalog(false);
         synchronized (catalogLock) {
-            List<Map<String, Object>> result = new ArrayList<>();
-            for (Map<String, Object> source : metricSources.values())
-                if (admin || metricSourceReadable(source, principal)) result.add(metricSourceView(source, admin));
-            result.sort(Comparator.comparing(value -> String.valueOf(value.get("id"))));
-            return catalogResponse("att-sut-metrics-metric-sources/v1", result);
+            return listMetricSources(principal,admin,globalCatalogView(),false);
         }
+    }
+
+    Map<String,Object> listMetricSources(String principal,boolean admin,Path configPath,Path runtimeRoot) throws Exception {
+        return listMetricSources(principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String,Object> listMetricSources(String principal,boolean admin,LiveConfiguredCatalog liveCatalog) {
+        return listMetricSources(principal,admin,liveCatalog.catalog,true);
+    }
+
+    private Map<String,Object> listMetricSources(String principal,boolean admin,CatalogView catalog,boolean live) {
+        List<Map<String,Object>> result=new ArrayList<>();
+        for(Map<String,Object> source:catalog.metricSources.values())
+            if(admin||metricSourceReadable(source,principal))result.add(metricSourceView(source,admin));
+        result.sort(Comparator.comparing(value->String.valueOf(value.get("id"))));
+        return live?liveCatalogResponse("att-sut-metrics-metric-sources/v1",result,catalog)
+                :catalogResponse("att-sut-metrics-metric-sources/v1",result);
     }
 
     Map<String, Object> listGroups(String principal, boolean admin) {
         refreshConfiguredCatalog(false);
         synchronized (catalogLock) {
-            List<Map<String, Object>> result = new ArrayList<>();
-            for (Map<String, Object> group : metricGroups.values()) result.add(groupView(group, admin));
-            result.sort(Comparator.comparingInt((Map<String, Object> value) -> ((Number) value.get("order")).intValue())
-                    .thenComparing(value -> String.valueOf(value.get("id"))));
-            return catalogResponse("att-sut-metrics-groups/v1", result);
+            return listGroups(admin,globalCatalogView(),false);
         }
+    }
+
+    Map<String,Object> listGroups(boolean admin,Path configPath,Path runtimeRoot) throws Exception {
+        return listGroups(admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String,Object> listGroups(boolean admin,LiveConfiguredCatalog liveCatalog) {
+        return listGroups(admin,liveCatalog.catalog,true);
+    }
+
+    private Map<String,Object> listGroups(boolean admin,CatalogView catalog,boolean live) {
+        List<Map<String,Object>> result=new ArrayList<>();
+        for(Map<String,Object> group:catalog.groups.values())result.add(groupView(group,admin));
+        result.sort(Comparator.comparingInt((Map<String,Object> value)->((Number)value.get("order")).intValue())
+                .thenComparing(value->String.valueOf(value.get("id"))));
+        return live?liveCatalogResponse("att-sut-metrics-groups/v1",result,catalog)
+                :catalogResponse("att-sut-metrics-groups/v1",result);
     }
 
     static List<Map<String, Object>> safeGroupMetadata(List<Map<String, Object>> groups) {
@@ -1363,7 +1489,24 @@ final class SutMetricsService implements AutoCloseable {
     }
 
     Map<String, Object> testSource(String id) throws Exception {
-        Map<String, Object> source = source(id);
+        return testSource(id, source(id));
+    }
+
+    Map<String, Object> testSource(String id, Path configPath, Path runtimeRoot) throws Exception {
+        return testSource(id, loadLiveConfiguredCatalog(configPath, runtimeRoot));
+    }
+
+    Map<String, Object> testSource(String id, LiveConfiguredCatalog liveCatalog) throws Exception {
+        validateLiveConfiguredCatalog(liveCatalog);
+        return testSource(id, liveCatalog.catalog);
+    }
+
+    private Map<String, Object> testSource(String id, CatalogView catalog) throws Exception {
+        return testSource(id,catalog.sources.get(id));
+    }
+
+    private Map<String, Object> testSource(String id, Map<String,Object> source) throws Exception {
+        if (source == null) throw new IllegalArgumentException("Data Source not found: " + id + ".");
         Instant end = Instant.now(), start = end.minusSeconds(60);
         long began = System.nanoTime();
         String provider = String.valueOf(source.getOrDefault("provider", "PROMETHEUS"));
@@ -1373,7 +1516,7 @@ final class SutMetricsService implements AutoCloseable {
         return fields("ok", Boolean.TRUE, "sourceId", id, "testedAt", end.toString(),
                 "latencyMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began),
                 "provider", provider, "grafanaVersion", grafanaVersion,
-                "message", "GRAFANA".equals(provider) ? "The pinned Grafana data source query succeeded." : "Prometheus query_range responded successfully.");
+                "message", "GRAFANA".equals(provider) ? "The configured Grafana data source query succeeded." : "Prometheus query_range responded successfully.");
     }
 
     Map<String, Object> resolveScenario(Map<String, Object> observability, String principal) {
@@ -1905,6 +2048,21 @@ final class SutMetricsService implements AutoCloseable {
 
     Map<String, Object> previewResolution(Map<String, Object> observability, String principal, boolean admin) {
         Map<String, Object> snapshot = resolveScenario(observability, principal, admin);
+        if (snapshot == null) return fields("configured", Boolean.FALSE, "items", List.of());
+        return previewSnapshot(snapshot);
+    }
+
+    Map<String, Object> previewResolution(Map<String, Object> observability, String principal, boolean admin,
+                                          Path configPath, Path runtimeRoot) throws Exception {
+        return previewResolution(observability,principal,admin,loadLiveConfiguredCatalog(configPath,runtimeRoot));
+    }
+
+    Map<String, Object> previewResolution(Map<String, Object> observability, String principal, boolean admin,
+                                          LiveConfiguredCatalog observed) throws Exception {
+        validateLiveConfiguredCatalog(observed);
+        CatalogView liveCatalog=observed.catalog;
+        Map<String, Object> snapshot = resolveScenarioWithCatalog(observability, principal, admin,
+                null, liveCatalog, null);
         if (snapshot == null) return fields("configured", Boolean.FALSE, "items", List.of());
         return previewSnapshot(snapshot);
     }

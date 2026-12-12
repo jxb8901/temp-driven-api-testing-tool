@@ -14,5 +14,6 @@ public final class DebugDraft {
     public Boolean redacted;
     public List<ResourceInspection.Diagnostic> diagnostics;
     public String expiresAt;
+    public Map<String, Object> liveSourceApproval;
     public String requestId;
 }

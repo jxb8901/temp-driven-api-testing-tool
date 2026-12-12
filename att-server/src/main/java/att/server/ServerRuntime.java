@@ -203,10 +203,19 @@ final class ServerRuntime implements AutoCloseable {
     private volatile Map<String,Object> jobStorageReport;
     private final ConcurrentHashMap<Process,Boolean> inspectionProcesses=new ConcurrentHashMap<>();
     private final Set<Path> activeSourceCandidateRoots=ConcurrentHashMap.newKeySet();
+    private final AtomicLong sharedLiveInspectionCacheEpoch=new AtomicLong();
+    private final ConcurrentHashMap<String,AtomicLong> packageLiveInspectionCacheEpochs=new ConcurrentHashMap<>();
+    private final Object liveInspectionCacheEpochLock=new Object();
+    private volatile long liveInspectionCacheRegistryGeneration=-1;
     private final Object draftLock=new Object();
     private final ConcurrentHashMap<String,DebugDraft> debugDrafts=new ConcurrentHashMap<>();
     private record RunDraft(String id,String principal,String packageId,String revision,JsonNode workerInput,
-                            Map<String,Object> preview,Instant expiresAt,DebugDraft resourceDebugDraft) { }
+                            Map<String,Object> preview,Instant expiresAt,DebugDraft resourceDebugDraft,
+                            Map<String,Object> liveSourceApproval) {
+        RunDraft withLiveSourceApproval(Map<String,Object> approval) {
+            return new RunDraft(id,principal,packageId,revision,workerInput,preview,expiresAt,resourceDebugDraft,approval);
+        }
+    }
     private final ConcurrentHashMap<String,RunDraft> runDrafts=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,QuickLoadDraft> quickLoadDrafts=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,AdvancedLoadDraftState> advancedLoadDrafts=new ConcurrentHashMap<>();
@@ -265,12 +274,22 @@ final class ServerRuntime implements AutoCloseable {
             sourceRecoveryRoots.put(ChangeSetPublisher.PACKAGE_SOURCE+":"+entry.getKey(),entry.getValue().toRealPath());
         Path centralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
         sourceRecoveryRoots.put(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG+":"+ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot);
+        // registerRoot creates the initial baseline only when this source has never had a store;
+        // subsequent live reads observe divergence without importing it or moving that pointer.
         sourceFileTransaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                 ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot,config.runtimeConfigPath);
-        sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit);
+        sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit,false);
         for(Map.Entry<String,Path> entry:config.packages.entrySet()) {
             sourceFileTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
-            Path snapshot=sourceFileTransaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+            // Startup validates the retained legacy pointer without importing a live mirror edit.
+            // Live inspection reads the configured root; legacy admission still pins on demand.
+            Path snapshot=sourceFileTransaction.activeRevisionRoot(
+                    ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+            if(!sourceFileTransaction.configuredSourceMatchesActive(
+                    ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue()))
+                java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                        "ATT live-source migration conflict: registered Package differs from its legacy active source; "
+                                +"reconcile before execution cutover (packageId="+entry.getKey()+")");
             observedSourceRevisionIds.put(sourceRevisionKey(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey()),
                     immutableSourceRevisionId(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),snapshot));
         }
@@ -2207,25 +2226,105 @@ final class ServerRuntime implements AutoCloseable {
         try {Map<String,Object> user=store.authUser(principal);return user!=null&&Boolean.TRUE.equals(user.get("active"))&&"ADMIN".equals(user.get("role"));}
         catch(Exception unavailable){return false;}
     }
-    Map<String,Object> sutMetricSources(String principal,boolean admin) { return sutMetrics.listSources(principal,admin); }
-    Map<String,Object> sutMetricProfiles(String principal,boolean admin) { return sutMetrics.listProfiles(principal,admin); }
-    Map<String,Object> sutMetricSourcesV2(String principal,boolean admin) { return sutMetrics.listMetricSources(principal,admin); }
-    Map<String,Object> sutMetricGroups(String principal,boolean admin) { return sutMetrics.listGroups(principal,admin); }
-    Map<String,Object> packageSutMetricsCatalog(String packageId,String environment,String principal,boolean admin) throws Exception {
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        String selectedEnvironment=environment;
-        if(selectedEnvironment==null||selectedEnvironment.isBlank()) {
-            Path activeConfigRoot=centralSourceRoot();
-            selectedEnvironment=new att.config.FrameworkConfigLoader().loadDiscovery(
-                    activeConfigRoot.resolve("config/config.yaml"),activeConfigRoot,root,null).environment();
-        }
-        Map<String,Object> catalog=sutMetrics.packageCatalog(root,packageId,selectedEnvironment,principal,admin);
-        catalog.put("canEdit",false);
-        return catalog;
+    Map<String,Object> sutMetricSources(String principal,boolean admin) throws Exception {
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listSources(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
     }
-    Map<String,Object> testSutMetricSource(String id) throws Exception { return sutMetrics.testSource(id); }
-    Map<String,Object> previewSutMetrics(Map<String,Object> observability,String principal,boolean admin) {
-        return sutMetrics.previewResolution(observability,principal,admin);
+    Map<String,Object> sutMetricProfiles(String principal,boolean admin) throws Exception {
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listProfiles(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
+    }
+    Map<String,Object> sutMetricSourcesV2(String principal,boolean admin) throws Exception {
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listMetricSources(principal,admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
+    }
+    Map<String,Object> sutMetricGroups(String principal,boolean admin) throws Exception {
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.listGroups(admin,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
+    }
+    Map<String,Object> packageSutMetricsCatalog(String packageId,String environment,String principal,boolean admin) throws Exception {
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
+        String selectedEnvironment=environment==null||environment.isBlank()?null:inspectionEnvironment(environment,"environment");
+        if(selectedEnvironment==null)
+            selectedEnvironment=new att.config.FrameworkConfigLoader().loadDiscovery(
+                    context.globalConfigPath(),context.globalConfigRoot(),root,null).environment();
+        config.packageConfiguration.authorizeEnvironment(selectedEnvironment,environment!=null&&!environment.isBlank());
+        context=context.withEnvironment(selectedEnvironment);
+        att.config.FrameworkConfig framework=new att.config.FrameworkConfigLoader().loadDiscovery(
+                context.globalConfigPath(),context.globalConfigRoot(),root,selectedEnvironment);
+        SutMetricsService.BusinessCallContext catalogContext=new SutMetricsService.BusinessCallContext(
+                packageId,root,context.globalConfigPath(),context.globalConfigRoot(),selectedEnvironment,
+                null,null,Set.of(),List.of(),framework);
+        Map<String,Object> catalog=sutMetrics.packageCatalog(root,packageId,selectedEnvironment,principal,admin,catalogContext);
+        catalog.put("canEdit",false);
+        return withLiveSourceContext(catalog,context);
+    }
+    Map<String,Object> testSutMetricSource(String id) throws Exception {
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        // The Servlet authorizes the ADMIN-only connection-test route before this method.
+        // Recheck the trusted registry binding and observed Config digest immediately before any probe.
+        validateLiveSourceContext(operation.context());
+        sutMetrics.validateLiveConfiguredCatalog(operation.catalog());
+        Map<String,Object> result=sutMetrics.testSource(id,operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
+    }
+    Map<String,Object> previewSutMetrics(Map<String,Object> observability,String principal,boolean admin) throws Exception {
+        LiveSutSourceOperation operation=liveSutSourceOperation();
+        Map<String,Object> result=sutMetrics.previewResolution(observability,principal,admin,
+                operation.catalog());
+        return withLiveSourceContext(result,operation.context(),operation.catalog());
+    }
+
+    private record LiveSutSourceOperation(ResolvedLiveSourceContext context,
+                                          SutMetricsService.LiveConfiguredCatalog catalog) { }
+
+    private LiveSutSourceOperation liveSutSourceOperation() throws Exception {
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(null,null);
+        SutMetricsService.LiveConfiguredCatalog catalog=sutMetrics.loadLiveConfiguredCatalog(
+                context.globalConfigPath(),context.globalConfigRoot());
+        context=context.withEnvironment(catalog.environment()).withGlobalConfigSha256(catalog.configSha256());
+        validateLiveSourceContext(context);
+        sutMetrics.validateLiveConfiguredCatalog(catalog);
+        return new LiveSutSourceOperation(context,catalog);
+    }
+
+    private Map<String,Object> withLiveSourceContext(Map<String,Object> result,ResolvedLiveSourceContext context) throws Exception {
+        return withLiveSourceContext(result,context,null);
+    }
+
+    private Map<String,Object> withLiveSourceContext(Map<String,Object> result,ResolvedLiveSourceContext context,
+                                                     SutMetricsService.LiveConfiguredCatalog catalog) throws Exception {
+        List<Map<String,Object>> scopes=new ArrayList<>();
+        scopes.add(liveSourceMigrationScope("CENTRAL_RUNTIME_CONFIG",ChangeSetPublisher.CENTRAL_SCOPE_ID,
+                ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,context.globalConfigRoot()));
+        if(context.packageId()!=null)scopes.add(liveSourceMigrationScope("PACKAGE_SOURCE",context.packageId(),
+                ChangeSetPublisher.PACKAGE_SOURCE,context.packageRoot()));
+        boolean reconciliationRequired=scopes.stream().anyMatch(scope->!"MATCHED".equals(scope.get("state")));
+        Map<String,Object> sourceContext=sutFields("sourceRole","LIVE","packageId",context.packageId(),
+                "environment",context.environment(),"runtimeIdentity",sutFields("serverVersion",context.serverVersion(),
+                        "serverCommit",context.serverCommit(),"workerSchemaRegistryDigest",context.workerSchemaRegistryDigest()),
+                "migrationHandoff",sutFields("schemaVersion","att-live-source-migration-handoff/v1",
+                        "state",reconciliationRequired?"RECONCILIATION_REQUIRED":"NO_DIVERGENCE_DETECTED",
+                        "scopes",scopes,"executionCutover",sutFields("state","BLOCKED_PENDING_PHASE_3",
+                                "ownerIssue","#447","liveApprovalDispatchEnabled",Boolean.FALSE)));
+        if(context.globalConfigSha256()!=null)sourceContext.put("globalConfigSha256",context.globalConfigSha256());
+        result.put("sourceContext",sourceContext);
+        validateLiveSourceContext(context);
+        if(catalog!=null)sutMetrics.validateLiveConfiguredCatalog(catalog);
+        return result;
+    }
+
+    private Map<String,Object> liveSourceMigrationScope(String scope,String id,String domain,Path root) {
+        try {
+            boolean matches=sourceFileTransaction.configuredSourceMatchesActive(domain,id,root);
+            return sutFields("scope",scope,"id",id,"state",matches?"MATCHED":"DIVERGED");
+        } catch(Exception unavailable) {
+            return sutFields("scope",scope,"id",id,"state","UNVERIFIED");
+        }
     }
     Map<String,Object> sutMetricsJob(String id,String principal,boolean admin,String range,String step,String targetId,
                                      String profilePath,int offset,int limit,String queryId,boolean live) throws Exception {
@@ -2716,14 +2815,17 @@ final class ServerRuntime implements AutoCloseable {
     List<Map<String,Object>> packages(String principal) throws Exception {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         List<Map<String,Object>> out=new ArrayList<>();
-        for(Map.Entry<String,Path> entry:registry.packages.entrySet())out.add(packageMetadata(entry.getKey(),pinPackageRoot(registry,entry.getKey()),principal,registry));
+        for(Map.Entry<String,Path> entry:registry.packages.entrySet())
+            out.add(packageMetadata(entry.getKey(),principal,registry));
         return out;
     }
     Map<String,Object> packageView(String id,String principal) throws Exception {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();Path root=pinPackageRoot(registry,id);if(root==null)throw new NotFoundException();return packageMetadata(id,root,principal,registry);
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        if(registry.packages.get(id)==null)throw new NotFoundException();
+        return packageMetadata(id,principal,registry);
     }
     Map<String,Object> packageRegistryView() { return packageRegistry.snapshot().view(); }
-    private Map<String,Object> packageMetadata(String id,Path root,String principal,PackageRegistry.Snapshot registry) throws Exception {
+    private Map<String,Object> packageMetadata(String id,String principal,PackageRegistry.Snapshot registry) throws Exception {
         Map<String,Object> item=new LinkedHashMap<>();item.put("packageId",id);item.put("name",registry.packages.get(id).getFileName().toString());
         item.put("canExecute",isOperationalPrincipal(principal));item.put("canEditPackageContent",false);item.put("registryRevision",registry.revision);
         item.put("state",registry.packageStates.getOrDefault(id,"Registered"));
@@ -2737,29 +2839,33 @@ final class ServerRuntime implements AutoCloseable {
     // Test seam permits a deterministic in-place edit between the two Worker
     // observations without introducing timing sleeps or production-only hooks.
     Map<String,Object> packageScope(String packageId,Runnable afterRevisionObserved) throws Exception {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();Path root=pinPackageRoot(registry,packageId);
-        if(root==null)throw new NotFoundException();validatePackageRoot(root);
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(registry,packageId,null);Path root=context.packageRoot();
         packageRegistry.markWarming(packageId,registry.revision);
         try {
-            WorkerRequest sourceRequest=inspectionRequest(packageId,root,null);sourceRequest.inspectionAction="revision";
-            Map<String,Object> source=executeInspection(root,sourceRequest);
+            WorkerRequest sourceRequest=liveInspectionRequest(context);sourceRequest.inspectionAction="revision";
+            Map<String,Object> source=executeLiveInspection(context,sourceRequest);
             String packageSourceRevision=requiredDigest(source.get("packageSourceRevision"),"Package source revision");
             String executionRevision=requiredDigest(source.get("executionRevisionDigest"),"Package execution revision");
             afterRevisionObserved.run();
-            Map<String,Object> configuration=resolveExecutionConfiguration(packageId,root,null);
+            Map<String,Object> configuration;
+            try { configuration=resolveLiveExecutionConfiguration(context,null,executionRevision); }
+            catch(StaleCursorException changed) { throw new StaleDraftException(); }
+            context=context.withEnvironment((String)configuration.get("environment"));
             // Configuration is resolved by a separate Worker inspection. If package
             // source, Manifest or Central Runtime Config changed between the two,
             // never publish a mixed-time tuple as a valid /scope precondition.
-            WorkerRequest verification=inspectionRequest(packageId,root,null);
+            WorkerRequest verification=liveInspectionRequest(context);
             verification.inspectionAction="revision";
-            verification.expectedRevisionDigest=executionRevision;
+            verification.setExpectedExecutionRevisionDigest(executionRevision);
             Map<String,Object> rechecked;
-            try { rechecked=executeInspection(root,verification); }
+            try { rechecked=executeLiveInspection(context,verification); }
             catch(StaleCursorException changed) { throw new StaleDraftException(); }
             if(!executionRevision.equals(rechecked.get("executionRevisionDigest"))
                     ||!packageSourceRevision.equals(rechecked.get("packageSourceRevision")))throw new StaleDraftException();
             PackageRegistry.Snapshot current=packageRegistry.snapshot();
-            if(!registry.revision.equals(current.revision)||!root.equals(packageRoot(packageId)))throw new StaleDraftException();
+            if(!registry.revision.equals(current.revision))throw new StaleDraftException();
+            validateLiveSourceContext(context);
             String manifestRevision=requiredDigest(configuration.get("manifestDigest"),"Package Manifest revision");
             String centralConfigRevision=requiredDigest(configuration.get("globalDigest"),"Central Runtime Config revision");
             String effectiveConfigRevision=requiredDigest(configuration.get("configurationIdentity"),"Effective Config revision");
@@ -2962,6 +3068,134 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private static String sourceRevisionKey(String domain,String scopeId) { return domain+":"+scopeId; }
+
+    /**
+     * Resolves a read-only source context from the current trusted registry and the
+     * configured Global Config path. This deliberately does not consult or create
+     * a SourceRevisionStore pointer; execution admission continues through the
+     * legacy pinned-source path until Phase 3.
+     */
+    private ResolvedLiveSourceContext resolveLiveSourceContext(String packageId,String environment) throws Exception {
+        return resolveLiveSourceContext(packageRegistry.snapshot(),packageId,environment);
+    }
+
+    private ResolvedLiveSourceContext resolveLiveSourceContext(PackageRegistry.Snapshot registry,
+                                                               String packageId,String environment) throws Exception {
+        Path packageRoot=null;
+        if(packageId!=null&&!packageId.isBlank()) {
+            Path configured=registry.packages.get(packageId);
+            if(configured==null)throw new NotFoundException();
+            packageRoot=canonicalRegisteredPackageRoot(registry,configured);
+        }
+        Path configuredGlobalRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize();
+        if(Files.isSymbolicLink(configuredGlobalRoot)
+                ||!Files.isDirectory(configuredGlobalRoot,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                ||!Files.isReadable(configuredGlobalRoot)||!Files.isExecutable(configuredGlobalRoot))
+            throw new IllegalArgumentException("Configured Global Config root is missing or unreadable");
+        Path globalConfigRoot;
+        try { globalConfigRoot=configuredGlobalRoot.toRealPath(); }
+        catch(java.io.IOException unavailable) {
+            throw new IllegalArgumentException("Configured Global Config root is missing or unreadable");
+        }
+        Path configuredGlobalConfig=config.runtimeConfigPath.toAbsolutePath().normalize();
+        if(Files.isSymbolicLink(configuredGlobalConfig)
+                ||!Files.isRegularFile(configuredGlobalConfig,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                ||!Files.isReadable(configuredGlobalConfig))
+            throw new IllegalArgumentException("Configured Global Config is missing or unreadable");
+        Path globalConfigPath=configuredGlobalConfig.toRealPath();
+        if(!Files.isDirectory(globalConfigRoot,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                ||!Files.isReadable(globalConfigRoot)||!Files.isExecutable(globalConfigRoot)
+                ||!globalConfigPath.startsWith(globalConfigRoot)||globalConfigPath.equals(globalConfigRoot))
+            throw new IllegalArgumentException("Configured Global Config path is outside its registered source root");
+        return new ResolvedLiveSourceContext(packageId,packageRoot,registry.revision,registry.generation,
+                globalConfigRoot,globalConfigPath,environment,null,ServerBuildInfo.PRODUCT,ServerBuildInfo.GIT_COMMIT,
+                workerSchemaRegistryDigest);
+    }
+
+    private Path canonicalRegisteredPackageRoot(PackageRegistry.Snapshot registry,Path configured) throws Exception {
+        Path normalized=configured.toAbsolutePath().normalize();
+        if(Files.isSymbolicLink(normalized)||!Files.isDirectory(normalized,java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalArgumentException("Registered Package root is missing or no longer safe");
+        Path canonical;
+        try { canonical=normalized.toRealPath(); }
+        catch(java.io.IOException unavailable) {
+            throw new IllegalArgumentException("Registered Package root is missing or no longer safe");
+        }
+        if(Files.isSymbolicLink(normalized)||!Files.isDirectory(normalized,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                ||!canonical.equals(normalized)||!Files.isReadable(canonical)||!Files.isExecutable(canonical)
+                ||!ServerConfig.hasReadSearchPermissionBits(canonical)
+                ||registry.allowedRoots.stream().noneMatch(canonical::startsWith))
+            throw new IllegalArgumentException("Registered Package root is missing or no longer safe");
+        return canonical;
+    }
+
+    private void validateLiveSourceContext(ResolvedLiveSourceContext context) throws Exception {
+        PackageRegistry.Snapshot current=packageRegistry.snapshot();
+        if(!context.packageRegistryRevision().equals(current.revision)
+                ||context.packageRegistryGeneration()!=current.generation)
+            throw new StaleCursorException();
+        if(context.packageId()!=null) {
+            Path configured=current.packages.get(context.packageId());
+            if(configured==null||!context.packageRoot().equals(canonicalRegisteredPackageRoot(current,configured)))
+                throw new StaleCursorException();
+        }
+        Path latestConfigRoot,latestConfigPath;
+        try {
+            latestConfigRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize().toRealPath();
+            latestConfigPath=config.runtimeConfigPath.toAbsolutePath().normalize().toRealPath();
+        } catch(java.io.IOException unavailable) {
+            throw new IllegalArgumentException("Configured Global Config is missing or unreadable");
+        }
+        if(!context.globalConfigRoot().equals(latestConfigRoot)||!context.globalConfigPath().equals(latestConfigPath))
+            throw new StaleCursorException();
+    }
+
+    private void refreshLiveSourceCache(ResolvedLiveSourceContext context) throws Exception {
+        reconcileLiveInspectionCacheEpochs(packageRegistry.snapshot());
+        if(context.packageId()==null||context.packageId().isBlank())sharedLiveInspectionCacheEpoch.incrementAndGet();
+        else packageLiveInspectionCacheEpochs.computeIfAbsent(context.packageId(),ignored->new AtomicLong()).incrementAndGet();
+    }
+
+    private void reconcileLiveInspectionCacheEpochs(PackageRegistry.Snapshot registry) {
+        if(liveInspectionCacheRegistryGeneration==registry.generation)return;
+        synchronized(liveInspectionCacheEpochLock) {
+            if(liveInspectionCacheRegistryGeneration==registry.generation)return;
+            packageLiveInspectionCacheEpochs.keySet().retainAll(registry.packages.keySet());
+            liveInspectionCacheRegistryGeneration=registry.generation;
+        }
+    }
+
+    private String liveInspectionCacheEpoch(String packageId,PackageRegistry.Snapshot registry) {
+        reconcileLiveInspectionCacheEpochs(registry);
+        AtomicLong packageEpoch=packageId==null||packageId.isBlank()?null:packageLiveInspectionCacheEpochs.get(packageId);
+        return "registry="+registry.generation+";global="+sharedLiveInspectionCacheEpoch.get()
+                +";package="+(packageEpoch==null?0:packageEpoch.get());
+    }
+
+    private WorkerRequest liveInspectionRequest(ResolvedLiveSourceContext context) throws Exception {
+        WorkerRequest request=inspectionRequest(context.packageId(),context.workerRoot(),context.environment(),
+                context.globalConfigPath());
+        request.inspectionSourceRole="LIVE";
+        request.packageRegistryRevision=context.packageRegistryRevision();
+        request.inspectionCacheEpoch=liveInspectionCacheEpoch(context.packageId(),packageRegistry.snapshot());
+        request.expectedSchemaRegistryDigest=context.workerSchemaRegistryDigest();
+        if(context.sharedConfiguration())request.inspectionSharedConfiguration=Boolean.TRUE;
+        return request;
+    }
+
+    /** Gives an explicit refresh its own Worker cache identity; shared epochs advance only after success. */
+    private WorkerRequest liveInspectionRequest(ResolvedLiveSourceContext context,boolean forceFresh) throws Exception {
+        WorkerRequest request=liveInspectionRequest(context);
+        if(forceFresh)request.inspectionCacheEpoch+=";request="+UUID.randomUUID();
+        return request;
+    }
+
+    private Map<String,Object> executeLiveInspection(ResolvedLiveSourceContext context,WorkerRequest request) throws Exception {
+        validateLiveSourceContext(context);
+        Map<String,Object> result=executeInspection(context.workerRoot(),request);
+        validateLiveSourceContext(context);
+        return result;
+    }
 
     private String immutableSourceRevisionId(String domain,String scopeId,Path configuredRoot,Path snapshot) throws Exception {
         if(snapshot==null)throw new java.io.IOException("Source revision is unavailable");
@@ -3199,10 +3433,16 @@ final class ServerRuntime implements AutoCloseable {
     }
     Map<String,Object> inspectResource(String packageId,String action,String type,String resourceId,String query,int requestedLimit,String cursor,
                                        String sort,String direction,String sourceOriginPath,String principal) throws Exception {
+        return inspectResource(packageId,action,type,resourceId,query,requestedLimit,cursor,sort,direction,sourceOriginPath,false,principal);
+    }
+    Map<String,Object> inspectResource(String packageId,String action,String type,String resourceId,String query,int requestedLimit,String cursor,
+                                       String sort,String direction,String sourceOriginPath,boolean refresh,String principal) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
         if(!List.of("list","detail","source","source-file","file-index").contains(action))throw new IllegalArgumentException("Unsupported inspection action");
+        if(refresh&&(!"list".equals(action)||cursor!=null&&!cursor.isEmpty()))
+            throw new IllegalArgumentException("refresh is available only for the first resource list page");
         if(type!=null&&!List.of("case","template","flow","tool").contains(type))throw new IllegalArgumentException("Unsupported resource type");
         String normalizedSort=sort==null||sort.isBlank()?"name":sort;
         String normalizedDirection=direction==null||direction.isBlank()?"asc":direction;
@@ -3217,12 +3457,13 @@ final class ServerRuntime implements AutoCloseable {
         if(limit<1||limit>RESOURCE_MAX_PAGE_SIZE)throw new IllegalArgumentException("limit must be between 1 and 100");
         String cursorType="file-index".equals(action)?"files":type;
         Cursor prior=cursor==null||cursor.isEmpty()?null:decodeCursor(cursor,packageId,cursorType,normalizedQuery,normalizedSort,normalizedDirection,principal);
-        WorkerRequest request=inspectionRequest(packageId,root,null);
+        WorkerRequest request=liveInspectionRequest(context,refresh);
         request.inspectionAction=action;request.inspectionType=type;request.inspectionResourceId=resourceId;request.inspectionQuery=normalizedQuery;request.inspectionOffset=prior==null?0:prior.offset;request.inspectionLimit=limit;
         request.inspectionOrigin=sourceOriginPath;
         request.inspectionSort=normalizedSort;request.inspectionDirection=normalizedDirection;
         request.setExpectedExecutionRevisionDigest(prior==null?null:prior.revision);
-        Map<String,Object> result=executeInspection(root,request);
+        Map<String,Object> result=executeLiveInspection(context,request);
+        if(refresh)refreshLiveSourceCache(context);
         Object revision=result.remove("revisionDigest");
         if(revision instanceof String)result.put("_cacheRevision",inspectionCacheToken(List.of(packageId,principal,revision,sourcePublicationLifecycle.generation(packageId,null))));
         if("list".equals(action)||"file-index".equals(action)) {
@@ -3235,15 +3476,15 @@ final class ServerRuntime implements AutoCloseable {
     Map<String,Object> inspectLoadCatalog(String packageId,String query,int requestedLimit,String cursor,String principal) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
         String normalizedQuery=query==null?"":query.trim();
         if(normalizedQuery.length()>200||containsControl(normalizedQuery))throw new IllegalArgumentException("query must contain at most 200 printable characters");
         int limit=requestedLimit==0?50:requestedLimit;if(limit<1||limit>100)throw new IllegalArgumentException("limit must be between 1 and 100");
         Cursor prior=cursor==null||cursor.isEmpty()?null:decodeCursor(cursor,packageId,"load",normalizedQuery,"name","asc",principal);
-        WorkerRequest request=inspectionRequest(packageId,root,null);request.inspectionAction="load-catalog";
+        WorkerRequest request=liveInspectionRequest(context);request.inspectionAction="load-catalog";
         request.inspectionQuery=normalizedQuery;request.inspectionOffset=prior==null?0:prior.offset;request.inspectionLimit=limit;
         request.setExpectedExecutionRevisionDigest(prior==null?null:prior.revision);
-        Map<String,Object> result=executeInspection(root,request);
+        Map<String,Object> result=executeLiveInspection(context,request);
         Object rawItems=result.get("items");
         if(rawItems instanceof List)for(Object rawItem:(List<?>)rawItems)if(rawItem instanceof Map) {
             @SuppressWarnings("unchecked") Map<String,Object> item=(Map<String,Object>)rawItem;
@@ -3264,17 +3505,17 @@ final class ServerRuntime implements AutoCloseable {
         if(!config.inspection.enabled)throw new NotFoundException();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(resourceId==null||resourceId.isBlank()||resourceId.length()>1024)throw new IllegalArgumentException("resourceId is invalid");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        WorkerRequest request=inspectionRequest(packageId,root,null);request.inspectionAction="load-source";request.inspectionPath=resourceId;
-        return executeInspection(root,request);
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
+        WorkerRequest request=liveInspectionRequest(context);request.inspectionAction="load-source";request.inspectionPath=resourceId;
+        return executeLiveInspection(context,request);
     }
     Map<String,Object> inspectLoadCatalogDetail(String packageId,String resourceId,String principal) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(resourceId==null||resourceId.isBlank()||resourceId.length()>1024)throw new IllegalArgumentException("resourceId is invalid");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        WorkerRequest request=inspectionRequest(packageId,root,null);request.inspectionAction="load-detail";request.inspectionPath=resourceId;
-        Map<String,Object> result=executeInspection(root,request);
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
+        WorkerRequest request=liveInspectionRequest(context);request.inspectionAction="load-detail";request.inspectionPath=resourceId;
+        Map<String,Object> result=executeLiveInspection(context,request);
         Object revision=result.remove("revisionDigest");
         if(revision instanceof String)result.put("_cacheRevision",inspectionCacheToken(List.of(packageId,principal,revision,sourcePublicationLifecycle.generation(packageId,null))));
         return result;
@@ -3327,32 +3568,32 @@ final class ServerRuntime implements AutoCloseable {
         requireInlineLoadEnabled();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(!"virtualUsers".equals(model)&&!"arrivalRate".equals(model))throw new IllegalArgumentException("model is invalid");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
+        String selected=environment==null?null:inspectionEnvironment(environment,"environment");
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,selected);Path root=context.packageRoot();
         if(resourceId==null||resourceId.isBlank()||resourceId.length()>512)throw new IllegalArgumentException("resourceId is invalid");
-        if(environment!=null)environment=inspectionEnvironment(environment,"environment");
-        WorkerRequest request=inspectionRequest(packageId,root,environment);
+        WorkerRequest request=liveInspectionRequest(context);
         request.inspectionAction="quick-load-form";request.inspectionType=type;request.inspectionResourceId=resourceId;request.loadModel=model;
-        Map<String,Object> result=executeInspection(root,request);result.remove("revisionDigest");result.remove("normalizedScenario");return result;
+        Map<String,Object> result=executeLiveInspection(context,request);result.remove("revisionDigest");result.remove("normalizedScenario");return result;
     }
     Map<String,Object> inspectQuickLoadPolicy(String packageId,String model,String environment,String templateId,String principal) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         requireInlineLoadEnabled();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(!"virtualUsers".equals(model)&&!"arrivalRate".equals(model))throw new IllegalArgumentException("model is invalid");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        if(environment!=null)environment=inspectionEnvironment(environment,"environment");
-        WorkerRequest request=inspectionRequest(packageId,root,environment);
+        String selected=environment==null?null:inspectionEnvironment(environment,"environment");
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,selected);Path root=context.packageRoot();
+        WorkerRequest request=liveInspectionRequest(context);
         request.inspectionAction="quick-load-policy";request.loadModel=model;request.inspectionPath=templateId;
-        Map<String,Object> result=executeInspection(root,request);result.remove("revisionDigest");result.put("limits",inlineLoadLimitView());return result;
+        Map<String,Object> result=executeLiveInspection(context,request);result.remove("revisionDigest");result.put("limits",inlineLoadLimitView());return result;
     }
     Map<String,Object> inspectLoadTemplates(String packageId,String query,int offset,int limit,String principal) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         requireInlineLoadEnabled();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        WorkerRequest request=inspectionRequest(packageId,root,null);
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);Path root=context.packageRoot();
+        WorkerRequest request=liveInspectionRequest(context);
         request.inspectionAction="load-templates";request.inspectionQuery=query;request.inspectionOffset=offset;request.inspectionLimit=limit;
-        Map<String,Object> result=executeInspection(root,request);
+        Map<String,Object> result=executeLiveInspection(context,request);
         result.put("limits",inlineLoadLimitView());
         return result;
     }
@@ -3366,15 +3607,19 @@ final class ServerRuntime implements AutoCloseable {
                                                         String principal) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
         if(resourceId==null||resourceId.isBlank()||resourceId.length()>512)throw new IllegalArgumentException("resourceId is invalid");
-        if(environment!=null)environment=inspectionEnvironment(environment,"environment");
-        WorkerRequest request=inspectionRequest(packageId,root,environment);
+        String selected=environment==null?null:inspectionEnvironment(environment,"environment");
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,selected);Path root=context.packageRoot();
+        WorkerRequest request=liveInspectionRequest(context);
         request.inspectionAction="debug-form";request.inspectionType=type;request.inspectionResourceId=resourceId;
-        return executeInspection(root,request);
+        return executeLiveInspection(context,request);
     }
     Map<String,Object> createDebugDraft(JsonNode input,String principal) throws Exception {
         DebugDraft draft=buildDebugDraft(input,principal);
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        draft.liveSourceApproval=liveSourceApproval(registry,draft.registryRevision,draft.packageId,draft.environment,
+                draft.preview.get("configuration"),principal,draft.expiresAt,
+                debugExecutionDefinition(draft),debugClosureRequest(draft),debugLiveApprovalValidation(draft));
         publishRegistryBoundDraft(draft.id,draft.registryRevision,()->{
             expireDrafts();
             checkDraftCapacity(principal);
@@ -3464,6 +3709,10 @@ final class ServerRuntime implements AutoCloseable {
         QuickLoadDraft draft=new QuickLoadDraft("L"+UUID.randomUUID().toString().replace("-","").toUpperCase(),
                 principal,packageId,environment,resolvedType,resolvedId,resourceId,model,(String)rawDigest,
                 scenario,((Boolean)rawSensitive).booleanValue(),inspected,clock.instant().plusMillis(DRAFT_TTL_MILLIS));
+        draft.liveSourceApproval=liveSourceApproval(registry,registry.revision,packageId,environment,
+                inspected.get("configuration"),principal,draft.expiresAt,
+                quickLoadExecutionDefinition(draft),quickLoadClosureRequest(draft),
+                liveApprovalValidation(request,"normalizedScenario",JSON.valueToTree(draft.scenario),draft.preview));
         publishRegistryBoundDraft(draft.id,registry.revision,()->{
             expireDrafts();
             checkDraftCapacity(principal);
@@ -3472,19 +3721,24 @@ final class ServerRuntime implements AutoCloseable {
         return quickLoadDraftView(draft);
     }
     Map<String,Object> createAdvancedLoadDraft(JsonNode input,String principal) throws Exception {
-        return createAdvancedLoadDraft(input,principal,null,false);
+        return createAdvancedLoadDraft(input,principal,null,false,null,true);
     }
     Map<String,Object> createAdvancedLoadDraft(JsonNode input,String principal,boolean administrator) throws Exception {
-        return createAdvancedLoadDraft(input,principal,null,administrator);
+        return createAdvancedLoadDraft(input,principal,null,administrator,null,true);
     }
     private Map<String,Object> createAdvancedLoadDraft(JsonNode input,String principal,Map<String,Object> approvedConfiguration) throws Exception {
         return createAdvancedLoadDraft(input,principal,approvedConfiguration,false);
     }
     private Map<String,Object> createAdvancedLoadDraft(JsonNode input,String principal,Map<String,Object> approvedConfiguration,boolean administrator) throws Exception {
-        return createAdvancedLoadDraft(input,principal,approvedConfiguration,administrator,null);
+        return createAdvancedLoadDraft(input,principal,approvedConfiguration,administrator,null,false);
     }
     private Map<String,Object> createAdvancedLoadDraft(JsonNode input,String principal,Map<String,Object> approvedConfiguration,
                                                        boolean administrator,Map<String,Object> pinnedSutSnapshot) throws Exception {
+        return createAdvancedLoadDraft(input,principal,approvedConfiguration,administrator,pinnedSutSnapshot,false);
+    }
+    private Map<String,Object> createAdvancedLoadDraft(JsonNode input,String principal,Map<String,Object> approvedConfiguration,
+                                                       boolean administrator,Map<String,Object> pinnedSutSnapshot,
+                                                       boolean includeLiveSourceApproval) throws Exception {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(!config.inspection.enabled)throw new NotFoundException();
         requireInlineLoadEnabled();
@@ -3525,9 +3779,15 @@ final class ServerRuntime implements AutoCloseable {
         }
         else if(rawObservability!=null)throw new IllegalArgumentException("scenario.observability must be an object.");
         else if(pinnedSutSnapshot!=null)throw new IllegalArgumentException("The retained SUT Metrics snapshot does not match the replayed scenario.");
+        Instant expiresAt=clock.instant().plusMillis(DRAFT_TTL_MILLIS);
         AdvancedLoadDraftState draft=new AdvancedLoadDraftState("A"+UUID.randomUUID().toString().replace("-","").toUpperCase(),
                 principal,packageId,environment,(String)rawModel,(String)rawDigest,scenario,((Boolean)rawSensitive).booleanValue(),inspected,
-                sutSnapshot,clock.instant().plusMillis(DRAFT_TTL_MILLIS), scenarioInput, input.has("templateComposition"), ((Boolean)rawAuthoredSensitive).booleanValue());
+                sutSnapshot,expiresAt, scenarioInput, input.has("templateComposition"), ((Boolean)rawAuthoredSensitive).booleanValue());
+        if(includeLiveSourceApproval)
+            draft.liveSourceApproval=liveSourceApproval(registry,registry.revision,packageId,environment,
+                    inspected.get("configuration"),principal,draft.expiresAt,
+                    loadExecutionDefinition(packageId,environment,scenario),advancedLoadClosureRequest(draft),
+                    liveApprovalValidation(request,"normalizedScenario",JSON.valueToTree(draft.scenario),draft.preview));
         publishRegistryBoundDraft(draft.id,registry.revision,()->{
             expireDrafts();
             checkDraftCapacity(principal);
@@ -3716,11 +3976,18 @@ final class ServerRuntime implements AutoCloseable {
             return catalogLoadDraftView(draft);
         }
     }
-    Map<String,Object> createRunDraft(JsonNode body,String principal) throws Exception {return createRunDraft(body,principal,false);}
+    Map<String,Object> createRunDraft(JsonNode body,String principal) throws Exception {
+        return createRunDraft(body,principal,false,null,true);
+    }
     private Map<String,Object> createRunDraft(JsonNode body,String principal,boolean retainedSelection) throws Exception {
         return createRunDraft(body,principal,retainedSelection,null);
     }
     private Map<String,Object> createRunDraft(JsonNode body,String principal,boolean retainedSelection,Map<String,Object> approvedConfiguration) throws Exception {
+        return createRunDraft(body,principal,retainedSelection,approvedConfiguration,false);
+    }
+    private Map<String,Object> createRunDraft(JsonNode body,String principal,boolean retainedSelection,
+                                              Map<String,Object> approvedConfiguration,
+                                              boolean includeLiveSourceApproval) throws Exception {
         RunDefinition run=retainedSelection?RunDefinition.parseRetained(body):RunDefinition.parse(body);
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(!config.inspection.enabled)throw new NotFoundException();
@@ -3839,14 +4106,20 @@ final class ServerRuntime implements AutoCloseable {
         configuration=configurationRevision(configuration,revision);
         preview.put("configuration",configuration);input.set("configurationProvenance",JSON.valueToTree(configuration));
         input.put("expectedRevisionDigest",revision);applyInspectionPolicy(input,packageId);
+        Instant expiresAt=clock.instant().plusMillis(DRAFT_TTL_MILLIS);
         RunDraft draft=new RunDraft("R"+UUID.randomUUID().toString().replace("-","").toUpperCase(),principal,packageId,revision,input,
-                new LinkedHashMap<>(preview),clock.instant().plusMillis(DRAFT_TTL_MILLIS),resourceDebugDraft);
-        publishRegistryBoundDraft(draft.id,registry.revision,()->{
+                new LinkedHashMap<>(preview),expiresAt,resourceDebugDraft,null);
+        if(includeLiveSourceApproval)
+            draft=draft.withLiveSourceApproval(liveSourceApproval(registry,registry.revision,packageId,
+                    String.valueOf(configuration.get("environment")),configuration,principal,
+                    expiresAt,runExecutionDefinition(draft),runClosureRequest(draft),runLiveApprovalValidation(draft)));
+        RunDraft storedDraft=draft;
+        publishRegistryBoundDraft(storedDraft.id,registry.revision,()->{
             expireDrafts();
             checkDraftCapacity(principal);
-            runDrafts.put(draft.id,draft);
+            runDrafts.put(storedDraft.id,storedDraft);
         });
-        return runDraftView(draft);
+        return runDraftView(storedDraft);
     }
     private void resolveFailedCases(ObjectNode input,String principal,String packageId) throws Exception {
         byte[] selectedManifest=null;
@@ -4138,6 +4411,9 @@ final class ServerRuntime implements AutoCloseable {
         if(draft.workerInput.path("failFast").isBoolean())options.put("failFast",draft.workerInput.path("failFast").booleanValue());
         if(draft.workerInput.path("runId").isTextual())options.put("runId",draft.workerInput.path("runId").asText());
         view.put("options",options);
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(
+                draft.liveSourceApproval,Boolean.TRUE.equals(draft.preview.get("redacted"))
+                        ||draft.resourceDebugDraft!=null&&draft.resourceDebugDraft.containsSensitiveValues));
         return view;
     }
     private RunDraft runDraft(String id,String principal,String packageId) {
@@ -4624,25 +4900,39 @@ final class ServerRuntime implements AutoCloseable {
     Map<String,Object> validateVNext(JsonNode input,String principal) throws Exception {
         ValidationPlan plan=validationPlan(input);
         if(plan.all)return validateAllVNext();
-        String scope=plan.scope,target=plan.target,packageId=plan.packageId,environment=plan.environment;
-        Path root=null;
-        if(packageId!=null) {root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);}
-        if(environment!=null) {
-            if(root!=null)config.packageConfiguration.authorizeEnvironment(environment,true);
-        } else if(root!=null) {
-            try {Map<String,Object> effective=resolveExecutionConfiguration(packageId,root,null);environment=(String)effective.get("environment");}
-            catch(InspectionConfigurationException invalid) { /* The validation Worker returns the detailed read-only report. */ }
-        }
-        Path workerRoot=root==null?centralSourceRoot():root;
-        WorkerRequest request=inspectionRequest(packageId,workerRoot,environment);
-        request.inspectionAction="cli-validation";request.validationScope=scope;request.inspectionSharedConfiguration=Boolean.valueOf(root==null);
+        String scope=plan.scope,target=plan.target,packageId=plan.packageId;
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);
+        String environment=resolveLiveEnvironment(context,plan.environment);
+        context=context.withEnvironment(environment);
+        Path workerRoot=context.workerRoot();
+        WorkerRequest request=liveInspectionRequest(context);
+        request.inspectionAction="cli-validation";request.validationScope=scope;
+        request.inspectionSharedConfiguration=Boolean.valueOf(context.sharedConfiguration());
         request.validationAllowedEnvironments=null;
         if("suite".equals(scope)||"load".equals(scope))request.inspectionPath=safeRelative(target,scope);
         else if("case".equals(scope))request.inspectionResourceId=safeText(target,512,"target");
         else if(List.of("template","flow","tool").contains(scope)){request.inspectionType=scope;request.inspectionResourceId=safeText(target,512,"target");}
-        Map<String,Object> result=validationWorkerReport(executeInspection(workerRoot,request));
+        Map<String,Object> result=validationWorkerReport(executeLiveInspection(context,request));
         result.put("requestId",request.jobId);
         return result;
+    }
+
+    private String resolveLiveEnvironment(ResolvedLiveSourceContext context,String requested) throws Exception {
+        String selected=requested==null||requested.isBlank()?null:inspectionEnvironment(requested,"environment");
+        if(selected==null&&context.packageRoot()!=null) {
+            try {
+                selected=new att.config.FrameworkConfigLoader().loadDiscovery(context.globalConfigPath(),
+                        context.globalConfigRoot(),context.packageRoot(),null).environment();
+            } catch(PackageConfigurationPolicy.EnvironmentDeniedException denied) {
+                throw denied;
+            } catch(Exception invalid) {
+                // Keep the read-only Worker report path so invalid live Config gets actionable diagnostics.
+                return null;
+            }
+        }
+        if(selected!=null&&context.packageRoot()!=null)
+            config.packageConfiguration.authorizeEnvironment(selected,requested!=null&&!requested.isBlank());
+        return selected;
     }
 
     ValidationPlan validationPlan(JsonNode input) {
@@ -4729,22 +5019,24 @@ final class ServerRuntime implements AutoCloseable {
     private void validateValidationSubmission(ValidationPlan plan) throws Exception {
         if(plan.all)return;
         if(plan.packageId!=null) {
-            Path root=packageRoot(plan.packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(plan.packageId,plan.environment);
+            validateLiveSourceContext(context);
             if(plan.environment!=null)config.packageConfiguration.authorizeEnvironment(plan.environment,true);
         }
     }
 
     ValidationPlan captureDefaultValidationEnvironment(ValidationPlan plan) throws Exception {
         if(plan.all||plan.packageId==null||plan.environment!=null)return plan;
-        Path root=packageRoot(plan.packageId);
-        if(root==null)return plan;
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(plan.packageId,null);
         try {
-            Object value=resolveExecutionConfiguration(plan.packageId,root,null).get("environment");
-            if(value instanceof String environment&&environment.matches("[A-Za-z][A-Za-z0-9_-]{0,31}")) {
+            String environment=resolveLiveEnvironment(context,null);
+            if(environment!=null&&environment.matches("[A-Za-z][A-Za-z0-9_-]{0,31}")) {
                 ObjectNode normalized=plan.input.deepCopy();normalized.put("environment",environment);
                 return new ValidationPlan(normalized,plan.all,plan.scope,plan.target,plan.packageId,environment);
             }
-        } catch(InspectionConfigurationException invalid) {
+        } catch(PackageConfigurationPolicy.EnvironmentDeniedException denied) {
+            throw denied;
+        } catch(Exception invalid) {
             // Preserve async validation's report path when configuration cannot supply an effective Environment.
         }
         return plan;
@@ -4813,13 +5105,11 @@ final class ServerRuntime implements AutoCloseable {
     String captureValidationSourceRevision(ValidationPlan plan) {
         if(plan==null||plan.all)return null;
         try {
-            Path root=plan.packageId==null?centralSourceRoot():packageRoot(plan.packageId);
-            if(root==null)return null;
-            if(plan.packageId!=null)validatePackageRoot(root);
-            WorkerRequest request=inspectionRequest(plan.packageId,root,plan.environment);
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(plan.packageId,plan.environment);
+            WorkerRequest request=liveInspectionRequest(context);
             request.inspectionAction="validation-revision";
-            request.inspectionSharedConfiguration=Boolean.valueOf(plan.packageId==null);
-            Object revision=executeInspection(root,request).get("sourceRevision");
+            request.inspectionSharedConfiguration=Boolean.valueOf(context.sharedConfiguration());
+            Object revision=executeLiveInspection(context,request).get("sourceRevision");
             return revision instanceof String&&((String)revision).matches("[a-f0-9]{64}")?(String)revision:null;
         } catch(Exception unavailable) { return null; }
     }
@@ -4932,7 +5222,7 @@ final class ServerRuntime implements AutoCloseable {
     private static void validateValidationId(String id) {if(id==null||!VALIDATION_ID.matcher(id).matches())throw new NotFoundException();}
     private void verifyValidationRecordAccess(Map<String,Object> record) throws Exception {
         String packageId=(String)record.get("packageId"),environment=(String)record.get("environment");
-        if(packageId!=null) {Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);}
+        if(packageId!=null)validateLiveSourceContext(resolveLiveSourceContext(packageId,environment));
         if(packageId!=null&&environment!=null)config.packageConfiguration.authorizeEnvironment(environment,true);
     }
 
@@ -4991,13 +5281,14 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private Map<String,Object> validateAllVNext() throws Exception {
-        Path runtimeRoot=centralSourceRoot();
+        ResolvedLiveSourceContext centralContext=resolveLiveSourceContext(null,null);
+        Path runtimeRoot=centralContext.globalConfigRoot();
         att.server.api.AttValidationReport report=new att.server.api.AttValidationReport("ALL","SERVER");
         report.context("runtimeConfig","config/config.yaml");report.context("serverConfig","att-server.yaml");
         try {
-            WorkerRequest central=inspectionRequest(null,runtimeRoot,null);central.inspectionSharedConfiguration=Boolean.TRUE;
+            WorkerRequest central=liveInspectionRequest(centralContext);central.inspectionSharedConfiguration=Boolean.TRUE;
             central.inspectionAction="cli-validation";central.validationScope="config";central.all=Boolean.TRUE;
-            Map<String,Object> checked=validationWorkerReport(executeInspection(runtimeRoot,central));appendValidationSections(report,checked);
+            Map<String,Object> checked=validationWorkerReport(executeLiveInspection(centralContext,central));appendValidationSections(report,checked);
         } catch(Exception unavailable) {
             report.incomplete();AttValidationReportSection(report,"Shared Runtime Config","config/config.yaml","ATT-VALIDATION-INCOMPLETE",safeMessage(unavailable));
         }
@@ -5013,19 +5304,21 @@ final class ServerRuntime implements AutoCloseable {
                         "Correct the active ATT Server Config and retry read-only validation."));report.exitCode(2);
             }
         }
-        List<Map.Entry<String,Path>> packages=new ArrayList<>(packageRoots().entrySet());packages.sort(Map.Entry.comparingByKey());
+        List<Map.Entry<String,Path>> packages=new ArrayList<>(packageRegistry.snapshot().packages.entrySet());
+        packages.sort(Map.Entry.comparingByKey());
         packages=boundValidationPackages(packages,report);
         long validationWorkUnits=0L;
         for(int packageIndex=0;packageIndex<packages.size();packageIndex++) {
             Map.Entry<String,Path> entry=packages.get(packageIndex);
             String packageId=entry.getKey();Path root=entry.getValue();
             try {
-                validatePackageRoot(root);
-                WorkerRequest request=inspectionRequest(packageId,root,null);request.inspectionAction="cli-validation";
+                ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,null);
+                if(!root.equals(context.packageRoot()))throw new StaleCursorException();
+                WorkerRequest request=liveInspectionRequest(context);request.inspectionAction="cli-validation";
                 request.validationScope="package";request.all=Boolean.TRUE;
                 if(!config.packageConfiguration.allowedEnvironments.isEmpty())
                     request.validationAllowedEnvironments=new ArrayList<>(config.packageConfiguration.allowedEnvironments);
-                Map<String,Object> checked=validationWorkerReport(executeInspection(root,request));
+                Map<String,Object> checked=validationWorkerReport(executeLiveInspection(context,request));
                 validationWorkUnits=saturatedAdd(validationWorkUnits,validationWorkUnits(checked));
                 String status=reportExit(checked)==0?"PASS":reportExit(checked)==2?"FAIL":"WARN";
                 att.server.api.AttValidationReport.Section packageSection=report.addSection("Package "+packageId,"packages/"+packageId,status);
@@ -5147,14 +5440,18 @@ final class ServerRuntime implements AutoCloseable {
         view.put("configuration",draft.preview.get("configuration"));view.put("environment",draft.environment);view.put("target",Map.of("type",draft.targetType,"id",draft.targetId));
         view.put("preview",draft.preview.get("input"));view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));
         try {DumperOptions options=new DumperOptions();options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);options.setPrettyFlow(true);options.setWidth(120);view.put("previewYaml",new Yaml(options).dump(draft.preview.get("input")));}catch(Exception ignored){view.put("previewYaml","{}");}
-        view.put("diagnostics",Collections.emptyList());view.put("expiresAt",draft.expiresAt.toString());return view;
+        view.put("diagnostics",Collections.emptyList());view.put("expiresAt",draft.expiresAt.toString());
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(
+                draft.liveSourceApproval,draft.containsSensitiveValues||Boolean.TRUE.equals(draft.preview.get("redacted"))));return view;
     }
     private Map<String,Object> quickLoadDraftView(QuickLoadDraft draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
         view.put("configuration",draft.preview.get("configuration"));view.put("environment",draft.environment);view.put("target",Map.of("type",draft.targetType,"id",draft.targetId));
         view.put("model",draft.model);view.put("preview",draft.preview.get("preview"));view.put("previewYaml",draft.preview.get("previewYaml"));
         view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));view.put("diagnostics",Collections.emptyList());
-        view.put("expiresAt",draft.expiresAt.toString());return view;
+        view.put("expiresAt",draft.expiresAt.toString());
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(
+                draft.liveSourceApproval,draft.containsSensitiveValues||Boolean.TRUE.equals(draft.preview.get("redacted"))));return view;
     }
     private Map<String,Object> advancedLoadDraftView(AdvancedLoadDraftState draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
@@ -5162,7 +5459,10 @@ final class ServerRuntime implements AutoCloseable {
         view.put("preview",draft.preview.get("preview"));view.put("previewYaml",draft.preview.get("previewYaml"));
         if(draft.sutMetricsSnapshot!=null)view.put("sutMetrics",sutMetrics.previewSnapshot(draft.sutMetricsSnapshot));
         view.put("redacted",Boolean.TRUE.equals(draft.preview.get("redacted")));view.put("diagnostics",Collections.emptyList());
-        view.put("expiresAt",draft.expiresAt.toString());return view;
+        view.put("expiresAt",draft.expiresAt.toString());
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(
+                draft.liveSourceApproval,draft.containsSensitiveValues||draft.containsSensitiveAuthoredValues
+                        ||Boolean.TRUE.equals(draft.preview.get("redacted"))));return view;
     }
     private Map<String,Object> catalogLoadDraftView(CatalogLoadDraftState draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
@@ -5396,6 +5696,32 @@ final class ServerRuntime implements AutoCloseable {
         Path centralRoot=executionCentralSourceRoot();
         return resolveExecutionConfiguration(packageId,root,requested,workerConfigPath(centralRoot));
     }
+    private Map<String,Object> resolveLiveExecutionConfiguration(ResolvedLiveSourceContext context,String requested,
+                                                                 String expectedExecutionRevisionDigest) throws Exception {
+        String selection=requested==null||requested.isBlank()?null:inspectionEnvironment(requested,"environment");
+        ResolvedLiveSourceContext selectedContext=context.withEnvironment(selection);
+        WorkerRequest request=liveInspectionRequest(selectedContext);
+        request.inspectionType="package-configuration";request.inspectionAction="resolve";
+        request.registeredPackageId=context.packageId();
+        request.setExpectedExecutionRevisionDigest(expectedExecutionRevisionDigest);
+        Map<String,Object> effective=executeLiveInspection(selectedContext,request);
+        Map<String,Object> evidence=new LinkedHashMap<>(att.server.api.ConfigurationSnapshot.copy(effective));
+        Object actualExecutionRevision=evidence.remove("executionRevisionDigest");
+        Object legacyPackageRevision=evidence.remove("packageRevision");
+        if(actualExecutionRevision!=null&&legacyPackageRevision!=null
+                &&!java.util.Objects.equals(actualExecutionRevision,legacyPackageRevision))throw new StaleCursorException();
+        if(actualExecutionRevision==null)actualExecutionRevision=legacyPackageRevision;
+        if(expectedExecutionRevisionDigest!=null&&!expectedExecutionRevisionDigest.equals(actualExecutionRevision))
+            throw new StaleCursorException();
+        if(actualExecutionRevision instanceof String revision) {
+            evidence.put("executionRevisionDigest",revision);
+            evidence.put("packageRevision",revision);
+        }
+        String canonical=inspectionEnvironment((String)evidence.get("environment"),"environment");
+        config.packageConfiguration.authorizeEnvironment(canonical,selection!=null);
+        evidence.put("packageId",context.packageId());
+        return deepMap(evidence);
+    }
     private Map<String,Object> resolveExecutionConfiguration(String packageId,Path root,String requested,Path pinnedWorkerConfig) throws Exception {
         return resolveExecutionConfiguration(packageId,root,requested,pinnedWorkerConfig,null);
     }
@@ -5600,21 +5926,14 @@ final class ServerRuntime implements AutoCloseable {
         if(!closure.complete)throw new JobConflictException("ATT-SOURCE-CLOSURE-INCOMPLETE",
                 "The approved Package dependency closure could not be captured completely; validate the execution again.");
         List<Map<String,Object>> dependencies=JSON.convertValue(closure.dependencies,List.class);
-        LinkedHashSet<String> packageLogicalPaths=new LinkedHashSet<>(),configLogicalPaths=new LinkedHashSet<>();
-        packageLogicalPaths.addAll(selectedSourcePaths);
-        for(Map<String,Object> dependency:dependencies) {
-            Object raw=dependency.get("canonicalPath");
-            Object kind=dependency.get("kind");
-            if(raw instanceof String path&&!path.isBlank()) {
-                if("HELPER".equals(kind)||"ENVIRONMENT_BINDING".equals(kind))configLogicalPaths.add(path);
-                else packageLogicalPaths.add(path);
-            }
-        }
+        SelectedExecutionSourcePaths selected=selectedExecutionSourcePaths(selectedSourcePaths,dependencies);
+        LinkedHashSet<String> packageLogicalPaths=new LinkedHashSet<>(selected.packagePaths());
+        LinkedHashSet<String> configLogicalPaths=new LinkedHashSet<>(selected.configPaths());
         addSutMetricsConfigPaths(configLogicalPaths,configurationSnapshot.sourceRoot,
                 configurationSnapshot.sourceWorkerConfigPath,environment);
         try {
-            Path configFile=configurationSnapshot.sourceWorkerConfigPath.toRealPath();
-            configLogicalPaths.add(configurationSnapshot.sourceRoot.toRealPath().relativize(configFile).toString().replace(java.io.File.separatorChar,'/'));
+            addConfiguredGlobalConfigPath(configLogicalPaths,configurationSnapshot.sourceRoot,
+                    configurationSnapshot.sourceWorkerConfigPath);
         } catch(Exception unavailable) {
             logSubmissionFailure(request == null ? null : request.requestId, "source-closure.capture", unavailable);
             throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
@@ -5622,7 +5941,7 @@ final class ServerRuntime implements AutoCloseable {
         }
         if(schedule!=null) {
             addSnapshotPath(packageLogicalPaths,schedule.scenario);
-            if(schedule.runInput!=null) addRequestPaths(packageLogicalPaths,JSON.convertValue(schedule.runInput,WorkerRequest.class));
+            if(schedule.runInput!=null)addRequestPaths(packageLogicalPaths,JSON.convertValue(schedule.runInput,WorkerRequest.class));
         }
         addRequestPaths(packageLogicalPaths,request);
         RevisionSet acceptedRevisions=new RevisionSet(revisions.packageRegistration,revisions.businessSource,
@@ -5645,6 +5964,538 @@ final class ServerRuntime implements AutoCloseable {
         Map<String,String> descriptors=metricsConfig.dataSourceDescriptorDigestsByEnvironment()
                 .get(environment.toLowerCase(java.util.Locale.ROOT));
         if(descriptors!=null)configPaths.addAll(descriptors.keySet());
+    }
+
+    /** Shared path-set assembly for the draft handoff and canonical admission provenance. */
+    private static SelectedExecutionSourcePaths selectedExecutionSourcePaths(List<String> sourcePaths,
+            List<Map<String,Object>> dependencies) {
+        LinkedHashSet<String> packagePaths=new LinkedHashSet<>(),configPaths=new LinkedHashSet<>();
+        if(sourcePaths!=null)packagePaths.addAll(sourcePaths);
+        if(dependencies!=null)for(Map<String,Object> dependency:dependencies) {
+            Object raw=dependency.get("canonicalPath"),kind=dependency.get("kind");
+            if(raw instanceof String path&&!path.isBlank()) {
+                if("HELPER".equals(kind)||"ENVIRONMENT_BINDING".equals(kind))configPaths.add(path);
+                else packagePaths.add(path);
+            }
+        }
+        return new SelectedExecutionSourcePaths(List.copyOf(packagePaths),List.copyOf(configPaths));
+    }
+
+    private static void addConfiguredGlobalConfigPath(Set<String> configPaths,Path configRoot,Path configFile) throws Exception {
+        Path canonicalConfig=configFile.toRealPath();
+        configPaths.add(configRoot.toRealPath().relativize(canonicalConfig).toString().replace(java.io.File.separatorChar,'/'));
+    }
+
+    private record SelectedExecutionSourcePaths(List<String> packagePaths,List<String> configPaths) { }
+
+    private static final String LIVE_SOURCE_APPROVAL_SCHEMA="att-live-source-approval/v1";
+
+    /**
+     * The server retains selected logical paths in the draft handoff for the Phase 3 verifier.
+     * Public draft views omit those path lists so validation does not reveal selected Testdata,
+     * Debug sidecar, or other source names through the preview response.
+     */
+    static Map<String,Object> publicLiveSourceApprovalView(Map<String,Object> handoff,boolean sensitive) {
+        if(handoff==null)return null;
+        if(!LIVE_SOURCE_APPROVAL_SCHEMA.equals(handoff.get("schemaVersion"))
+                ||!Boolean.FALSE.equals(handoff.get("dispatchable")))
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The live-source approval identity is unavailable.");
+        Object rawStatus=handoff.get("status");
+        if("unavailable".equals(rawStatus)) {
+            Map<String,Object> view=new LinkedHashMap<>();view.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);
+            view.put("status","unavailable");view.put("dispatchable",Boolean.FALSE);
+            view.put("diagnostic",publicLiveApprovalDiagnostic(handoff.get("diagnostic")));
+            return Collections.unmodifiableMap(view);
+        }
+        if(!"validated".equals(rawStatus)||!(handoff.get("identity") instanceof Map<?,?> rawIdentity))
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The live-source approval identity is unavailable.");
+        Map<String,Object> identity=new LinkedHashMap<>();
+        rawIdentity.forEach((key,value)->{if(key instanceof String name)identity.put(name,value);});
+        if(!LiveSourceIdentity.VERSION.equals(identity.get("schemaVersion"))
+                ||!(identity.get("sourceDigest") instanceof String sourceDigest)
+                ||!sourceDigest.matches("[a-f0-9]{64}")
+                ||!(identity.get("definitionDigest") instanceof String definitionDigest)
+                ||!definitionDigest.matches("[a-f0-9]{64}")
+                ||!(identity.get("executionFingerprint") instanceof String executionFingerprint)
+                ||!executionFingerprint.matches("[a-f0-9]{64}"))
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The live-source approval identity is unavailable.");
+        identity.remove("packageLogicalPaths");identity.remove("configLogicalPaths");
+        if(sensitive) {
+            identity.remove("definitionDigest");
+            identity.remove("executionFingerprint");
+        }
+        Map<String,Object> view=new LinkedHashMap<>();view.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);
+        view.put("status","validated");view.put("dispatchable",Boolean.FALSE);
+        view.put("identity",Collections.unmodifiableMap(identity));
+        return Collections.unmodifiableMap(view);
+    }
+
+    private static Map<String,Object> publicLiveApprovalDiagnostic(Object rawDiagnostic) {
+        if(!(rawDiagnostic instanceof Map<?,?> diagnostic))
+            return Map.of("code","ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "summary","Live-source approval is unavailable; retry validation.");
+        Object rawCode=diagnostic.get("code"),rawSummary=diagnostic.get("summary");
+        String code=rawCode instanceof String value&&value.matches("[A-Z0-9-]{1,128}")
+                ?value:"ATT-SOURCE-APPROVAL-UNAVAILABLE";
+        String summary=rawSummary instanceof String value&&value.length()<=512
+                ?value:"Live-source approval is unavailable; retry validation.";
+        return Map.of("code",code,"summary",summary);
+    }
+
+    private Map<String,Object> liveSourceApproval(PackageRegistry.Snapshot registry,String expectedRegistryRevision,
+            String packageId,String environment,Object validatedConfiguration,
+            String principal,Instant expiresAt,JsonNode normalizedDefinition,WorkerRequest executionRequest,
+            LiveApprovalValidation validation) {
+        String stage="reading trusted source context";
+        try {
+            String definitionDigest=LiveSourceIdentity.definitionDigest(normalizedDefinition);
+            String validationInputDigest=liveApprovalRequestDigest(validation==null?null:validation.request());
+            String closureInputDigest=liveApprovalRequestDigest(executionRequest);
+            if(!(validatedConfiguration instanceof Map<?,?> rawConfiguration))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                        "The validated draft did not retain effective configuration identity.");
+            @SuppressWarnings("unchecked") Map<String,Object> priorConfiguration=(Map<String,Object>)rawConfiguration;
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(registry,packageId,environment);
+            if(expectedRegistryRevision==null||!expectedRegistryRevision.equals(context.packageRegistryRevision()))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-REGISTRY-STALE",
+                        "Package registry changed after the execution draft was validated.");
+            stage="checking trusted source context";validateLiveSourceContext(context);
+            stage="resolving the live effective configuration";
+            // The legacy draft revision is a preview freshness token, not an approval
+            // identity. Compare the semantic configuration inputs, then use #448's live
+            // execution revision only as the Worker read-freshness fence for the closure.
+            Map<String,Object> liveConfiguration=resolveLiveExecutionConfiguration(context,environment,null);
+            requireSameLiveApprovalConfiguration(priorConfiguration,liveConfiguration);
+            if(!java.util.Objects.equals(context.packageId(),liveConfiguration.get("packageId"))
+                    ||!java.util.Objects.equals(context.environment(),liveConfiguration.get("environment")))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The live effective configuration does not match the trusted Package and Environment context.");
+            String liveExecutionRevision=requiredLiveApprovalDigest(liveConfiguration,"executionRevisionDigest");
+            String schemaDigest=requiredLiveApprovalDigest(liveConfiguration,"schemaRegistryDigest");
+            if(context.workerSchemaRegistryDigest()==null||!context.workerSchemaRegistryDigest().equals(schemaDigest))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
+                        "The validation Worker schema does not match the trusted server context.");
+            RevisionSet revisions=liveApprovalRevisions(context,liveConfiguration,liveExecutionRevision);
+
+            // The first closure supplies the exact selected path list. Digest it, then repeat
+            // semantic closure validation between observations and require the same paths.
+            stage="resolving the first selected dependency closure";
+            LiveSourceClosure first=resolveLiveSourceClosure(context,revisions,liveConfiguration,
+                    liveExecutionRevision,executionRequest);
+            stage="digesting the first selected dependency closure";
+            SelectedLiveSourcePaths firstPaths=selectedLiveSourcePaths(first,context,executionRequest);
+            String before=LiveSourceIdentity.sourceDigest(context,firstPaths.packagePaths(),firstPaths.configPaths());
+            stage="validating the execution input against the live source";
+            validateLiveApprovalInput(context,validation,executionRequest,liveExecutionRevision,
+                    normalizedDefinition,definitionDigest,validationInputDigest,closureInputDigest);
+            stage="resolving the repeated selected dependency closure";
+            LiveSourceClosure verified=resolveLiveSourceClosure(context,revisions,liveConfiguration,
+                    liveExecutionRevision,executionRequest);
+            stage="checking the repeated selected dependency closure";
+            SelectedLiveSourcePaths verifiedPaths=selectedLiveSourcePaths(verified,context,executionRequest);
+            if(!firstPaths.equals(verifiedPaths)
+                    ||!java.util.Objects.equals(first.resolution().effectiveFingerprint,
+                            verified.resolution().effectiveFingerprint)
+                    ||!sameRevisionIdentity(first.resolution().revisions.environment,
+                            verified.resolution().revisions.environment))
+                throw new LiveSourceIdentity.StaleLiveSourceException(
+                        "Selected dependency closure changed while validating the execution draft");
+            String after=LiveSourceIdentity.sourceDigest(context,verifiedPaths.packagePaths(),verifiedPaths.configPaths());
+            stage="binding the validated execution identity";
+            if(!definitionDigest.equals(LiveSourceIdentity.definitionDigest(normalizedDefinition))
+                    ||!validationInputDigest.equals(liveApprovalRequestDigest(validation.request()))
+                    ||!closureInputDigest.equals(liveApprovalRequestDigest(executionRequest)))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The validated execution input changed during live-source review.");
+            validateLiveSourceContext(context);
+            LiveSourceIdentity.ValidatedExecutionIdentity identity=LiveSourceIdentity.bind(context,principal,
+                    normalizedDefinition,expiresAt,verifiedPaths.packagePaths(),verifiedPaths.configPaths(),before,after);
+            if(!expiresAt.isAfter(clock.instant()))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                        "The draft expired during live-source validation; validate it again.");
+            Map<String,Object> handoff=new LinkedHashMap<>();
+            handoff.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);handoff.put("status","validated");
+            handoff.put("dispatchable",Boolean.FALSE);handoff.put("identity",identity.handoffView());
+            return Collections.unmodifiableMap(handoff);
+        } catch(LiveSourceApprovalUnavailable unavailable) {
+            logLiveSourceApprovalUnavailable(stage,unavailable);
+            return unavailableLiveSourceApproval(unavailable.code,unavailable.getMessage());
+        } catch(StaleCursorException stale) {
+            logLiveSourceApprovalUnavailable(stage,stale);
+            return unavailableLiveSourceApproval("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Trusted Package registration or Global Config roots changed while "+stage+".");
+        } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
+            logLiveSourceApprovalUnavailable(stage,stale);
+            return unavailableLiveSourceApproval("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Selected live source changed during validation: "+stale.getMessage());
+        } catch(InspectionCapacityException unavailable) {
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The bounded validation Worker is at capacity; retry validation.");
+        } catch(InspectionTimeoutException unavailable) {
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "Selected dependency validation timed out; retry validation.");
+        } catch(DraftValidationException rejected) {
+            logLiveSourceApprovalUnavailable(stage,rejected);
+            return unavailableLiveSourceApproval("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Canonical live validation rejected the selected execution input under the current source.");
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            logLiveSourceApprovalUnavailable(stage,interrupted);
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "Live-source validation was interrupted; retry validation.");
+        } catch(Exception unavailable) {
+            logLiveSourceApprovalUnavailable(stage,unavailable);
+            return unavailableLiveSourceApproval("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The live-source approval could not be validated while "+stage+".");
+        }
+    }
+
+    private static void logLiveSourceApprovalUnavailable(String stage,Throwable failure) {
+        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                "Live-source approval unavailable at stage="+stage+" cause="
+                        +(failure==null?"unknown":failure.getClass().getSimpleName()));
+    }
+
+    private static Map<String,Object> unavailableLiveSourceApproval(String code,String summary) {
+        Map<String,Object> diagnostic=Map.of("code",code,"summary",summary);
+        Map<String,Object> result=new LinkedHashMap<>();result.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);
+        result.put("status","unavailable");result.put("dispatchable",Boolean.FALSE);result.put("diagnostic",diagnostic);
+        return Collections.unmodifiableMap(result);
+    }
+
+    private static void requireSameLiveApprovalConfiguration(Map<String,Object> validated,Map<String,Object> live)
+            throws LiveSourceApprovalUnavailable {
+        for(String key:List.of("packageId","environment","manifestDigest","globalDigest",
+                "configurationIdentity","schemaRegistryDigest")) {
+            if(!validated.containsKey(key)||!live.containsKey(key)
+                    ||!java.util.Objects.equals(validated.get(key),live.get(key)))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "Live Package or Config identity differs from the validated execution draft.");
+        }
+    }
+
+    private static String requiredLiveApprovalDigest(Map<String,Object> configuration,String key)
+            throws LiveSourceApprovalUnavailable {
+        Object value=configuration.get(key);
+        if(!(value instanceof String digest)||!digest.matches("[a-f0-9]{64}"))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The live validation context is missing a required source identity.");
+        return digest;
+    }
+
+    private static RevisionSet liveApprovalRevisions(ResolvedLiveSourceContext context,
+            Map<String,Object> configuration,String executionRevision) throws LiveSourceApprovalUnavailable {
+        String packageId=context.packageId(),environment=context.environment();
+        String manifest=requiredLiveApprovalDigest(configuration,"manifestDigest");
+        String global=requiredLiveApprovalDigest(configuration,"globalDigest");
+        String schema=requiredLiveApprovalDigest(configuration,"schemaRegistryDigest");
+        return new RevisionSet(
+                RevisionIdentity.of(RevisionKind.PACKAGE_REGISTRATION,packageId,context.packageRegistryRevision()),
+                null,null,
+                RevisionIdentity.of(RevisionKind.PACKAGE_MANIFEST,packageId,manifest),
+                RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,ChangeSetPublisher.CENTRAL_SCOPE_ID,global),
+                null,
+                null,
+                RevisionIdentity.of(RevisionKind.ENGINE_SCHEMA,"embedded-engine-schema",schema),
+                null,null,
+                RevisionIdentity.of(RevisionKind.EXECUTION_REVISION,packageId+"@"+environment,executionRevision));
+    }
+
+    private LiveSourceClosure resolveLiveSourceClosure(ResolvedLiveSourceContext context,RevisionSet revisions,
+            Map<String,Object> configuration,String executionRevision,WorkerRequest selection) throws Exception {
+        WorkerRequest operation=liveInspectionRequest(context);
+        operation.sourceOperation="execution-source-closure";
+        operation.sourceOperationPackageId=context.packageId();operation.sourceOperationEnvironment=context.environment();
+        operation.sourceOperationRevisions=revisions;
+        operation.sourceOperationExpectedExecutionRevisionDigest=executionRevision;
+        operation.sourceOperationExpectedSchemaRegistryDigest=context.workerSchemaRegistryDigest();
+        operation.sourceOperationExpectedManifestDigest=requiredLiveApprovalDigest(configuration,"manifestDigest");
+        operation.sourceOperationExpectedConfigurationIdentity=requiredLiveApprovalDigest(configuration,"configurationIdentity");
+        operation.sourceOperationLoadScenarioPath=selection==null?null:selection.scenario;
+        operation.sourceOperationInlineLoadScenario=selection==null?null:selection.inlineLoadScenario;
+        operation.sourceExecutionSelections=sourceExecutionSelections(selection,null);
+        validateLiveSourceContext(context);
+        try(att.server.api.internal.WorkerInspectionArtifact.Contents contents=executeSourceOperation(context.packageRoot(),operation)) {
+            JsonNode result=JSON.readTree(contents.takeResult());
+            JsonNode resolution=result!=null&&result.has("resolution")?result.get("resolution"):result;
+            att.server.api.source.SourceManagementContracts.EffectiveResolution closure=
+                    JSON.treeToValue(resolution,att.server.api.source.SourceManagementContracts.EffectiveResolution.class);
+            JsonNode rawPaths=result==null?null:result.get("sourcePaths");
+            if(rawPaths==null||!rawPaths.isArray())
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                        "The validation Worker did not return selected Package source paths.");
+            List<String> paths=new ArrayList<>();
+            for(JsonNode path:rawPaths) {
+                if(!path.isTextual())throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                        "The validation Worker returned an invalid selected source path list.");
+                paths.add(path.asText());
+            }
+            contents.checkDeadline();
+            verifyLiveSourceClosure(context,revisions,closure,executionRevision);
+            validateLiveSourceContext(context);
+            return new LiveSourceClosure(closure,List.copyOf(paths));
+        }
+    }
+
+    private static void verifyLiveSourceClosure(ResolvedLiveSourceContext context,RevisionSet expected,
+            att.server.api.source.SourceManagementContracts.EffectiveResolution closure,String executionRevision)
+            throws LiveSourceApprovalUnavailable {
+        if(closure==null||closure.revisions==null||!closure.complete
+                ||closure.effectiveFingerprint==null||!closure.effectiveFingerprint.matches("[a-f0-9]{64}"))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                    "The Worker did not return a complete selected execution dependency closure.");
+        if(!java.util.Objects.equals(context.packageId(),closure.packageId)
+                ||!java.util.Objects.equals(context.environment(),closure.environment))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The selected closure resolved a different Package or Environment than the trusted context.");
+        if(!sameRevisionIdentity(expected.packageRegistration,closure.revisions.packageRegistration))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-REGISTRY-STALE",
+                    "Package registration changed while resolving the selected dependency closure.");
+        if(!sameRevisionIdentity(expected.configSource,closure.revisions.configSource)
+                ||!sameRevisionIdentity(expected.manifest,closure.revisions.manifest))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Live Package or Config identity changed while resolving the selected dependency closure.");
+        if(!sameRevisionIdentity(expected.engineSchema,closure.revisions.engineSchema))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-SCHEMA-IDENTITY-MISMATCH",
+                    "The selected closure used a different Worker schema identity than the trusted context.");
+        if(!validLiveEnvironmentRevision(context,closure.revisions.environment))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                    "The selected closure did not return a valid Environment identity.");
+        if(closure.revisions.effectiveConfig==null
+                ||!closure.effectiveFingerprint.equals(closure.revisions.effectiveConfig.revision))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                    "The selected closure returned inconsistent effective dependency identities.");
+        if(closure.revisions.executionRevisionDigest==null
+                ||!executionRevision.equals(closure.revisions.executionRevisionDigest.revision))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Live Package source changed while resolving the selected dependency closure.");
+        if(closure.dependencies==null||closure.dependencies.stream().anyMatch(dependency->dependency==null
+                ||dependency.certainty==att.server.api.source.SourceManagementContracts.ReferenceCertainty.UNKNOWN))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                    "The selected execution closure contains unresolved dependencies.");
+    }
+
+    private static boolean validLiveEnvironmentRevision(ResolvedLiveSourceContext context,
+            att.server.api.source.SourceManagementContracts.RevisionIdentity revision) {
+        return revision!=null&&revision.kind==RevisionKind.ENVIRONMENT
+                &&java.util.Objects.equals(revision.scopeId,context.environment())
+                &&java.util.Objects.equals(revision.qualifier,context.packageId())
+                &&revision.revision!=null&&revision.revision.matches("[a-f0-9]{64}");
+    }
+
+    private SelectedLiveSourcePaths selectedLiveSourcePaths(LiveSourceClosure closure,
+            ResolvedLiveSourceContext context,WorkerRequest request) throws Exception {
+        @SuppressWarnings("unchecked") List<Map<String,Object>> dependencies=
+                JSON.convertValue(closure.resolution().dependencies,List.class);
+        SelectedExecutionSourcePaths selected=selectedExecutionSourcePaths(closure.selectedSourcePaths(),dependencies);
+        LinkedHashSet<String> packagePaths=new LinkedHashSet<>(selected.packagePaths());
+        LinkedHashSet<String> configPaths=new LinkedHashSet<>(selected.configPaths());
+        addSutMetricsConfigPaths(configPaths,context.globalConfigRoot(),context.globalConfigPath(),context.environment());
+        Path canonicalConfigRoot=context.globalConfigRoot().toRealPath();
+        Path canonicalConfig=context.globalConfigPath().toRealPath();
+        if(!canonicalConfig.startsWith(canonicalConfigRoot)||canonicalConfig.equals(canonicalConfigRoot))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                    "The configured Global Config path is outside its trusted root.");
+        addConfiguredGlobalConfigPath(configPaths,canonicalConfigRoot,canonicalConfig);
+        addRequestPaths(packagePaths,request);
+        if(packagePaths.isEmpty())throw new LiveSourceApprovalUnavailable("ATT-SOURCE-CLOSURE-INCOMPLETE",
+                "The selected execution closure did not include any Package source paths.");
+        return new SelectedLiveSourcePaths(packagePaths.stream().sorted().toList(),configPaths.stream().sorted().toList());
+    }
+
+    private record LiveSourceClosure(att.server.api.source.SourceManagementContracts.EffectiveResolution resolution,
+                                     List<String> selectedSourcePaths) { }
+    private record SelectedLiveSourcePaths(List<String> packagePaths,List<String> configPaths) { }
+    private static final class LiveSourceApprovalUnavailable extends Exception {
+        final String code;
+        LiveSourceApprovalUnavailable(String code,String summary){super(summary);this.code=code;}
+    }
+
+    private record LiveApprovalValidation(WorkerRequest request,String normalizedField,JsonNode expectedNormalized,
+                                          Map<String,Object> visiblePreview) {
+        LiveApprovalValidation {
+            request=request==null?null:JSON.convertValue(JSON.valueToTree(request),WorkerRequest.class);
+            expectedNormalized=expectedNormalized==null?null:expectedNormalized.deepCopy();
+            visiblePreview=visiblePreview==null?null:deepMap(visiblePreview);
+        }
+    }
+
+    private static LiveApprovalValidation liveApprovalValidation(WorkerRequest request,String normalizedField,
+            JsonNode expectedNormalized,Map<String,Object> visiblePreview) {
+        return new LiveApprovalValidation(request,normalizedField,expectedNormalized,visiblePreview);
+    }
+
+    private static LiveApprovalValidation debugLiveApprovalValidation(DebugDraft draft) {
+        WorkerRequest request=new WorkerRequest();request.command="inspect";request.inspectionAction="debug-input";
+        request.inspectionType=draft.targetType;request.inspectionTargetId=draft.targetId;
+        request.inlineDebugInput=new LinkedHashMap<>(draft.scheduleInput);
+        return liveApprovalValidation(request,"normalizedInput",JSON.valueToTree(draft.input),draft.preview);
+    }
+
+    private static LiveApprovalValidation runLiveApprovalValidation(RunDraft draft) throws Exception {
+        if(draft.resourceDebugDraft!=null)return debugLiveApprovalValidation(draft.resourceDebugDraft);
+        WorkerRequest request=JSON.treeToValue(draft.workerInput,WorkerRequest.class);
+        request.command="inspect";
+        String normalizedField=null;
+        if(draft.workerInput.path("nativeCaseDefinitionId").isTextual())request.inspectionAction="native-run-input";
+        else if(draft.workerInput.path("nativeSuiteDefinitionIds").isArray())request.inspectionAction="native-suite-input";
+        else request.inspectionAction="run-input";
+        return liveApprovalValidation(request,normalizedField,null,draft.preview);
+    }
+
+    private static String liveApprovalRequestDigest(WorkerRequest request) throws IOException {
+        if(request==null)throw new IOException("Live validation request is unavailable");
+        return LiveSourceIdentity.definitionDigest(JSON.valueToTree(request));
+    }
+
+    private WorkerRequest trustedLiveApprovalValidationRequest(ResolvedLiveSourceContext context,
+            WorkerRequest source,String executionRevision) throws Exception {
+        if(source==null||source.inspectionAction==null||source.inspectionAction.isBlank())
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The canonical live validation request is unavailable.");
+        WorkerRequest request=JSON.convertValue(JSON.valueToTree(source),WorkerRequest.class);
+        WorkerRequest livePolicy=liveInspectionRequest(context);
+        request.protocolVersion=WorkerRequest.PROTOCOL_V1;
+        request.command="inspect";
+        request.jobId="I"+UUID.randomUUID().toString().replace("-","");request.requestId=request.jobId;
+        request.packageRoot=livePolicy.packageRoot;request.config=livePolicy.config;
+        request.environment=livePolicy.environment;request.registeredPackageId=livePolicy.registeredPackageId;
+        request.packageRegistryRevision=livePolicy.packageRegistryRevision;request.inspectionSourceRole=livePolicy.inspectionSourceRole;
+        request.inspectionSharedConfiguration=livePolicy.inspectionSharedConfiguration;
+        request.maxResponseBytes=livePolicy.maxResponseBytes;request.maxSourceBytes=livePolicy.maxSourceBytes;
+        request.safeTextSources=livePolicy.safeTextSources;request.externalTextSources=livePolicy.externalTextSources;
+        request.externalSourceRoots=livePolicy.externalSourceRoots;
+        request.sourceBrowsingEnabled=livePolicy.sourceBrowsingEnabled;request.sourceBrowsingPolicy=livePolicy.sourceBrowsingPolicy;
+        request.sourceDenyGlobs=livePolicy.sourceDenyGlobs;request.redactionEnabled=livePolicy.redactionEnabled;
+        request.sensitivePaths=livePolicy.sensitivePaths;request.sensitiveFieldPatterns=livePolicy.sensitiveFieldPatterns;
+        request.inspectionSourceRevision=executionRevision;
+        request.expectedSchemaRegistryDigest=livePolicy.expectedSchemaRegistryDigest;
+        request.setExpectedExecutionRevisionDigest(executionRevision);
+        request.configurationProvenance=null;
+        request.sourceSnapshotArchivePath=null;request.sourceSnapshotArchiveSha256=null;
+        request.sourceSnapshotDirectory=null;request.sourceSnapshotConfigPath=null;
+        request.sourceOperation=null;request.sourceOperationArtifactDirectory=null;
+        request.sourceOperationPackageId=null;request.sourceOperationEnvironment=null;
+        request.sourceOperationRevisions=null;request.sourceOperationValidationFingerprint=null;
+        request.sourceOperationExpectedExecutionRevisionDigest=null;
+        request.sourceOperationExpectedSchemaRegistryDigest=null;request.sourceOperationExpectedManifestDigest=null;
+        request.sourceOperationExpectedConfigurationIdentity=null;request.sourceOperationExpectedEffectiveFingerprint=null;
+        request.sourceOperationBaselineConfigPath=null;request.sourceOperationWorkbookPath=null;
+        request.sourceExecutionSelections=null;request.sourceOperationLoadScenarioPath=null;
+        request.sourceOperationInlineLoadScenario=null;
+        return applyWorkerPolicy(request);
+    }
+
+    private Map<String,Object> validateLiveApprovalInput(ResolvedLiveSourceContext context,
+            LiveApprovalValidation validation,WorkerRequest executionRequest,String executionRevision,
+            JsonNode normalizedDefinition,String definitionDigest,String validationInputDigest,
+            String closureInputDigest) throws Exception {
+        if(validation==null||validation.request()==null)
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-APPROVAL-UNAVAILABLE",
+                    "The canonical live validation input is unavailable.");
+        WorkerRequest request=trustedLiveApprovalValidationRequest(context,validation.request(),executionRevision);
+        String canonicalRequestDigest=liveApprovalRequestDigest(request);
+        Map<String,Object> livePreview;
+        try { livePreview=executeLiveInspection(context,request); }
+        catch(InspectionValidationException|InspectionConfigurationException|DraftValidationException rejected) {
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "Canonical live validation rejected the execution input under the current source.");
+        }
+        if(!canonicalRequestDigest.equals(liveApprovalRequestDigest(request)))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The canonical live validation request changed while it was being inspected.");
+        Object rawRevision=livePreview.get("revisionDigest");
+        if(!(rawRevision instanceof String revision)||!executionRevision.equals(revision))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The source changed during canonical live execution-input validation.");
+        if(validation.normalizedField()!=null) {
+            Object rawNormalized=livePreview.get(validation.normalizedField());
+            if(validation.expectedNormalized()==null||rawNormalized==null
+                    ||!validation.expectedNormalized().equals(JSON.valueToTree(rawNormalized)))
+                throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                        "The legacy draft normalization differs from canonical validation on the current live source.");
+        }
+        if(validation.visiblePreview()==null||!sameLiveApprovalPreview(validation.visiblePreview(),livePreview))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The visible legacy preview differs from canonical validation on the current live source.");
+        if(!definitionDigest.equals(LiveSourceIdentity.definitionDigest(normalizedDefinition))
+                ||!validationInputDigest.equals(liveApprovalRequestDigest(validation.request()))
+                ||!closureInputDigest.equals(liveApprovalRequestDigest(executionRequest)))
+            throw new LiveSourceApprovalUnavailable("ATT-SOURCE-EXECUTION-REVISION-STALE",
+                    "The validated execution input changed during live-source review.");
+        return livePreview;
+    }
+
+    private static boolean sameLiveApprovalPreview(Map<String,Object> legacy,Map<String,Object> live) {
+        List<String> visibleFields=List.of("input","preview","previewYaml","redacted","target",
+                "selectedCaseIds","selectedQualifiedCaseIds","cases","retryLineage");
+        boolean compared=false;
+        for(String field:visibleFields) {
+            boolean hasLegacy=legacy.containsKey(field),hasLive=live.containsKey(field);
+            if(!hasLegacy&&!hasLive)continue;
+            if(hasLegacy!=hasLive||!JSON.valueToTree(legacy.get(field)).equals(JSON.valueToTree(live.get(field))))
+                return false;
+            compared=true;
+        }
+        return compared;
+    }
+
+    private static JsonNode runExecutionDefinition(RunDraft draft) {
+        ObjectNode definition=draft.workerInput.deepCopy();
+        for(String field:List.of("config","expectedRevisionDigest","packageRoot","registeredPackageId",
+                "packageRegistryRevision","protocolVersion","command","jobId","requestId",
+                "configurationProvenance","sourceOperation","sourceOperationArtifactDirectory",
+                "sourceOperationRevisions","sourceOperationValidationFingerprint"))definition.remove(field);
+        definition.put("executionType","run");
+        return definition;
+    }
+
+    private static WorkerRequest runClosureRequest(RunDraft draft) throws Exception {
+        WorkerRequest request=JSON.treeToValue(draft.workerInput,WorkerRequest.class);
+        request.command="run";
+        if(draft.resourceDebugDraft!=null)request.target=Map.of("type",draft.resourceDebugDraft.targetType,
+                "id",draft.resourceDebugDraft.targetId);
+        return request;
+    }
+
+    private static JsonNode debugExecutionDefinition(DebugDraft draft) {
+        ObjectNode definition=JSON.createObjectNode();definition.put("executionType","debug");
+        definition.put("packageId",draft.packageId);if(draft.environment!=null)definition.put("environment",draft.environment);
+        definition.set("target",JSON.createObjectNode().put("type",draft.targetType).put("id",draft.targetId));
+        definition.set("input",JSON.valueToTree(draft.input));return definition;
+    }
+
+    private static WorkerRequest debugClosureRequest(DebugDraft draft) {
+        WorkerRequest request=new WorkerRequest();request.command="debug";
+        request.target=Map.of("type",draft.targetType,"id",draft.targetId);
+        request.inlineDebugInput=new LinkedHashMap<>(draft.input);return request;
+    }
+
+    private static JsonNode loadExecutionDefinition(String packageId,String environment,Map<String,Object> scenario) {
+        ObjectNode definition=JSON.createObjectNode();definition.put("executionType","load");definition.put("packageId",packageId);
+        if(environment!=null)definition.put("environment",environment);
+        definition.set("scenario",JSON.valueToTree(scenario));return definition;
+    }
+
+    private static JsonNode quickLoadExecutionDefinition(QuickLoadDraft draft) {
+        ObjectNode definition=(ObjectNode)loadExecutionDefinition(draft.packageId,draft.environment,draft.scenario);
+        definition.put("model",draft.model);
+        definition.set("target",JSON.createObjectNode().put("type",draft.targetType).put("id",draft.targetId));
+        return definition;
+    }
+
+    private static WorkerRequest quickLoadClosureRequest(QuickLoadDraft draft) {
+        WorkerRequest request=new WorkerRequest();request.command="load";
+        request.target=Map.of("type",draft.targetType,"id",draft.targetId);
+        request.inlineLoadScenario=new LinkedHashMap<>(draft.scenario);return request;
+    }
+
+    private static WorkerRequest advancedLoadClosureRequest(AdvancedLoadDraftState draft) {
+        WorkerRequest request=new WorkerRequest();request.command="load";
+        request.inlineLoadScenario=new LinkedHashMap<>(draft.scenario);return request;
     }
 
     private static List<WorkerRequest> sourceExecutionSelections(WorkerRequest request,LoadSchedule schedule) {
@@ -5911,13 +6762,20 @@ final class ServerRuntime implements AutoCloseable {
                 candidateManifestSource,expectedManifestDigest);
     }
     Map<String,Object> inspectPackageConfiguration(String packageId,String action,String environment,String principal) throws Exception {
+        return inspectPackageConfiguration(packageId,action,environment,principal,false);
+    }
+    Map<String,Object> inspectPackageConfiguration(String packageId,String action,String environment,String principal,boolean refresh) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        if(!List.of("declared","effective","compare","source").contains(action))throw new IllegalArgumentException("Unsupported Package Configuration view");
+        if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         String selected=environment==null||environment.isBlank()?null:inspectionEnvironment(environment,"environment");
-        WorkerRequest request=inspectionRequest(packageId,root,selected);
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,selected);Path root=context.packageRoot();
+        if(!List.of("declared","effective","compare","source").contains(action))throw new IllegalArgumentException("Unsupported Package Configuration view");
+        if("effective".equals(action)||"compare".equals(action))context=context.withEnvironment(resolveLiveEnvironment(context,environment));
+        WorkerRequest request=liveInspectionRequest(context,refresh);
         request.inspectionType="package-configuration";request.inspectionAction=action;
-        Map<String,Object> result=executeInspection(root,request);result.put("packageId",packageId);
+        Map<String,Object> result=executeLiveInspection(context,request);
+        if(refresh)refreshLiveSourceCache(context);
+        result.put("packageId",packageId);
         result.put("canEdit",false);
         return result;
     }
@@ -5931,14 +6789,16 @@ final class ServerRuntime implements AutoCloseable {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(offset<0||limit<1||limit>TESTDATA_RECORD_MAX_PAGE_SIZE)
             throw new IllegalArgumentException("Testdata pagination is invalid");
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
         String selected=environment==null||environment.isBlank()?null:inspectionEnvironment(environment,"environment");
-        WorkerRequest request=inspectionRequest(packageId,root,selected);request.inspectionType="configuration";
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,selected);
+        context=context.withEnvironment(resolveLiveEnvironment(context,environment));
+        Path root=context.packageRoot();
+        WorkerRequest request=liveInspectionRequest(context);request.inspectionType="configuration";
         request.inspectionEnvironment=selected;
         request.inspectionAction="testdata-records";request.inspectionResourceId=descriptorId;request.inspectionSection=descriptorId;
         request.inspectionOffset=offset;request.inspectionLimit=limit;
         request.inspectionQuery=previewGenerated?"preview-generated":null;
-        return executeInspection(root,request);
+        return executeLiveInspection(context,request);
     }
     Map<String,Object> inspectConfiguration(String packageId,String action,String environment,String otherEnvironment,
                                             String section,int offset,int limit,String principal) throws Exception {
@@ -5966,13 +6826,17 @@ final class ServerRuntime implements AutoCloseable {
                                             String section,int offset,int limit,String inspectionPath,String inspectionOrigin,
                                             String inspectionQuery,boolean includeInherited,String inspectionReferenceId,
                                             boolean includeAllFields,String principal) throws Exception {
+        return inspectConfiguration(packageId,action,environment,otherEnvironment,section,offset,limit,inspectionPath,
+                inspectionOrigin,inspectionQuery,includeInherited,inspectionReferenceId,includeAllFields,principal,false);
+    }
+    Map<String,Object> inspectConfiguration(String packageId,String action,String environment,String otherEnvironment,
+                                            String section,int offset,int limit,String inspectionPath,String inspectionOrigin,
+                                            String inspectionQuery,boolean includeInherited,String inspectionReferenceId,
+                                            boolean includeAllFields,String principal,boolean refresh) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         boolean shared=packageId==null||packageId.isEmpty();
         if(shared&&"testdata-records".equals(action))throw new NotFoundException();
-        Path root=shared?centralSourceRoot():packageRoot(packageId);
-        if(root==null)throw new NotFoundException();
-        if(!shared)validatePackageRoot(root);
         String scope=shared?"":packageId;
         if(!List.of("declared","effective","compare","testdata-records","files","source").contains(action))
             throw new IllegalArgumentException("Unsupported configuration inspection action");
@@ -5984,6 +6848,9 @@ final class ServerRuntime implements AutoCloseable {
             throw new IllegalArgumentException("Configuration source origin is invalid");
         if(inspectionQuery!=null&&(inspectionQuery.length()>200||containsControl(inspectionQuery)))
             throw new IllegalArgumentException("Configuration query must contain at most 200 printable characters");
+        if(refresh&&(!"files".equals(action)||(inspectionPath!=null&&!inspectionPath.isBlank())
+                ||(inspectionQuery!=null&&!inspectionQuery.isBlank())||offset!=0))
+            throw new IllegalArgumentException("refresh is available only for the first unfiltered Configuration file listing");
         if(("source".equals(action)||"files".equals(action))&&(inspectionPath!=null&&inspectionPath.isBlank()))
             throw new IllegalArgumentException("Configuration path is invalid");
         if("source".equals(action)&&(inspectionPath==null||inspectionPath.isBlank()))
@@ -6007,7 +6874,15 @@ final class ServerRuntime implements AutoCloseable {
             other=inspectionEnvironment(otherEnvironment,"right environment");
             if(selected.equalsIgnoreCase(other))throw new IllegalArgumentException("left and right environments must differ");
         }
-        WorkerRequest request=inspectionRequest(scope,root,selected);
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(shared?null:packageId,selected);
+        if(!shared&&"compare".equals(action)) {
+            config.packageConfiguration.authorizeEnvironment(selected,true);
+            config.packageConfiguration.authorizeEnvironment(other,true);
+        } else if(!shared&&("effective".equals(action)||"testdata-records".equals(action))) {
+            context=context.withEnvironment(resolveLiveEnvironment(context,environment));
+        }
+        Path root=context.workerRoot();
+        WorkerRequest request=liveInspectionRequest(context,refresh);
         request.inspectionSharedConfiguration=shared;
         if(shared) {
             request.safeTextSources=config.inspection.safeTextSources.values().stream().flatMap(List::stream)
@@ -6021,7 +6896,8 @@ final class ServerRuntime implements AutoCloseable {
         request.redactionEnabled=config.inspection.redactionEnabled;request.sensitivePaths=config.inspection.sensitivePaths;request.sensitiveFieldPatterns=config.inspection.sensitiveFieldPatterns;
         request.inspectionPath=inspectionPath;request.inspectionOrigin=inspectionOrigin;request.inspectionQuery=inspectionQuery;
         request.inspectionReferenceId=inspectionReferenceId;
-        Map<String,Object> inspected=executeInspection(root,request);
+        Map<String,Object> inspected=executeLiveInspection(context,request);
+        if(refresh)refreshLiveSourceCache(context);
         if("source".equals(action))signConfigurationSourceReferences(scope,inspected);
         return inspected;
     }
@@ -6470,8 +7346,9 @@ final class ServerRuntime implements AutoCloseable {
     private Map<String,Object> runInspectionWorker(Path root,WorkerRequest request) throws Exception {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         boolean privateCandidateRoot=isActiveSourceCandidateRoot(root,request);
+        boolean liveRoot=validateInspectionLiveRoot(root,request);
         if(request.registeredPackageId!=null&&!request.registeredPackageId.isBlank()
-                &&!privateCandidateRoot
+                &&!privateCandidateRoot&&!liveRoot
                 &&!(sourceFileTransaction.ownsRevision(ChangeSetPublisher.PACKAGE_SOURCE,request.registeredPackageId,
                         registry.packages.get(request.registeredPackageId),root)
                     ||sourceFileTransaction.ownsExecutionRevision(ChangeSetPublisher.PACKAGE_SOURCE,
@@ -6489,6 +7366,21 @@ final class ServerRuntime implements AutoCloseable {
             return response;
         }
         finally { inspectionMetrics.record(DISPATCH,System.nanoTime()-started);worker.lock.unlock(); }
+    }
+
+    private boolean validateInspectionLiveRoot(Path root,WorkerRequest request) throws Exception {
+        if(request==null||!"LIVE".equals(request.inspectionSourceRole))return false;
+        boolean shared=Boolean.TRUE.equals(request.inspectionSharedConfiguration);
+        String packageId=shared?null:request.registeredPackageId;
+        if(!shared&&(packageId==null||packageId.isBlank()))throw new StaleCursorException();
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,request.environment);
+        Path requestedRoot=root.toAbsolutePath().normalize();
+        Path requestedConfig=Path.of(request.config).toAbsolutePath().normalize().toRealPath();
+        if(!context.packageRegistryRevision().equals(request.packageRegistryRevision)
+                ||!context.workerRoot().equals(requestedRoot)
+                ||!context.globalConfigPath().equals(requestedConfig))throw new StaleCursorException();
+        validateLiveSourceContext(context);
+        return true;
     }
 
     private static boolean candidateSourceOperation(WorkerRequest request) {
@@ -6615,11 +7507,12 @@ final class ServerRuntime implements AutoCloseable {
                     packageRegistry.markWarming(key.packageId(),registry.revision);
                     boolean ready=false;
                     try {
-                        Path root=packageRoot(key.packageId());
-                        if(root==null)continue; // Missing packages never affect Server startup.
-                        WorkerRequest request=inspectionRequest(key.packageId(),root,key.environment());
+                        ResolvedLiveSourceContext context=resolveLiveSourceContext(registry,key.packageId(),key.environment());
+                        Path root=context.workerRoot();
+                        WorkerRequest request=liveInspectionRequest(context);
                         request.inspectionAction="list";request.inspectionType="template";request.inspectionLimit=1;request.inspectionOffset=0;
                         Map<String,Object> response=worker.request(root,request);
+                        validateLiveSourceContext(context);
                         if(!response.containsKey("errorCode")){worker.warmed.add(stateKey);ready=true;}
                     } catch(Exception ignored) { /* No package contents or paths in background failure logs. */ }
                     finally {
@@ -6633,7 +7526,7 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     private String inspectionAffinity(Path root,WorkerRequest request) throws Exception {
-        return att.server.api.internal.InspectionCacheIdentity.requested(root,request);
+        return att.server.api.internal.InspectionRefreshIdentity.requested(root,request);
     }
     private InspectionWorker acquireInspectionWorker(String affinity) throws InterruptedException {
         int size=inspectionWorkerPool.size();
@@ -6774,9 +7667,11 @@ final class ServerRuntime implements AutoCloseable {
             discard();
             if(shared) {
                 Path requestedRoot=root.toRealPath();
-                Path configuredRoot=centralSourceRoot();
+                Path configuredRoot="LIVE".equals(request.inspectionSourceRole)
+                        ?resolveLiveSourceContext(null,request.environment).globalConfigRoot():centralSourceRoot();
                 if(!requestedRoot.equals(configuredRoot))throw new NotFoundException();
-            } else if(!isActiveSourceCandidateRoot(root,request))validatePackageRoot(root);
+            } else if(!isActiveSourceCandidateRoot(root,request)&&!validateInspectionLiveRoot(root,request))
+                validatePackageRoot(root);
             List<String> classpathEntries=workerClasspath();
             String cp=String.join(java.io.File.pathSeparator,classpathEntries);
             ProcessBuilder builder=new ProcessBuilder(config.javaExecutable.toString(),"-Xmx"+config.inspection.heapMaxMb+"m",
@@ -9924,6 +10819,7 @@ final class ServerRuntime implements AutoCloseable {
         final Map<String,Object> input,scheduleInput,preview;
         final boolean containsSensitiveValues;
         final Instant expiresAt;
+        Map<String,Object> liveSourceApproval;
         boolean submitting;
         DebugDraft(String id,String principal,String packageId,String environment,String targetType,String targetId,
                    String resourceId,String revisionDigest,Map<String,Object> input,Map<String,Object> scheduleInput,
@@ -9940,6 +10836,7 @@ final class ServerRuntime implements AutoCloseable {
         final Map<String,Object> scenario,preview;
         final boolean containsSensitiveValues;
         final Instant expiresAt;
+        Map<String,Object> liveSourceApproval;
         boolean submitting;
         QuickLoadDraft(String id,String principal,String packageId,String environment,String targetType,String targetId,
                        String resourceId,String model,String revisionDigest,Map<String,Object> scenario,
@@ -9956,6 +10853,7 @@ final class ServerRuntime implements AutoCloseable {
         final boolean containsSensitiveValues,containsSensitiveAuthoredValues,templateComposition;
         final Map<String,Object> authored;
         final Instant expiresAt;
+        Map<String,Object> liveSourceApproval;
         boolean submitting;
         String savedScenarioId,savedScenarioOwner;
         long savedScenarioRevision;

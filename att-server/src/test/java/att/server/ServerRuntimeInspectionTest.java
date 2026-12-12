@@ -61,6 +61,11 @@ class ServerRuntimeInspectionTest {
             assertThrows(IllegalArgumentException.class,()->runtime.inspectResource("p","list","template",null,null,1,String.valueOf(first.get("nextCursor"))+"x","alice"));
             assertThrows(IllegalArgumentException.class,()->runtime.inspectResource("p","list","template",null,null,1,String.valueOf(first.get("nextCursor")),"bob"));
             assertThrows(IllegalArgumentException.class,()->runtime.inspectResource("p","list","template",null,null,1,String.valueOf(first.get("nextCursor")),"name","desc",null,"alice"));
+            Map<String,Object> refreshed=runtime.inspectResource("p","list","template",null,null,1,null,"name","asc",null,true,"alice");
+            assertNotNull(refreshed.get("items"),"an explicit scoped refresh should return a fresh bounded page");
+            assertThrows(IllegalArgumentException.class,()->runtime.inspectResource("p","list","template",null,null,1,
+                    String.valueOf(first.get("nextCursor")),"name","asc",null,true,"alice"),
+                    "refresh must start from page one and cannot reuse a pre-refresh cursor");
             assertEquals(1,inspectorStarts.get(),"pagination, detail, and source requests should reuse the bounded inspection Worker process");
         } finally {runtime.close();}
     }
@@ -196,15 +201,19 @@ class ServerRuntimeInspectionTest {
         Path libs=Files.createDirectory(temp.resolve("debug-draft-WEB-INF-lib"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-server-api",Path.of("att-server-api/target/classes"));ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
         String classpath=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
         for(String element:classpath.split(java.util.regex.Pattern.quote(System.getProperty("path.separator")))) {
             Path candidate=Path.of(element);if(Files.isRegularFile(candidate)&&candidate.toString().endsWith(".jar")
                     &&!candidate.getFileName().toString().startsWith("att-worker-")&&!candidate.getFileName().toString().startsWith("att-engine-")) {
-                Path target=libs.resolve(candidate.getFileName());try{Files.createSymbolicLink(target,candidate);}catch(Exception unsupported){Files.copy(candidate,target);}
+                Path target=libs.resolve(candidate.getFileName());if(!Files.exists(target))try{Files.createSymbolicLink(target,candidate);}catch(Exception unsupported){Files.copy(candidate,target);}
             }
         }
         ServerRuntime runtime=new ServerRuntime(ServerConfig.load(configFile),libs.toString());
         try {
+            Map<String,Object> liveEffective=runtime.inspectPackageConfiguration("p","effective","SIT","alice");
+            assertEquals(WorkerRuntimeClasspath.schemaRegistryDigestIfPresent(libs),liveEffective.get("schemaRegistryDigest"),
+                    "The trusted runtime Schema Registry identity must match the live Worker resolution");
             Map<String,Object> page=runtime.inspectResource("p","list","template",null,null,10,null,"alice");
             @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)page.get("items");
             String resourceId=String.valueOf(items.get(0).get("resourceId"));
@@ -216,6 +225,24 @@ class ServerRuntimeInspectionTest {
             body.set("input",ServerRuntime.JSON.valueToTree(form.get("input")));
             Map<String,Object> draft=runtime.createDebugDraft(body,"alice");String draftId=String.valueOf(draft.get("draftId"));
             assertFalse(draft.toString().contains("123456789"));assertFalse(draft.toString().contains("violet-123"));
+            assertEquals(Boolean.TRUE,draft.get("redacted"),"The fixture must exercise the redacted-draft response path");
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval);assertEquals("att-live-source-approval/v1",approval.get("schemaVersion"));
+            assertEquals("validated",approval.get("status"),approval.toString());assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            @SuppressWarnings("unchecked") Map<String,Object> identity=(Map<String,Object>)approval.get("identity");
+            assertNotNull(identity,approval.toString());
+            assertTrue(String.valueOf(identity.get("sourceDigest")).matches("[a-f0-9]{64}"));
+            assertFalse(identity.containsKey("definitionDigest"),"Sensitive normalized input must not expose an offline guessing digest");
+            assertFalse(identity.containsKey("executionFingerprint"),"Sensitive execution identity must not expose a definition-derived fingerprint");
+            assertFalse(approval.toString().contains(packageRoot.toString()),"The handoff does not expose trusted absolute roots");
+            assertFalse(approval.containsKey("draftId"));assertFalse(approval.containsKey("jobId"));
+            assertTrue(runtime.store.jobIds(10).isEmpty(),"Approval validation does not create a Job");
+            assertTrue(runtime.store.schedules().isEmpty(),"Approval validation does not create a schedule");
+            com.fasterxml.jackson.databind.node.ObjectNode approvalOnly=ServerRuntime.JSON.createObjectNode();
+            approvalOnly.put("packageId","p");approvalOnly.set("liveSourceApproval",ServerRuntime.JSON.valueToTree(approval));
+            assertThrows(IllegalArgumentException.class,()->runtime.submitDebugDraft(approvalOnly,"alice"),
+                    "Legacy Debug admission must reject the non-dispatchable approval object");
+            assertTrue(runtime.store.jobIds(10).isEmpty());assertTrue(runtime.store.schedules().isEmpty());
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getDebugDraft(draftId,"bob"));
             assertArrayEquals(originalSidecar,Files.readAllBytes(debugSidecar),"Draft creation must not modify the package sidecar");
 
@@ -303,8 +330,8 @@ class ServerRuntimeInspectionTest {
             assertTrue(publicReport.contains("check=effective-executable"),publicReport);
             assertTrue(publicReport.contains("commandRole=MEMBER"),publicReport);
             assertTrue(publicReport.contains("resolvedPath=tools/exehelper.sh"),publicReport);
-            assertTrue(publicReport.contains("sourceRole=REVISION"),publicReport);
-            assertTrue(publicReport.contains("posixMode=r--r--r--"),publicReport);
+            assertTrue(publicReport.contains("sourceRole=LIVE"),publicReport);
+            assertTrue(publicReport.contains("posixMode=rw-r--r--"),publicReport);
             assertTrue(publicReport.contains("effectiveExecutable=false"),publicReport);
             assertTrue(publicReport.contains(requestId),publicReport);
             assertFalse(publicReport.contains(executableRoot.toRealPath().toString()),publicReport);
@@ -314,8 +341,8 @@ class ServerRuntimeInspectionTest {
             String protectedLog=protectedLogs.stream().filter(value->value.contains("requestId="+requestId))
                     .findFirst().orElseThrow(()->new AssertionError("No protected log correlated to "+requestId+": "+protectedLogs));
             assertTrue(protectedLog.contains("stage=validation.executable.effective-executable"),protectedLog);
-            assertTrue(protectedLog.contains("packageRoot="+nonExecutableRevision.toRealPath()),protectedLog);
-            assertTrue(protectedLog.contains("resolvedExecutable="+nonExecutableRevision.resolve("tools/exehelper.sh").toRealPath()),protectedLog);
+            assertTrue(protectedLog.contains("packageRoot="+nonExecutableRoot.toRealPath()),protectedLog);
+            assertTrue(protectedLog.contains("resolvedExecutable="+nonExecutable.toRealPath()),protectedLog);
             assertFalse(protectedLog.contains(decoy.toRealPath().toString()),protectedLog);
             assertTrue(protectedLog.contains("commandRole=MEMBER"),protectedLog);
             assertTrue(protectedLog.contains("workerIdentity="),protectedLog);
@@ -331,31 +358,31 @@ class ServerRuntimeInspectionTest {
             assertTrue(dispatcherReport.contains("commandRole=GROUP_DISPATCHER"),dispatcherReport);
             assertTrue(dispatcherReport.contains("field\":\"script[0]"),dispatcherReport);
             assertTrue(dispatcherReport.contains("resolvedPath=tools/dispatcher.sh"),dispatcherReport);
-            String dispatcherExecutablePath=nonExecutableDispatcherRevision.resolve("tools/dispatcher.sh").toRealPath().toString();
+            String dispatcherExecutablePath=nonExecutableDispatcher.toRealPath().toString();
             assertTrue(protectedLogs.stream().anyMatch(value->value.contains("requestId="+dispatcherRequestId)
                     &&value.contains("commandRole=GROUP_DISPATCHER")
                     &&value.contains("resolvedExecutable="+dispatcherExecutablePath)));
 
-            // Mode-only edits do not advance the retained source revision yet; record both directions for #447.
+            // Standalone Validate reads effective live permissions, while the retained legacy snapshot stays isolated.
             Files.setPosixFilePermissions(executable,nonExecutablePermissions);
             assertFalse(Files.isExecutable(executable));
-            assertTrue(Files.isExecutable(runtime.packageRoot("p").resolve("tools/exehelper.sh")));
-            Map<String,Object> retainedExecutable=runtime.validateVNext(executablePlan,"alice");
-            assertEquals("PASS",retainedExecutable.get("overallStatus"),retainedExecutable.toString());
+            assertTrue(Files.isExecutable(executableRevision.resolve("tools/exehelper.sh")));
+            Map<String,Object> liveNonExecutable=runtime.validateVNext(executablePlan,"alice");
+            assertEquals("INVALID",liveNonExecutable.get("overallStatus"),liveNonExecutable.toString());
+            assertTrue(ServerRuntime.JSON.writeValueAsString(liveNonExecutable).contains("sourceRole=LIVE"));
 
             Files.setPosixFilePermissions(nonExecutable,executablePermissions);
             assertTrue(Files.isExecutable(nonExecutable));
-            assertFalse(Files.isExecutable(runtime.packageRoot("n").resolve("tools/exehelper.sh")));
+            assertTrue(Files.isExecutable(executableRevision.resolve("tools/exehelper.sh")));
+            assertFalse(Files.isExecutable(nonExecutableRevision.resolve("tools/exehelper.sh")));
             runtime.close();
             runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString());
-            Map<String,Object> retainedNonExecutable=runtime.validateVNext(nonExecutablePlan,"alice");
-            String restartedRequestId=String.valueOf(retainedNonExecutable.get("requestId"));
-            assertEquals("INVALID",retainedNonExecutable.get("overallStatus"),retainedNonExecutable.toString());
-            assertEquals(sourceRevision,String.valueOf(((Map<?,?>)retainedNonExecutable.get("context")).get("sourceRevision")));
-            assertTrue(ServerRuntime.JSON.writeValueAsString(retainedNonExecutable).contains("sourceRole=REVISION"));
-            String retainedExecutablePath=nonExecutableRevision.resolve("tools/exehelper.sh").toRealPath().toString();
-            assertTrue(protectedLogs.stream().anyMatch(value->value.contains("requestId="+restartedRequestId)
-                    &&value.contains("resolvedExecutable="+retainedExecutablePath)));
+            Map<String,Object> liveExecutable=runtime.validateVNext(nonExecutablePlan,"alice");
+            String restartedRequestId=String.valueOf(liveExecutable.get("requestId"));
+            assertEquals("PASS",liveExecutable.get("overallStatus"),liveExecutable.toString());
+            assertEquals(sourceRevision,String.valueOf(((Map<?,?>)liveExecutable.get("context")).get("sourceRevision")));
+            assertFalse(protectedLogs.stream().anyMatch(value->value.contains("requestId="+restartedRequestId)),
+                    "A passing validation should not emit a protected failure log");
         } finally {
             logger.removeHandler(capture);
             runtime.close();

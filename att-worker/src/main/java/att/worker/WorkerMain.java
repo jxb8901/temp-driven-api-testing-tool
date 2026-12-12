@@ -610,7 +610,7 @@ public final class WorkerMain {
                     if(Boolean.TRUE.equals(r.inspectionSharedConfiguration))inspector.forSharedRuntime();
                     else if("testdata".equals(r.inspectionSection)||"testdata-records".equals(r.inspectionAction))inspector.forPackageTestdata();
                     else inspector.forSharedRuntime();
-                    if(inspectionDaemon)inspector.withSnapshots(configurationSnapshots,att.server.api.internal.InspectionCacheIdentity.context(root,r));
+                    if(inspectionDaemon)inspector.withSnapshots(configurationSnapshots,att.server.api.internal.InspectionRefreshIdentity.context(root,r));
                     inspected = inspector.inspect(r.inspectionAction,
                             r.inspectionEnvironment, r.inspectionOtherEnvironment, r.inspectionSection,
                             r.inspectionOffset == null ? 0 : r.inspectionOffset,
@@ -1468,8 +1468,9 @@ public final class WorkerMain {
                 request.maxSourceBytes==null?65536:request.maxSourceBytes,
                 request.maxResponseBytes==null?262144:request.maxResponseBytes,
                 Boolean.TRUE.equals(request.sourceBrowsingEnabled),request.sourceBrowsingPolicy,
-                request.sourceDenyGlobs,Boolean.TRUE.equals(request.redactionEnabled),request.sensitivePaths,request.sensitiveFieldPatterns);
-        key.affinityKey=att.server.api.internal.InspectionCacheIdentity.resource(root,request);
+                request.sourceDenyGlobs,Boolean.TRUE.equals(request.redactionEnabled),request.sensitivePaths,request.sensitiveFieldPatterns,
+                request.inspectionCacheEpoch);
+        key.affinityKey=att.server.api.internal.InspectionRefreshIdentity.resource(root,request);
         PackageResourceInspector inspector=resourceInspectors.get(key);
         if(inspector!=null){InspectionMetrics.JVM.add(INSPECTOR_HIT,1);return inspector;}
         InspectionMetrics.JVM.add(INSPECTOR_MISS,1);
@@ -1494,7 +1495,7 @@ public final class WorkerMain {
 
     private static final class InspectorKey {
         String affinityKey;
-        final String root,config,environment;
+        final String root,config,environment,inspectionCacheEpoch;
         final List<String> safeTextSources,externalTextSources,externalSourceRoots;
         final int maxSourceBytes,maxResponseBytes;
         final boolean sourceBrowsingEnabled,redactionEnabled;
@@ -1502,8 +1503,10 @@ public final class WorkerMain {
         final List<String> sourceDenyGlobs,sensitivePaths,sensitiveFieldPatterns;
         InspectorKey(String root,String config,String environment,List<String> safeTextSources,List<String> externalTextSources,List<String> externalSourceRoots,
                      int maxSourceBytes,int maxResponseBytes,boolean sourceBrowsingEnabled,String sourceBrowsingPolicy,
-                     List<String> sourceDenyGlobs,boolean redactionEnabled,List<String> sensitivePaths,List<String> sensitiveFieldPatterns) {
+                     List<String> sourceDenyGlobs,boolean redactionEnabled,List<String> sensitivePaths,List<String> sensitiveFieldPatterns,
+                     String inspectionCacheEpoch) {
             this.root=root;this.config=config;this.environment=environment;
+            this.inspectionCacheEpoch=inspectionCacheEpoch;
             this.safeTextSources=Collections.unmodifiableList(new ArrayList<String>(safeTextSources));
             this.externalTextSources=Collections.unmodifiableList(new ArrayList<String>(externalTextSources));
             this.externalSourceRoots=Collections.unmodifiableList(new ArrayList<String>(externalSourceRoots));
@@ -1518,12 +1521,13 @@ public final class WorkerMain {
             InspectorKey value=(InspectorKey)other;
             return maxSourceBytes==value.maxSourceBytes&&maxResponseBytes==value.maxResponseBytes&&sourceBrowsingEnabled==value.sourceBrowsingEnabled&&redactionEnabled==value.redactionEnabled
                     &&java.util.Objects.equals(root,value.root)&&java.util.Objects.equals(config,value.config)
-                    &&java.util.Objects.equals(environment,value.environment)&&java.util.Objects.equals(sourceBrowsingPolicy,value.sourceBrowsingPolicy)
+                    &&java.util.Objects.equals(environment,value.environment)&&java.util.Objects.equals(inspectionCacheEpoch,value.inspectionCacheEpoch)
+                    &&java.util.Objects.equals(sourceBrowsingPolicy,value.sourceBrowsingPolicy)
                     &&safeTextSources.equals(value.safeTextSources)&&externalTextSources.equals(value.externalTextSources)&&externalSourceRoots.equals(value.externalSourceRoots)
                     &&sourceDenyGlobs.equals(value.sourceDenyGlobs)&&sensitivePaths.equals(value.sensitivePaths)&&sensitiveFieldPatterns.equals(value.sensitiveFieldPatterns);
         }
         @Override public int hashCode() {
-            return java.util.Objects.hash(root,config,environment,safeTextSources,externalTextSources,externalSourceRoots,maxSourceBytes,maxResponseBytes,sourceBrowsingEnabled,sourceBrowsingPolicy,sourceDenyGlobs,redactionEnabled,sensitivePaths,sensitiveFieldPatterns);
+            return java.util.Objects.hash(root,config,environment,inspectionCacheEpoch,safeTextSources,externalTextSources,externalSourceRoots,maxSourceBytes,maxResponseBytes,sourceBrowsingEnabled,sourceBrowsingPolicy,sourceDenyGlobs,redactionEnabled,sensitivePaths,sensitiveFieldPatterns);
         }
     }
     private Map<String,Object> requiredTarget(WorkerRequest r) { if(r.target==null)throw new IllegalArgumentException("target is required"); return r.target; }

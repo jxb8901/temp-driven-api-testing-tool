@@ -98,6 +98,8 @@ describe('Studio read-only routes', () => {
     await render('#/configuration?file=config%2Fglobal.yaml&tab=edit');
     await sees('password: [REDACTED]');
     await sees('active-config-revision');
+    expect(host.textContent).toContain('Current source identityUnknown');
+    expect(host.textContent).toContain('Runtime Config activation status (legacy)');
     expect(host.querySelector('[data-nav="explorer"]')).toBeNull();
     expect(host.querySelector('[aria-label="Workspace Package"]')).toBeNull();
     expect(host.textContent).not.toContain('Validate Shared Config');

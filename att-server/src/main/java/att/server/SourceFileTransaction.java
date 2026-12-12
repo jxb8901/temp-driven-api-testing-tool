@@ -441,6 +441,12 @@ final class SourceFileTransaction {
 
     /** Recover every prepared transaction before Server routes or Workers are made available. */
     int recover(Map<String, Path> trustedRoots, RecoveryAudit audit) throws Exception {
+        return recover(trustedRoots,audit,true);
+    }
+
+    /** Startup recovery for live-source reads; preserve existing Package pointers until legacy admission pins. */
+    int recover(Map<String, Path> trustedRoots, RecoveryAudit audit,
+                boolean refreshConfiguredPackageSources) throws Exception {
         Lock writeLock = barrier.writeLock();
         writeLock.lock();
         List<SourceRevisionStore.WriterLock> rootLocks = new ArrayList<>();
@@ -479,8 +485,9 @@ final class SourceFileTransaction {
                 int separator = trusted.getKey().indexOf(':');
                 if (separator <= 0 || separator == trusted.getKey().length() - 1)
                     throw new IOException("Source recovery root registration is invalid");
-                revisions.refreshConfiguredSource(trusted.getKey().substring(0, separator),
-                        trusted.getKey().substring(separator + 1), trusted.getValue(), true);
+                String domain=trusted.getKey().substring(0,separator);
+                if(refreshConfiguredPackageSources||!ChangeSetPublisher.PACKAGE_SOURCE.equals(domain))
+                    revisions.refreshConfiguredSource(domain,trusted.getKey().substring(separator+1),trusted.getValue(),true);
             }
             return recovered;
         } catch(Exception|Error failure) {
