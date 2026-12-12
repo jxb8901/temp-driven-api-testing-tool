@@ -72,9 +72,12 @@ class JobStoreSourceSnapshotOwnershipTest {
     @Test void ownershipMetadataMustNameTheJobRowItWasStoredWith() throws Exception {
         ServerConfig config = config("mismatch");
         var wrongBinding = new JobSourceSnapshotOwnership.Binding(OTHER_JOB_ID, SOURCE);
-        String summary = JobSourceSnapshotOwnership.addBindingToRequestSummary("{}", wrongBinding);
+        Job job = job(config, JOB_ID);
+        String summary = "{}";
+        String intentDigest = JobSourceSnapshotOwnership.admissionIntentDigest(job, summary);
+        String enriched = JobSourceSnapshotOwnership.addBindingToRequestSummary(summary, wrongBinding, intentDigest);
         try (JobStore store = new JobStore(config)) {
-            store.insert(job(config, JOB_ID), summary, Set.of());
+            store.insert(job, enriched, Set.of());
             assertEquals(JobSourceSnapshotOwnership.LookupState.INVALID_METADATA,
                     store.sourceOwnership(JOB_ID).state());
         }
@@ -164,5 +167,6 @@ class JobStoreSourceSnapshotOwnershipTest {
         assertFalse(serialized.contains(SOURCE.handle()));
         assertFalse(serialized.contains(SOURCE.sourceDigest()));
         assertFalse(serialized.contains("sourceSnapshotOwnership"));
+        assertFalse(serialized.contains("admissionIntentDigest"));
     }
 }

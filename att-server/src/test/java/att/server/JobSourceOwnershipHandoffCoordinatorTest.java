@@ -42,14 +42,73 @@ class JobSourceOwnershipHandoffCoordinatorTest {
         ServerConfig config = config("existing");
         TestSourcePort port = new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT);
         try (JobStore store = new JobStore(config)) {
-            store.insertWithSourceOwnership(job(config, JOB_ID), "{}", Set.of(), BINDING);
+            Job original = job(config, JOB_ID);
+            original.executionSpec = executionSpec("definition-a");
+            original.request.requestId = "first-correlation";
+            original.request.expectedExecutionRevisionDigest = "a".repeat(64);
+            original.request.expectedRevisionDigest = "a".repeat(64);
+            original.request.sourceOperationValidationFingerprint = "b".repeat(64);
+            store.insertWithSourceOwnership(original, "{}", Set.of(), BINDING);
+
+            Job exactRetry = job(config, JOB_ID);
+            exactRetry.executionSpec = original.executionSpec;
+            exactRetry.request.requestId = "recovery-correlation";
+            exactRetry.request.expectedExecutionRevisionDigest = "c".repeat(64);
+            exactRetry.request.expectedRevisionDigest = "c".repeat(64);
+            exactRetry.request.sourceOperationValidationFingerprint = "d".repeat(64);
             JobSourceOwnershipHandoffCoordinator.Result result =
                     JobSourceOwnershipHandoffCoordinator.recordOwnership(port, store, BINDING,
-                            job(config, JOB_ID), "{}", Set.of());
+                            exactRetry, "{}", Set.of());
 
             assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED, result.outcome());
             assertFalse(result.dispatchAuthorized());
             assertEquals("QUEUED", store.get(JOB_ID).get("status"));
+            assertEquals(new JobSourceSnapshotOwnership.Lookup(JobSourceSnapshotOwnership.LookupState.BOUND, BINDING),
+                    store.sourceOwnership(JOB_ID));
+        }
+    }
+
+    @Test void sameSourceAndBindingWithDifferentCanonicalDefinitionIsNotAcknowledged() throws Exception {
+        ServerConfig config = config("definition-conflict");
+        TestSourcePort port = new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT);
+        try (JobStore store = new JobStore(config)) {
+            Job accepted = job(config, JOB_ID);
+            accepted.executionSpec = executionSpec("suite.C1");
+            store.insertWithSourceOwnership(accepted, "{}", Set.of(), BINDING);
+
+            Job changed = job(config, JOB_ID);
+            changed.executionSpec = executionSpec("suite.C2");
+            JobSourceOwnershipHandoffCoordinator.Result result =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(port, store, BINDING,
+                            changed, "{}", Set.of());
+
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.QUARANTINED, result.outcome());
+            assertNull(result.acknowledgedBinding());
+            assertFalse(result.dispatchAuthorized());
+            assertEquals("QUEUED", store.get(JOB_ID).get("status"));
+            assertEquals(new JobSourceSnapshotOwnership.Lookup(JobSourceSnapshotOwnership.LookupState.BOUND, BINDING),
+                    store.sourceOwnership(JOB_ID));
+        }
+    }
+
+    @Test void sameSourceAndBindingWithDifferentPrincipalIsNotAcknowledged() throws Exception {
+        ServerConfig config = config("principal-conflict");
+        TestSourcePort port = new TestSourcePort(BINDING, PortMode.ACKNOWLEDGE_EXACT);
+        try (JobStore store = new JobStore(config)) {
+            Job accepted = job(config, JOB_ID);
+            accepted.executionSpec = executionSpec("suite.C1");
+            store.insertWithSourceOwnership(accepted, "{}", Set.of(), BINDING);
+
+            Job changedPrincipal = job(config, JOB_ID, "mallory");
+            changedPrincipal.executionSpec = accepted.executionSpec;
+            JobSourceOwnershipHandoffCoordinator.Result result =
+                    JobSourceOwnershipHandoffCoordinator.recordOwnership(port, store, BINDING,
+                            changedPrincipal, "{}", Set.of());
+
+            assertEquals(JobSourceOwnershipHandoffCoordinator.Outcome.QUARANTINED, result.outcome());
+            assertNull(result.acknowledgedBinding());
+            assertFalse(result.dispatchAuthorized());
+            assertEquals("alice", store.get(JOB_ID).get("principal"));
             assertEquals(new JobSourceSnapshotOwnership.Lookup(JobSourceSnapshotOwnership.LookupState.BOUND, BINDING),
                     store.sourceOwnership(JOB_ID));
         }
@@ -154,8 +213,21 @@ class JobSourceOwnershipHandoffCoordinatorTest {
     }
 
     private Job job(ServerConfig config, String id) throws Exception {
-        return new Job(id, "run", "p", "alice", new WorkerRequest(),
+        return job(config, id, "alice");
+    }
+
+    private Job job(ServerConfig config, String id, String principal) throws Exception {
+        return new Job(id, "run", "p", principal, new WorkerRequest(),
                 new JobEvents(config.dataDir.resolve("jobs").resolve(id).resolve("events.jsonl"), 100));
+    }
+
+    private static String executionSpec(String definitionName) throws Exception {
+        var definition = ServerRuntime.JSON.createObjectNode();
+        definition.put("schemaVersion", RunDefinition.VERSION);
+        definition.put("executionType", "run");
+        definition.put("packageId", "p");
+        definition.putObject("selection").putArray("caseIds").add(definitionName);
+        return new JobExecutionSpec(definition, "e".repeat(64), null).json();
     }
 
     /** Contract test double only: it has no manifest, filesystem, lease, or crash-durability model. */

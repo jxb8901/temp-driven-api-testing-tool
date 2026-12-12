@@ -281,7 +281,8 @@ final class JobStore implements AutoCloseable {
             JobSourceSnapshotOwnership.Binding binding) throws Exception {
         if (job == null || binding == null || !binding.jobId().equals(job.id))
             throw new IllegalArgumentException("Source ownership must identify the inserted Job");
-        String enrichedSummary = JobSourceSnapshotOwnership.addBindingToRequestSummary(summary, binding);
+        String intentDigest = JobSourceSnapshotOwnership.admissionIntentDigest(job, summary);
+        String enrichedSummary = JobSourceSnapshotOwnership.addBindingToRequestSummary(summary, binding, intentDigest);
         insert(job, enrichedSummary, targets);
     }
 
@@ -291,12 +292,28 @@ final class JobStore implements AutoCloseable {
      * unknown by any future reconciliation caller.
      */
     synchronized JobSourceSnapshotOwnership.Lookup sourceOwnership(String jobId) throws Exception {
+        return readSourceOwnership(jobId, null);
+    }
+
+    /** Returns BOUND only when the persisted private intent proof matches this exact retry. */
+    synchronized JobSourceSnapshotOwnership.Lookup sourceOwnershipForAdmissionIntent(String jobId,
+            String expectedAdmissionIntentDigest) throws Exception {
+        if (expectedAdmissionIntentDigest == null)
+            return new JobSourceSnapshotOwnership.Lookup(
+                    JobSourceSnapshotOwnership.LookupState.INVALID_METADATA, null);
+        return readSourceOwnership(jobId, expectedAdmissionIntentDigest);
+    }
+
+    private JobSourceSnapshotOwnership.Lookup readSourceOwnership(String jobId,
+            String expectedAdmissionIntentDigest) throws Exception {
         try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT request_summary FROM jobs WHERE job_id=?")) {
             p.setString(1,jobId);
             try(ResultSet r=p.executeQuery()) {
                 if(!r.next()) return JobSourceSnapshotOwnership.absentJob();
-                JobSourceSnapshotOwnership.Lookup lookup =
-                        JobSourceSnapshotOwnership.fromRequestSummary(r.getString(1));
+                String summary=r.getString(1);
+                JobSourceSnapshotOwnership.Lookup lookup = expectedAdmissionIntentDigest == null
+                        ? JobSourceSnapshotOwnership.fromRequestSummary(summary)
+                        : JobSourceSnapshotOwnership.fromRequestSummary(summary, expectedAdmissionIntentDigest);
                 if(lookup.state()==JobSourceSnapshotOwnership.LookupState.BOUND
                         && !jobId.equals(lookup.binding().jobId()))
                     return new JobSourceSnapshotOwnership.Lookup(

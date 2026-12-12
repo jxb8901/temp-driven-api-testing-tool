@@ -1,8 +1,14 @@
 package att.server;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -18,10 +24,19 @@ import java.util.regex.Pattern;
  */
 final class JobSourceSnapshotOwnership {
     private static final String SUMMARY_FIELD = "sourceSnapshotOwnership";
-    private static final String METADATA_VERSION = "att-job-source-snapshot/v1";
+    private static final String METADATA_VERSION = "att-job-source-snapshot/v2";
+    private static final String ADMISSION_INTENT_VERSION = "att-job-source-intent/v1";
     private static final Pattern JOB_ID = Pattern.compile("J[A-F0-9]{16}");
     private static final Pattern HANDLE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
     private static final Pattern SOURCE_DIGEST = Pattern.compile("[a-f0-9]{64}");
+    private static final Set<String> NON_INTENT_WORKER_FIELDS = Set.of(
+            "jobId", "requestId", "protocolVersion", "packageRoot", "config",
+            "sourceSnapshotArchivePath", "sourceSnapshotArchiveSha256", "sourceSnapshotDirectory",
+            "sourceSnapshotConfigPath", "inspectionSourceRevision", "packageRegistryRevision",
+            "expectedExecutionRevisionDigest", "expectedRevisionDigest", "expectedSchemaRegistryDigest",
+            "sourceOperationValidationFingerprint", "sourceOperationExpectedExecutionRevisionDigest",
+            "sourceOperationExpectedSchemaRegistryDigest", "sourceOperationExpectedManifestDigest",
+            "sourceOperationExpectedConfigurationIdentity", "sourceOperationExpectedEffectiveFingerprint");
     private static final Set<String> ACTIVE_JOB_STATES = Set.of("QUEUED", "PREPARING", "RUNNING");
     private static final Set<String> TERMINAL_JOB_STATES = Set.of("PASS", "FAIL", "ERROR", "INVALID", "CANCELLED");
 
@@ -67,8 +82,10 @@ final class JobSourceSnapshotOwnership {
      * value is stored in the same JobStore transaction as the QUEUED row; this method does not
      * finalize, lease, inspect, or delete the referenced source tree.
      */
-    static String addBindingToRequestSummary(String summary, Binding binding) throws Exception {
+    static String addBindingToRequestSummary(String summary, Binding binding, String admissionIntentDigest)
+            throws Exception {
         Objects.requireNonNull(binding, "a single Job source binding is required");
+        requireDigest(admissionIntentDigest, "Admission intent digest is invalid");
         if (summary == null || summary.isBlank())
             throw new IllegalArgumentException("Job request summary must be a JSON object");
         JsonNode parsed = ServerRuntime.JSON.readTree(summary);
@@ -77,8 +94,10 @@ final class JobSourceSnapshotOwnership {
 
         JsonNode existing = parsed.get(SUMMARY_FIELD);
         if (existing != null) {
-            Binding persisted = decodeBinding(existing);
-            if (!persisted.equals(binding)) throw new OwnershipConflictException();
+            PersistedOwnership persisted = decodeOwnership(existing);
+            if (!persisted.binding().equals(binding)
+                    || !constantTimeEquals(persisted.admissionIntentDigest(), admissionIntentDigest))
+                throw new OwnershipConflictException();
             return ServerRuntime.JSON.writeValueAsString(parsed);
         }
 
@@ -88,7 +107,82 @@ final class JobSourceSnapshotOwnership {
         value.put("jobId", binding.jobId());
         value.put("handle", binding.source().handle());
         value.put("sourceDigest", binding.source().sourceDigest());
+        value.put("admissionIntentDigest", admissionIntentDigest);
         return ServerRuntime.JSON.writeValueAsString(enriched);
+    }
+
+    /**
+     * Hashes the immutable accepted intent beside the source binding. Request IDs, source paths,
+     * selected-source fingerprints and provenance fingerprints are intentionally excluded: the
+     * sourceDigest already identifies approved bytes, and freshness data must not invalidate a
+     * recovery after admission.
+     */
+    static String admissionIntentDigest(Job job, String requestSummary) throws Exception {
+        if (job == null || job.request == null || job.command == null || job.packageId == null || job.principal == null)
+            throw new IllegalArgumentException("A complete Job admission intent is required");
+
+        ObjectNode intent = ServerRuntime.JSON.createObjectNode();
+        intent.put("schemaVersion", ADMISSION_INTENT_VERSION);
+        intent.put("jobId", job.id);
+        intent.put("command", job.command);
+        intent.put("packageId", job.packageId);
+        intent.put("principal", job.principal);
+        putNullable(intent, "submissionSource", job.submissionSource);
+        putNullable(intent, "originatingScheduleId", job.originatingScheduleId);
+        putNullable(intent, "scheduleOccurrenceId", job.scheduleOccurrenceId);
+        putNullable(intent, "scheduleOwner", job.scheduleOwner);
+        putNullable(intent, "executionPrincipal", job.executionPrincipal);
+        putNullable(intent, "submittedBy", job.submittedBy);
+        putNullable(intent, "triggeredBy", job.triggeredBy);
+        putNullable(intent, "rerunOfJobId", job.rerunOfJobId);
+        putNullable(intent, "replayIntent", job.replayIntent);
+        putNullable(intent, "replayOwner", job.replayOwner);
+
+        JsonNode executionSpec = job.executionSpec == null ? NullNode.instance
+                : JobExecutionSpec.parse(job.executionSpec).value.deepCopy();
+        if (executionSpec instanceof ObjectNode object) object.remove("sourceProvenance");
+        intent.set("executionSpec", canonicalize(executionSpec));
+
+        JsonNode workerRequest = ServerRuntime.JSON.valueToTree(job.request);
+        if (!(workerRequest instanceof ObjectNode requestObject))
+            throw new IllegalArgumentException("Worker request intent is unavailable");
+        NON_INTENT_WORKER_FIELDS.forEach(requestObject::remove);
+        intent.set("workerRequest", canonicalize(requestObject));
+        intent.set("targetIdentity", job.targetIdentity == null ? NullNode.instance
+                : canonicalize(ServerRuntime.JSON.valueToTree(job.targetIdentity)));
+
+        JsonNode summaryNode = ServerRuntime.JSON.readTree(requestSummary);
+        if (!(summaryNode instanceof ObjectNode summaryObject))
+            throw new IllegalArgumentException("Job request summary must be a JSON object");
+        summaryObject.remove(SUMMARY_FIELD);
+        summaryObject.remove("sourceProvenance");
+        intent.set("requestSummary", canonicalize(summaryObject));
+
+        byte[] canonicalBytes = ServerRuntime.JSON.writeValueAsBytes(canonicalize(intent));
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonicalBytes));
+    }
+
+    private static void putNullable(ObjectNode target, String name, String value) {
+        if (value == null) target.putNull(name);
+        else target.put(name, value);
+    }
+
+    private static JsonNode canonicalize(JsonNode value) {
+        if (value == null || value.isNull()) return NullNode.instance;
+        if (value instanceof ObjectNode object) {
+            ObjectNode canonical = ServerRuntime.JSON.createObjectNode();
+            ArrayList<String> names = new ArrayList<>();
+            object.fieldNames().forEachRemaining(names::add);
+            names.sort(String::compareTo);
+            for (String name : names) canonical.set(name, canonicalize(object.get(name)));
+            return canonical;
+        }
+        if (value instanceof ArrayNode array) {
+            ArrayNode canonical = ServerRuntime.JSON.createArrayNode();
+            for (JsonNode child : array) canonical.add(canonicalize(child));
+            return canonical;
+        }
+        return value.deepCopy();
     }
 
     /** Reads the private metadata only; legacy summaries remain distinguishable from malformed data. */
@@ -99,22 +193,52 @@ final class JobSourceSnapshotOwnership {
             if (parsed == null || !parsed.isObject()) return new Lookup(LookupState.INVALID_METADATA, null);
             JsonNode metadata = parsed.get(SUMMARY_FIELD);
             if (metadata == null) return new Lookup(LookupState.LEGACY_NO_BINDING, null);
-            return new Lookup(LookupState.BOUND, decodeBinding(metadata));
+            return new Lookup(LookupState.BOUND, decodeOwnership(metadata).binding());
         } catch (Exception malformed) {
             return new Lookup(LookupState.INVALID_METADATA, null);
         }
     }
 
-    private static Binding decodeBinding(JsonNode metadata) {
-        if (metadata == null || !metadata.isObject() || metadata.size() != 4
+    /** Returns BOUND only when the persisted Job intent exactly matches this retry. */
+    static Lookup fromRequestSummary(String summary, String expectedAdmissionIntentDigest) {
+        if (expectedAdmissionIntentDigest == null || !SOURCE_DIGEST.matcher(expectedAdmissionIntentDigest).matches())
+            return new Lookup(LookupState.INVALID_METADATA, null);
+        Lookup lookup = fromRequestSummary(summary);
+        if (lookup.state() != LookupState.BOUND) return lookup;
+        try {
+            JsonNode parsed = ServerRuntime.JSON.readTree(summary);
+            PersistedOwnership persisted = decodeOwnership(parsed.path(SUMMARY_FIELD));
+            return constantTimeEquals(persisted.admissionIntentDigest(), expectedAdmissionIntentDigest)
+                    ? lookup : new Lookup(LookupState.INVALID_METADATA, null);
+        } catch (Exception malformed) {
+            return new Lookup(LookupState.INVALID_METADATA, null);
+        }
+    }
+
+    private record PersistedOwnership(Binding binding, String admissionIntentDigest) { }
+
+    private static PersistedOwnership decodeOwnership(JsonNode metadata) {
+        if (metadata == null || !metadata.isObject() || metadata.size() != 5
                 || !METADATA_VERSION.equals(metadata.path("schemaVersion").asText(null)))
             throw new IllegalArgumentException("Source ownership metadata is invalid");
-        for (String field : Set.of("schemaVersion", "jobId", "handle", "sourceDigest"))
+        for (String field : Set.of("schemaVersion", "jobId", "handle", "sourceDigest", "admissionIntentDigest"))
             if (!metadata.path(field).isTextual())
                 throw new IllegalArgumentException("Source ownership metadata is incomplete");
         FinalizedManagedSource source = new FinalizedManagedSource(
                 metadata.path("handle").asText(), metadata.path("sourceDigest").asText());
-        return new Binding(metadata.path("jobId").asText(), source);
+        Binding binding = new Binding(metadata.path("jobId").asText(), source);
+        String admissionIntentDigest = metadata.path("admissionIntentDigest").asText();
+        requireDigest(admissionIntentDigest, "Admission intent digest is invalid");
+        return new PersistedOwnership(binding, admissionIntentDigest);
+    }
+
+    private static void requireDigest(String digest, String message) {
+        if (digest == null || !SOURCE_DIGEST.matcher(digest).matches()) throw new IllegalArgumentException(message);
+    }
+
+    private static boolean constantTimeEquals(String left, String right) {
+        return left != null && right != null && MessageDigest.isEqual(
+                left.getBytes(StandardCharsets.US_ASCII), right.getBytes(StandardCharsets.US_ASCII));
     }
 
     /** Idempotent recovery returns the same binding; any different handle or digest is a conflict. */

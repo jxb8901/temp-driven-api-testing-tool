@@ -75,7 +75,9 @@ final class JobSourceOwnershipHandoffCoordinator {
         try {
             Set<Map<String, String>> stableTargets = targets.stream()
                     .map(Map::copyOf).collect(java.util.stream.Collectors.toUnmodifiableSet());
-            H2OwnershipAdapter h2 = new H2OwnershipAdapter(jobStore, job, requestSummary, stableTargets);
+            String intentDigest = JobSourceSnapshotOwnership.admissionIntentDigest(job, requestSummary);
+            H2OwnershipAdapter h2 = new H2OwnershipAdapter(jobStore, job, requestSummary, stableTargets,
+                    intentDigest);
             AtomicInteger callbackAttempts = new AtomicInteger();
             AtomicReference<JobSourceSnapshotOwnership.Lookup> durableProof = new AtomicReference<>();
             H2OwnershipCommit exactH2Commit = requested -> {
@@ -120,25 +122,28 @@ final class JobSourceOwnershipHandoffCoordinator {
         private final Job job;
         private final String requestSummary;
         private final Set<Map<String, String>> targets;
+        private final String intentDigest;
 
         private H2OwnershipAdapter(JobStore store, Job job, String requestSummary,
-                                   Set<Map<String, String>> targets) {
+                                   Set<Map<String, String>> targets, String intentDigest) {
             this.store = store;
             this.job = job;
             this.requestSummary = requestSummary;
             this.targets = targets;
+            this.intentDigest = intentDigest;
         }
 
         @Override public JobSourceSnapshotOwnership.Lookup commitAndRead(
                 JobSourceSnapshotOwnership.Binding exactBinding) throws Exception {
-            JobSourceSnapshotOwnership.Lookup existing = store.sourceOwnership(exactBinding.jobId());
+            JobSourceSnapshotOwnership.Lookup existing =
+                    store.sourceOwnershipForAdmissionIntent(exactBinding.jobId(), intentDigest);
             if (existing.state() == JobSourceSnapshotOwnership.LookupState.BOUND)
-                return existing; // Exact rows are idempotent recovery; no second insert or rerun.
+                return existing; // Exact owner and admission intent are idempotent recovery; never rerun.
             if (existing.state() != JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED)
-                return existing; // Legacy, invalid, and ambiguous rows cannot be retargeted.
+                return existing; // Legacy, invalid, conflicting-intent, and ambiguous rows cannot be retargeted.
 
             store.insertWithSourceOwnership(job, requestSummary, targets, exactBinding);
-            return store.sourceOwnership(exactBinding.jobId());
+            return store.sourceOwnershipForAdmissionIntent(exactBinding.jobId(), intentDigest);
         }
     }
 }

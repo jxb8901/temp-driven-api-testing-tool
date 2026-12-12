@@ -151,15 +151,22 @@ class JobSourceSnapshotOwnershipTest {
 
     @Test void requestSummaryBindingRoundTripsAndCannotBeRetargeted() throws Exception {
         String original = "{\"command\":\"run\",\"configuration\":{\"packageId\":\"payments\"}}";
-        String stored = JobSourceSnapshotOwnership.addBindingToRequestSummary(original, BINDING);
+        String intentDigest = "f".repeat(64);
+        String stored = JobSourceSnapshotOwnership.addBindingToRequestSummary(original, BINDING, intentDigest);
         assertTrue(stored.contains("\"sourceDigest\""));
+        assertTrue(stored.contains("\"admissionIntentDigest\""));
         assertFalse(stored.contains("\"sha256\""));
         assertEquals(BINDING, JobSourceSnapshotOwnership.fromRequestSummary(stored).binding());
-        assertEquals(stored, JobSourceSnapshotOwnership.addBindingToRequestSummary(stored, BINDING));
+        assertEquals(JobSourceSnapshotOwnership.LookupState.BOUND,
+                JobSourceSnapshotOwnership.fromRequestSummary(stored, intentDigest).state());
+        assertEquals(JobSourceSnapshotOwnership.LookupState.INVALID_METADATA,
+                JobSourceSnapshotOwnership.fromRequestSummary(stored, "e".repeat(64)).state());
+        assertEquals(stored, JobSourceSnapshotOwnership.addBindingToRequestSummary(stored, BINDING, intentDigest));
         assertThrows(JobSourceSnapshotOwnership.OwnershipConflictException.class,
                 () -> JobSourceSnapshotOwnership.addBindingToRequestSummary(stored,
                         new JobSourceSnapshotOwnership.Binding(JOB,
-                                new JobSourceSnapshotOwnership.FinalizedManagedSource("tree-other", "b".repeat(64)))));
+                                new JobSourceSnapshotOwnership.FinalizedManagedSource("tree-other", "b".repeat(64))),
+                        intentDigest));
         assertEquals(JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING,
                 JobSourceSnapshotOwnership.fromRequestSummary("{}").state());
         assertEquals(JobSourceSnapshotOwnership.LookupState.INVALID_METADATA,
