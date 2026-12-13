@@ -407,7 +407,20 @@ class ServerRuntimeUnifiedRunTest {
                     String failedJobId=String.valueOf(failedAccepted.get("jobId"));
                     Map<String,Object> failedResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,failedJobId);
                     assertEquals("FAIL",((Map<?,?>)failedResult.get("job")).get("status"),failedResult.toString());
-                    JobStore.TerminalReleaseReceipt failedReceipt=runtime.store.terminalRunReleaseReceipt(failedJobId);
+                    JobStore.TerminalReleaseReceipt failedReceipt=null;
+                    long failedReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                    while(System.nanoTime()<failedReleaseDeadline) {
+                        failedReceipt=runtime.store.terminalRunReleaseReceipt(failedJobId);
+                        if(failedReceipt!=null&&runtime.store.sourceOwnership(failedJobId).state()
+                                ==JobSourceSnapshotOwnership.LookupState.RELEASED
+                                &&!Files.exists(data.resolve("managed-sources/managed")
+                                        .resolve(failedReceipt.binding().source().handle()),
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                &&!Files.exists(data.resolve("managed-sources/metadata")
+                                        .resolve(failedReceipt.binding().source().handle()+".json"),
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                        Thread.sleep(20);
+                    }
                     assertNotNull(failedReceipt,"A completed failing Case must keep its result and release only after verified exit");
                     assertEquals("FAIL",failedReceipt.status());
                     assertEquals(JobStore.TerminalReleaseReason.WORKER_RESULT,failedReceipt.reason());
