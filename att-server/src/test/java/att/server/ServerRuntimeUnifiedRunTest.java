@@ -225,7 +225,11 @@ class ServerRuntimeUnifiedRunTest {
         AtomicInteger workerLaunchAttempts=new AtomicInteger();
         AtomicInteger artifactPublishAttempts=new AtomicInteger();
         ServerRuntime.WorkerProcessLauncher processLauncher=queuedCancellation?builder->{
-            int fixtureAttempt=countFixtureLaunches.get()?workerLaunchAttempts.incrementAndGet():0;
+            // Managed admission runs a harmless `java -version` isolation probe.
+            // Count only actual WorkerMain launches so the queue-cancel assertion
+            // measures dispatch, not the pre-admission boundary probe.
+            boolean workerMain=builder.command().stream().anyMatch("att.worker.WorkerMain"::equals);
+            int fixtureAttempt=countFixtureLaunches.get()&&workerMain?workerLaunchAttempts.incrementAndGet():0;
             if(fixtureAttempt==1) {
                 firstWorkerLaunchEntered.countDown();
                 try {

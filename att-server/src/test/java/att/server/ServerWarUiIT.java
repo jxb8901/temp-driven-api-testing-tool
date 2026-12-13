@@ -38,6 +38,9 @@ class ServerWarUiIT {
                                           PackagedExecutionCapture failedRun, PackagedExecutionCapture failedDebug,
                                           PackagedExecutionCapture cancelledRun, PackagedExecutionCapture cancelledDebug,
                                           PackagedExecutionCapture timedOutRun, PackagedExecutionCapture timedOutDebug) { }
+    private record ManagedRunRow(String status, Integer exitCode, Long workerPid,
+                                 String workerStartTime, boolean released,
+                                 String releaseReason, JsonNode requestSummary) { }
 
     @Test void repeatedRedeployReleasesCompactorsAndJdbcWhilePreservingSchedulesAndJournals() throws Exception {
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
@@ -330,6 +333,237 @@ class ServerWarUiIT {
             if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
             if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
         }
+    }
+
+    @Test void newLocalRunOwnsOneTreeAndCleansTerminalSource() throws Exception {
+        Assumptions.assumeTrue(System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "Managed source dispatch requires the supported Linux Worker boundary");
+        Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
+        Path home=createScheduledLocalRuntime();
+        Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Path allowed=Files.createDirectories(temp.resolve("managed-war-allowed"));
+        Path pkg=Files.createDirectories(allowed.resolve("managed"));
+        Path simple=Files.createDirectories(pkg.resolve("templates/SIMPLE"));
+        Files.writeString(simple.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: SIMPLE\n"
+                +"description: Disposable packaged managed RUN\nactions:\n"
+                +"  wait: {type: tool, call: '#{wait()}'}\n"
+                +"  report: {type: log, message: packaged-managed-run-ok}\n");
+        Path tools=Files.createDirectories(pkg.resolve("tools"));
+        Files.writeString(tools.resolve("wait.yaml"),"schemaVersion: att-tool/v1\nid: wait\nname: Wait\n"
+                +"description: Short local Worker lifecycle hold\ncommand: [/usr/bin/sleep, '2']\n"
+                +"stdoutFormat: text\narguments: {}\n");
+        Files.createDirectories(pkg.resolve("testcase"));
+        Path workbook=pkg.resolve("testcase/cases.xlsx");
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(workbook)) {
+            var sheet=book.createSheet("Cases");var header=sheet.createRow(0);
+            header.createCell(0).setCellValue("ID");header.createCell(1).setCellValue("Tags");header.createCell(2).setCellValue("Template");
+            var row=sheet.createRow(1);row.createCell(0).setCellValue("C1");row.createCell(1).setCellValue("smoke");
+            row.createCell(2).setCellValue("name: SIMPLE");book.write(out);
+        }
+        Files.writeString(pkg.resolve("testcase/cases.yaml"),"schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n"
+                +"  sheet: default=Cases\n  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n"
+                +"    template: Template\n    required: true\n");
+        copySchemas(pkg);
+        new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(pkg,runtimeConfig,"SIT",
+                List.of(workbook),null,Set.of(),false));
+
+        Path data=temp.resolve("managed-war-data");
+        Path config=Files.writeString(temp.resolve("managed-war-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(data)
+                +"\n  authenticationRequired: true\n  inspection: {enabled: true, maxConcurrent: 1, queuedLimit: 4, timeoutMs: 30000}\n"
+                +"  managedSourceDispatch: {enabled: true, packageIds: [managed]}\nworkers:\n"
+                +"  maxConcurrent: 1\n  queuedLimit: 1\n  heapMaxMb: 128\npackages:\n  allowedRoots: ["
+                +yaml(allowed)+"]\n  entries: {managed: "+yaml(pkg)+"}\n");
+        Path users=Files.writeString(temp.resolve("managed-war-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",config.toString());System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            int port=tomcat.getConnector().getLocalPort();String origin="http://127.0.0.1:"+port;
+            String api="/tools/att/api/v1",auth=basic("att");
+            JsonNode definition=ServerRuntime.JSON.readTree("""
+                    {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
+                     "environment":"SIT","selection":{"caseIds":["cases.default.C1"]},"options":{"debug":false}}
+                    """);
+            JsonNode draft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,definition,201);
+            assertEquals("validated",draft.path("liveSourceApproval").path("status").asText(),draft.toString());
+            Path snapshots=data.resolve("job-source-closures/snapshots"),leases=data.resolve("job-source-closures/leases");
+            long oldZipCount=countMatchingFiles(snapshots,"*.zip"),oldLeaseCount=countMatchingFiles(leases,"*.json");
+            Map<String,String> oldStorageBefore=sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history")));
+            JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
+                    Map.of("packageId","managed","draftId",draft.path("draftId").asText()),202);
+            String jobId=accepted.path("jobId").asText();assertTrue(jobId.matches("J[A-F0-9]{16}"),accepted.toString());
+
+            ManagedRunRow active=null;JsonNode summary=null;
+            long activeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            do {
+                ManagedRunRow row=managedRunRow(data,jobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null
+                        &&row.workerPid()>0&&!row.released()) {
+                    active=row;summary=row.requestSummary();break;
+                }
+                Thread.sleep(10);
+            } while(System.nanoTime()<activeDeadline);
+            assertNotNull(active,"The accepted synthetic Job must expose an active H2 row before terminal cleanup");
+            JsonNode binding=summary.path("sourceSnapshotOwnership");
+            String handle=binding.path("handle").asText(),sourceDigest=binding.path("sourceDigest").asText();
+            assertTrue(handle.matches("M[a-f0-9]{32}"),summary.toString());
+            assertTrue(sourceDigest.matches("[a-f0-9]{64}"),summary.toString());
+            assertTrue(binding.path("filePlansSize").asLong()>0,binding.toString());
+            Path managedRoot=data.resolve("managed-sources/managed"),metadataRoot=data.resolve("managed-sources/metadata");
+            Path ownedTree=managedRoot.resolve(handle),manifestPath=metadataRoot.resolve(handle+".json");
+            assertTrue(Files.isDirectory(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            long activeTreeBytes=regularFileBytes(ownedTree);
+            assertTrue(activeTreeBytes>0,"The active managed source tree must contain the accepted fixture bytes");
+            assertEquals(1,countMatchingFiles(managedRoot,"*"),"Only the accepted Job's managed tree may exist");
+            assertEquals(1,countMatchingFiles(metadataRoot,"*.json"),"Only the accepted Job's ownership manifest may exist");
+            JsonNode manifest=ServerRuntime.JSON.readTree(Files.readAllBytes(manifestPath));
+            assertEquals("OWNED",manifest.path("state").asText(),manifest.toString());
+            assertEquals(sourceDigest,manifest.path("sourceDigest").asText(),"H2 binding and manifest digest must match");
+            assertEquals(binding.path("filePlansSha256").asText(),manifest.path("filePlansSha256").asText());
+            assertEquals(binding.path("filePlansSize").asLong(),manifest.path("filePlansSize").asLong());
+            Thread.sleep(100);
+            assertEquals(activeTreeBytes,regularFileBytes(ownedTree),
+                    "The protected Worker must read, not mutate, the accepted source tree");
+            assertTrue(active.workerPid()!=null&&active.workerPid()>0,
+                    "The running packaged Job must carry the real Worker process identity: "+active);
+            assertNotNull(active.workerStartTime(),"The active Worker PID must be bound to a persisted process start time");
+            assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"),"Managed RUN must not create an old source ZIP");
+            assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"),"Managed RUN must not create an old source lease");
+
+            JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
+            assertEquals("PASS",terminal.path("status").asText(),getJson(port,api+"/jobs/"+jobId+"/result",auth).toString());
+            JsonNode archive=awaitArchive(port,api,jobId,auth);
+            assertTrue(archive.path("archiveStatus").asText().equals("READY"),archive.toString());
+            String output=readArchiveEntryText(port,api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,"case.log");
+            assertNotNull(output);assertTrue(output.contains("packaged-managed-run-ok"),output);
+
+            ManagedRunRow released=null;long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            do {
+                released=managedRunRow(data,jobId);
+                if(released!=null&&released.released()&&"WORKER_RESULT".equals(released.releaseReason())
+                        &&!Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        &&!Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                Thread.sleep(20);
+            } while(System.nanoTime()<releaseDeadline);
+            assertNotNull(released);assertTrue(released.released(),"H2 must retain the durable release receipt: "+released);
+            assertEquals("PASS",released.status());assertEquals(0,released.exitCode());
+            assertEquals("WORKER_RESULT",released.releaseReason());
+            assertEquals(active.workerPid(),released.workerPid(),"The durable release must retain the Worker PID identity");
+            assertEquals(active.workerStartTime(),released.workerStartTime(),"The durable release must retain the Worker start identity");
+            assertFalse(Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertFalse(Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/staging"),"*"));
+            assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
+            assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
+            assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
+            assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "A new managed RUN must not write old Package/Config revisions, source archives, leases, or history");
+
+            tomcat.stop();tomcat.destroy();tomcat=null;
+            Tomcat restarted=startManagedWar(war,users);
+            try {
+                int restartedPort=restarted.getConnector().getLocalPort();String restartedApi="/tools/att/api/v1";
+                assertEquals("PASS",getJson(restartedPort,restartedApi+"/jobs/"+jobId,auth).path("status").asText());
+                ManagedRunRow afterRestart=managedRunRow(data,jobId);
+                assertNotNull(afterRestart);assertTrue(afterRestart.released());
+                assertEquals("WORKER_RESULT",afterRestart.releaseReason());
+                assertEquals(active.workerPid(),afterRestart.workerPid());
+                assertEquals(active.workerStartTime(),afterRestart.workerStartTime());
+                assertFalse(Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                        data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                        data.resolve("package-source-history"))));
+            } finally {restarted.stop();restarted.destroy();}
+        } finally {
+            if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
+            if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+            if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
+        }
+    }
+
+    private static ManagedRunRow managedRunRow(Path data,String jobId) throws Exception {
+        String url="jdbc:h2:file:"+data.resolve("db/att-server").toString().replace('\\','/')
+                +";DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=FALSE";
+        try(var connection=java.sql.DriverManager.getConnection(url,"sa","");
+            var query=connection.prepareStatement("SELECT status,exit_code,worker_pid,worker_start_time,managed_source_released,managed_source_release_reason,request_summary FROM jobs WHERE job_id=?")) {
+            query.setString(1,jobId);
+            try(var rows=query.executeQuery()) {
+                if(!rows.next())return null;
+                int exit=rows.getInt(2);Integer exitCode=rows.wasNull()?null:exit;
+                long pid=rows.getLong(3);Long workerPid=rows.wasNull()?null:pid;
+                return new ManagedRunRow(rows.getString(1),exitCode,workerPid,rows.getString(4),
+                        rows.getBoolean(5),rows.getString(6),ServerRuntime.JSON.readTree(rows.getString(7)));
+            }
+        }
+    }
+
+    private static Map<String,String> sourceState(List<Path> roots) throws Exception {
+        Map<String,String> state=new java.util.TreeMap<>();
+        for(Path root:roots) {
+            String label=root.toAbsolutePath().normalize().toString();
+            if(!Files.exists(root,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                state.put(label,"MISSING");continue;
+            }
+            try(var paths=Files.walk(root)) {
+                for(Path path:(Iterable<Path>)paths.sorted()::iterator) {
+                    var attrs=Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes.class,
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                    String relative=root.equals(path)?".":root.relativize(path).toString().replace('\\','/');
+                    String mode;
+                    try {mode=java.nio.file.attribute.PosixFilePermissions.toString(
+                            Files.getPosixFilePermissions(path,java.nio.file.LinkOption.NOFOLLOW_LINKS));}
+                    catch(UnsupportedOperationException unsupported){mode="unsupported";}
+                    String value=attrs.isSymbolicLink()?"LINK|"+mode+"|"+Files.readSymbolicLink(path)
+                            :attrs.isDirectory()?"DIR|"+mode
+                            :attrs.isRegularFile()?"FILE|"+mode+"|"+attrs.size()+"|"+sha256(Files.readAllBytes(path))
+                            :"OTHER|"+mode;
+                    state.put(label+"/"+relative,value);
+                }
+            }
+        }
+        return state;
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private static long countMatchingFiles(Path directory,String glob) throws Exception {
+        if(!Files.isDirectory(directory))return 0;
+        try(var entries=Files.newDirectoryStream(directory,glob)) {
+            long count=0;for(Path ignored:entries)count++;
+            return count;
+        }
+    }
+
+    private static long regularFileBytes(Path root) throws Exception {
+        long total=0;
+        try(var paths=Files.walk(root)) {
+            for(Path path:(Iterable<Path>)paths::iterator) {
+                var attrs=Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes.class,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                if(attrs.isRegularFile())total=Math.addExact(total,attrs.size());
+            }
+        }
+        return total;
+    }
+
+    private Tomcat startManagedWar(Path war,Path users) throws Exception {
+        Tomcat tomcat=new Tomcat();tomcat.setBaseDir(temp.resolve("managed-war-tomcat-"+System.nanoTime()).toString());
+        tomcat.setPort(0);tomcat.getConnector().setProperty("address","127.0.0.1");
+        MemoryRealm realm=new MemoryRealm();realm.setPathname(users.toString());tomcat.getEngine().setRealm(realm);
+        ((StandardHost)tomcat.getHost()).setUnpackWARs(false);tomcat.addWebapp("/tools/att",war.toString());tomcat.start();
+        return tomcat;
     }
 
     private static void assertFileCallSite(JsonNode provenance,String canonicalPath,String callerPath) {

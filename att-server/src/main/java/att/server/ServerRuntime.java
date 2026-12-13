@@ -6402,6 +6402,16 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     private void verifyAcceptedExecutionSources(Job job) throws Exception {
+        // Managed v3 rewrites packageRoot/config to the Worker-visible mount paths.
+        // Those paths exist only inside bubblewrap, so comparing packageRoot with
+        // the legacy registered-package digest would reject a valid managed RUN.
+        // Revalidate the exact durable owner instead: that fence checks the bound
+        // H2 row, approval, manifest, file-plan identity, and owned-tree digest.
+        if(ManagedWorkerSourceResolver.requested(job.request)) {
+            if(!sourceDispatchValid(job))
+                throw new java.io.IOException("Accepted managed source ownership or tree changed");
+            return;
+        }
         if(job.sourceLeaseId!=null) {
             if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted source snapshot archive is unavailable or changed");
             return;

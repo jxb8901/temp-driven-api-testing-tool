@@ -37,9 +37,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Uncalled Phase 3 store boundary for atomically promoting an approved capture and
- * acknowledging durable ownership after an exact H2 readback. This component has no
- * queue, Worker, public route, or production wiring.
+ * Per-Job source store for atomically promoting an approved capture and acknowledging
+ * durable ownership after an exact H2 readback. ServerRuntime calls this store for its
+ * default-off, package-allowlisted managed Case RUN path; ownership verification here
+ * remains separate from queue admission, Worker isolation, and process cleanup.
  */
 final class ManagedSourcePromotionStore {
     static final String MANIFEST_VERSION = "att-managed-source-promotion/v3";
