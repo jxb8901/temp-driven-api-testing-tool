@@ -129,7 +129,10 @@ class RetiredAuthoringAndHistoricalProjectionTest {
         Map<String,Object> event=Map.of("path",sourcePath,"url",URL);
         String projectedEvent=ServerRuntime.JSON.writeValueAsString(runtime.publicEventData(event,
                 runtime.outputDirectoryForJob(HISTORY_JOB),runtime.packageRootForJob(HISTORY_JOB)));
-        String artifact=new String(runtime.archiveEntry(HISTORY_JOB,"history.json","alice"),StandardCharsets.UTF_8);
+        Captured view=invoke(servlet(runtime),"alice",Set.of(runtime.config.authorization.userRole),
+                "GET","/jobs/"+HISTORY_JOB+"/artifacts/view/history.json");
+        assertEquals(200,view.status,view.bodyText());
+        String artifact=view.bodyText();
         for(String projected:List.of(result,projectedEvent,artifact)) {
             assertTrue(projected.contains(expectedPath),projected);
             assertTrue(projected.contains(URL),projected);

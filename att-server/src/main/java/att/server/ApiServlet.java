@@ -310,7 +310,7 @@ public final class ApiServlet extends HttpServlet {
                 String id=segment(path.substring(0,boundary),2),relative=path.substring(boundary+"/artifacts/view/".length()),actor=principalExact(req);
                 byte[] bytes=runtime.withPackageSourceAuthority(actor,
                         login->login!=null&&login.equals(principalExact(req))&&operatorCapability(req,login),
-                        ()->runtime.archiveEntry(id,relative,actor));
+                        ()->ArtifactViewProjection.project(runtime,id,relative,actor));
                 String ext=relative.substring(relative.lastIndexOf('.')+1).toLowerCase(java.util.Locale.ROOT);
                 boolean html="html".equals(ext)||"htm".equals(ext);
                 boolean workbook="xlsx".equals(ext);
