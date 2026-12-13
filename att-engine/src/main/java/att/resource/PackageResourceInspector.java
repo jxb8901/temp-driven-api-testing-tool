@@ -127,8 +127,6 @@ public final class PackageResourceInspector implements AutoCloseable {
     private static final int MAX_CONFIG_TREE_ENTRIES = 5000;
     private static final long MAX_CONFIG_TREE_BYTES = 256L * 1024L * 1024L;
     private static final Set<String> BUILTIN_CALLS = new att.template.DefaultBuiltInProvider().names();
-    private static final Set<String> AUTHORING_ACTION_REFERENCE_FIELDS = new HashSet<String>(Arrays.asList(
-            "assert", "actual", "call", "expected", "expression", "message", "payload", "query", "sql", "update", "value"));
     private static final Pattern TOOL_CALL = Pattern.compile("#\\{\\s*([A-Za-z_][A-Za-z0-9_.-]*)\\s*\\(");
     private static final Pattern KEY_VALUE_SECRET = Pattern.compile(
             "(?i)([\"']?(?:password|passwd|passphrase|token|secret|authorization|credential|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|refresh[_-]?token)[\"']?\\s*(?::|=|\\bis\\b)\\s*[\"']?)([^\\s,'\";}<>]+)");
@@ -312,144 +310,6 @@ public final class PackageResourceInspector implements AutoCloseable {
         } catch (IllegalArgumentException error) {
             throw new ResourceNotFoundException();
         }
-    }
-
-    /** Returns complete Template or Flow YAML for the separately authorized owner source route. */
-    public Map<String,Object> inspectAuthoringResourceSource(String type,String resourceId) throws Exception {
-        if(!"template".equals(type)&&!"flow".equals(type))throw new ResourceNotFoundException();
-        if(resourceId==null||resourceId.length()>512)throw new ResourceNotFoundException();
-        Index index=refreshedIndexForVerification();
-        Resource resource=index.byId.get(resourceId);
-        if(resource==null||!type.equals(resource.type)||!"ready".equals(resource.state)||resource.yamlSource==null||!sourceAllowed(resource))
-            throw new ResourceNotFoundException();
-        Path authored=resource.yamlSourceAuthoredPath==null?resource.yamlSource:resource.yamlSourceAuthoredPath;
-        PackageResourceResolver.PackageResource resolved=resources.fromInternalPath(authored,PackageResourceResolver.Kind.FILE);
-        String logical=resolved.logicalName();
-        if(!authoringYamlPath(logical)||!logical.equals(resources.fromInternalPath(resource.yamlSource,PackageResourceResolver.Kind.FILE).logicalName()))
-            throw new ResourceNotFoundException();
-        Map<String,Object> result=AuthoringSourceSupport.read(packageRoot,authored,logical,maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-        result.put("resourceId",resource.resourceId);result.put("revisionDigest",index.revisionDigest);
-        return result;
-    }
-
-    /** Returns the YAML sidecar of a ready indexed Case; callers cannot choose a package path. */
-    public Map<String,Object> inspectAuthoringTestcaseSource(String resourceId,String selector) throws Exception {
-        if(!"sidecar".equals(selector)||resourceId==null||resourceId.length()>512)
-            throw new ResourceNotFoundException();
-        Index index=refreshedIndexForVerification();
-        Resource resource=index.byId.get(resourceId);
-        if(resource==null||!"case".equals(resource.type)||!"ready".equals(resource.state)||resource.workbookSource==null)
-            throw new ResourceNotFoundException();
-        PackageResourceResolver.PackageResource workbook=resources.fromInternalPath(resource.workbookSource,PackageResourceResolver.Kind.FILE);
-        String workbookLogical=workbook.logicalName();
-        if(!workbookLogical.toLowerCase(Locale.ROOT).endsWith(".xlsx")
-                ||!workbook.canonicalPath().equals(resource.workbookSource))throw new ResourceNotFoundException();
-        Path authored=sidecar(workbook.canonicalPath());
-        PackageResourceResolver.PackageResource resolved=resources.fromInternalPath(authored,PackageResourceResolver.Kind.FILE);
-        String logical=resolved.logicalName();
-        if(!authoringYamlPath(logical)||!authoringTextPath(logical))throw new ResourceNotFoundException();
-        Map<String,Object> result=AuthoringSourceSupport.read(packageRoot,authored,logical,maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-        result.put("resourceId",resource.resourceId);result.put("sourceType","testcase-sidecar");
-        result.put("revisionDigest",index.revisionDigest);
-        return result;
-    }
-
-    /** Returns the exact grammar-validated native Excel dataColumns scalar for narrow transport redaction. */
-    public static String nativeExcelDataColumnsMappingSource(String logicalPath,String sourceText) {
-        return AuthoringSourceSupport.nativeExcelDataColumnsSource(logicalPath,sourceText);
-    }
-
-    /** Replaces only a grammar-validated native Excel dataColumns scalar before generic text sanitization. */
-    public static String replaceNativeExcelDataColumnsMappingSource(String logicalPath,String sourceText,String replacement) {
-        return AuthoringSourceSupport.replaceNativeExcelDataColumns(logicalPath,sourceText,replacement);
-    }
-
-    /** Reads one bounded Package-relative native Definition for its owner-authorized Studio editor. */
-    public Map<String,Object> inspectAuthoringNativeTestcaseSource(String relativePath) throws Exception {
-        if(relativePath==null||relativePath.length()>1024||!relativePath.equals(relativePath.trim())
-                ||relativePath.startsWith("/")||relativePath.indexOf('\\')>=0||relativePath.contains("//")
-                ||relativePath.matches("^[A-Za-z]:.*")||!relativePath.endsWith("/testcase.yaml"))
-            throw new ResourceNotFoundException();
-        for(String segment:relativePath.split("/",-1))
-            if(segment.isEmpty()||".".equals(segment)||"..".equals(segment))throw new ResourceNotFoundException();
-        FrameworkConfig effective=frameworkConfig();
-        Path configured=effective.testcasesRoot().isAbsolute()?effective.testcasesRoot():packageRoot.resolve(effective.testcasesRoot());
-        Path safeRoot=resources.internalCandidate(configured);
-        Path candidate=resources.internalCandidate(packageRoot.resolve(relativePath));
-        if(candidate.equals(safeRoot)||!candidate.startsWith(safeRoot)||!"testcase.yaml".equals(candidate.getFileName().toString()))
-            throw new ResourceNotFoundException();
-        String logical=resources.packageRoot().relativize(candidate).toString().replace('\\','/');
-        if(!logical.equals(relativePath))throw new ResourceNotFoundException();
-        if(!Files.exists(candidate,LinkOption.NOFOLLOW_LINKS))return AuthoringSourceSupport.absent(logical);
-        PackageResourceResolver.PackageResource selected=resources.fromInternalPath(candidate,PackageResourceResolver.Kind.FILE);
-        return AuthoringSourceSupport.read(packageRoot,selected.canonicalPath(),selected.logicalName(),maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-    }
-
-    /** Returns a complete allowed UTF-8 file only when it is statically referenced by the selected Template/Flow. */
-    public Map<String,Object> inspectAuthoringSourceFile(String type,String resourceId,String referenceId,
-                                                          String sourceOriginPath) throws Exception {
-        if(!"template".equals(type)&&!"flow".equals(type))throw new ResourceNotFoundException();
-        if(referenceId==null||!referenceId.matches("[0-9a-f]{64}")||resourceId==null||resourceId.length()>512
-                ||sourceOriginPath!=null&&(sourceOriginPath.length()>1024||containsControl(sourceOriginPath)))
-            throw new ResourceNotFoundException();
-        Index index=refreshedIndexForVerification();Resource resource=index.byId.get(resourceId);
-        if(resource==null||!type.equals(resource.type)||!"ready".equals(resource.state)||resource.yamlSource==null||!sourceAllowed(resource))
-            throw new ResourceNotFoundException();
-        try {
-            Path originPath=resource.yamlSource;String originLogical=resources.fromInternalPath(originPath,PackageResourceResolver.Kind.FILE).logicalName();
-            if(sourceOriginPath!=null&&!sourceOriginPath.trim().isEmpty()&&!originLogical.equals(sourceOriginPath))
-                throw new ResourceNotFoundException();
-            Map<String,SourceFileReference> references=resolveAuthoringActionFileReferences(resource,originPath);
-            SourceFileReference selected=null;
-            for(SourceFileReference candidate:references.values())if(referenceId.equals(candidate.id)){selected=candidate;break;}
-            if(selected==null||!authoringTextPath(selected.logicalPath))throw new ResourceNotFoundException();
-            Path target=selected.authoredPath==null?selected.path:selected.authoredPath;
-            Map<String,Object> result=AuthoringSourceSupport.read(packageRoot,target,selected.logicalPath,maxSourceBytes,
-                    sensitivePaths,sensitiveFieldPatterns);
-            result.put("resourceId",resource.resourceId);result.put("revisionDigest",index.revisionDigest);
-            return result;
-        } catch(ResourceNotFoundException|ResponseTooLargeException failure) {throw failure;}
-          catch(Exception unavailable) {throw new ResourceNotFoundException();}
-    }
-
-    /** LOAD YAML is selected by catalog path and remains separate from resource/file-reference browsing. */
-    public Map<String,Object> inspectAuthoringLoadSource(String relativePath) throws Exception {
-        if(relativePath==null||relativePath.length()>1024||relativePath.indexOf('\\')>=0||relativePath.startsWith("/")
-                ||relativePath.contains("//")||!relativePath.equals(relativePath.trim()))throw new ResourceNotFoundException();
-        Path authored=packageRoot.resolve(relativePath).normalize();
-        if(!authored.startsWith(packageRoot)||!relativePath.startsWith("load/")
-                ||relativePath.startsWith("load/bindings/")||!authoringYamlPath(relativePath))throw new ResourceNotFoundException();
-        PackageResourceResolver.PackageResource resolved=resources.resolvePackageRelative(relativePath,PackageResourceResolver.Kind.FILE);
-        if(!resolved.logicalName().equals(relativePath)||!loadSourceAllowed(resolved.canonicalPath(),resolved.logicalName()))throw new ResourceNotFoundException();
-        return AuthoringSourceSupport.read(packageRoot,authored,resolved.logicalName(),maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-    }
-
-    /** Fixed package Manifest source; an absent file is represented by its exact empty byte sequence. */
-    public Map<String,Object> inspectAuthoringManifestSource() throws Exception {
-        Path authored=packageRoot.resolve("package.yaml");
-        if(!Files.exists(authored,LinkOption.NOFOLLOW_LINKS))return AuthoringSourceSupport.absent("package.yaml");
-        PackageResourceResolver.PackageResource resolved=resources.resolvePackageRelative("package.yaml",PackageResourceResolver.Kind.FILE);
-        Map<String,Object> result=AuthoringSourceSupport.read(packageRoot,authored,resolved.logicalName(),maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-        return result;
-    }
-
-    private static boolean authoringYamlPath(String logical) {
-        String lower=logical.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".yaml")||lower.endsWith(".yml");
-    }
-
-    private boolean authoringTextPath(String logical) {
-        String lower=logical.toLowerCase(Locale.ROOT);
-        if(sensitiveSourcePath(logical)||deniedSourcePath(logical)||sourceGlobDenied(logical)||!packageSourceAllowed(logical,packageRoot.resolve(logical)))return false;
-        return authoringYamlPath(logical)||lower.endsWith(".json")||lower.endsWith(".xml")||lower.endsWith(".sql")
-                ||lower.endsWith(".txt")||lower.endsWith(".csv")||lower.endsWith(".properties")
-                ||lower.endsWith(".xsd")||lower.endsWith(".wsdl")||lower.endsWith(".html")
-                ||lower.endsWith(".graphql")||lower.endsWith(".gql");
     }
 
     private boolean directlyReferenced(Path sourcePath,Path targetPath) {
@@ -1308,58 +1168,6 @@ public final class PackageResourceInspector implements AutoCloseable {
 
     private Map<String, SourceFileReference> resolveSourceFileReferences(Resource parent, Object projectedYaml) {
         return discoverSourceFileReferences(parent, projectedYaml).references;
-    }
-
-    /** Authoring source grants only executable Action values and evidence collector calls. */
-    private Map<String,SourceFileReference> resolveAuthoringActionFileReferences(Resource parent,Path descriptorPath) throws Exception {
-        if(parent==null||descriptorPath==null||!sourceAllowed(parent))return Collections.emptyMap();
-        Map<?,?> descriptor=yamlMapping(loadYaml(descriptorPath,maxSourceBytes));
-        Object rawActions=descriptor.get("actions");
-        if(!(rawActions instanceof Map<?,?>))return Collections.emptyMap();
-        SourceReferenceDiscovery discovery=new SourceReferenceDiscovery();
-        FileExpressionResolver resolver=new FileExpressionResolver(packageRoot);
-        for(Object actionValue:((Map<?,?>)rawActions).values()) {
-            if(!(actionValue instanceof Map<?,?>))continue;
-            for(Map.Entry<?,?> field:((Map<?,?>)actionValue).entrySet()) {
-                Object key=field.getKey();Object fieldValue=field.getValue();
-                if(!(key instanceof String))continue;
-                String fieldName=((String)key).toLowerCase(Locale.ROOT);
-                if("value".equals(fieldName)) {
-                    collectAuthoringTypedValueReferences(parent,fieldValue,descriptorPath.getParent(),resolver,discovery,0);
-                } else if(AUTHORING_ACTION_REFERENCE_FIELDS.contains(fieldName)&&fieldValue instanceof String) {
-                    collectSourceFileReferences(parent,(String)fieldValue,descriptorPath.getParent(),resolver,discovery);
-                } else if("evidence".equals(fieldName)&&fieldValue instanceof Map<?,?>) {
-                    collectAuthoringEvidenceCalls(parent,(Map<?,?>)fieldValue,descriptorPath.getParent(),resolver,discovery);
-                }
-            }
-        }
-        return discovery.references;
-    }
-
-    private void collectAuthoringTypedValueReferences(Resource parent,Object value,Path originDirectory,
-                                                     FileExpressionResolver resolver,SourceReferenceDiscovery discovery,int depth) {
-        if(depth>MAX_NESTED_SOURCE_DEPTH){discovery.unavailable=true;return;}
-        if(value instanceof Map<?,?>) {
-            for(Object child:((Map<?,?>)value).values())
-                collectAuthoringTypedValueReferences(parent,child,originDirectory,resolver,discovery,depth+1);
-        } else if(value instanceof Iterable<?>) {
-            for(Object child:(Iterable<?>)value)
-                collectAuthoringTypedValueReferences(parent,child,originDirectory,resolver,discovery,depth+1);
-        } else if(value instanceof String) {
-            collectSourceFileReferences(parent,(String)value,originDirectory,resolver,discovery);
-        }
-    }
-
-    private void collectAuthoringEvidenceCalls(Resource parent,Map<?,?> evidence,Path originDirectory,
-                                               FileExpressionResolver resolver,SourceReferenceDiscovery discovery) {
-        for(Map.Entry<?,?> entry:evidence.entrySet()) {
-            if(entry.getKey() instanceof String&&((String)entry.getKey()).startsWith("x-"))continue;
-            Object collectorValue=entry.getValue();
-            if(!(collectorValue instanceof Map<?,?>))continue;
-            Object call=((Map<?,?>)collectorValue).get("call");
-            if(call instanceof String)
-                collectSourceFileReferences(parent,(String)call,originDirectory,resolver,discovery);
-        }
     }
 
     private SourceReferenceDiscovery discoverSourceFileReferences(Resource parent, Object projectedYaml) {
@@ -3639,11 +3447,11 @@ public final class PackageResourceInspector implements AutoCloseable {
 
     private String scrubSourceText(String value, String logicalPath) {
         if (value == null) return null;
-        String nativeExcelColumns=AuthoringSourceSupport.nativeExcelDataColumnsSource(logicalPath,value);
+        String nativeExcelColumns=NativeExcelDataColumnsSupport.source(logicalPath,value);
         String marker="ATT_NATIVE_EXCEL_DATA_COLUMNS_REDACTION_MARKER";
         while(value.contains(marker))marker+="_";
         String redactionInput=nativeExcelColumns==null?value
-                :AuthoringSourceSupport.replaceNativeExcelDataColumns(logicalPath,value,marker);
+                :NativeExcelDataColumnsSupport.replace(logicalPath,value,marker);
         String result = sourcePathSafe(scrubSensitiveValues(redactionInput), safeFileExpressionTokens(value, logicalPath));
         if (redactionEnabled) result = SOURCE_PII_VALUE.matcher(result).replaceAll("$1[REDACTED]");
         if (redactionEnabled) result = XML_PII.matcher(result).replaceAll("$1[REDACTED]$3");
