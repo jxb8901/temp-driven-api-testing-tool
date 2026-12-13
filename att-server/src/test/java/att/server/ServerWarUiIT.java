@@ -335,7 +335,135 @@ class ServerWarUiIT {
         }
     }
 
-    @Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
+        @Test void packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot() throws Exception {
+        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
+                "OS-enforced source snapshot sandbox is unavailable on this host");
+        Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
+        Path home=createScheduledLocalRuntime();
+        Files.createDirectories(home.resolve("config"));
+        Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                        +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path allowed=Files.createDirectories(temp.resolve("quick-load-source-allowed"));
+        Path pkg=Files.createDirectories(allowed.resolve("quick"));
+        Path template=Files.createDirectories(pkg.resolve("templates/QUICK_SOURCE")).resolve("template.yaml");
+        Files.createDirectories(pkg.resolve("testcase"));
+        String templateText="schemaVersion: att-template/v3.6\nname: QUICK_SOURCE\n"
+                +"description: Disposable packaged Quick Load source pin\nactions:\n"
+                +"  hold: {type: tool, call: '#{pause()}'}\n"
+                +"  report: {type: log, message: quick-load-source-A}\n";
+        Files.writeString(template,templateText);
+        Path tools=Files.createDirectories(pkg.resolve("tools"));
+        Files.writeString(tools.resolve("pause.yaml"),
+                "schemaVersion: att-tool/v1\nid: pause\nname: Pause\n"
+                        +"description: Short local Quick Load source-pin hold\ncommand: [/usr/bin/sleep, '5']\n"
+                        +"stdoutFormat: text\narguments: {}\n");
+        copySchemas(pkg);
+
+        Path data=temp.resolve("quick-load-source-data");
+        Path serverConfig=Files.writeString(temp.resolve("quick-load-source-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(data)
+                        +"\n  authenticationRequired: true\n"
+                        +"  inlineLoad: {enabled: true}\n"
+                        +"  inspection: {enabled: true, maxConcurrent: 1, queuedLimit: 2, timeoutMs: 30000}\n"
+                        +"workers: {maxConcurrent: 1, queuedLimit: 1, maxConcurrentLoad: 1, heapMaxMb: 128}\n"
+                        +"packages:\n  allowedRoots: ["+yaml(allowed)+"]\n"
+                        +"  entries: {quick: "+yaml(pkg)+"}\n");
+        Path users=Files.writeString(temp.resolve("quick-load-source-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",serverConfig.toString());System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            int port=tomcat.getConnector().getLocalPort();
+            String api="/tools/att/api/v1",auth=basic("att"),origin="http://127.0.0.1:"+port;
+            Path snapshots=data.resolve("job-source-closures/snapshots");
+            Path leases=data.resolve("job-source-closures/leases");
+            long baselineArchives=countMatchingFiles(snapshots,"*.zip");
+            long baselineLeases=countMatchingFiles(leases,"*.json");
+            Map<String,Object> definition=Map.of("packageId","quick",
+                    "target",Map.of("type","template","id","QUICK_SOURCE"),"model","virtualUsers",
+                    "input",Map.of("inputs",Map.of("value","fixture")),
+                    "load",Map.of("users",1,"duration","1s"));
+
+            JsonNode staleDraft=apiJsonResponse(port,"POST",api+"/drafts/quick-load",auth,origin,definition,201);
+            assertEquals("validated",staleDraft.path("liveSourceApproval").path("status").asText(),staleDraft.toString());
+            assertEquals(Boolean.FALSE,staleDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
+                    "Quick Load source approval remains review-only on the legacy execution path");
+            Files.writeString(template,templateText.replace("quick-load-source-A","quick-load-source-B"));
+            JsonNode rejected=apiJsonResponse(port,"POST",api+"/jobs/load",auth,origin,
+                    Map.of("packageId","quick","draftId",staleDraft.path("draftId").asText()),409);
+            assertEquals("ATT-SERVER-DRAFT-STALE",rejected.path("error").path("code").asText(),rejected.toString());
+            assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
+                    "A stale Quick Load draft must not create an execution snapshot");
+            assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
+                    "A stale Quick Load draft must not retain a Job source owner");
+
+            JsonNode freshDraft=apiJsonResponse(port,"POST",api+"/drafts/quick-load",auth,origin,definition,201);
+            assertEquals("validated",freshDraft.path("liveSourceApproval").path("status").asText(),freshDraft.toString());
+            assertEquals(Boolean.FALSE,freshDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
+                    "Managed Case RUN support must not silently enable managed Quick Load");
+            JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/load",auth,origin,
+                    Map.of("packageId","quick","draftId",freshDraft.path("draftId").asText()),202);
+            String jobId=accepted.path("jobId").asText();
+            assertTrue(jobId.matches("J[A-F0-9]{16}"),accepted.toString());
+
+            ManagedRunRow active=null;
+            long activeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,jobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null&&row.workerPid()>0) {
+                    active=row;break;
+                }
+                Thread.sleep(20);
+            } while(System.nanoTime()<activeDeadline);
+            assertNotNull(active,"The accepted Quick Load must start its packaged Worker");
+            assertFalse(active.requestSummary().path("sourceSnapshotOwnership").isObject(),
+                    "Quick Load remains on its legacy immutable snapshot path");
+            JsonNode activeView=getJson(port,api+"/jobs/"+jobId,auth);
+            assertEquals(Boolean.TRUE,activeView.path("sourceSnapshotAvailable").asBoolean(false),activeView.toString());
+            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
+                    "Fresh Quick Load admission must retain one immutable source archive");
+            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
+                    "Fresh Quick Load admission must bind one durable Job source owner");
+
+            Files.writeString(template,templateText.replace("quick-load-source-A","quick-load-source-C"));
+            JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
+            assertEquals("PASS",terminal.path("status").asText(),terminal.toString());
+            JsonNode result=getJson(port,api+"/jobs/"+jobId+"/result",auth);
+            assertEquals("PASS",result.path("job").path("status").asText(),result.toString());
+            awaitArchive(port,api,jobId,auth);
+            String output=readArchiveEntryText(port,api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,"case.log");
+            assertNotNull(output,"Terminal Quick Load must publish a Case output");
+            assertTrue(output.contains("quick-load-source-B"),"Worker must run the freshly accepted source: "+output);
+            assertFalse(output.contains("quick-load-source-A"),output);
+            assertFalse(output.contains("quick-load-source-C"),
+                    "A later live Package edit must not change the accepted Quick Load: "+output);
+            long workerPid=active.workerPid();
+            long exitDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false)
+                    &&System.nanoTime()<exitDeadline)Thread.sleep(20);
+            assertFalse(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false),
+                    "Terminal Quick Load must not leave its Worker process running");
+            JsonNode retained=getJson(port,api+"/jobs/"+jobId,auth);
+            assertEquals(Boolean.TRUE,retained.path("sourceSnapshotAvailable").asBoolean(false),retained.toString());
+            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
+                    "The legacy archive remains available for Job history and replay after terminal completion");
+            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
+                    "The durable Job owner remains until normal Job-history retention removes it");
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/managed"),"*"),
+                    "Quick Load must not create a managed source tree");
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/metadata"),"*.json"),
+                    "Quick Load must not create managed ownership metadata");
+        } finally {
+            if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
+            if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+            if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
+        }
+    }
+
+@Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
         Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
                 "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
