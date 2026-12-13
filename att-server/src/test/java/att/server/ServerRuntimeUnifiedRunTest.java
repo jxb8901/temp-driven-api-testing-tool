@@ -540,8 +540,13 @@ class ServerRuntimeUnifiedRunTest {
                 assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(body,"alice","alice"));
                 String first=candidate.get();
                 Files.write(workbook,original);
+                Map<String,Object> restoredDraft=runtime.createRunDraft(definition,"alice");
+                assertEquals("validated",ServerRuntime.JSON.valueToTree(restoredDraft.get("liveSourceApproval"))
+                        .path("status").asText());
+                JsonNode restoredBody=ServerRuntime.JSON.valueToTree(Map.of(
+                        "packageId","p","draftId",restoredDraft.get("draftId")));
                 assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
-                        ()->runtime.submitRunDraft(body,"alice","alice")).code);
+                        ()->runtime.submitRunDraft(restoredBody,"alice","alice")).code);
                 assertNotEquals(first,candidate.get());
                 assertTrue(runtime.store.jobIds(10).isEmpty());
                 assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
