@@ -682,6 +682,7 @@ final class ServerRuntime implements AutoCloseable {
         retention.scheduleWithFixedDelay(this::cleanupSourceHistorySafely,1,1,TimeUnit.HOURS);
         if(config.jobStorage.enabled){if(!skipInitialStorageSweep)cleanupJobStorageSafely();retention.scheduleWithFixedDelay(this::cleanupJobStorageSafely,config.jobStorage.cleanupIntervalMinutes,config.jobStorage.cleanupIntervalMinutes,TimeUnit.MINUTES);}
         artifactMaintenance.scheduleWithFixedDelay(this::recoverArtifactArchivesSafely,5,5,TimeUnit.MINUTES);
+        artifactMaintenance.scheduleWithFixedDelay(this::reconcileManagedSourceCleanupSafely,1,5,TimeUnit.MINUTES);
         artifactMaintenance.scheduleWithFixedDelay(this::recoverLoadReportV2Safely,5,5,TimeUnit.MINUTES);
         artifactMaintenance.scheduleWithFixedDelay(this::reconcileWorkerReleases,1,1,TimeUnit.SECONDS);
         retention.scheduleWithFixedDelay(this::expireDraftsSafely,1,1,TimeUnit.MINUTES);
@@ -1677,7 +1678,7 @@ final class ServerRuntime implements AutoCloseable {
         if(loadAdmission&&!loadSlots.tryAcquire()){loadCapacityRejections.incrementAndGet();store.audit(principal,"SUBMIT",null,packageId,"REJECTED_LOAD_CAPACITY");throw new QueueFullException("Load capacity is full; retry after a Load job completes");}
         if(!admissionSlots.tryAcquire()){if(loadAdmission)loadSlots.release();queueCapacityRejections.incrementAndGet();store.audit(principal,"SUBMIT",null,packageId,"REJECTED_QUEUE_FULL");throw new QueueFullException("Worker capacity is full; retry after a job completes");}
         AdmissionLease lease=new AdmissionLease(admissionSlots,loadAdmission?loadSlots:null);
-        String id=null;Path jobPath=null;boolean persisted=false,handedOff=false;att.server.api.source.SourceManagementContracts.SourceLease sourceLease=null;
+        String id=null;Path jobPath=null;boolean persisted=false,handedOff=false;Job submittedJob=null;att.server.api.source.SourceManagementContracts.SourceLease sourceLease=null;
         try {
             id="J"+UUID.randomUUID().toString().replace("-","").substring(0,16).toUpperCase();request.jobId=id;
             if(managedCaseAdmission) {
@@ -1756,7 +1757,7 @@ final class ServerRuntime implements AutoCloseable {
             if(sutSnapshot!=null)sutMetrics.writeSnapshot(id,sutSnapshot);
             JobEvents events=new JobEvents(jobPath.resolve("events.jsonl"),config.maxEventsPerJob,config.maxEventJournalBytes,
                     config.maxEventJournalMemoryBytes,eventCompactions,eventNotifications,this::recordCompactionFailure);
-            Job job=new Job(id,command,packageId,principal,request,events);job.scheduleOccurrenceId=scheduleOccurrenceId;job.requestReceivedNanos=requestReceivedNanos;
+            Job job=new Job(id,command,packageId,principal,request,events);submittedJob=job;job.scheduleOccurrenceId=scheduleOccurrenceId;job.requestReceivedNanos=requestReceivedNanos;
             job.acceptedPackageTreeDigest=acceptedPackageTreeDigest;
             job.acceptedCentralSourceRoot=selectedConfiguration.centralSourceRoot;
             job.acceptedCentralTreeDigest=selectedConfiguration.centralTreeDigest;
@@ -1835,15 +1836,32 @@ final class ServerRuntime implements AutoCloseable {
             return acceptedView;
         } catch(Exception failure) {
             if(!handedOff){
+                // A managed Job whose ownership was recorded but whose handoff then
+                // failed (queue full, view/append failure) never dispatched, yet owns
+                // its tree: terminalize it and release through the same deferred
+                // never-dispatched path as a queued cancel instead of stranding
+                // OWNED/BOUND until restart. The lease stays with that path.
+                boolean managedOrphan=persisted&&managedOwnershipAttempted&&submittedJob!=null
+                        &&ManagedWorkerSourceResolver.requested(submittedJob.request);
                 if(id!=null){
                     FutureTask<Void> task=tasks.remove(id);
                     if(task!=null)task.cancel(false);
-                    jobs.remove(id);leases.remove(id);
-                    if(persisted&&!managedOwnershipAttempted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
-                    if(jobPath!=null)try{deleteTree(jobPath);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                    jobs.remove(id);
+                    if(managedOrphan){
+                        leases.put(id,lease);
+                        finishQuietly(submittedJob,"ERROR",3,"ATT-MANAGED-SUBMIT-FAILED",
+                                "Managed Job admission failed after ownership was recorded; source cleanup was scheduled");
+                        scheduleArtifactArchive(id);
+                        if(!releaseStoppedWorker(submittedJob,lease)&&!closing
+                                &&deferredWorkerReleaseIds.add(id))deferredWorkerReleases.add(submittedJob);
+                    } else {
+                        leases.remove(id);
+                        if(persisted&&!managedOwnershipAttempted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                        if(jobPath!=null)try{deleteTree(jobPath);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                    }
                 }
                 if(sourceLease!=null)sourceLease.close();
-                lease.release();
+                if(!managedOrphan)lease.release();
                 if(failure instanceof QueueFullException)try{store.audit(principal,"SUBMIT",id,packageId,"REJECTED_QUEUE_FULL");}
                 catch(Exception auditFailure){failure.addSuppressed(auditFailure);}
                 if(failure.getSuppressed().length>0)logSubmissionFailure(requestId,"job.admission.cleanup",failure);
@@ -10664,6 +10682,42 @@ final class ServerRuntime implements AutoCloseable {
         try {recoverArtifactArchives();}
         catch(Exception failure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to recover pending artifact publications");}
     }
+    private volatile String lastManagedCleanupDiagnostic="";
+    /**
+     * Bounded periodic retry of retained managed-source cleanup (5-minute fixed
+     * delay on the artifact-maintenance executor, after archive recovery on the
+     * same single thread). Each attempt re-verifies the exact manifest/H2 receipt
+     * or terminal evidence; unknown, conflicting, and quarantined candidates are
+     * retained and only reported. Diagnostics are de-duplicated by signature so a
+     * permanent wedge logs once per state change, not once per cycle.
+     */
+    int reconcileManagedSourceCleanup() throws Exception {
+        if(closing||managedSources==null)return 0;
+        java.util.List<ManagedSourcePromotionStore.StartupRecovery> recovered=
+                managedSources.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(store),
+                        java.util.Set.copyOf(jobs.keySet()));
+        StringBuilder signature=new StringBuilder();
+        int retained=0;
+        for(ManagedSourcePromotionStore.StartupRecovery entry:recovered) {
+            if(entry.state()==ManagedSourcePromotionStore.State.RELEASED)continue;
+            retained++;
+            signature.append(entry.handle()).append(':')
+                    .append(entry.state()==null?"UNKNOWN":entry.state()).append(';');
+        }
+        String current=signature.toString();
+        if(!current.equals(lastManagedCleanupDiagnostic)) {
+            lastManagedCleanupDiagnostic=current;
+            if(retained>0)java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                    "Managed-source cleanup retained "+retained+" candidate(s) for retry/operator reconciliation: "+current);
+            else java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).info(
+                    "Managed-source retained cleanup completed; no candidates retained");
+        }
+        return recovered.size();
+    }
+    private void reconcileManagedSourceCleanupSafely() {
+        try {reconcileManagedSourceCleanup();}
+        catch(Exception failure){if(!closing)java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Managed-source cleanup retry did not finish; candidates retained for the next cycle",failure);}
+    }
     Object publicEventData(Object data,Path output,Path packageRoot) throws Exception {
         JsonNode node=JSON.valueToTree(att.server.api.internal.DiagnosticSanitizer.sanitizeValue(data));
         JsonNode sanitized=sanitize(node,output,packageRoot);
@@ -11184,9 +11238,11 @@ final class ServerRuntime implements AutoCloseable {
         synchronized(draftLock){runDrafts.clear();debugDrafts.clear();quickLoadDrafts.clear();advancedLoadDrafts.clear();catalogLoadDrafts.clear();scheduleExecutionReviews.clear();replayReviews.clear();}
         validationExecutor.shutdownNow();inspectors.shutdownNow();workers.shutdownNow();streams.shutdownNow();
         for(InspectionWorker worker:inspectionWorkerPool)worker.close();
+        java.util.List<Job> managedCloseJobs=new java.util.ArrayList<>();
         for(Job j:jobs.values())if(j.process!=null) {
             try {if(j.processFence!=null){j.processFence.observe();rememberWorkerProcesses(j,j.processFence);}stopWorkerTree(j);finishQuietly(j,"ERROR",143,"ATT-SERVER-INTERRUPTED","Server shutdown interrupted the Worker");}
             catch(Exception ignored){if(j.processFence!=null)j.processFence.force();else forceTree(j.process);}
+            if(ManagedWorkerSourceResolver.requested(j.request))managedCloseJobs.add(j);
         }
         for(Process process:inspectionProcesses.keySet())if(process.isAlive())forceTree(process);
         terminateExecutor(validationExecutor,"validations");terminateExecutor(workers,"workers");terminateExecutor(inspectors,"inspectors");terminateExecutor(streams,"SSE streams");
@@ -11195,7 +11251,13 @@ final class ServerRuntime implements AutoCloseable {
         for(Job job:jobs.values())if(!job.terminal()) {
             FutureTask<Void> task=tasks.remove(job.id);if(task!=null)task.cancel(false);
             finishQuietly(job,"ERROR",143,"ATT-SERVER-INTERRUPTED","Server shutdown stopped the queued Worker");
-            AdmissionLease lease=leases.remove(job.id);if(lease!=null)lease.release();
+            if(ManagedWorkerSourceResolver.requested(job.request)) {
+                // Never dispatched, but owns its tree: retain the lease and release
+                // inline after artifact writers drain (below), mirroring queued cancel.
+                managedCloseJobs.add(job);
+            } else {
+                AdmissionLease lease=leases.remove(job.id);if(lease!=null)lease.release();
+            }
             jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
         }
         long stderrDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
@@ -11210,6 +11272,17 @@ final class ServerRuntime implements AutoCloseable {
         eventCompactions.shutdown();terminateExecutor(eventCompactions,"event compactions");
         synchronized(terminalEventCacheLock){terminalEventCache.clear();terminalEventCacheWeight=0L;}
         sutMetrics.close();
+        // Final inline managed-source cleanup before the store closes: terminal
+        // managed Jobs collected above release through the verified terminal path
+        // (never-dispatched evidence is only provable in this process), then one
+        // retained-cleanup reconcile finishes any authorized RELEASING candidate.
+        // Anything still retained is durable and resumes at next startup/periodic retry.
+        for(Job job:managedCloseJobs) {
+            AdmissionLease lease=leases.get(job.id);
+            if(lease!=null)try{releaseStoppedWorker(job,lease);}catch(Exception ignored){}
+        }
+        if(managedSources!=null)try{managedSources.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(store),java.util.Set.of());}
+        catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Managed-source cleanup at shutdown did not finish; candidates retained for restart",failed);}
         try {store.close();}catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"ATT database cleanup failed",failed);}
     }
     static void terminateExecutor(java.util.concurrent.ExecutorService executor,String name) {

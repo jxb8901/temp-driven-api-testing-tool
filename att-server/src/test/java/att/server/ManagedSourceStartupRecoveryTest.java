@@ -524,6 +524,125 @@ class ManagedSourceStartupRecoveryTest {
         }
     }
 
+    @Test void periodicRetryCompletesInterruptedReleaseWithoutRestart() throws Exception {
+        var setup = terminalSetup("periodic-release-retry");
+        Path metadata = setup.root().resolve("metadata");
+        Path manifestFile = metadata.resolve(setup.candidate().handle() + ".json");
+        java.util.Set<PosixFilePermission> originalPermissions = Files.getPosixFilePermissions(metadata);
+        try (JobStore jobs = new JobStore(setup.config())) {
+            Job job = recordOwned(setup, jobs);
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 0").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            jobs.rememberWorkerProcesses(job.id,
+                    List.of(new WorkerProcessFence.ProcessIdentity(job.workerPid, job.workerStartTime)));
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            job.resultReceived = true;
+            job.resultJson = "{\"status\":\"PASS\"}";
+            job.status = "PASS";
+            job.exitCode = 0;
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+            assertTrue(jobs.releaseSuccessfulRunSource(job,
+                    jobs.sourceOwnershipRow(job.id).requestSummary()));
+            assertTrue(Files.deleteIfExists(setup.tree().resolve("package/templates/use.yaml")));
+            var manifest = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    ServerRuntime.JSON.readTree(Files.readAllBytes(manifestFile));
+            manifest.put("state", "RELEASING");
+            Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
+            ManagedSourcePromotionStore.forceDirectoryStrict(metadata);
+
+            var retrying = new ManagedSourcePromotionStore(setup.root(), ignored ->
+                    Files.setPosixFilePermissions(metadata, Set.of(PosixFilePermission.OWNER_READ,
+                            PosixFilePermission.OWNER_EXECUTE)));
+            try {
+                var first = retrying.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
+                assertEquals(1, first.size());
+                assertEquals(ManagedSourcePromotionStore.State.RELEASING, first.get(0).state(),
+                        "transient manifest-deletion failure retains the candidate for retry");
+                assertTrue(Files.exists(manifestFile));
+            } finally {
+                Files.setPosixFilePermissions(metadata, originalPermissions);
+            }
+            var second = retrying.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, second.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASED, second.get(0).state(),
+                    "the next periodic retry completes cleanup without a restart");
+            assertFalse(Files.exists(setup.tree()));
+            assertFalse(Files.exists(manifestFile));
+            assertTrue(retrying.reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of()).isEmpty(),
+                    "completed cleanup is idempotent: later cycles see nothing");
+        }
+    }
+
+    @Test void periodicRetryInitiatesTerminalReleaseOnlyAfterFinalization() throws Exception {
+        var setup = terminalSetup("periodic-terminal-release");
+        try (JobStore jobs = new JobStore(setup.config())) {
+            Job job = recordOwned(setup, jobs);
+            assertTrue(setup.sources().reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of()).isEmpty(),
+                    "an active OWNED Job is never verified or released by periodic retry");
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 5").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            jobs.rememberWorkerProcesses(job.id,
+                    List.of(new WorkerProcessFence.ProcessIdentity(job.workerPid, job.workerStartTime)));
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            job.resultReceived = true;
+            job.resultJson = "{\"status\":\"FAIL\"}";
+            job.status = "FAIL";
+            job.exitCode = worker.exitValue();
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            assertTrue(setup.sources().reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of()).isEmpty(),
+                    "terminal evidence without artifact finalization is retained, not released");
+            assertTrue(Files.isDirectory(setup.tree()));
+            jobs.artifactRecoveryNeeded(job.id, false);
+            var retried = setup.sources().reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, retried.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASED, retried.get(0).state());
+            assertFalse(Files.exists(setup.tree()));
+            assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                    jobs.sourceOwnership(JOB_ID).state());
+        }
+    }
+
+    @Test void periodicRetryRetainsConflictAndQuarantineWithoutDeleting() throws Exception {
+        var setup = terminalSetup("periodic-conflict-retained");
+        Path manifestFile = setup.root().resolve("metadata")
+                .resolve(setup.candidate().handle() + ".json");
+        try (JobStore jobs = new JobStore(setup.config())) {
+            recordOwned(setup, jobs);
+            var manifest = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    ServerRuntime.JSON.readTree(Files.readAllBytes(manifestFile));
+            manifest.put("state", "RELEASING");
+            Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
+            var conflict = setup.sources().reconcileRetainedCleanup(ignored ->
+                    new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                            ManagedSourcePromotionStore.DurableOwnershipState.CONFLICT, null), Set.of());
+            assertEquals(1, conflict.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASING, conflict.get(0).state(),
+                    "periodic retry retains conflicting authorized cleanup for a later cycle");
+            assertTrue(Files.isDirectory(setup.tree()),
+                    "conflicting evidence must retain the tree");
+            manifest = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    ServerRuntime.JSON.readTree(Files.readAllBytes(manifestFile));
+            manifest.put("state", "QUARANTINED");
+            Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
+            var again = setup.sources().reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, again.size());
+            assertEquals(ManagedSourcePromotionStore.State.QUARANTINED, again.get(0).state(),
+                    "quarantine is a bounded diagnostic wedge, never silent deletion");
+            assertTrue(Files.isDirectory(setup.tree()));
+            assertTrue(Files.exists(manifestFile));
+        }
+    }
+
     private record TerminalSetup(Fixture fixture, ServerConfig config, Path root,
                                  ManagedSourcePromotionStore sources,
                                  ManagedSourcePromotionStore.FinalizedCandidate candidate,
