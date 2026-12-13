@@ -351,9 +351,22 @@ class ServerWarUiIT {
                 +"description: Disposable packaged managed RUN\nactions:\n"
                 +"  wait: {type: tool, call: '#{wait()}'}\n"
                 +"  report: {type: log, message: packaged-managed-run-ok}\n");
+        Path cancel=Files.createDirectories(pkg.resolve("templates/CANCEL"));
+        Files.writeString(cancel.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: CANCEL\n"
+                +"description: Disposable packaged managed RUN cancelled while its Worker is active\nactions:\n"
+                +"  hold: {type: tool, call: '#{hold()}'}\n"
+                +"  report: {type: log, message: packaged-managed-cancel-run-ok}\n");
+        Path failed=Files.createDirectories(pkg.resolve("templates/FAIL"));
+        Files.writeString(failed.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FAIL\n"
+                +"description: Disposable packaged managed RUN that returns a normal assertion failure\nactions:\n"
+                +"  report: {type: log, message: packaged-managed-fail-run-started}\n"
+                +"  fail: {type: assert, assert: '#{1 == 2}'}\n");
         Path tools=Files.createDirectories(pkg.resolve("tools"));
         Files.writeString(tools.resolve("wait.yaml"),"schemaVersion: att-tool/v1\nid: wait\nname: Wait\n"
                 +"description: Short local Worker lifecycle hold\ncommand: [/usr/bin/sleep, '2']\n"
+                +"stdoutFormat: text\narguments: {}\n");
+        Files.writeString(tools.resolve("hold.yaml"),"schemaVersion: att-tool/v1\nid: hold\nname: Hold\n"
+                +"description: Long-enough local Worker lifecycle hold for cancellation\ncommand: [/usr/bin/sleep, '20']\n"
                 +"stdoutFormat: text\narguments: {}\n");
         Files.createDirectories(pkg.resolve("testcase"));
         Path workbook=pkg.resolve("testcase/cases.xlsx");
@@ -361,7 +374,11 @@ class ServerWarUiIT {
             var sheet=book.createSheet("Cases");var header=sheet.createRow(0);
             header.createCell(0).setCellValue("ID");header.createCell(1).setCellValue("Tags");header.createCell(2).setCellValue("Template");
             var row=sheet.createRow(1);row.createCell(0).setCellValue("C1");row.createCell(1).setCellValue("smoke");
-            row.createCell(2).setCellValue("name: SIMPLE");book.write(out);
+            row.createCell(2).setCellValue("name: SIMPLE");
+            var cancelRow=sheet.createRow(2);cancelRow.createCell(0).setCellValue("C2");
+            cancelRow.createCell(1).setCellValue("smoke");cancelRow.createCell(2).setCellValue("name: CANCEL");
+            var failedRow=sheet.createRow(3);failedRow.createCell(0).setCellValue("C3");
+            failedRow.createCell(1).setCellValue("smoke");failedRow.createCell(2).setCellValue("name: FAIL");book.write(out);
         }
         Files.writeString(pkg.resolve("testcase/cases.yaml"),"schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n"
                 +"  sheet: default=Cases\n  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n"
@@ -378,7 +395,8 @@ class ServerWarUiIT {
                 +"  maxConcurrent: 1\n  queuedLimit: 1\n  heapMaxMb: 128\npackages:\n  allowedRoots: ["
                 +yaml(allowed)+"]\n  entries: {managed: "+yaml(pkg)+"}\n");
         Path users=Files.writeString(temp.resolve("managed-war-users.xml"),
-                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+                "<tomcat-users><role rolename=\"ATT_USER\"/><role rolename=\"ATT_OPERATOR\"/>"
+                        +"<user username=\"att\" password=\"secret\" roles=\"ATT_USER,ATT_OPERATOR\"/></tomcat-users>");
         String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
         System.setProperty("att.server.config",config.toString());System.setProperty("att.home",home.toString());
         Tomcat tomcat=null;
@@ -404,7 +422,7 @@ class ServerWarUiIT {
             ManagedRunRow active=null;JsonNode summary=null;
             long activeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
             do {
-                ManagedRunRow row=managedRunRow(data,jobId);
+                ManagedRunRow row=managedRunRow(tomcat,jobId);
                 if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null
                         &&row.workerPid()>0&&!row.released()) {
                     active=row;summary=row.requestSummary();break;
@@ -447,7 +465,7 @@ class ServerWarUiIT {
 
             ManagedRunRow released=null;long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
             do {
-                released=managedRunRow(data,jobId);
+                released=managedRunRow(tomcat,jobId);
                 if(released!=null&&released.released()&&"WORKER_RESULT".equals(released.releaseReason())
                         &&!Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
                         &&!Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
@@ -469,16 +487,137 @@ class ServerWarUiIT {
                     data.resolve("package-source-history"))),
                     "A new managed RUN must not write old Package/Config revisions, source archives, leases, or history");
 
+            JsonNode cancelDefinition=ServerRuntime.JSON.readTree("""
+                    {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
+                     "environment":"SIT","selection":{"caseIds":["cases.default.C2"]},"options":{"debug":false}}
+                    """);
+            JsonNode cancelDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,cancelDefinition,201);
+            assertEquals("validated",cancelDraft.path("liveSourceApproval").path("status").asText(),cancelDraft.toString());
+            JsonNode cancelAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
+                    Map.of("packageId","managed","draftId",cancelDraft.path("draftId").asText()),202);
+            String cancelledJobId=cancelAccepted.path("jobId").asText();
+            assertTrue(cancelledJobId.matches("J[A-F0-9]{16}"),cancelAccepted.toString());
+            ManagedRunRow cancelActive=null;
+            long cancelActiveDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,cancelledJobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null
+                        &&row.workerPid()>0&&!row.released()) {cancelActive=row;break;}
+                Thread.sleep(10);
+            } while(System.nanoTime()<cancelActiveDeadline);
+            assertNotNull(cancelActive,"The cancellable managed RUN must own its source while the Worker is active");
+            JsonNode cancelBinding=cancelActive.requestSummary().path("sourceSnapshotOwnership");
+            String cancelHandle=cancelBinding.path("handle").asText();
+            Path cancelledTree=managedRoot.resolve(cancelHandle),cancelManifest=metadataRoot.resolve(cancelHandle+".json");
+            assertTrue(Files.isDirectory(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertEquals(1,countMatchingFiles(managedRoot,"*"));
+            assertEquals(1,countMatchingFiles(metadataRoot,"*.json"));
+            JsonNode cancelManifestJson=ServerRuntime.JSON.readTree(Files.readAllBytes(cancelManifest));
+            assertEquals("OWNED",cancelManifestJson.path("state").asText(),cancelManifestJson.toString());
+            assertEquals(cancelBinding.path("sourceDigest").asText(),cancelManifestJson.path("sourceDigest").asText());
+            assertEquals(cancelBinding.path("filePlansSha256").asText(),cancelManifestJson.path("filePlansSha256").asText());
+            assertEquals(cancelBinding.path("filePlansSize").asLong(),cancelManifestJson.path("filePlansSize").asLong());
+            Thread.sleep(500);
+            JsonNode cancellation=apiJsonResponse(port,"DELETE",api+"/jobs/"+cancelledJobId,auth,origin,null,200);
+            assertEquals("CANCELLED",cancellation.path("status").asText(),cancellation.toString());
+            JsonNode cancelledTerminal=awaitTerminalJobStatus(port,api+"/jobs/"+cancelledJobId,auth);
+            assertEquals("CANCELLED",cancelledTerminal.path("status").asText(),cancelledTerminal.toString());
+            assertEquals("CANCELLED",getJson(port,api+"/jobs/"+cancelledJobId+"/result",auth)
+                    .path("job").path("status").asText());
+            awaitArchive(port,api,cancelledJobId,auth);
+            ManagedRunRow cancelReleased=null;long cancelReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            do {
+                cancelReleased=managedRunRow(tomcat,cancelledJobId);
+                if(cancelReleased!=null&&cancelReleased.released()
+                        &&"WORKER_TERMINATED".equals(cancelReleased.releaseReason())
+                        &&!Files.exists(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        &&!Files.exists(cancelManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                Thread.sleep(20);
+            } while(System.nanoTime()<cancelReleaseDeadline);
+            assertNotNull(cancelReleased,"A running cancellation must retain its exact durable release receipt");
+            assertEquals("CANCELLED",cancelReleased.status());
+            assertEquals("WORKER_TERMINATED",cancelReleased.releaseReason());
+            assertEquals(cancelActive.workerPid(),cancelReleased.workerPid());
+            assertEquals(cancelActive.workerStartTime(),cancelReleased.workerStartTime());
+            assertFalse(ProcessHandle.of(cancelActive.workerPid()).map(ProcessHandle::isAlive).orElse(false),
+                    "The cancelled Worker process must have exited before source release");
+            assertFalse(Files.exists(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertFalse(Files.exists(cancelManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/staging"),"*"));
+            assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
+            assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
+            assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
+            assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "A cancelled managed RUN must not write old Package/Config revisions, source archives, leases, or history");
+
+            JsonNode failDefinition=ServerRuntime.JSON.readTree("""
+                    {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
+                     "environment":"SIT","selection":{"caseIds":["cases.default.C3"]},"options":{"debug":false}}
+                    """);
+            JsonNode failDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,failDefinition,201);
+            assertEquals("validated",failDraft.path("liveSourceApproval").path("status").asText(),failDraft.toString());
+            JsonNode failAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
+                    Map.of("packageId","managed","draftId",failDraft.path("draftId").asText()),202);
+            String failedJobId=failAccepted.path("jobId").asText();
+            JsonNode failedTerminal=awaitTerminalJobStatus(port,api+"/jobs/"+failedJobId,auth);
+            assertEquals("FAIL",failedTerminal.path("status").asText(),failedTerminal.toString());
+            JsonNode failedResult=getJson(port,api+"/jobs/"+failedJobId+"/result",auth);
+            assertEquals("FAIL",failedResult.path("job").path("status").asText(),failedResult.toString());
+            awaitArchive(port,api,failedJobId,auth);
+            JsonNode failRequestSummary=null;ManagedRunRow failedReleased=null;
+            long failReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            do {
+                failedReleased=managedRunRow(tomcat,failedJobId);
+                if(failedReleased!=null&&failedReleased.released()
+                        &&"WORKER_RESULT".equals(failedReleased.releaseReason())) {
+                    failRequestSummary=failedReleased.requestSummary();break;
+                }
+                Thread.sleep(20);
+            } while(System.nanoTime()<failReleaseDeadline);
+            assertNotNull(failedReleased,"A failed managed RUN must have a durable terminal release receipt");
+            assertEquals("FAIL",failedReleased.status());assertEquals("WORKER_RESULT",failedReleased.releaseReason());
+            assertNotNull(failedReleased.exitCode());assertNotEquals(0,failedReleased.exitCode());
+            String failedHandle=failRequestSummary.path("sourceSnapshotOwnership").path("handle").asText();
+            Path failedTree=managedRoot.resolve(failedHandle),failedManifest=metadataRoot.resolve(failedHandle+".json");
+            assertFalse(Files.exists(failedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
+            assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
+            assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
+            assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "A failed managed RUN must not write old Package/Config revisions, source archives, leases, or history");
+
             tomcat.stop();tomcat.destroy();tomcat=null;
             Tomcat restarted=startManagedWar(war,users);
             try {
                 int restartedPort=restarted.getConnector().getLocalPort();String restartedApi="/tools/att/api/v1";
                 assertEquals("PASS",getJson(restartedPort,restartedApi+"/jobs/"+jobId,auth).path("status").asText());
-                ManagedRunRow afterRestart=managedRunRow(data,jobId);
+                ManagedRunRow afterRestart=managedRunRow(restarted,jobId);
                 assertNotNull(afterRestart);assertTrue(afterRestart.released());
                 assertEquals("WORKER_RESULT",afterRestart.releaseReason());
                 assertEquals(active.workerPid(),afterRestart.workerPid());
                 assertEquals(active.workerStartTime(),afterRestart.workerStartTime());
+                assertEquals("CANCELLED",getJson(restartedPort,restartedApi+"/jobs/"+cancelledJobId,auth)
+                        .path("status").asText());
+                ManagedRunRow cancelledAfterRestart=managedRunRow(restarted,cancelledJobId);
+                assertNotNull(cancelledAfterRestart);assertTrue(cancelledAfterRestart.released());
+                assertEquals("WORKER_TERMINATED",cancelledAfterRestart.releaseReason());
+                assertEquals(cancelActive.workerPid(),cancelledAfterRestart.workerPid());
+                assertEquals(cancelActive.workerStartTime(),cancelledAfterRestart.workerStartTime());
+                assertFalse(Files.exists(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.exists(cancelManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertEquals("FAIL",getJson(restartedPort,restartedApi+"/jobs/"+failedJobId,auth).path("status").asText());
+                ManagedRunRow failedAfterRestart=managedRunRow(restarted,failedJobId);
+                assertNotNull(failedAfterRestart);assertTrue(failedAfterRestart.released());
+                assertEquals("FAIL",failedAfterRestart.status());assertEquals("WORKER_RESULT",failedAfterRestart.releaseReason());
+                assertEquals(failedReleased.workerPid(),failedAfterRestart.workerPid());
+                assertEquals(failedReleased.workerStartTime(),failedAfterRestart.workerStartTime());
+                assertFalse(Files.exists(failedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertFalse(Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertFalse(Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
@@ -492,13 +631,18 @@ class ServerWarUiIT {
         }
     }
 
-    private static ManagedRunRow managedRunRow(Path data,String jobId) throws Exception {
-        // The embedded WAR registers H2 from its child WebappClassLoader. Load a copy in
-        // the Failsafe caller's classloader so DriverManager exposes it to this observer.
-        Class.forName("org.h2.Driver");
-        String url="jdbc:h2:file:"+data.resolve("db/att-server").toString().replace('\\','/')
-                +";DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=FALSE";
-        try(var connection=java.sql.DriverManager.getConnection(url,"sa","");
+    private static ManagedRunRow managedRunRow(Tomcat tomcat,String jobId) throws Exception {
+        // Observe the WAR's own JobStore connection/driver. Opening the same file through
+        // Failsafe's parent classloader creates a second H2 engine and collides on MVStore's lock.
+        org.apache.catalina.Container child=tomcat.getHost().findChild("/tools/att");
+        if(!(child instanceof org.apache.catalina.Context context))
+            throw new IllegalStateException("Packaged ATT context is unavailable for the H2 observer");
+        Object runtime=context.getServletContext().getAttribute(ServerBootstrap.RUNTIME);
+        if(runtime==null)throw new IllegalStateException("Packaged ATT runtime is unavailable for the H2 observer");
+        var storeField=runtime.getClass().getDeclaredField("store");storeField.setAccessible(true);
+        Object store=storeField.get(runtime);
+        var connect=store.getClass().getDeclaredMethod("connect");connect.setAccessible(true);
+        try(var connection=(java.sql.Connection)connect.invoke(store);
             var query=connection.prepareStatement("SELECT status,exit_code,worker_pid,worker_start_time,managed_source_released,managed_source_release_reason,request_summary FROM jobs WHERE job_id=?")) {
             query.setString(1,jobId);
             try(var rows=query.executeQuery()) {
@@ -508,6 +652,36 @@ class ServerWarUiIT {
                 return new ManagedRunRow(rows.getString(1),exitCode,workerPid,rows.getString(4),
                         rows.getBoolean(5),rows.getString(6),ServerRuntime.JSON.readTree(rows.getString(7)));
             }
+        }
+    }
+
+    @Test void packagedWarH2ObserverUsesRuntimeOwnedConnection() throws Exception {
+        Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
+        Path home=createScheduledLocalRuntime();Files.createDirectories(home.resolve("config"));
+        Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                        +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Path data=Files.createDirectories(temp.resolve("h2-observer-data"));
+        Path packages=Files.createDirectories(temp.resolve("h2-observer-packages"));
+        Path config=Files.writeString(temp.resolve("h2-observer-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(data)
+                        +"\n  authenticationRequired: true\nworkers: {maxConcurrent: 1, queuedLimit: 1, heapMaxMb: 128}\n"
+                        +"packages:\n  allowedRoots: ["+yaml(packages)+"]\n  entries: {}\n");
+        Path users=Files.writeString(temp.resolve("h2-observer-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",config.toString());System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            var context=(org.apache.catalina.Context)tomcat.getHost().findChild("/tools/att");
+            assertNotNull(context);assertTrue(context.getState().isAvailable());
+            assertNull(managedRunRow(tomcat,"J0000000000000000"),
+                    "The observer must query the live WAR H2 engine without opening a competing MVStore file owner");
+        } finally {
+            if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
+            if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+            if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
         }
     }
 

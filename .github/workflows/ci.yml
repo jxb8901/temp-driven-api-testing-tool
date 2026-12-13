@@ -319,6 +319,75 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Keep the managed-source public RUN smoke on a short feedback loop while
+  # the full distribution job runs the complete packaged Server suite.
+  java-17-managed-source-run-smoke:
+    name: Java 17 / Packaged managed-source RUN smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux Worker source sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes apparmor-profiles bubblewrap
+          # Ubuntu 24.04 restricts unprivileged user namespaces by default.
+          # Load Ubuntu's scoped profile instead of disabling the host-wide restriction.
+          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          bwrap --die-with-parent --new-session --unshare-user --unshare-pid --disable-userns --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- /bin/true
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache Maven repository for this job
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.m2/repository
+          key: maven-${{ runner.os }}-${{ github.job }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
+
+      - name: Set up pinned Node.js for ATT Web packaging
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+          cache: npm
+          cache-dependency-path: att-web/frontend/package-lock.json
+
+      - name: Prepare isolated ATT_HOME
+        run: |
+          mkdir -p "$RUNNER_TEMP/att-server-test-home/config"
+          cp -R config/. "$RUNNER_TEMP/att-server-test-home/config/"
+          echo "ATT_HOME=$RUNNER_TEMP/att-server-test-home" >> "$GITHUB_ENV"
+
+      - name: Run packaged managed-source RUN smoke
+        env:
+          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
+        run: |
+          chmod +x scripts/ci-mvn-with-central-retry.sh
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
+            -Datt.gitCommit="$(git rev-parse HEAD)" \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -Datt.skipServerUnitTests=true \
+            -Dtest=NoUnitTests -Dsurefire.failIfNoSpecifiedTests=false \
+            -Dit.test=ServerWarUiIT#newLocalRunOwnsOneTreeAndCleansTerminalSource verify
+
+      - name: Upload packaged RUN smoke reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-managed-run-smoke-${{ github.run_id }}
+          path: att-server/target/failsafe-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
   java-17-server-and-release:
     name: Java 17 / Server and full distribution
     runs-on: ubuntu-24.04
