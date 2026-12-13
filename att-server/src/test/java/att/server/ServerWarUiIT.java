@@ -335,6 +335,132 @@ class ServerWarUiIT {
         }
     }
 
+    @Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
+        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
+                "OS-enforced source snapshot sandbox is unavailable on this host");
+        Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
+        Path home=createScheduledLocalRuntime();
+        Files.createDirectories(home.resolve("config"));
+        Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                        +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path allowed=Files.createDirectories(temp.resolve("debug-source-allowed"));
+        Path pkg=Files.createDirectories(allowed.resolve("managed"));
+        Path template=Files.createDirectories(pkg.resolve("templates/DEBUG_SOURCE")).resolve("template.yaml");
+        String templateText="schemaVersion: att-template/v3.6\nname: DEBUG_SOURCE\n"
+                +"description: Disposable packaged DEBUG source pin\nactions:\n"
+                +"  hold: {type: tool, call: '#{pause()}'}\n"
+                +"  report: {type: log, message: debug-source-A}\n";
+        Files.writeString(template,templateText);
+        Files.writeString(template.getParent().resolve("debug.yaml"),
+                "schemaVersion: att-debug/v1.2\ninputs: {}\n");
+        Path tools=Files.createDirectories(pkg.resolve("tools"));
+        Files.writeString(tools.resolve("pause.yaml"),
+                "schemaVersion: att-tool/v1\nid: pause\nname: Pause\n"
+                        +"description: Short local DEBUG source-pin hold\ncommand: [/usr/bin/sleep, '5']\n"
+                        +"stdoutFormat: text\narguments: {}\n");
+        copySchemas(pkg);
+
+        Path data=temp.resolve("debug-source-data");
+        Path serverConfig=Files.writeString(temp.resolve("debug-source-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(data)
+                        +"\n  authenticationRequired: true\n"
+                        +"  inspection: {enabled: true, maxConcurrent: 1, queuedLimit: 2, timeoutMs: 30000}\n"
+                        +"  managedSourceDispatch: {enabled: true, packageIds: [managed]}\n"
+                        +"workers: {maxConcurrent: 1, queuedLimit: 1, heapMaxMb: 128}\n"
+                        +"packages:\n  allowedRoots: ["+yaml(allowed)+"]\n"
+                        +"  entries: {managed: "+yaml(pkg)+"}\n");
+        Path users=Files.writeString(temp.resolve("debug-source-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",serverConfig.toString());System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            int port=tomcat.getConnector().getLocalPort();
+            String api="/tools/att/api/v1",auth=basic("att"),origin="http://127.0.0.1:"+port;
+            Path snapshots=data.resolve("job-source-closures/snapshots");
+            Path leases=data.resolve("job-source-closures/leases");
+            long baselineArchives=countMatchingFiles(snapshots,"*.zip");
+            long baselineLeases=countMatchingFiles(leases,"*.json");
+            Map<String,Object> definition=Map.of("packageId","managed",
+                    "target",Map.of("type","template","id","DEBUG_SOURCE"),"input",Map.of());
+
+            JsonNode staleDraft=apiJsonResponse(port,"POST",api+"/drafts/debug",auth,origin,definition,201);
+            assertEquals("validated",staleDraft.path("liveSourceApproval").path("status").asText(),staleDraft.toString());
+            assertEquals(Boolean.FALSE,staleDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
+                    "A legacy DEBUG approval is validated for review but is not managed admission");
+            Files.writeString(template,templateText.replace("debug-source-A","debug-source-B"));
+            JsonNode rejected=apiJsonResponse(port,"POST",api+"/jobs/debug",auth,origin,
+                    Map.of("packageId","managed","draftId",staleDraft.path("draftId").asText()),409);
+            assertEquals("ATT-SERVER-DRAFT-STALE",rejected.path("error").path("code").asText(),rejected.toString());
+            assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
+                    "A stale draft must be rejected before creating a durable execution snapshot");
+            assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
+                    "A stale draft must not leave a source owner behind");
+
+            JsonNode freshDraft=apiJsonResponse(port,"POST",api+"/drafts/debug",auth,origin,definition,201);
+            assertEquals("validated",freshDraft.path("liveSourceApproval").path("status").asText(),freshDraft.toString());
+            assertEquals(Boolean.FALSE,freshDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
+                    "Managed Case RUN opt-in does not silently enable managed DEBUG");
+            JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/debug",auth,origin,
+                    Map.of("packageId","managed","draftId",freshDraft.path("draftId").asText()),202);
+            String jobId=accepted.path("jobId").asText();
+            assertTrue(jobId.matches("J[A-F0-9]{16}"),accepted.toString());
+
+            ManagedRunRow active=null;
+            long activeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,jobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null&&row.workerPid()>0) {
+                    active=row;break;
+                }
+                Thread.sleep(20);
+            } while(System.nanoTime()<activeDeadline);
+            assertNotNull(active,"The accepted DEBUG must start a real packaged Worker");
+            assertFalse(active.requestSummary().path("sourceSnapshotOwnership").isObject(),
+                    "This path is the legacy immutable snapshot, not managed H2 ownership");
+            JsonNode activeView=getJson(port,api+"/jobs/"+jobId,auth);
+            assertEquals(Boolean.TRUE,activeView.path("sourceSnapshotAvailable").asBoolean(false),activeView.toString());
+            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
+                    "Fresh DEBUG admission must retain one immutable source archive");
+            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
+                    "Fresh DEBUG admission must bind one durable Job source owner");
+
+            Files.writeString(template,templateText.replace("debug-source-A","debug-source-C"));
+            JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
+            assertEquals("PASS",terminal.path("status").asText(),terminal.toString());
+            JsonNode result=getJson(port,api+"/jobs/"+jobId+"/result",auth);
+            assertEquals("PASS",result.path("job").path("status").asText(),result.toString());
+            awaitArchive(port,api,jobId,auth);
+            String output=readArchiveEntryText(port,api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,"case.log");
+            assertNotNull(output,"The terminal DEBUG must publish its Case output");
+            assertTrue(output.contains("debug-source-B"),"The Worker must use the freshly accepted source: "+output);
+            assertFalse(output.contains("debug-source-A"),output);
+            assertFalse(output.contains("debug-source-C"),"Post-admission live edits must not change accepted output: "+output);
+            long workerPid=active.workerPid();
+            long exitDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false)
+                    &&System.nanoTime()<exitDeadline)Thread.sleep(20);
+            assertFalse(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false),
+                    "Terminal DEBUG must not leave its Worker process running");
+            JsonNode retained=getJson(port,api+"/jobs/"+jobId,auth);
+            assertEquals(Boolean.TRUE,retained.path("sourceSnapshotAvailable").asBoolean(false),retained.toString());
+            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
+                    "The legacy execution snapshot remains available for replay/history after terminal cleanup");
+            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
+                    "The durable Job owner remains until ordinary Job retention removes its history");
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/managed"),"*"),
+                    "DEBUG must not create a managed source tree");
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/metadata"),"*.json"),
+                    "DEBUG must not create managed ownership metadata");
+        } finally {
+            if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
+            if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+            if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
+        }
+    }
+
     @Test void newLocalRunOwnsOneTreeAndCleansTerminalSource() throws Exception {
         Assumptions.assumeTrue(System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux"),
                 "Managed source dispatch requires the supported Linux Worker boundary");
