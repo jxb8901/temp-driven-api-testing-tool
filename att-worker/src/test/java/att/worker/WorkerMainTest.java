@@ -58,7 +58,7 @@ class WorkerMainTest {
                 Collections.<String>emptyList(),Collections.<String>emptyList())) {
             JsonNode page=mapper.valueToTree(inspector.inspect("list","template",null,null,0,100));
             resourceId=page.path("items").get(0).path("resourceId").asText();
-            assertFalse(resourceId.isBlank(),page.toString());
+            assertTrue(resourceId!=null&&!resourceId.trim().isEmpty(),page.toString());
         }
         Map<String,Object> request=fields("protocolVersion","att-worker/v1","jobId","retired-authoring-job",
                 "command","inspect","packageRoot",root.toString(),"config",config.toString(),"environment","SIT",
