@@ -29,6 +29,7 @@ class ManagedSourceStartupRecoveryTest {
     @TempDir Path temp;
 
     @Test void successfulRunReleasesOnlyAfterVerifiedExitAndDurableFinalization() throws Exception {
+        assumeLinuxProcessInspection();
         Fixture fixture = fixture(temp.resolve("release"));
         var definition = runDefinition();
         var approval = approval(fixture, definition);
@@ -47,9 +48,12 @@ class ManagedSourceStartupRecoveryTest {
             // The parent and descendant have independent completion signals.
             Path signal = temp.resolve("finish-parent");
             Path done = temp.resolve("finish-descendant");
+            Path descendantReady = temp.resolve("descendant-ready");
             Process child = new ProcessBuilder("/bin/sh", "-c",
-                    "(i=0; while [ ! -f \"$2\" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done) >/dev/null 2>&1 & echo $!; "
-                    + "i=0; while [ ! -f \"$1\" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done", "fixture", signal.toString(), done.toString()).start();
+                    "(echo ready > \"$3\"; i=0; while [ ! -f \"$2\" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done) >/dev/null 2>&1 & child=$!; "
+                    + "i=0; while [ ! -f \"$3\" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done; echo $child; "
+                    + "i=0; while [ ! -f \"$1\" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done",
+                    "fixture", signal.toString(), done.toString(), descendantReady.toString()).start();
             try {
                 long descendant = Long.parseLong(child.inputReader().readLine());
                 job.workerPid = child.pid();
@@ -97,7 +101,109 @@ class ManagedSourceStartupRecoveryTest {
         }
     }
 
+    @Test void failedRunCanReleaseAfterVerifiedNonzeroExit() throws Exception {
+        assumeLinuxProcessInspection();
+        Fixture fixture = fixture(temp.resolve("failed-release"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ServerConfig config = config("failed-release");
+        Path root = config.dataDir.resolve("managed-sources");
+        var sources = new ManagedSourcePromotionStore(root);
+        var candidate = promote(fixture, sources, approval);
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            String summary = "{\"environment\":\"SIT\"}";
+            var port = new ManagedSourceOwnershipPort(sources, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.recordOwnership(port, jobs, binding(candidate), job, summary, Set.of());
+
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "read value; exit 7").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            job.processFence = new WorkerProcessFence(worker);
+            jobs.rememberWorkerProcesses(job.id, job.processFence.identities());
+            assertTrue(job.processFence.identities().stream().anyMatch(p -> p.pid() == worker.pid()));
+            job.resultReceived = true;
+            job.resultJson = "{\"status\":\"FAIL\"}";
+            job.status = "FAIL";
+            job.exitCode = 7;
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+            assertFalse(sources.releaseTerminalRun(jobs, job));
+
+            worker.getOutputStream().close();
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(7, worker.exitValue());
+            assertTrue(job.processFence.awaitStopped(5_000));
+            assertTrue(job.processFence.confirmedTermination(job.workerPid, job.workerStartTime),
+                    "processFence stopped="+job.processFence.stopped()+", identities="+job.processFence.identities()
+                            +", pid="+job.workerPid+", start="+job.workerStartTime);
+            assertFalse(jobs.workerMayBeAlive(job.id));
+            assertTrue(sources.releaseTerminalRun(jobs, job), "finalization="+jobs.sourceResultFinalization(job.id)
+                    +", ownership="+jobs.sourceOwnership(job.id).state()+", workerAlive="+jobs.workerMayBeAlive(job.id)
+                    +", status="+job.status+", exit="+job.exitCode+", result="+job.resultReceived
+                    +", fence="+job.processFence.confirmedTermination(job.workerPid,job.workerStartTime));
+            JobStore.ManagedRunReleaseReceipt receipt = jobs.managedRunReleaseReceipt(job.id);
+            assertNotNull(receipt);
+            assertEquals("FAIL", receipt.status());
+            assertEquals(7, receipt.exitCode());
+            assertFalse(Files.exists(root.resolve("managed").resolve(candidate.handle()),
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        }
+        try (JobStore reopened = new JobStore(config)) {
+            assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED, reopened.sourceOwnership(JOB_ID).state());
+            assertEquals("FAIL", reopened.managedRunReleaseReceipt(JOB_ID).status());
+        }
+    }
+
+    @Test void queuedCancellationReleasesOnlyWithProofThatNoWorkerWasStarted() throws Exception {
+        Fixture fixture = fixture(temp.resolve("queued-cancel"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ServerConfig config = config("queued-cancel");
+        Path root = config.dataDir.resolve("managed-sources");
+        var sources = new ManagedSourcePromotionStore(root);
+        var candidate = promote(fixture, sources, approval);
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            String summary = "{\"environment\":\"SIT\"}";
+            var port = new ManagedSourceOwnershipPort(sources, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.recordOwnership(port, jobs, binding(candidate), job, summary, Set.of());
+
+            job.status = "CANCELLED";
+            job.exitCode = 143;
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+            job.workerSpawnStartedNanos = 1;
+            assertFalse(sources.releaseTerminalRun(jobs, job),
+                    "An attempted launch without process identity is ambiguous and must retain its source");
+
+            job.workerSpawnStartedNanos = 0;
+            boolean released=sources.releaseTerminalRun(jobs, job);
+            JobStore.ManagedRunReleaseReceipt releaseReceipt=jobs.managedRunReleaseReceipt(job.id);
+            assertTrue(released, "A queued cancellation with no launch attempt has a safe cleanup boundary; ownership="
+                    +jobs.sourceOwnership(job.id).state()
+                    +", receipt="+(releaseReceipt==null?"null":releaseReceipt.status()+"/"+releaseReceipt.workerPid())
+                    +", finalized="+jobs.sourceResultFinalization(job.id)+", workerAlive="+jobs.workerMayBeAlive(job.id));
+            JobStore.ManagedRunReleaseReceipt receipt = releaseReceipt;
+            assertNotNull(receipt);
+            assertEquals("CANCELLED", receipt.status());
+            assertNull(receipt.workerPid());
+            assertFalse(Files.exists(root.resolve("managed").resolve(candidate.handle()),
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        }
+        try (JobStore reopened = new JobStore(config)) {
+            JobStore.ManagedRunReleaseReceipt receipt = reopened.managedRunReleaseReceipt(JOB_ID);
+            assertNotNull(receipt);
+            assertEquals("CANCELLED", receipt.status());
+        }
+    }
+
     @Test void interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailure() throws Exception {
+        assumeLinuxProcessInspection();
         Fixture fixture = fixture(temp.resolve("release-retry"));
         var definition = runDefinition();
         var approval = approval(fixture, definition);
@@ -117,18 +223,23 @@ class ManagedSourceStartupRecoveryTest {
             JobSourceOwnershipHandoffCoordinator.recordOwnership(
                     port, jobs, binding(candidate), job, summary, Set.of());
 
-            Process worker = new ProcessBuilder("/bin/sh", "-c", "sleep 0.2").start();
+            Process worker = new ProcessBuilder("/bin/cat").start();
             job.workerPid = worker.pid();
             job.workerStartTime = worker.info().startInstant().orElseThrow();
             job.processFence = new WorkerProcessFence(worker);
             jobs.rememberWorkerProcesses(job.id, job.processFence.identities());
+            assertTrue(job.processFence.identities().stream().anyMatch(p -> p.pid() == worker.pid()));
+            worker.getOutputStream().close();
             assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, worker.exitValue());
             long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
             while (!job.processFence.stopped() && System.nanoTime() < deadline) {
                 job.processFence.observe();
                 Thread.sleep(10);
             }
-            assertTrue(job.processFence.confirmedExit(job.workerPid, job.workerStartTime));
+            assertTrue(job.processFence.confirmedExit(job.workerPid, job.workerStartTime),
+                    "processFence stopped="+job.processFence.stopped()+", identities="+job.processFence.identities()
+                            +", pid="+job.workerPid+", start="+job.workerStartTime+", exit="+worker.exitValue());
             job.resultReceived = true;
             job.resultJson = "{\"status\":\"PASS\"}";
             job.status = "PASS";
@@ -202,6 +313,12 @@ class ManagedSourceStartupRecoveryTest {
             assertEquals("PASS", reopenedAgain.get(JOB_ID).get("status"));
             assertTrue(Files.exists(temp.resolve("release-retry/package/templates/use.yaml")));
         }
+    }
+
+    private static void assumeLinuxProcessInspection() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "Managed Worker process-fence checks require the supported Linux process-inspection boundary");
     }
 
     @Test void lostAcknowledgementIsOwnedAtStartupAndStaysOffDispatchUntilThen() throws Exception {

@@ -1,9 +1,9 @@
 package att.server;
 
 /**
- * Ownership metadata and Worker permission are separate. A managed Job can have a matching
- * OWNED receipt and still be refused a Worker until a trusted root resolver exists. Legacy Jobs
- * keep the existing dispatch path. A failed read refuses managed work.
+ * Ownership metadata and Worker permission are separate. A managed Job starts only after the
+ * package-allowlist gate and full durable ownership re-verification pass. Legacy Jobs keep the
+ * existing dispatch path. A failed read refuses managed work.
  */
 final class JobSourceDispatchFence {
     private JobSourceDispatchFence() { }

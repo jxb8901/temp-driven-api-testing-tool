@@ -173,7 +173,12 @@ class ServerRuntimeUnifiedRunTest {
         Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),"schemaVersion: att-template/v3.6\nname: SIMPLE\n"
                 +"description: RUN divergence fixture\nactions:\n  show: {type: log, message: once}\n");
         Path workbook=root.resolve("testcase/cases.xlsx");
-        writeCaseWorkbook(workbook,List.of("C1"));
+        if(managedDispatch) {
+            Files.writeString(Files.createDirectories(root.resolve("templates/BAD")).resolve("template.yaml"),
+                    "schemaVersion: att-template/v3.6\nname: BAD\ndescription: Failed managed Case fixture\n"
+                            +"actions:\n  check: {type: assert, assert: '#{1 == 2}'}\n");
+            writeCaseWorkbookTemplates(workbook,Map.of("C1","name: SIMPLE","C2","name: BAD"));
+        } else writeCaseWorkbook(workbook,List.of("C1"));
         Files.writeString(root.resolve("testcase/cases.yaml"),"schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n"
                 +"  sheet: default=Cases\n  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n    template: Template\n    required: true\n");
         new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",
@@ -200,8 +205,11 @@ class ServerRuntimeUnifiedRunTest {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
             Path legacyPin=runtime.packageRoot("p");
             assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
-            JsonNode definition=ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
-                    +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"all\":true}}");
+            JsonNode definition=managedDispatch
+                    ?ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                            +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C1\"]}}")
+                    :ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                            +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"all\":true}}");
             var approvedDraft=runtime.createRunDraft(definition,"alice");
             JsonNode live=ServerRuntime.JSON.valueToTree(approvedDraft.get("liveSourceApproval"));
             assertEquals("validated",live.path("status").asText(),live.toString());
@@ -252,6 +260,30 @@ class ServerRuntimeUnifiedRunTest {
                     awaitArchivedOutput(runtime,jobId,data.resolve("jobs").resolve(jobId).resolve("output"));
                     assertTrue(runtime.archiveEntry(jobId,"latest-run.yaml").length>0,
                             "The completed Case result remains readable after source cleanup");
+
+                    JsonNode failedDefinition=ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                            +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C2\"]}}");
+                    Map<String,Object> failedDraft=runtime.createRunDraft(failedDefinition,"alice");
+                    Map<String,Object> failedAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
+                            Map.of("packageId","p","draftId",failedDraft.get("draftId"))),"alice","alice");
+                    String failedJobId=String.valueOf(failedAccepted.get("jobId"));
+                    Map<String,Object> failedResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,failedJobId);
+                    assertEquals("FAIL",((Map<?,?>)failedResult.get("job")).get("status"),failedResult.toString());
+                    JobStore.ManagedRunReleaseReceipt failedReceipt=runtime.store.managedRunReleaseReceipt(failedJobId);
+                    assertNotNull(failedReceipt,"A completed failing Case must keep its result and release only after verified exit");
+                    assertEquals("FAIL",failedReceipt.status());
+                    String failedHandle=failedReceipt.binding().source().handle();
+                    assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                            runtime.store.sourceOwnership(failedJobId).state());
+                    assertFalse(Files.exists(data.resolve("managed-sources/managed").resolve(failedHandle),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                    assertFalse(Files.exists(data.resolve("managed-sources/metadata").resolve(failedHandle+".json"),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                    assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"));
+                    assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"));
+                    awaitArchivedOutput(runtime,failedJobId,data.resolve("jobs").resolve(failedJobId).resolve("output"));
+                    assertTrue(runtime.archiveEntry(failedJobId,"latest-run.yaml").length>0,
+                            "The failing Case result remains readable after source cleanup");
                     return;
                 }
                 var candidate=new AtomicReference<String>();
@@ -336,6 +368,19 @@ class ServerRuntimeUnifiedRunTest {
             for(int index=0;index<ids.size();index++) {
                 var row=sheet.createRow(index+1);row.createCell(0).setCellValue(ids.get(index));
                 row.createCell(1).setCellValue("smoke");row.createCell(2).setCellValue("name: SIMPLE");
+            }
+            book.write(out);
+        }
+    }
+
+    private static void writeCaseWorkbookTemplates(Path workbook,Map<String,String> templates) throws Exception {
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(workbook)) {
+            var sheet=book.createSheet("Cases");String[] columns={"ID","Tags","Template"};var header=sheet.createRow(0);
+            for(int index=0;index<columns.length;index++)header.createCell(index).setCellValue(columns[index]);
+            int rowIndex=1;
+            for(Map.Entry<String,String> entry:templates.entrySet()) {
+                var row=sheet.createRow(rowIndex++);row.createCell(0).setCellValue(entry.getKey());
+                row.createCell(1).setCellValue("smoke");row.createCell(2).setCellValue(entry.getValue());
             }
             book.write(out);
         }

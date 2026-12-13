@@ -358,36 +358,73 @@ final class JobStore implements AutoCloseable {
     }
 
     /**
-     * Returns the immutable H2 cleanup authorization written only after a successful, verified RUN
-     * exit. The original source binding and admission digest remain in request_summary after the
-     * Job becomes RELEASED; callers must still match them against the OWNED manifest and must
-     * re-check process quiescence before removing any managed files.
+     * Returns the immutable H2 cleanup authorization written only after a terminal RUN and a
+     * verified process boundary (or proof that no Worker launch was attempted). The original
+     * source binding and admission digest remain in request_summary after RELEASED; callers must
+     * still match them against the OWNED manifest and re-check process quiescence before deletion.
      */
-    synchronized SuccessfulRunReleaseReceipt successfulRunReleaseReceipt(String jobId) throws Exception {
+    synchronized ManagedRunReleaseReceipt managedRunReleaseReceipt(String jobId) throws Exception {
+        String summary,status;
+        Integer exitCode;
+        Long workerPid;
+        String workerStartTime;
         try (Connection c=connect(); PreparedStatement p=c.prepareStatement(
-                "SELECT request_summary,managed_source_released,command,status,finished_at,exit_code,result_json,worker_pid,worker_start_time,worker_quarantined,artifact_recovery FROM jobs WHERE job_id=?")) {
+                "SELECT request_summary,managed_source_released,command,status,finished_at,exit_code,result_json,worker_pid,worker_start_time,worker_quarantined,artifact_recovery,retention_state FROM jobs WHERE job_id=?")) {
             p.setString(1,jobId);
             try (ResultSet r=p.executeQuery()) {
                 if (!r.next() || !r.getBoolean(2)) return null;
-                int exitCode=r.getInt(6);
-                boolean missingExitCode=r.wasNull();
-                long workerPid=r.getLong(8);
-                boolean missingWorkerPid=r.wasNull();
-                String workerStartTime=r.getString(9);
-                try { if (workerStartTime!=null) Instant.parse(workerStartTime); }
-                catch (RuntimeException invalid) { return null; }
-                if (!"run".equals(r.getString(3)) || !"PASS".equals(r.getString(4))
-                        || r.getString(5)==null || missingExitCode || exitCode!=0
-                        || r.getString(7)==null || missingWorkerPid || workerPid<=0 || workerStartTime==null
-                        || r.getBoolean(10) || r.getBoolean(11)) return null;
-                String summary=r.getString(1);
-                JobSourceSnapshotOwnership.Lookup persisted=JobSourceSnapshotOwnership.fromRequestSummary(summary);
-                String admissionIntentDigest=JobSourceSnapshotOwnership.admissionIntentDigest(summary);
-                if (persisted.state()!=JobSourceSnapshotOwnership.LookupState.BOUND
-                        || !jobId.equals(persisted.binding().jobId()) || admissionIntentDigest==null)
-                    return null;
-                return new SuccessfulRunReleaseReceipt(persisted.binding(),admissionIntentDigest);
+                status=r.getString(4);
+                int rawExitCode=r.getInt(6);exitCode=r.wasNull()?null:rawExitCode;
+                long rawPid=r.getLong(8);workerPid=r.wasNull()?null:rawPid;
+                workerStartTime=r.getString(9);summary=r.getString(1);
+                String retentionState=r.getString(12);
+                if (!"run".equals(r.getString(3)) || !Set.of("PASS","FAIL","ERROR","CANCELLED").contains(status)
+                        || r.getString(5)==null || exitCode==null || r.getBoolean(10) || r.getBoolean(11)
+                        || (retentionState!=null&&!retentionState.isEmpty())) return null;
+                if (("PASS".equals(status)&&(!Integer.valueOf(0).equals(exitCode)||r.getString(7)==null))
+                        || ("FAIL".equals(status)&&r.getString(7)==null)) return null;
             }
+        }
+        if(workerPid==null) {
+            if(workerStartTime!=null || !("ERROR".equals(status)||"CANCELLED".equals(status))
+                    || workerProcessRowsRecorded(jobId))return null;
+        } else {
+            if(workerPid<=0 || workerStartTime==null)return null;
+            try { Instant.parse(workerStartTime); }
+            catch (RuntimeException invalid) { return null; }
+        }
+        if(workerMayBeAlive(jobId)||sourceResultFinalization(jobId)!=JobSourceSnapshotOwnership.ResultFinalization.COMPLETE)
+            return null;
+        JobSourceSnapshotOwnership.Lookup persisted=JobSourceSnapshotOwnership.fromRequestSummary(summary);
+        String admissionIntentDigest=JobSourceSnapshotOwnership.admissionIntentDigest(summary);
+        if(persisted.state()!=JobSourceSnapshotOwnership.LookupState.BOUND
+                || !jobId.equals(persisted.binding().jobId()) || admissionIntentDigest==null)return null;
+        return new ManagedRunReleaseReceipt(persisted.binding(),admissionIntentDigest,status,exitCode,
+                workerPid,workerStartTime==null?null:Instant.parse(workerStartTime));
+    }
+
+    synchronized SuccessfulRunReleaseReceipt successfulRunReleaseReceipt(String jobId) throws Exception {
+        ManagedRunReleaseReceipt receipt=managedRunReleaseReceipt(jobId);
+        return receipt!=null&&"PASS".equals(receipt.status())&&Integer.valueOf(0).equals(receipt.exitCode())
+                ?new SuccessfulRunReleaseReceipt(receipt.binding(),receipt.admissionIntentDigest()):null;
+    }
+
+    private boolean workerProcessRowsRecorded(String jobId) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "SELECT 1 FROM job_worker_processes WHERE job_id=? LIMIT 1")) {
+            p.setString(1,jobId);try(ResultSet r=p.executeQuery()){return r.next();}
+        }
+    }
+
+    record ManagedRunReleaseReceipt(JobSourceSnapshotOwnership.Binding binding,String admissionIntentDigest,
+                                    String status,Integer exitCode,Long workerPid,Instant workerStartTime) {
+        ManagedRunReleaseReceipt {
+            java.util.Objects.requireNonNull(binding,"released source binding");
+            if(admissionIntentDigest==null||!admissionIntentDigest.matches("[a-f0-9]{64}")
+                    ||!Set.of("PASS","FAIL","ERROR","CANCELLED").contains(status)||exitCode==null)
+                throw new IllegalArgumentException("Released managed RUN receipt is invalid");
+            if((workerPid==null)!=(workerStartTime==null)||workerPid!=null&&workerPid<=0)
+                throw new IllegalArgumentException("Released managed RUN process receipt is invalid");
         }
     }
 
@@ -1866,23 +1903,46 @@ final class JobStore implements AutoCloseable {
      * Preserve the original summary for history. RELEASED can never become a legacy dispatch.
      */
     synchronized boolean releaseSuccessfulRunSource(Job job, String summary) throws Exception {
+        if(job==null||!"PASS".equals(job.status)||!Integer.valueOf(0).equals(job.exitCode)||!job.resultReceived)
+            return false;
+        return releaseTerminalRunSource(job,summary,false);
+    }
+
+    /**
+     * Called under the managed store lock after the OWNED tree and admission proof agree. Failed
+     * or cancelled Runs may be released only after their verified process boundary has stopped.
+     * A no-Worker terminal is accepted only from the still-running Server, before launch intent.
+     */
+    synchronized boolean releaseTerminalRunSource(Job job,String summary,boolean workerNeverStarted)
+            throws Exception {
+        if(job==null)return false;
         WorkerProcessFence fence = job.processFence;
-        if (fence == null || job.workerPid == null || !job.resultReceived
-                || !"PASS".equals(job.status) || !Integer.valueOf(0).equals(job.exitCode)
-                || !fence.confirmedExit(job.workerPid, job.workerStartTime)
+        if(summary==null||!job.terminal()||job.finishedAt==null||job.exitCode==null
+                ||!Set.of("PASS","FAIL","ERROR","CANCELLED").contains(job.status)
+                ||(("PASS".equals(job.status)||"FAIL".equals(job.status))&&!job.resultReceived))return false;
+        boolean noWorker=workerNeverStarted&&job.workerSpawnStartedNanos==0&&fence==null&&job.process==null
+                &&job.workerPid==null&&job.workerStartTime==null&&!job.resultReceived
+                &&("ERROR".equals(job.status)||"CANCELLED".equals(job.status));
+        boolean verifiedExit=fence!=null&&job.workerPid!=null&&job.workerStartTime!=null
+                &&fence.confirmedTermination(job.workerPid,job.workerStartTime);
+        if((!noWorker&&!verifiedExit)
                 || workerMayBeAlive(job.id)
                 || sourceOwnership(job.id).state() != JobSourceSnapshotOwnership.LookupState.BOUND)
             return false;
+        if(noWorker&&workerProcessRowsRecorded(job.id))return false;
+        if("PASS".equals(job.status)&&(!Integer.valueOf(0).equals(job.exitCode)||!verifiedExit))return false;
         String sql = "UPDATE jobs SET managed_source_released=TRUE WHERE job_id=? AND request_summary=?"
-                + " AND command='run' AND status='PASS' AND finished_at IS NOT NULL AND exit_code=0"
-                + " AND result_json IS NOT NULL AND worker_pid=? AND worker_start_time=?"
+                + " AND command='run' AND status=? AND finished_at IS NOT NULL AND exit_code=?"
                 + " AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND managed_source_released=FALSE"
-                + " AND (retention_state IS NULL OR retention_state='')";
+                + " AND (retention_state IS NULL OR retention_state='')"
+                + (noWorker?" AND worker_pid IS NULL AND worker_start_time IS NULL":
+                        " AND worker_pid=? AND worker_start_time=?");
         try (Connection c=connect(); PreparedStatement p=c.prepareStatement(sql)) {
             p.setString(1,job.id);
             p.setString(2,summary);
-            p.setLong(3,job.workerPid);
-            p.setString(4,text(job.workerStartTime));
+            p.setString(3,job.status);
+            p.setInt(4,job.exitCode);
+            if(!noWorker){p.setLong(5,job.workerPid);p.setString(6,text(job.workerStartTime));}
             if (p.executeUpdate()!=1) return false;
             try (Statement checkpoint=c.createStatement()) { checkpoint.execute("CHECKPOINT SYNC"); }
             return sourceOwnership(job.id).state()==JobSourceSnapshotOwnership.LookupState.RELEASED;

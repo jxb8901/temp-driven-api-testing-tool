@@ -69,9 +69,14 @@ final class WorkerProcessFence {
 
     /** Require the original root identity as well as all observed descendants. */
     synchronized boolean confirmedExit(long pid, Instant start) {
+        return confirmedTermination(pid,start) && root.exitValue() == 0;
+    }
+
+    /** Require the original root identity and every observed descendant to have stopped. */
+    synchronized boolean confirmedTermination(long pid, Instant start) {
         Identity identity = observed.get(pid);
         return root.pid() == pid && start != null && identity != null
-                && start.equals(identity.start()) && stopped() && root.exitValue() == 0;
+                && start.equals(identity.start()) && stopped();
     }
 
     synchronized boolean stopped() {

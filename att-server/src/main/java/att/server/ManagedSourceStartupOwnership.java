@@ -58,7 +58,7 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
         JobSourceSnapshotOwnership.Binding binding;
         String intentDigest;
         if (released) {
-            JobStore.SuccessfulRunReleaseReceipt receipt = jobs.successfulRunReleaseReceipt(manifest.jobId());
+            JobStore.ManagedRunReleaseReceipt receipt = jobs.managedRunReleaseReceipt(manifest.jobId());
             if (receipt == null || jobs.workerMayBeAlive(manifest.jobId())
                     || jobs.sourceResultFinalization(manifest.jobId())
                     != JobSourceSnapshotOwnership.ResultFinalization.COMPLETE)

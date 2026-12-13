@@ -13,8 +13,8 @@ import java.util.Objects;
 /**
  * Resolves canonical Package and Config roots only from a durable {@code OWNED} managed source
  * and prepares the isolated Worker dispatch for it. This component does not enqueue Jobs or
- * start a Worker; {@code ServerRuntime} still decides whether managed dispatch is enabled for
- * a Job at all, and keeps rejecting it until admission wiring and terminal cleanup land.
+ * start a Worker; {@code ServerRuntime} owns the default-off, package-allowlisted manual Case
+ * RUN route and the surrounding admission, queue, process-fence and terminal cleanup lifecycle.
  */
 final class ManagedWorkerSourceResolver {
     /**

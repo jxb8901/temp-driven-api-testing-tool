@@ -709,8 +709,19 @@ final class ManagedSourcePromotionStore {
      * Never infer process quiescence from a terminal row alone.
      */
     boolean releaseSuccessfulRun(JobStore jobs, Job job) throws IOException {
-        if (jobs == null || job == null || job.id == null || job.processFence == null
-                || !job.processFence.stopped()) return false;
+        if(job==null||!"PASS".equals(job.status)||!Integer.valueOf(0).equals(job.exitCode))return false;
+        return releaseTerminalRun(jobs,job);
+    }
+
+    /** Release any terminal local RUN after a verified sandbox exit or a provable prelaunch stop. */
+    boolean releaseTerminalRun(JobStore jobs,Job job) throws IOException {
+        if (jobs == null || job == null || job.id == null || !job.terminal()) return false;
+        WorkerProcessFence fence=job.processFence;
+        boolean workerNeverStarted=job.workerSpawnStartedNanos==0&&fence==null&&job.process==null
+                &&job.workerPid==null&&job.workerStartTime==null;
+        boolean verifiedExit=fence!=null&&job.workerPid!=null&&job.workerStartTime!=null
+                &&fence.confirmedTermination(job.workerPid,job.workerStartTime);
+        if(!workerNeverStarted&&!verifiedExit)return false;
         return withLock(() -> {
             synchronized (jobs) {
                 try {
@@ -737,7 +748,7 @@ final class ManagedSourcePromotionStore {
                         if (entries.count() != (current.filePlansSha256() == null ? 2 : 3)) return false;
                     }
                     String summary = jobs.sourceOwnershipRow(job.id).requestSummary();
-                    if (!jobs.releaseSuccessfulRunSource(job, summary)) return false;
+                    if (!jobs.releaseTerminalRunSource(job,summary,workerNeverStarted)) return false;
                     return resumeReleasedCleanup(jobs, job.id);
                 } catch (Exception failure) {
                     throw new IOException("Managed RUN release could not be completed", failure);
@@ -750,7 +761,7 @@ final class ManagedSourcePromotionStore {
     private boolean resumeReleasedCleanup(JobStore jobs, String jobId) throws Exception {
         if (jobs.sourceOwnership(jobId).state() != JobSourceSnapshotOwnership.LookupState.RELEASED)
             return false;
-        JobStore.SuccessfulRunReleaseReceipt receipt = jobs.successfulRunReleaseReceipt(jobId);
+        JobStore.ManagedRunReleaseReceipt receipt = jobs.managedRunReleaseReceipt(jobId);
         if (receipt == null || !jobId.equals(receipt.binding().jobId())) return false;
         if (jobs.workerMayBeAlive(jobId)
                 || jobs.sourceResultFinalization(jobId) != JobSourceSnapshotOwnership.ResultFinalization.COMPLETE)

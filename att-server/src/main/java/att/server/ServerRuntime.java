@@ -1793,18 +1793,17 @@ final class ServerRuntime implements AutoCloseable {
             String summary=JSON.writeValueAsString(summaryFields);
             if(managedCaseAdmission) {
                 if(managedStaged==null)throw new IllegalStateException("Managed Case capture was not staged");
+                Path output=jobPath.resolve("output").toRealPath();
+                try {verifyManagedWorkerIsolation(managedStaged.directory,output);}
+                catch(Exception unavailable) {
+                    throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                            "The managed Linux Worker boundary could not be verified; no Job was accepted.",unavailable);
+                }
                 var candidate=managedSources.promote(id,managedStaged,validatedCase.approval(),validatedCase.context(),clock);
                 if(!validatedCase.plans().sha256().equals(candidate.filePlansSha256())
                         ||validatedCase.plans().size()!=candidate.filePlansSize()) {
                     managedSources.quarantine(candidate);
                     throw new StaleDraftException();
-                }
-                Path output=jobPath.resolve("output").toRealPath();
-                try {verifyManagedWorkerIsolation(candidate,output);}
-                catch(Exception unavailable) {
-                    managedSources.quarantine(candidate);
-                    throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
-                            "The managed Linux Worker boundary could not be verified; no Job was accepted.",unavailable);
                 }
                 managedOwnershipAttempted=true;
                 WorkerRequest managedRequest;
@@ -2109,21 +2108,26 @@ final class ServerRuntime implements AutoCloseable {
     private boolean releaseStoppedWorker(Job job,AdmissionLease lease) {
         try {if((job.processFence!=null&&!job.processFence.observedStopped())||(job.process!=null&&job.process.isAlive()))return false;}
         catch(RuntimeException unavailable){return false;}
-        // A managed source tree is an execution input, so a successful terminal Worker
-        // result is not enough to release it: the identity-aware process fence and the
-        // H2 finalization receipt must also agree. Retry through the existing deferred
-        // release queue if the durable release or filesystem cleanup is temporarily
-        // unavailable. Unknown process evidence is still quarantined below and cannot
-        // authorize source deletion.
-        if(ManagedWorkerSourceResolver.requested(job.request)&&"PASS".equals(job.status)) {
-            if(managedSources==null)return false;
-            try {if(!managedSources.releaseSuccessfulRun(store,job))return false;}
-            catch(Exception unavailable){return false;}
-        }
-        if(job.processFence!=null&&!job.processFence.verified()) {
+        boolean managedRequested=ManagedWorkerSourceResolver.requested(job.request);
+        boolean unknownManagedExit=managedRequested&&job.processFence!=null
+                &&(job.workerPid==null||job.workerStartTime==null
+                ||!job.processFence.confirmedTermination(job.workerPid,job.workerStartTime));
+        boolean managedCleanupUncertain=(job.workerSpawnStartedNanos!=0&&job.processFence==null&&job.process==null)
+                ||unknownManagedExit;
+        if((job.processFence!=null&&!job.processFence.verified())||managedCleanupUncertain) {
             // Reclaim execution capacity only after known processes exit and a durable
             // quarantine independently prohibits publication AND retention across restart.
             try {store.quarantineWorker(job.id);}
+            catch(Exception unavailable){return false;}
+            managedCleanupUncertain=true;
+        }
+        // A managed source tree is an execution input, so release it only after the exact
+        // H2 result and OWNED manifest agree and the Worker process boundary is proven.
+        // Unknown evidence gets a durable quarantine and frees execution capacity, while the
+        // matched source stays retained; transient cleanup errors retry through this queue.
+        if(managedRequested&&!managedCleanupUncertain) {
+            if(managedSources==null)return false;
+            try {if(!managedSources.releaseTerminalRun(store,job))return false;}
             catch(Exception unavailable){return false;}
         }
         if(job.workerTerminatedNanos==0)job.workerTerminatedNanos=System.nanoTime();
@@ -2198,14 +2202,13 @@ final class ServerRuntime implements AutoCloseable {
                 new ArrayList<>(config.packages.values()),configRoot,Path.of(home));
     }
     /** Exercise the exact managed mount policy with a harmless JVM version probe before H2 admission. */
-    private void verifyManagedWorkerIsolation(ManagedSourcePromotionStore.FinalizedCandidate candidate,
-                                               Path output) throws IOException {
-        Path tree=managedSources.ownedManagedTree(candidate.handle());
+    private void verifyManagedWorkerIsolation(Path tree,Path output) throws IOException {
+        Path verifiedTree=tree.toRealPath();
         List<String> probe=workerCommand(false);
         if(probe.isEmpty()||!"att.worker.WorkerMain".equals(probe.get(probe.size()-1)))
             throw new IOException("The packaged Worker command is unavailable for the managed isolation probe");
         probe.set(probe.size()-1,"-version");
-        List<String> command=att.exec.SourceSnapshotIsolation.wrapManaged(probe,tree,output,managedWorkerProtectedRoots());
+        List<String> command=att.exec.SourceSnapshotIsolation.wrapManaged(probe,verifiedTree,output,managedWorkerProtectedRoots());
         ProcessBuilder builder=new ProcessBuilder(command).redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD);
         builder.environment().put("TMPDIR","/tmp");builder.environment().put("TMP","/tmp");builder.environment().put("TEMP","/tmp");
