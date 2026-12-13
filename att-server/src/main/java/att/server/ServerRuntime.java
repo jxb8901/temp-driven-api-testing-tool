@@ -4765,7 +4765,11 @@ final class ServerRuntime implements AutoCloseable {
             if(runDrafts.get(draft.id)!=draft)throw new NotFoundException();
             // Reuse the trusted approval on the existing snapshot route. A non-dispatchable
             // approval never grants permission to promote a managed Job or launch v3.
-            ManagedCaseInput validated=draft.liveSourceApproval!=null
+            // The managed-source experiment is reachable only through the package-private
+            // capture probe. The ordinary user submit keeps the established snapshot route
+            // until protected Worker dispatch and terminal cleanup are integrated.
+            ManagedCaseInput validated=beforeValidatedCaseIsolation!=null
+                    && draft.liveSourceApproval!=null
                     && "validated".equals(draft.liveSourceApproval.get("status"))
                     && draft.workerInput.path("caseIds").isArray()
                     && !draft.workerInput.path("diagnosticMode").asBoolean(false)

@@ -22,6 +22,9 @@ class ServerRuntimeUnifiedRunTest {
     @TempDir Path temp;
 
     @Test void unifiedRunExecutesAllTargetsAndFreezesCaseSelectionsAcrossEnvironments() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This end-to-end test needs the supported Linux Worker isolation boundary");
         Path root=Files.createDirectories(temp.resolve("unified-package"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));Files.createDirectories(root.resolve("templates/BAD"));Files.createDirectories(root.resolve("templates/flows/simple"));
@@ -49,7 +52,7 @@ class ServerRuntimeUnifiedRunTest {
         Path libs=Files.createDirectory(temp.resolve("unified-libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
-        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString())) {
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString(),false)) {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
             runtime.store.createAuthUser("legacy-admin","Legacy administrator","unused","ADMIN","csrf");
             for(String environment:List.of("SIT","UAT"))for(String type:List.of("case","template","flow","tool")) {
