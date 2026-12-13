@@ -1277,7 +1277,7 @@ class ServerWarUiIT {
                 }
                 try(var archive=new java.util.zip.ZipFile(zip.toFile())) {
                     for(JsonNode entry:manifest.path("entries")) {
-                        String logical=entry.path("path").asText();byte[] published;
+                        String logical=entry.path("path").asText();String extension=logical.substring(logical.lastIndexOf('.')+1).toLowerCase(java.util.Locale.ROOT);byte[] published;
                         try(var in=archive.getInputStream(archive.getEntry(logical))){published=in.readAllBytes();}
                         if(previewPaths.contains(logical)) {
                             HttpURLConnection preview=open(port,api+"/jobs/"+id+"/artifacts/view/"+encodeEntry(logical),peer);
