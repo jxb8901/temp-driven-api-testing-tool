@@ -236,7 +236,23 @@ class ServerRuntimeUnifiedRunTest {
                     assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());
                     assertTrue(runtime.events(jobId).after(0).stream().anyMatch(event->"result".equals(event.get("event"))),
                             "The user-facing Case RUN must deliver its Worker result");
-                    JobStore.SuccessfulRunReleaseReceipt receipt=runtime.store.successfulRunReleaseReceipt(jobId);
+                    // Release follows artifact finalization and the deferred release
+                    // retry, so poll for the durable receipt and exact cleanup.
+                    JobStore.SuccessfulRunReleaseReceipt receipt=null;
+                    long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                    while(System.nanoTime()<releaseDeadline) {
+                        receipt=runtime.store.successfulRunReleaseReceipt(jobId);
+                        if(receipt!=null
+                                &&runtime.store.sourceOwnership(jobId).state()
+                                        ==JobSourceSnapshotOwnership.LookupState.RELEASED
+                                &&!Files.exists(data.resolve("managed-sources/managed")
+                                        .resolve(receipt.binding().source().handle()),
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                &&!Files.exists(data.resolve("managed-sources/metadata")
+                                        .resolve(receipt.binding().source().handle()+".json"),
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                        Thread.sleep(20);
+                    }
                     assertNotNull(receipt,"Only a verified PASS with durable finalization may release this owner");
                     assertEquals(jobId,receipt.binding().jobId());
                     String handle=receipt.binding().source().handle();
@@ -269,9 +285,10 @@ class ServerRuntimeUnifiedRunTest {
                     String failedJobId=String.valueOf(failedAccepted.get("jobId"));
                     Map<String,Object> failedResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,failedJobId);
                     assertEquals("FAIL",((Map<?,?>)failedResult.get("job")).get("status"),failedResult.toString());
-                    JobStore.ManagedRunReleaseReceipt failedReceipt=runtime.store.managedRunReleaseReceipt(failedJobId);
+                    JobStore.TerminalReleaseReceipt failedReceipt=runtime.store.terminalRunReleaseReceipt(failedJobId);
                     assertNotNull(failedReceipt,"A completed failing Case must keep its result and release only after verified exit");
                     assertEquals("FAIL",failedReceipt.status());
+                    assertEquals(JobStore.TerminalReleaseReason.WORKER_RESULT,failedReceipt.reason());
                     String failedHandle=failedReceipt.binding().source().handle();
                     assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
                             runtime.store.sourceOwnership(failedJobId).state());

@@ -28,27 +28,48 @@ final class ApprovedExecutionRequest {
     private ApprovedExecutionRequest() { }
 
     static boolean matches(Job job, LiveSourceIdentity.ValidatedExecutionIdentity approval) {
-        if (job == null || job.request == null || job.executionSpec == null || approval == null) return false;
+        return mismatchedFields(job, approval).isEmpty();
+    }
+
+    /** Safe diagnostic for stale validated requests: names mismatched fields, never their values. */
+    static Set<String> mismatchedFields(Job job, LiveSourceIdentity.ValidatedExecutionIdentity approval) {
+        java.util.TreeSet<String> mismatches = new java.util.TreeSet<>();
+        if (job == null || job.request == null || job.executionSpec == null || approval == null)
+            return Set.of("job-or-approval");
         try {
             JsonNode definition = JobExecutionSpec.parse(job.executionSpec).definition();
             String executionType = definition.path("executionType").asText();
-            if (!executionType.equals(Job.executionType(job.command))) return false;
+            if (!executionType.equals(Job.executionType(job.command))) mismatches.add("executionType");
             if (job.request.command != null && !job.request.command.isBlank()
                     && !job.command.equalsIgnoreCase(job.request.command))
-                return false;
+                mismatches.add("command");
             if (job.request.environment == null || job.request.environment.isBlank()
                     || !approval.environment().equals(job.request.environment))
-                return false;
+                mismatches.add("environment");
             if (!approval.packageId().equals(definition.path("packageId").asText())
                     || (definition.hasNonNull("environment")
-                        && !approval.environment().equals(definition.get("environment").asText()))) return false;
+                        && !approval.environment().equals(definition.get("environment").asText())))
+                mismatches.add("approved-definition-identity");
             ObjectNode approved = approvedWorker(definition);
             ObjectNode actual = (ObjectNode) ServerRuntime.JSON.valueToTree(job.request);
-            if (!sameSemanticFields(approved, actual)) return false;
-            return extraSemanticFieldsAbsent(approved, actual);
+            Iterator<Map.Entry<String, JsonNode>> fields = approved.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                if (SERVER_OWNED.contains(field.getKey())) continue;
+                JsonNode value = actual.get(field.getKey());
+                if ((value == null || absent(value)) && absent(field.getValue())) continue;
+                if (value == null || !field.getValue().equals(value)) mismatches.add(field.getKey());
+            }
+            fields = actual.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                if (SERVER_OWNED.contains(field.getKey()) || approved.has(field.getKey())) continue;
+                if (!absent(field.getValue())) mismatches.add("unexpected:" + field.getKey());
+            }
         } catch (Exception unavailable) {
-            return false;
+            mismatches.add("execution-snapshot");
         }
+        return java.util.Collections.unmodifiableSet(mismatches);
     }
 
     private static ObjectNode approvedWorker(JsonNode definition) {
@@ -60,28 +81,6 @@ final class ApprovedExecutionRequest {
         if (definition.has("environment")) worker.set("environment", definition.get("environment").deepCopy());
         if (definition.has("scenario")) worker.set("inlineLoadScenario", definition.get("scenario").deepCopy());
         return worker;
-    }
-
-    private static boolean sameSemanticFields(ObjectNode approved, ObjectNode actual) {
-        Iterator<Map.Entry<String, JsonNode>> fields = approved.fields();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> field = fields.next();
-            if (SERVER_OWNED.contains(field.getKey())) continue;
-            JsonNode value = actual.get(field.getKey());
-            if ((value == null || absent(value)) && absent(field.getValue())) continue;
-            if (value == null || !field.getValue().equals(value)) return false;
-        }
-        return true;
-    }
-
-    private static boolean extraSemanticFieldsAbsent(ObjectNode approved, ObjectNode actual) {
-        Iterator<Map.Entry<String, JsonNode>> fields = actual.fields();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> field = fields.next();
-            if (SERVER_OWNED.contains(field.getKey()) || approved.has(field.getKey())) continue;
-            if (!absent(field.getValue())) return false;
-        }
-        return true;
     }
 
     private static boolean absent(JsonNode value) {

@@ -136,24 +136,25 @@ class ManagedSourceStartupRecoveryTest {
             assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
             assertEquals(7, worker.exitValue());
             assertTrue(job.processFence.awaitStopped(5_000));
-            assertTrue(job.processFence.confirmedTermination(job.workerPid, job.workerStartTime),
+            assertTrue(job.processFence.confirmedStopped(job.workerPid, job.workerStartTime),
                     "processFence stopped="+job.processFence.stopped()+", identities="+job.processFence.identities()
                             +", pid="+job.workerPid+", start="+job.workerStartTime);
             assertFalse(jobs.workerMayBeAlive(job.id));
             assertTrue(sources.releaseTerminalRun(jobs, job), "finalization="+jobs.sourceResultFinalization(job.id)
                     +", ownership="+jobs.sourceOwnership(job.id).state()+", workerAlive="+jobs.workerMayBeAlive(job.id)
                     +", status="+job.status+", exit="+job.exitCode+", result="+job.resultReceived
-                    +", fence="+job.processFence.confirmedTermination(job.workerPid,job.workerStartTime));
-            JobStore.ManagedRunReleaseReceipt receipt = jobs.managedRunReleaseReceipt(job.id);
+                    +", fence="+job.processFence.confirmedStopped(job.workerPid,job.workerStartTime));
+            JobStore.TerminalReleaseReceipt receipt = jobs.terminalRunReleaseReceipt(job.id);
             assertNotNull(receipt);
             assertEquals("FAIL", receipt.status());
             assertEquals(7, receipt.exitCode());
+            assertEquals(JobStore.TerminalReleaseReason.WORKER_RESULT, receipt.reason());
             assertFalse(Files.exists(root.resolve("managed").resolve(candidate.handle()),
                     java.nio.file.LinkOption.NOFOLLOW_LINKS));
         }
         try (JobStore reopened = new JobStore(config)) {
             assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED, reopened.sourceOwnership(JOB_ID).state());
-            assertEquals("FAIL", reopened.managedRunReleaseReceipt(JOB_ID).status());
+            assertEquals("FAIL", reopened.terminalRunReleaseReceipt(JOB_ID).status());
         }
     }
 
@@ -183,20 +184,20 @@ class ManagedSourceStartupRecoveryTest {
 
             job.workerSpawnStartedNanos = 0;
             boolean released=sources.releaseTerminalRun(jobs, job);
-            JobStore.ManagedRunReleaseReceipt releaseReceipt=jobs.managedRunReleaseReceipt(job.id);
+            JobStore.TerminalReleaseReceipt releaseReceipt=jobs.terminalRunReleaseReceipt(job.id);
             assertTrue(released, "A queued cancellation with no launch attempt has a safe cleanup boundary; ownership="
                     +jobs.sourceOwnership(job.id).state()
-                    +", receipt="+(releaseReceipt==null?"null":releaseReceipt.status()+"/"+releaseReceipt.workerPid())
+                    +", receipt="+(releaseReceipt==null?"null":releaseReceipt.status()+"/"+releaseReceipt.reason())
                     +", finalized="+jobs.sourceResultFinalization(job.id)+", workerAlive="+jobs.workerMayBeAlive(job.id));
-            JobStore.ManagedRunReleaseReceipt receipt = releaseReceipt;
+            JobStore.TerminalReleaseReceipt receipt = releaseReceipt;
             assertNotNull(receipt);
             assertEquals("CANCELLED", receipt.status());
-            assertNull(receipt.workerPid());
+            assertEquals(JobStore.TerminalReleaseReason.NEVER_DISPATCHED, receipt.reason());
             assertFalse(Files.exists(root.resolve("managed").resolve(candidate.handle()),
                     java.nio.file.LinkOption.NOFOLLOW_LINKS));
         }
         try (JobStore reopened = new JobStore(config)) {
-            JobStore.ManagedRunReleaseReceipt receipt = reopened.managedRunReleaseReceipt(JOB_ID);
+            JobStore.TerminalReleaseReceipt receipt = reopened.terminalRunReleaseReceipt(JOB_ID);
             assertNotNull(receipt);
             assertEquals("CANCELLED", receipt.status());
         }
@@ -523,6 +524,280 @@ class ManagedSourceStartupRecoveryTest {
             assertTrue(recovered.get(0).diagnostic().contains("retained"));
             assertEquals(ManagedSourcePromotionStore.State.OWNED, store.inspect(candidate.handle()).state());
         }
+    }
+
+    @Test void failedRunReleasesAfterVerifiedExitAndFinalization() throws Exception {
+        assumeLinuxProcessInspection();
+        var setup = terminalSetup("fail-release");
+        try (JobStore jobs = new JobStore(setup.config())) {
+            Job job = recordOwned(setup, jobs);
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 3").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            job.processFence = new WorkerProcessFence(worker);
+            jobs.rememberWorkerProcesses(job.id, job.processFence.identities());
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            job.resultReceived = true;
+            job.resultJson = "{\"status\":\"FAIL\"}";
+            job.status = "FAIL";
+            job.exitCode = worker.exitValue();
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            assertFalse(setup.sources().releaseTerminalRun(jobs, job),
+                    "artifact finalization must precede durable release");
+            assertTrue(Files.isDirectory(setup.tree()));
+            jobs.artifactRecoveryNeeded(job.id, false);
+            assertTrue(setup.sources().releaseTerminalRun(jobs, job));
+            assertFalse(Files.exists(setup.tree()));
+            var receipt = jobs.terminalRunReleaseReceipt(job.id);
+            assertNotNull(receipt);
+            assertEquals("FAIL", receipt.status());
+            assertEquals(JobStore.TerminalReleaseReason.WORKER_RESULT, receipt.reason());
+            assertEquals(3, receipt.exitCode());
+            assertTrue(setup.sources().releaseTerminalRun(jobs, job), "release is idempotent");
+        }
+    }
+
+    @Test void errorAndNeverDispatchedCancelReleaseWithTheirEvidence() throws Exception {
+        assumeLinuxProcessInspection();
+        var errorSetup = terminalSetup("error-release");
+        try (JobStore jobs = new JobStore(errorSetup.config())) {
+            Job job = recordOwned(errorSetup, jobs);
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 7").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            job.processFence = new WorkerProcessFence(worker);
+            jobs.rememberWorkerProcesses(job.id, job.processFence.identities());
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            job.status = "ERROR";
+            job.exitCode = worker.exitValue();
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+            assertTrue(errorSetup.sources().releaseTerminalRun(jobs, job));
+            assertFalse(Files.exists(errorSetup.tree()));
+            assertEquals(JobStore.TerminalReleaseReason.WORKER_TERMINATED,
+                    jobs.terminalRunReleaseReceipt(job.id).reason());
+        }
+
+        var cancelSetup = terminalSetup("queued-cancel-release");
+        try (JobStore jobs = new JobStore(cancelSetup.config())) {
+            Job job = recordOwned(cancelSetup, jobs);
+            job.status = "CANCELLED";
+            job.exitCode = 143;
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+            job.workerSpawnStartedNanos = 1;
+            assertFalse(cancelSetup.sources().releaseTerminalRun(jobs, job),
+                    "A launch attempt without a process identity is ambiguous and must retain the source");
+            assertTrue(Files.isDirectory(cancelSetup.tree()));
+            job.workerSpawnStartedNanos = 0;
+            assertTrue(cancelSetup.sources().releaseTerminalRun(jobs, job),
+                    "queued cancel proven in-process releases without a Worker");
+            assertFalse(Files.exists(cancelSetup.tree()));
+            assertEquals(JobStore.TerminalReleaseReason.NEVER_DISPATCHED,
+                    jobs.terminalRunReleaseReceipt(job.id).reason());
+        }
+    }
+
+    @Test void startupInitiatesTerminalReleaseButNeverInfersNonDispatch() throws Exception {
+        assumeLinuxProcessInspection();
+        var setup = terminalSetup("startup-terminal-release");
+        try (JobStore jobs = new JobStore(setup.config())) {
+            Job job = recordOwned(setup, jobs);
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 5").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            jobs.rememberWorkerProcesses(job.id,
+                    List.of(new WorkerProcessFence.ProcessIdentity(job.workerPid, job.workerStartTime)));
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            job.resultReceived = true;
+            job.resultJson = "{\"status\":\"FAIL\"}";
+            job.status = "FAIL";
+            job.exitCode = worker.exitValue();
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+            // Crash before any release receipt: startup must initiate and clean up.
+        }
+        try (JobStore reopened = new JobStore(setup.config())) {
+            var restarted = new ManagedSourcePromotionStore(setup.root());
+            var reconciled = restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened));
+            assertEquals(1, reconciled.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASED, reconciled.get(0).state());
+            assertFalse(Files.exists(setup.tree()));
+            assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                    reopened.sourceOwnership(JOB_ID).state());
+        }
+
+        var queued = terminalSetup("startup-queued-retained");
+        try (JobStore jobs = new JobStore(queued.config())) {
+            Job job = recordOwned(queued, jobs);
+            job.status = "CANCELLED";
+            job.exitCode = 143;
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+        }
+        try (JobStore reopened = new JobStore(queued.config())) {
+            var restarted = new ManagedSourcePromotionStore(queued.root());
+            var reconciled = restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened));
+            assertEquals(1, reconciled.size());
+            assertEquals(ManagedSourcePromotionStore.State.OWNED, reconciled.get(0).state(),
+                    "pid absence after restart never proves non-dispatch");
+            assertTrue(Files.isDirectory(queued.tree()));
+        }
+    }
+
+    @Test void periodicRetryCompletesInterruptedReleaseWithoutRestart() throws Exception {
+        assumeLinuxProcessInspection();
+        var setup = terminalSetup("periodic-release-retry");
+        Path metadata = setup.root().resolve("metadata");
+        Path manifestFile = metadata.resolve(setup.candidate().handle() + ".json");
+        java.util.Set<PosixFilePermission> originalPermissions = Files.getPosixFilePermissions(metadata);
+        try (JobStore jobs = new JobStore(setup.config())) {
+            Job job = recordOwned(setup, jobs);
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 0").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            job.processFence = new WorkerProcessFence(worker);
+            jobs.rememberWorkerProcesses(job.id, job.processFence.identities());
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            job.resultReceived = true;
+            job.resultJson = "{\"status\":\"PASS\"}";
+            job.status = "PASS";
+            job.exitCode = 0;
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+            assertTrue(jobs.releaseSuccessfulRunSource(job,
+                    jobs.sourceOwnershipRow(job.id).requestSummary()));
+            assertTrue(Files.deleteIfExists(setup.tree().resolve("package/templates/use.yaml")));
+            var manifest = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    ServerRuntime.JSON.readTree(Files.readAllBytes(manifestFile));
+            manifest.put("state", "RELEASING");
+            Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
+            ManagedSourcePromotionStore.forceDirectoryStrict(metadata);
+
+            var retrying = new ManagedSourcePromotionStore(setup.root(), ignored ->
+                    Files.setPosixFilePermissions(metadata, Set.of(PosixFilePermission.OWNER_READ,
+                            PosixFilePermission.OWNER_EXECUTE)));
+            try {
+                var first = retrying.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
+                assertEquals(1, first.size());
+                assertEquals(ManagedSourcePromotionStore.State.RELEASING, first.get(0).state(),
+                        "transient manifest-deletion failure retains the candidate for retry");
+                assertTrue(Files.exists(manifestFile));
+            } finally {
+                Files.setPosixFilePermissions(metadata, originalPermissions);
+            }
+            var second = retrying.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, second.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASED, second.get(0).state(),
+                    "the next periodic retry completes cleanup without a restart");
+            assertFalse(Files.exists(setup.tree()));
+            assertFalse(Files.exists(manifestFile));
+            assertTrue(retrying.reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of()).isEmpty(),
+                    "completed cleanup is idempotent: later cycles see nothing");
+        }
+    }
+
+    @Test void periodicRetryInitiatesTerminalReleaseOnlyAfterFinalization() throws Exception {
+        assumeLinuxProcessInspection();
+        var setup = terminalSetup("periodic-terminal-release");
+        try (JobStore jobs = new JobStore(setup.config())) {
+            Job job = recordOwned(setup, jobs);
+            assertTrue(setup.sources().reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of()).isEmpty(),
+                    "an active OWNED Job is never verified or released by periodic retry");
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 5").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            jobs.rememberWorkerProcesses(job.id,
+                    List.of(new WorkerProcessFence.ProcessIdentity(job.workerPid, job.workerStartTime)));
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            job.resultReceived = true;
+            job.resultJson = "{\"status\":\"FAIL\"}";
+            job.status = "FAIL";
+            job.exitCode = worker.exitValue();
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            assertTrue(setup.sources().reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of()).isEmpty(),
+                    "terminal evidence without artifact finalization is retained, not released");
+            assertTrue(Files.isDirectory(setup.tree()));
+            jobs.artifactRecoveryNeeded(job.id, false);
+            var retried = setup.sources().reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, retried.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASED, retried.get(0).state());
+            assertFalse(Files.exists(setup.tree()));
+            assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                    jobs.sourceOwnership(JOB_ID).state());
+        }
+    }
+
+    @Test void periodicRetryRetainsConflictAndQuarantineWithoutDeleting() throws Exception {
+        var setup = terminalSetup("periodic-conflict-retained");
+        Path manifestFile = setup.root().resolve("metadata")
+                .resolve(setup.candidate().handle() + ".json");
+        try (JobStore jobs = new JobStore(setup.config())) {
+            recordOwned(setup, jobs);
+            var manifest = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    ServerRuntime.JSON.readTree(Files.readAllBytes(manifestFile));
+            manifest.put("state", "RELEASING");
+            Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
+            var conflict = setup.sources().reconcileRetainedCleanup(ignored ->
+                    new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                            ManagedSourcePromotionStore.DurableOwnershipState.CONFLICT, null), Set.of());
+            assertEquals(1, conflict.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASING, conflict.get(0).state(),
+                    "periodic retry retains conflicting authorized cleanup for a later cycle");
+            assertTrue(Files.isDirectory(setup.tree()),
+                    "conflicting evidence must retain the tree");
+            manifest = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    ServerRuntime.JSON.readTree(Files.readAllBytes(manifestFile));
+            manifest.put("state", "QUARANTINED");
+            Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
+            var again = setup.sources().reconcileRetainedCleanup(
+                    new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, again.size());
+            assertEquals(ManagedSourcePromotionStore.State.QUARANTINED, again.get(0).state(),
+                    "quarantine is a bounded diagnostic wedge, never silent deletion");
+            assertTrue(Files.isDirectory(setup.tree()));
+            assertTrue(Files.exists(manifestFile));
+        }
+    }
+
+    private record TerminalSetup(Fixture fixture, ServerConfig config, Path root,
+                                 ManagedSourcePromotionStore sources,
+                                 ManagedSourcePromotionStore.FinalizedCandidate candidate,
+                                 LiveSourceIdentity.ValidatedExecutionIdentity approval,
+                                 com.fasterxml.jackson.databind.node.ObjectNode definition,
+                                 Path tree) { }
+
+    private TerminalSetup terminalSetup(String suffix) throws Exception {
+        Fixture fixture = fixture(temp.resolve(suffix));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ServerConfig config = config(suffix);
+        Path root = config.dataDir.resolve("managed-sources");
+        var sources = new ManagedSourcePromotionStore(root);
+        var candidate = promote(fixture, sources, approval);
+        return new TerminalSetup(fixture, config, root, sources, candidate, approval, definition,
+                root.resolve("managed").resolve(candidate.handle()));
+    }
+
+    private Job recordOwned(TerminalSetup setup, JobStore jobs) throws Exception {
+        Job job = job(setup.config(), setup.definition());
+        String summary = "{\"environment\":\"SIT\"}";
+        var port = new ManagedSourceOwnershipPort(setup.sources(), setup.candidate(), setup.approval(),
+                setup.fixture().context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+        JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                port, jobs, binding(setup.candidate()), job, summary, Set.of());
+        return job;
     }
 
     private static JobSourceSnapshotOwnership.Binding binding(

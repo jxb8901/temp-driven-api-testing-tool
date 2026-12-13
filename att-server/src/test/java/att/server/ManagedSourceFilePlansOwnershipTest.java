@@ -119,7 +119,13 @@ class ManagedSourceFilePlansOwnershipTest {
         var expected = runDefinition();
         expected.put("environment", "SIT").putObject("options").put("debug", false);
         assertEquals(expected, definition);
-        assertTrue(ApprovedExecutionRequest.matches(job(config, definition), approval(fixture, definition)));
+        var approvedJob = job(config, definition);
+        var approvedIdentity = approval(fixture, definition);
+        assertTrue(ApprovedExecutionRequest.mismatchedFields(approvedJob, approvedIdentity).isEmpty());
+        assertTrue(ApprovedExecutionRequest.matches(approvedJob, approvedIdentity));
+        approvedJob.request.caseIds = List.of("suite.C2");
+        assertTrue(ApprovedExecutionRequest.mismatchedFields(approvedJob, approvedIdentity).contains("caseIds"),
+                "Safe mismatch diagnostics name the changed semantic field without exposing its value");
         for (String field : List.of("environment", "packageId")) {
             var conflict = definition.deepCopy().put(field, "other");
             assertFalse(ApprovedExecutionRequest.matches(job(config, conflict), approval(fixture, conflict)));

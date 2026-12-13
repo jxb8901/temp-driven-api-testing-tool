@@ -273,6 +273,32 @@ final class ManagedSourcePromotionStore {
     }
 
     /**
+     * Returns the canonical tree of one exact promoted candidate that is still
+     * {@code PENDING_DB}, for the pre-admission Worker isolation probe only. This
+     * grants no ownership or dispatch authority: the manifest must still match the
+     * candidate's Job, source digest and file-plan identity exactly, and admission
+     * must still record durable H2 ownership before any Job can be queued.
+     */
+    Path candidateTreeForIsolationProbe(FinalizedCandidate candidate) throws IOException {
+        Objects.requireNonNull(candidate, "managed candidate");
+        requireHandle(candidate.handle());
+        return withLock(() -> {
+            ManifestSnapshot manifest = readManifestUnlocked(candidate.handle());
+            if (manifest.state() != State.PENDING_DB
+                    || !candidate.jobId().equals(manifest.jobId())
+                    || !candidate.handle().equals(manifest.handle())
+                    || !candidate.sourceDigest().equals(manifest.sourceDigest())
+                    || !Objects.equals(candidate.filePlansSha256(), manifest.filePlansSha256())
+                    || candidate.filePlansSize() != manifest.filePlansSize())
+                throw new IOException("Managed candidate is not pending durable ownership");
+            Path tree = managedDirectory.resolve(candidate.handle());
+            if (Files.isSymbolicLink(tree) || !Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Pending managed-source tree is unavailable");
+            return tree.toRealPath();
+        });
+    }
+
+    /**
      * Durably promotes one already verified capture using one same-filesystem atomic rename.
      * The manifest becomes PENDING_DB before this method returns; it never claims DB ownership.
      */
@@ -488,6 +514,26 @@ final class ManagedSourcePromotionStore {
      */
     interface StartupOwnershipPort {
         DurableOwnershipLookup lookup(ManifestSnapshot manifest) throws Exception;
+
+        /**
+         * Writes the durable terminal release receipt for an OWNED candidate whose Job
+         * row is already terminal with dispatched-worker evidence, when the previous
+         * process died before releasing. Default: never initiate at startup.
+         */
+        default boolean initiateTerminalRelease(ManifestSnapshot manifest) throws Exception {
+            return false;
+        }
+
+        /**
+         * Cheap periodic-retry gate for an OWNED candidate: true only when the durable
+         * Job row is already terminal, artifact finalization is complete, and no worker
+         * may be alive, so a retry may hash/verify the tree and initiate release.
+         * Active Jobs must return false; periodic retry never verifies a live tree.
+         * Default: never a candidate.
+         */
+        default boolean terminalReleaseCandidate(ManifestSnapshot manifest) throws Exception {
+            return false;
+        }
     }
 
     record StartupRecovery(String handle, String jobId, State state, String diagnostic) { }
@@ -510,7 +556,57 @@ final class ManagedSourcePromotionStore {
         return List.copyOf(recovered);
     }
 
+    /**
+     * Periodic in-process retry of retained managed-source cleanup, so a transient
+     * failure (manifest deletion, artifact finalization completing after startup, a
+     * stale Job interrupted after the startup reconcile) does not wait for the next
+     * restart. Every attempt re-reads the manifest and H2 evidence through the same
+     * reconcileOne path as startup: RELEASING/RELEASED candidates must still present
+     * the exact durable release receipt, and OWNED candidates are attempted only
+     * when the port proves the Job is terminal, finalized, and quiescent. Active,
+     * pending, preparing, and quarantined candidates are never deleted, hashed, or
+     * dispatched here; they are reported as retained diagnostics only. Safe to call
+     * repeatedly: completed cleanup removes the manifest, so later calls see nothing.
+     */
+    List<StartupRecovery> reconcileRetainedCleanup(StartupOwnershipPort h2,
+            java.util.Set<String> activeJobIds) throws IOException {
+        Objects.requireNonNull(h2, "startup ownership port");
+        ManifestEnumeration enumeration = listManifests();
+        List<StartupRecovery> recovered = new ArrayList<>();
+        for (ManifestIssue issue : enumeration.issues())
+            recovered.add(new StartupRecovery(issue.entryName(), null, null,
+                    "Unreadable managed-source metadata was retained"));
+        for (ManifestSnapshot listed : enumeration.manifests()) {
+            boolean attempt = listed.state() == State.RELEASING
+                    || listed.state() == State.RELEASED;
+            if (!attempt && listed.state() == State.OWNED
+                    && !activeJobIds.contains(listed.jobId())) {
+                try { attempt = h2.terminalReleaseCandidate(listed); }
+                catch (Exception unavailable) { attempt = false; }
+            }
+            if (!attempt) {
+                if (listed.state() == State.QUARANTINED)
+                    recovered.add(new StartupRecovery(listed.handle(), listed.jobId(),
+                            listed.state(),
+                            "Quarantined managed-source candidate retained for operator reconciliation"));
+                continue;
+            }
+            try {
+                recovered.add(reconcileOne(listed.handle(), h2, true));
+            } catch (IOException | RuntimeException failed) {
+                recovered.add(new StartupRecovery(listed.handle(), listed.jobId(), listed.state(),
+                        "Managed-source cleanup retry failed for this entry and the candidate was retained"));
+            }
+        }
+        return List.copyOf(recovered);
+    }
+
     private StartupRecovery reconcileOne(String handle, StartupOwnershipPort h2) throws IOException {
+        return reconcileOne(handle, h2, false);
+    }
+
+    private StartupRecovery reconcileOne(String handle, StartupOwnershipPort h2,
+            boolean periodicRetry) throws IOException {
         return withLock(() -> {
             ManifestSnapshot current = readManifestUnlocked(handle);
             if (current.state() == State.PREPARING || current.state() == State.QUARANTINED)
@@ -557,6 +653,10 @@ final class ManagedSourcePromotionStore {
                     || (current.state() == State.OWNED && lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED)
                     || ((current.state() == State.RELEASING || current.state() == State.RELEASED)
                     && lookup.state() != DurableOwnershipState.UNKNOWN)) {
+                if (periodicRetry && (current.state() == State.RELEASING
+                        || current.state() == State.RELEASED))
+                    return new StartupRecovery(handle, current.jobId(), current.state(),
+                            "Authorized managed-source cleanup evidence conflicts; candidate retained for retry");
                 writeManifest(copyState(current, State.QUARANTINED, current.managedTreePresent()));
                 return new StartupRecovery(handle, current.jobId(), State.QUARANTINED,
                         "Managed-source ownership conflicts with the durable Job binding");
@@ -574,6 +674,29 @@ final class ManagedSourcePromotionStore {
                 if (current.state() == State.PENDING_DB) writeManifest(copyOwned(current, intent));
                 else if (!sameDigest(current.admissionIntentDigest(), intent.admissionIntentDigest()))
                     throw new IOException("Owned manifest is bound to a different admission intent");
+                boolean initiated = false;
+                if (current.state() == State.OWNED) {
+                    try { initiated = h2.initiateTerminalRelease(current); }
+                    catch (Exception unavailable) {
+                        return new StartupRecovery(handle, current.jobId(), State.OWNED,
+                                "Terminal managed-source release could not be initiated; candidate retained for retry");
+                    }
+                }
+                if (initiated) {
+                    // Receipt is durable now; finish through the same RELEASING path a
+                    // restart after an in-process release would take.
+                    ManifestSnapshot releasing = copyState(current, State.RELEASING,
+                            current.managedTreePresent());
+                    writeManifest(releasing);
+                    try {
+                        cleanupReleasedCandidate(releasing);
+                        return new StartupRecovery(handle, current.jobId(), State.RELEASED,
+                                "Terminal managed-source cleanup completed at startup");
+                    } catch (IOException incompleteCleanup) {
+                        return new StartupRecovery(handle, current.jobId(), State.RELEASING,
+                                "Authorized managed-source cleanup is incomplete; candidate retained for retry");
+                    }
+                }
                 return new StartupRecovery(handle, current.jobId(), State.OWNED,
                         "Managed-source ownership reconciled without dispatch");
             } catch (IOException invalid) {
@@ -709,19 +832,24 @@ final class ManagedSourcePromotionStore {
      * Never infer process quiescence from a terminal row alone.
      */
     boolean releaseSuccessfulRun(JobStore jobs, Job job) throws IOException {
-        if(job==null||!"PASS".equals(job.status)||!Integer.valueOf(0).equals(job.exitCode))return false;
-        return releaseTerminalRun(jobs,job);
+        return job != null && "PASS".equals(job.status) && releaseTerminalRun(jobs, job);
     }
 
-    /** Release any terminal local RUN after a verified sandbox exit or a provable prelaunch stop. */
-    boolean releaseTerminalRun(JobStore jobs,Job job) throws IOException {
+    /**
+     * Durable terminal release for every managed RUN outcome. The evidence reason is
+     * derived from the Job's terminal state: a received Worker result (PASS/FAIL/INVALID),
+     * a dispatched Worker that terminated without one (ERROR/CANCELLED, including launch
+     * failure after spawn and running cancel), or a Job that was never dispatched
+     * (queued cancel / pre-launch rejection, proven in-process by the absence of any
+     * process, fence or worker identity). Unknown or conflicting evidence retains the
+     * tree; deletion only ever follows the durable H2 receipt.
+     */
+    boolean releaseTerminalRun(JobStore jobs, Job job) throws IOException {
         if (jobs == null || job == null || job.id == null || !job.terminal()) return false;
-        WorkerProcessFence fence=job.processFence;
-        boolean workerNeverStarted=job.workerSpawnStartedNanos==0&&fence==null&&job.process==null
-                &&job.workerPid==null&&job.workerStartTime==null;
-        boolean verifiedExit=fence!=null&&job.workerPid!=null&&job.workerStartTime!=null
-                &&fence.confirmedTermination(job.workerPid,job.workerStartTime);
-        if(!workerNeverStarted&&!verifiedExit)return false;
+        JobStore.TerminalReleaseEvidence evidence = terminalEvidence(job);
+        if (evidence == null) return false;
+        if (evidence.workerPid() != null
+                && (job.processFence == null || !job.processFence.stopped())) return false;
         return withLock(() -> {
             synchronized (jobs) {
                 try {
@@ -743,25 +871,54 @@ final class ManagedSourcePromotionStore {
                     Path tree = managedDirectory.resolve(handle);
                     if (!tree.equals(tree.toRealPath()) || !metadataDirectory.equals(metadataDirectory.toRealPath()))
                         return false;
-                    verifyCapturedTree(current, intent, approval);
-                    try (var entries = Files.list(tree)) {
-                        if (entries.count() != (current.filePlansSha256() == null ? 2 : 3)) return false;
+                    // A received result (and a never-mounted tree) must still match the
+                    // approved bytes exactly. A terminated Worker may have been killed
+                    // mid-write to its output, but the source mount is read-only; for
+                    // that reason identity, terminal state and quiescence authorize
+                    // deletion without re-hashing a possibly disturbed tree.
+                    if (evidence.reason() != JobStore.TerminalReleaseReason.WORKER_TERMINATED) {
+                        verifyCapturedTree(current, intent, approval);
+                        try (var entries = Files.list(tree)) {
+                            if (entries.count() != (current.filePlansSha256() == null ? 2 : 3)) return false;
+                        }
                     }
                     String summary = jobs.sourceOwnershipRow(job.id).requestSummary();
-                    if (!jobs.releaseTerminalRunSource(job,summary,workerNeverStarted)) return false;
+                    if (!jobs.releaseTerminalRunSource(job, summary, evidence)) return false;
                     return resumeReleasedCleanup(jobs, job.id);
                 } catch (Exception failure) {
-                    throw new IOException("Managed RUN release could not be completed", failure);
+                    throw new IOException("Managed terminal RUN release could not be completed", failure);
                 }
             }
         });
+    }
+
+    private static JobStore.TerminalReleaseEvidence terminalEvidence(Job job) {
+        JobStore.TerminalReleaseReason reason;
+        if (job.workerPid != null) {
+            reason = job.resultReceived
+                    ? JobStore.TerminalReleaseReason.WORKER_RESULT
+                    : JobStore.TerminalReleaseReason.WORKER_TERMINATED;
+            // A result-bearing terminal status without a received result is not
+            // result evidence; it can only release as a terminated Worker when the
+            // status itself is ERROR/CANCELLED, which the matrix enforces.
+            if (!job.resultReceived && ("PASS".equals(job.status) || "FAIL".equals(job.status)
+                    || "INVALID".equals(job.status))) return null;
+        } else {
+            if (job.workerSpawnStartedNanos != 0 || job.process != null || job.processFence != null
+                    || job.resultReceived) return null;
+            reason = JobStore.TerminalReleaseReason.NEVER_DISPATCHED;
+        }
+        var evidence = new JobStore.TerminalReleaseEvidence(reason, job.status, job.exitCode,
+                job.workerPid, job.workerStartTime);
+        return JobStore.validTerminalEvidence(reason, job.status, job.exitCode,
+                job.resultJson != null, job.workerPid, job.workerStartTime) ? evidence : null;
     }
 
     /** Completes or retries cleanup only from the exact H2 RELEASED receipt. */
     private boolean resumeReleasedCleanup(JobStore jobs, String jobId) throws Exception {
         if (jobs.sourceOwnership(jobId).state() != JobSourceSnapshotOwnership.LookupState.RELEASED)
             return false;
-        JobStore.ManagedRunReleaseReceipt receipt = jobs.managedRunReleaseReceipt(jobId);
+        JobStore.TerminalReleaseReceipt receipt = jobs.terminalRunReleaseReceipt(jobId);
         if (receipt == null || !jobId.equals(receipt.binding().jobId())) return false;
         if (jobs.workerMayBeAlive(jobId)
                 || jobs.sourceResultFinalization(jobId) != JobSourceSnapshotOwnership.ResultFinalization.COMPLETE)
