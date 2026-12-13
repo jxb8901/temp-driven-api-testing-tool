@@ -134,16 +134,18 @@ public class WorkerRequest {
     public String inspectionResourceId;
     public String inspectionTargetId;
     public String draftResourceId;
+    /** Retained for decoding older private Worker requests; no Worker dispatch accepts authoring-source. */
+    @Deprecated
+    public String authoringSourceKind;
+    @Deprecated
+    public String authoringResourceType;
+    @Deprecated
+    public String authoringSourceSelector;
     public String inspectionQuery;
     public String inspectionSort;
     public String inspectionDirection;
     /** Bounded editor-owned Test Case YAML used only by the read-only native-case preview inspection. */
     public String nativeCasePreviewSource;
-    /** Internal Server-authorized lossless source read; never populated from an untrusted public body. */
-    public String authoringSourceKind;
-    public String authoringResourceType;
-    /** Closed selector for an indexed Testcase-authored source, such as its workbook sidecar. */
-    public String authoringSourceSelector;
     public Integer inspectionOffset;
     public Integer inspectionLimit;
     /** Canonical execution-bound revision identity. For managed v3 it is the approved mounted source digest. */
