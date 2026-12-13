@@ -370,7 +370,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (!java.util.Arrays.asList("name", "type", "logicalId", "state").contains(sort)) throw new IllegalArgumentException("Unsupported resource sort field");
         if (!"asc".equals(direction) && !"desc".equals(direction)) throw new IllegalArgumentException("Resource sort direction must be asc or desc");
         Index index = index();
-        if (expectedRevisionDigest != null && !expectedRevisionDigest.equals(index.revisionDigest))
+        if (expectedRevisionDigest != null && !expectedRevisionDigest.equals(index.cursorDigest))
             throw new StaleResourceCursorException();
         if ("list".equals(action)) return page(index, type, query, offset, limit, sort, direction);
         if ("file-index".equals(action)) return fileIndex(index, query, offset, limit);
@@ -484,9 +484,9 @@ public final class PackageResourceInspector implements AutoCloseable {
         result.put("items", new ArrayList<Map<String, Object>>(matches.subList(start, end)));
         result.put("total", Integer.valueOf(matches.size()));
         result.put("nextOffset", end < matches.size() ? Integer.valueOf(end) : null);
-        result.put("packageRevision", index.revisionDigest);
+        result.put("packageRevision", index.cursorDigest);
         result.put("coverage", new LinkedHashMap<String, Object>(snapshot.coverage));
-        result.put("revisionDigest", index.revisionDigest);
+        result.put("revisionDigest", index.cursorDigest);
         return result;
     }
 
@@ -715,7 +715,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         result.put("total", matches.size());
         result.put("nextOffset", end < matches.size() ? Integer.valueOf(end) : null);
         result.put("diagnostics", index.diagnostics);
-        result.put("revisionDigest", index.revisionDigest);
+        result.put("revisionDigest", index.cursorDigest);
         return bounded(result);
     }
 
@@ -751,7 +751,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         List<String> actionOrder = explicitActionOrder(resource.definition);
         if (actionOrder != null) result.put("actionOrder", actionOrder);
         result.put("diagnostics", resource.diagnostics);
-        result.put("revisionDigest", index.revisionDigest);
+        result.put("revisionDigest", index.cursorDigest);
         return bounded(result);
     }
 
@@ -785,7 +785,7 @@ public final class PackageResourceInspector implements AutoCloseable {
     private Map<String, Object> source(Index index, Resource resource) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("resource", summary(resource, index));
-        result.put("revisionDigest", index.revisionDigest);
+        result.put("revisionDigest", index.cursorDigest);
         if (resource.yamlSource != null) {
             if (!sourceAllowed(resource)) {
                 result.put("available", Boolean.FALSE);
@@ -923,7 +923,7 @@ public final class PackageResourceInspector implements AutoCloseable {
             result.put("fileReferences", nested.items);
             result.put("fileReferencesTruncated", Boolean.valueOf(nested.truncated));
             result.put("fileReferencesUnavailable", Boolean.valueOf(nested.unavailable));
-            result.put("revisionDigest", index.revisionDigest);
+            result.put("revisionDigest", index.cursorDigest);
             return bounded(result);
         } catch (ResourceNotFoundException missing) {
             throw missing;
@@ -932,14 +932,14 @@ public final class PackageResourceInspector implements AutoCloseable {
             result.put("resource", summary(resource, index));
             result.put("available", Boolean.FALSE);
             result.put("reason", "size-limit");
-            result.put("revisionDigest", index.revisionDigest);
+            result.put("revisionDigest", index.cursorDigest);
             return bounded(result);
         } catch (CharacterCodingException binary) {
             Map<String, Object> result = new LinkedHashMap<String, Object>();
             result.put("resource", summary(resource, index));
             result.put("available", Boolean.FALSE);
             result.put("reason", "binary");
-            result.put("revisionDigest", index.revisionDigest);
+            result.put("revisionDigest", index.cursorDigest);
             return bounded(result);
         } catch (Exception unavailable) {
             throw new ResourceNotFoundException();
@@ -1448,7 +1448,7 @@ public final class PackageResourceInspector implements AutoCloseable {
             index.packageManifestDigest=manifest.digest();
             Map<Path,FileStamp> sharedConfigStamps=sharedConfigFileStamps(index.sharedConfigFiles);
             Map<Path,FileStamp> sourceStampsBefore = cacheEnabled ? indexedFileStamps(index, manifest) : Collections.<Path,FileStamp>emptyMap();
-            index.revisionDigest = digestFiles(index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
+            index.revisionDigest = digestFiles(index, index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
             Map<Path,FileStamp> sourceStampsAfter = cacheEnabled ? indexedFileStamps(index, manifest) : Collections.<Path,FileStamp>emptyMap();
             boolean manifestStable = !cacheEnabled || manifest.digest().equals(att.config.PackageConfig.load(packageRoot).digest());
             index.cacheSnapshotSupported = !cacheEnabled || sourceStampsBefore != null && sourceStampsAfter != null;
@@ -1521,7 +1521,8 @@ public final class PackageResourceInspector implements AutoCloseable {
     /** Returns a safe, fixed-target Debug form projection and its private package revision. */
     public Map<String, Object> inspectDebugForm(String type, String resourceId, String expectedRevisionDigest) throws Exception {
         Index index = index();
-        requireExpectedRevision(index, expectedRevisionDigest);
+        // A form can be opened from an Explorer cursor or a pinned execution.
+        if (!index.cursorDigest.equals(expectedRevisionDigest)) requireExpectedRevision(index, expectedRevisionDigest);
         Resource resource = index.byId.get(resourceId);
         if (resource == null || !debuggable(resource.type) || !resource.type.equals(type) || !"ready".equals(resource.state))
             throw new ResourceNotFoundException();
@@ -1541,7 +1542,8 @@ public final class PackageResourceInspector implements AutoCloseable {
     public Map<String, Object> inspectQuickLoadForm(String type, String resourceId, String model,
                                                     String expectedRevisionDigest) throws Exception {
         Index index = index();
-        requireExpectedRevision(index, expectedRevisionDigest);
+        // A form can be opened from an Explorer cursor or a pinned execution.
+        if (!index.cursorDigest.equals(expectedRevisionDigest)) requireExpectedRevision(index, expectedRevisionDigest);
         Resource resource = index.byId.get(resourceId);
         if (resource == null || !debuggable(resource.type) || !resource.type.equals(type) || !"ready".equals(resource.state))
             throw new ResourceNotFoundException();
@@ -3611,9 +3613,13 @@ public final class PackageResourceInspector implements AutoCloseable {
         return workbook.resolveSibling(name);
     }
 
-    private String digestFiles(Set<Path> files, Map<String, Path> debugSidecars,
+    private String digestFiles(Index index, Set<Path> files, Map<String, Path> debugSidecars,
                                Map<String, Path> quickLoadPolicies,att.config.PackageConfig manifest) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        // Keep the existing execution encoding across live and read-only revision copies.
+        // Explorer cursors additionally bind the modes observed during this same read.
+        MessageDigest cursor = MessageDigest.getInstance("SHA-256");
+        cursor.update(utf8("ATT_RESOURCE_CURSOR_V1"));
         digest.update(utf8("ATT_ENGINE=" + att.Version.PRODUCT + ":" + att.Version.GIT_COMMIT));
         digest.update((byte) 0);
         digest.update(utf8("ATT_SCHEMA_REGISTRY=" + att.validation.SchemaFiles.registryDigest()));
@@ -3635,8 +3641,10 @@ public final class PackageResourceInspector implements AutoCloseable {
             digest.update(name);
             digest.update((byte) 0);
             FileStamp before = fileStamp(resource.canonicalPath());
-            digest.update(utf8("ATT_RESOURCE_MODE=" + before.modeFingerprint));
-            digest.update((byte) 0);
+            cursor.update(name);
+            cursor.update((byte) 0);
+            cursor.update(utf8(Long.toString(before.modeFingerprint)));
+            cursor.update((byte) 0);
             try (InputStream input = Files.newInputStream(resource.canonicalPath())) {
                 int read;
                 while ((read = input.read(buffer)) >= 0) {
@@ -3666,7 +3674,9 @@ public final class PackageResourceInspector implements AutoCloseable {
             digest.update((byte) (policy.getValue() == null ? 0 : 1));
             digest.update((byte) 0xff);
         }
-        return hex(digest.digest());
+        byte[] execution = digest.digest();
+        index.cursorDigest = hex(cursor.digest(execution));
+        return hex(execution);
     }
 
     private String validationSourceRevision(Index index,att.config.PackageConfig manifest) {
@@ -4073,7 +4083,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         Map<Path,FileStamp> validationSourceStamps=Collections.emptyMap();
         final Map<String, Path> debugSidecars = new TreeMap<String, Path>();
         final Map<String, Path> quickLoadPolicies = new TreeMap<String, Path>();
-        String revisionDigest,validationSourceRevisionDigest,packageManifestDigest;
+        String revisionDigest,cursorDigest,validationSourceRevisionDigest,packageManifestDigest;
         FileStamp configStamp;
         Map<Path,FileStamp> sourceFileStamps = Collections.emptyMap();
         Map<Path,FileStamp> watchedDirectoryStamps = Collections.emptyMap();

@@ -534,10 +534,12 @@ class PackageResourceInspectorTest {
                 "SIT",Collections.<String>emptyList(),65536,262144)) {
             @SuppressWarnings("unchecked") Map<String,Object> list=inspector.inspect("list","template",null,null,0,10);
             assertEquals(1,((List<?>)list.get("items")).size(),"Incidental files must not disrupt Explorer");
-            assertEquals(inspector.executionRevisionDigest(),list.get("revisionDigest"));
+            String executionBefore=inspector.executionRevisionDigest();
             String sourceBefore=inspector.sourceRevisionDigests(null).get("packageSourceRevision");
             Files.write(archive,new byte[]{1},java.nio.file.StandardOpenOption.WRITE);
             Files.createFile(objects.resolve("another-unrelated-object"));
+            assertEquals(executionBefore,inspector.executionRevisionDigest());
+            assertEquals(list.get("revisionDigest"),inspector.inspect("list","template",null,null,0,10).get("revisionDigest"));
             assertEquals(sourceBefore,inspector.sourceRevisionDigests(null).get("packageSourceRevision"),
                     "Unindexed binary data and VCS object churn cannot alter authoring identity");
             writeUtf8(root.resolve("templates/PAYMENT/template.yaml"),
@@ -1632,6 +1634,7 @@ class PackageResourceInspectorTest {
         }
         try (PackageResourceInspector inspector=new PackageResourceInspector(root,Paths.get("config/config.yaml"),"SIT",
                 Collections.<String>emptyList(),65536,262144,true)) {
+            String executionBefore=inspector.executionRevisionDigest();
             Map<String,Object> first=inspector.inspect("list","template",null,null,0,1);
             String firstRevision=String.valueOf(first.get("revisionDigest"));
             long initialBuilds=inspector.indexBuildCount();
@@ -1651,6 +1654,9 @@ class PackageResourceInspectorTest {
                 assertNotEquals(firstRevision,String.valueOf(refreshed.get("revisionDigest")),
                         "The resource revision must include the changed file mode");
                 assertTrue(inspector.indexBuildCount()>initialBuilds);
+                assertEquals(executionBefore,inspector.executionRevisionDigest(),
+                        "Legacy execution identity must remain compatible with protected copies");
+                inspector.verifyRevision(executionBefore);
             } finally { Files.setPosixFilePermissions(source,original); }
         }
     }
@@ -1703,7 +1709,7 @@ class PackageResourceInspectorTest {
             long version=inspector.packageChangeVersion();
             writeUtf8(root.resolve("templates/PAYMENT/template.yaml"),templateYaml("PAYMENT","description: changed"));
             assertThrows(PackageResourceInspector.StaleResourceCursorException.class,
-                    ()->inspector.verifyRevision(revision));
+                    ()->inspector.verifyRevision((String)debugForm.get("revisionDigest")));
             assertTrue(inspector.indexBuildCount()>=2,
                     "authoritative revision checks must rebuild content even when the cached snapshot appears current");
             // macOS polling WatchService can deliver changes after several seconds.
