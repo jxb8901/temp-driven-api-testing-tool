@@ -531,7 +531,7 @@ class ManagedSourceStartupRecoveryTest {
         var setup = terminalSetup("fail-release");
         try (JobStore jobs = new JobStore(setup.config())) {
             Job job = recordOwned(setup, jobs);
-            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 3").start();
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "sleep 1; exit 3").start();
             job.workerPid = worker.pid();
             job.workerStartTime = worker.info().startInstant().orElseThrow();
             job.processFence = new WorkerProcessFence(worker);
@@ -563,7 +563,7 @@ class ManagedSourceStartupRecoveryTest {
         var errorSetup = terminalSetup("error-release");
         try (JobStore jobs = new JobStore(errorSetup.config())) {
             Job job = recordOwned(errorSetup, jobs);
-            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 7").start();
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "sleep 1; exit 7").start();
             job.workerPid = worker.pid();
             job.workerStartTime = worker.info().startInstant().orElseThrow();
             job.processFence = new WorkerProcessFence(worker);
@@ -606,7 +606,7 @@ class ManagedSourceStartupRecoveryTest {
         var setup = terminalSetup("startup-terminal-release");
         try (JobStore jobs = new JobStore(setup.config())) {
             Job job = recordOwned(setup, jobs);
-            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 5").start();
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "sleep 1; exit 5").start();
             job.workerPid = worker.pid();
             job.workerStartTime = worker.info().startInstant().orElseThrow();
             jobs.rememberWorkerProcesses(job.id,
