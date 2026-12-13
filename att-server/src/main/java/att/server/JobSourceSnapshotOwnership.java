@@ -95,7 +95,7 @@ final class JobSourceSnapshotOwnership {
         }
     }
 
-    enum LookupState { JOB_ABSENT_CONFIRMED, LEGACY_NO_BINDING, INVALID_METADATA, BOUND }
+    enum LookupState { JOB_ABSENT_CONFIRMED, LEGACY_NO_BINDING, INVALID_METADATA, BOUND, RELEASED }
 
     /** A failed database read is thrown by the adapter and must be mapped to UNKNOWN, never to absence. */
     record Lookup(LookupState state, Binding binding) {

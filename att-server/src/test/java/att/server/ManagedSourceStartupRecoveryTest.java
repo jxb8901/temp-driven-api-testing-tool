@@ -27,6 +27,75 @@ class ManagedSourceStartupRecoveryTest {
 
     @TempDir Path temp;
 
+    @Test void successfulRunReleasesOnlyAfterVerifiedExitAndDurableFinalization() throws Exception {
+        Fixture fixture = fixture(temp.resolve("release"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ServerConfig config = config("release");
+        Path root = config.dataDir.resolve("managed-sources");
+        var sources = new ManagedSourcePromotionStore(root);
+        var candidate = promote(fixture, sources, approval);
+        Path tree = root.resolve("managed").resolve(candidate.handle());
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            String summary = "{\"environment\":\"SIT\"}";
+            var port = new ManagedSourceOwnershipPort(sources, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.recordOwnership(port, jobs, binding(candidate), job, summary, Set.of());
+            assertTrue(JobSourceDispatchFence.ownershipRecorded(jobs, sources, JOB_ID));
+            // The parent and descendant have independent completion signals.
+            Path signal = temp.resolve("finish-parent");
+            Path done = temp.resolve("finish-descendant");
+            Process child = new ProcessBuilder("/bin/sh", "-c",
+                    "(i=0; while [ ! -f \"$2\" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done) >/dev/null 2>&1 & echo $!; "
+                    + "i=0; while [ ! -f \"$1\" ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done", "fixture", signal.toString(), done.toString()).start();
+            try {
+                long descendant = Long.parseLong(child.inputReader().readLine());
+                job.workerPid = child.pid();
+                job.workerStartTime = child.info().startInstant().orElseThrow();
+                job.processFence = new WorkerProcessFence(child);
+                assertTrue(job.processFence.identities().stream().anyMatch(p -> p.pid() == descendant));
+                jobs.rememberWorkerProcesses(job.id, job.processFence.identities());
+                job.resultReceived = true;
+                job.resultJson = "{\"status\":\"PASS\"}";
+                job.status = "PASS";
+                job.exitCode = 0;
+                job.finishedAt = Instant.now();
+                jobs.update(job);
+                assertFalse(sources.releaseSuccessfulRun(jobs, job));
+                Files.createFile(signal);
+                assertTrue(child.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(0, child.exitValue());
+                assertTrue(ProcessHandle.of(descendant).orElseThrow().isAlive());
+                assertFalse(sources.releaseSuccessfulRun(jobs, job));
+                Files.createFile(done);
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+                while (!job.processFence.stopped() && System.nanoTime() < deadline) Thread.sleep(20);
+                assertTrue(job.processFence.stopped());
+                assertFalse(sources.releaseSuccessfulRun(jobs, job));
+                assertTrue(Files.isDirectory(tree));
+                jobs.artifactRecoveryNeeded(job.id, false);
+                assertTrue(job.processFence.confirmedExit(job.workerPid, job.workerStartTime),
+                        "Process identity and descendant quiescence must be verifiable");
+                assertFalse(jobs.workerMayBeAlive(job.id));
+                assertTrue(sources.releaseSuccessfulRun(jobs, job));
+                assertFalse(Files.exists(tree));
+                assertFalse(sources.releaseSuccessfulRun(jobs, job));
+            } finally {
+                Files.writeString(done, "");
+                if (child.isAlive()) child.destroyForcibly().waitFor();
+            }
+        }
+        try (JobStore reopened = new JobStore(config)) {
+            var restarted = new ManagedSourcePromotionStore(root);
+            assertTrue(restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened)).isEmpty());
+            assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED, reopened.sourceOwnership(JOB_ID).state());
+            assertFalse(JobSourceDispatchFence.mayStartWorker(reopened, restarted, JOB_ID));
+            assertEquals("PASS", reopened.get(JOB_ID).get("status"));
+            assertTrue(Files.exists(temp.resolve("release/package/templates/use.yaml")));
+        }
+    }
+
     @Test void lostAcknowledgementIsOwnedAtStartupAndStaysOffDispatchUntilThen() throws Exception {
         Fixture fixture = fixture(temp.resolve("recover"));
         var definition = runDefinition();

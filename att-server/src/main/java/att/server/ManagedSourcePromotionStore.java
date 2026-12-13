@@ -563,6 +563,61 @@ final class ManagedSourcePromotionStore {
         return value == null || value.isBlank() ? null : value;
     }
 
+    /** A durable release precedes removal. An interrupted removal stays fenced on restart.
+     * Never infer process quiescence from a terminal row alone.
+     */
+    boolean releaseSuccessfulRun(JobStore jobs, Job job) throws IOException {
+        if (job.processFence == null || !job.processFence.stopped()) return false;
+        return withLock(() -> {
+            synchronized (jobs) {
+                try {
+                    var ownership = jobs.sourceOwnership(job.id);
+                    if (ownership.state() != JobSourceSnapshotOwnership.LookupState.BOUND) return false;
+                    String handle = ownership.binding().source().handle();
+                    ManifestSnapshot current = readManifestUnlocked(handle);
+                    if (current.state() != State.OWNED || !job.id.equals(current.jobId())) return false;
+                    var lookup = new ManagedSourceStartupOwnership(jobs).lookup(current);
+                    if (lookup.state() != DurableOwnershipState.BOUND) return false;
+                    OwnershipIntent intent = intentFrom(current, lookup.proof());
+                    requireBoundLookup(intent, lookup);
+                    if (!sameDigest(current.admissionIntentDigest(), intent.admissionIntentDigest())) return false;
+                    var approval = approvalFrom(current);
+                    if (!sameDigest(LiveSourceIdentity.executionFingerprint(approval), current.executionFingerprint()))
+                        return false;
+                    Path tree = managedDirectory.resolve(handle);
+                    if (!tree.equals(tree.toRealPath()) || !metadataDirectory.equals(metadataDirectory.toRealPath()))
+                        return false;
+                    verifyCapturedTree(current, intent, approval);
+                    try (var entries = Files.list(tree)) {
+                        if (entries.count() != (current.filePlansSha256() == null ? 2 : 3)) return false;
+                    }
+                    String summary = jobs.sourceOwnershipRow(job.id).requestSummary();
+                    if (!jobs.releaseSuccessfulRunSource(job, summary)) return false;
+                    Files.walkFileTree(tree, new SimpleFileVisitor<>() {
+                        @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs)
+                                throws IOException {
+                            if (!attrs.isRegularFile()) throw new IOException("Unexpected managed source entry");
+                            Files.delete(file);
+                            return FileVisitResult.CONTINUE;
+                        }
+                        @Override public FileVisitResult postVisitDirectory(Path dir, IOException error)
+                                throws IOException {
+                            if (error != null) throw error;
+                            Files.delete(dir);
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
+                    forceDirectoryStrict(managedDirectory);
+                    Files.delete(manifestPath(handle));
+                    forceDirectoryStrict(metadataDirectory);
+                    return true;
+                } catch (Exception failure) {
+                    throw new IOException("Managed RUN release could not be completed", failure);
+                }
+            }
+        });
+    }
+
     /** Captured tree integrity for an OWNED manifest. This does not authorize a Worker. */
     boolean ownedTreeIntact(String handle) {
         try {

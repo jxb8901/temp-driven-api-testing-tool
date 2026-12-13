@@ -70,6 +70,7 @@ final class JobStore implements AutoCloseable {
             databaseAnchor=connect();
             s.execute("CREATE TABLE IF NOT EXISTS jobs (job_id VARCHAR(80) PRIMARY KEY, command VARCHAR(16) NOT NULL, package_id VARCHAR(64) NOT NULL, principal VARCHAR(256) NOT NULL, status VARCHAR(24) NOT NULL, created_at VARCHAR(40) NOT NULL, started_at VARCHAR(40), finished_at VARCHAR(40), worker_pid BIGINT, worker_start_time VARCHAR(40), att_version VARCHAR(32) NOT NULL, exit_code INT, result_json CLOB, diagnostic_json CLOB, performance_json CLOB, request_summary CLOB NOT NULL)");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS worker_start_time VARCHAR(40)");
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_released BOOLEAN DEFAULT FALSE NOT NULL");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS att_version VARCHAR(32) DEFAULT 'unknown' NOT NULL");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS performance_json CLOB");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS archive_metrics_json CLOB");
@@ -337,10 +338,12 @@ final class JobStore implements AutoCloseable {
 
     private JobSourceSnapshotOwnership.Lookup readSourceOwnership(String jobId,
             String expectedAdmissionIntentDigest) throws Exception {
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT request_summary FROM jobs WHERE job_id=?")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT request_summary,managed_source_released FROM jobs WHERE job_id=?")) {
             p.setString(1,jobId);
             try(ResultSet r=p.executeQuery()) {
                 if(!r.next()) return JobSourceSnapshotOwnership.absentJob();
+                if(r.getBoolean(2)) return new JobSourceSnapshotOwnership.Lookup(
+                        JobSourceSnapshotOwnership.LookupState.RELEASED, null);
                 String summary=r.getString(1);
                 JobSourceSnapshotOwnership.Lookup lookup = expectedAdmissionIntentDigest == null
                         ? JobSourceSnapshotOwnership.fromRequestSummary(summary)
@@ -1813,6 +1816,33 @@ final class JobStore implements AutoCloseable {
                 }
                 p.executeBatch();c.commit();
             } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
+        }
+    }
+
+    /** Called under the managed store lock after the OWNED tree and admission proof agree.
+     * Preserve the original summary for history. RELEASED can never become a legacy dispatch.
+     */
+    synchronized boolean releaseSuccessfulRunSource(Job job, String summary) throws Exception {
+        WorkerProcessFence fence = job.processFence;
+        if (fence == null || job.workerPid == null || !job.resultReceived
+                || !"PASS".equals(job.status) || !Integer.valueOf(0).equals(job.exitCode)
+                || !fence.confirmedExit(job.workerPid, job.workerStartTime)
+                || workerMayBeAlive(job.id)
+                || sourceOwnership(job.id).state() != JobSourceSnapshotOwnership.LookupState.BOUND)
+            return false;
+        String sql = "UPDATE jobs SET managed_source_released=TRUE WHERE job_id=? AND request_summary=?"
+                + " AND command='run' AND status='PASS' AND finished_at IS NOT NULL AND exit_code=0"
+                + " AND result_json IS NOT NULL AND worker_pid=? AND worker_start_time=?"
+                + " AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND managed_source_released=FALSE"
+                + " AND (retention_state IS NULL OR retention_state='')";
+        try (Connection c=connect(); PreparedStatement p=c.prepareStatement(sql)) {
+            p.setString(1,job.id);
+            p.setString(2,summary);
+            p.setLong(3,job.workerPid);
+            p.setString(4,text(job.workerStartTime));
+            if (p.executeUpdate()!=1) return false;
+            try (Statement checkpoint=c.createStatement()) { checkpoint.execute("CHECKPOINT SYNC"); }
+            return sourceOwnership(job.id).state()==JobSourceSnapshotOwnership.LookupState.RELEASED;
         }
     }
 
