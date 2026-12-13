@@ -226,6 +226,54 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
+    @Test void staleResourceCursorRequiresRefreshAndRefreshRestartsFromCurrentLiveRevision() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("resource-cursor-live-packages"));
+        Path packageRoot=createPackage(packages.resolve("p"));
+        Path firstTemplate=Files.createDirectories(packageRoot.resolve("templates/FIRST")).resolve("template.yaml");
+        Files.writeString(firstTemplate,"schemaVersion: att-template/v3.6\nname: FIRST\n"
+                +"description: live cursor fixture\nactions:\n  note:\n    type: log\n    message: first\n");
+        Path secondTemplate=Files.createDirectories(packageRoot.resolve("templates/SECOND")).resolve("template.yaml");
+        Files.writeString(secondTemplate,"schemaVersion: att-template/v3.6\nname: SECOND BEFORE\n"
+                +"description: live cursor fixture\nactions:\n  note:\n    type: log\n    message: second\n");
+        Path runtimeConfig=sharedRuntimeConfig("resource-cursor-live-config");
+        String packageRevisionState;
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"resource-cursor-live-data",
+                DEFAULT_INSPECTION_TIMEOUT_MS,null,workerLibraries("resource-cursor-live-libs"))) {
+            ApiServlet servlet=servlet(runtime);
+            packageRevisionState=revisionStoreState(packageRoot);
+            Captured first=invoke(servlet,"GET","/packages/p/resources",
+                    Map.of("type","template","limit","1"),new byte[0]);
+            JsonNode firstPage=ServerRuntime.JSON.readTree(first.body());
+            assertEquals(200,first.status,first.bodyText());
+            assertTrue(firstPage.path("nextCursor").isTextual(),firstPage.toString());
+            String staleCursor=firstPage.path("nextCursor").asText();
+
+            Files.writeString(secondTemplate,"schemaVersion: att-template/v3.6\nname: SECOND AFTER\n"
+                    +"description: live cursor fixture\nactions:\n  note:\n    type: log\n    message: second\n");
+            Captured stale=invoke(servlet,"GET","/packages/p/resources",
+                    Map.of("type","template","limit","1","cursor",staleCursor),new byte[0]);
+            assertEquals(409,stale.status,stale.bodyText());
+            assertEquals("ATT-RESOURCE-CURSOR-STALE",
+                    ServerRuntime.JSON.readTree(stale.body()).path("error").path("code").asText(),stale.bodyText());
+
+            Captured refreshed=invoke(servlet,"GET","/packages/p/resources",
+                    Map.of("type","template","limit","1","refresh","true"),new byte[0]);
+            JsonNode refreshedPage=ServerRuntime.JSON.readTree(refreshed.body());
+            assertEquals(200,refreshed.status,refreshed.bodyText());
+            assertTrue(refreshedPage.path("nextCursor").isTextual(),refreshedPage.toString());
+            Captured next=invoke(servlet,"GET","/packages/p/resources",
+                    Map.of("type","template","limit","1","cursor",refreshedPage.path("nextCursor").asText()),
+                    new byte[0]);
+            JsonNode nextPage=ServerRuntime.JSON.readTree(next.body());
+            assertEquals(200,next.status,next.bodyText());
+            assertEquals("SECOND AFTER",nextPage.path("items").get(0).path("name").asText(),nextPage.toString());
+            assertEquals(packageRevisionState,revisionStoreState(packageRoot),
+                    "Live listing, stale-cursor rejection and refresh must not publish a persistent Package revision");
+            assertTrue(runtime.store.jobIds(10).isEmpty());
+            assertTrue(runtime.store.schedules().isEmpty());
+        }
+    }
+
     @Test void nativeArtifactStatusSurvivesNonLoadJobsAndCorruptOptionalLoadMetadata() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("artifact-status-packages"));
         createPackage(packages.resolve("p"));
