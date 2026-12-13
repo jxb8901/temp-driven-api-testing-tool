@@ -648,14 +648,34 @@ class ServerWarUiIT {
                     """);
             JsonNode failDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,failDefinition,201);
             assertEquals("validated",failDraft.path("liveSourceApproval").path("status").asText(),failDraft.toString());
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "FAIL Validate must not create legacy Package/Config storage");
             JsonNode failAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
                     Map.of("packageId","managed","draftId",failDraft.path("draftId").asText()),202);
             String failedJobId=failAccepted.path("jobId").asText();
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Managed FAIL admission must not create legacy Package/Config storage");
             JsonNode failedTerminal=awaitTerminalJobStatus(port,api+"/jobs/"+failedJobId,auth);
             assertEquals("FAIL",failedTerminal.path("status").asText(),failedTerminal.toString());
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "The terminal FAIL status lookup must not create legacy Package/Config storage");
             JsonNode failedResult=getJson(port,api+"/jobs/"+failedJobId+"/result",auth);
             assertEquals("FAIL",failedResult.path("job").path("status").asText(),failedResult.toString());
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Reading a terminal managed FAIL result must not create legacy Package/Config storage");
             awaitArchive(port,api,failedJobId,auth);
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Reading a terminal managed FAIL archive must not create legacy Package/Config storage");
             JsonNode failRequestSummary=null;ManagedRunRow failedReleased=null;
             Path failedTree=null,failedManifest=null;
             long failReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);

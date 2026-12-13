@@ -213,6 +213,7 @@ final class ServerRuntime implements AutoCloseable {
     private final ConcurrentHashMap<String,AtomicLong> packageLiveInspectionCacheEpochs=new ConcurrentHashMap<>();
     private final Object liveInspectionCacheEpochLock=new Object();
     private volatile long liveInspectionCacheRegistryGeneration=-1;
+    private final ThreadLocal<Set<String>> legacyRevisionObservationDraftExemptions=new ThreadLocal<>();
     private final Object draftLock=new Object();
     private final ConcurrentHashMap<String,DebugDraft> debugDrafts=new ConcurrentHashMap<>();
     private record RunDraft(String id,String principal,String packageId,String revision,JsonNode workerInput,
@@ -3507,14 +3508,36 @@ final class ServerRuntime implements AutoCloseable {
             throw new JobConflictException("ATT-CONFIG-ACTIVATION-FAILED",
                     "New Jobs are paused because the verified last-known-good Runtime Config is no longer active.");
     }
+    private static boolean scopeMatchesManagedLiveCaseDraft(
+            att.server.api.source.SourceManagementContracts.InvalidationScope scope,RunDraft draft) {
+        return sourceScopeMatches(scope,draft.packageId,draft.workerInput.path("environment").asText(null))
+                &&draft.liveSourceApproval!=null
+                &&"validated".equals(draft.liveSourceApproval.get("status"))
+                &&draft.resourceDebugDraft==null
+                &&draft.workerInput.path("caseIds").isArray()
+                &&!draft.workerInput.path("diagnosticMode").asBoolean(false);
+    }
+
     private void observeSourceRevision(String domain,String scopeId,Path configuredRoot,Path snapshot) throws Exception {
         String key=sourceRevisionKey(domain,scopeId);
         String current=immutableSourceRevisionId(domain,scopeId,configuredRoot,snapshot);
         String previous=observedSourceRevisionIds.put(key,current);
-        if(previous!=null&&!previous.equals(current)) {
-            if(ChangeSetPublisher.PACKAGE_SOURCE.equals(domain))sourcePublicationLifecycle.invalidate(
-                    new att.server.api.source.SourceManagementContracts.InvalidationScope(scopeId,null,
-                            List.of("PACKAGE_RESOURCE","RESOURCE_INDEX","LOAD_CATALOG","VALIDATION","SCHEDULE_REVIEW")));
+        if(previous!=null&&!previous.equals(current)&&ChangeSetPublisher.PACKAGE_SOURCE.equals(domain)) {
+            var scope=new att.server.api.source.SourceManagementContracts.InvalidationScope(scopeId,null,
+                    List.of("PACKAGE_RESOURCE","RESOURCE_INDEX","LOAD_CATALOG","VALIDATION","SCHEDULE_REVIEW"));
+            Set<String> preserve=new java.util.HashSet<>();
+            synchronized(draftLock) {
+                for(RunDraft draft:runDrafts.values()) {
+                    if(config.managedSourceDispatch.allows(draft.packageId)
+                            &&scopeMatchesManagedLiveCaseDraft(scope,draft))preserve.add(draft.id);
+                }
+            }
+            if(preserve.isEmpty())sourcePublicationLifecycle.invalidate(scope);
+            else {
+                legacyRevisionObservationDraftExemptions.set(Set.copyOf(preserve));
+                try { sourcePublicationLifecycle.invalidate(scope); }
+                finally { legacyRevisionObservationDraftExemptions.remove(); }
+            }
         }
     }
 
@@ -3732,8 +3755,15 @@ final class ServerRuntime implements AutoCloseable {
         boolean configurationScope=scope.resourceKinds.contains("EFFECTIVE_CONFIGURATION");
         Set<String> removed=new java.util.HashSet<>();
         synchronized(draftLock) {
-            runDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,
-                    entry.getValue().workerInput.path("environment").asText(null));if(match)removed.add(entry.getKey());return match;});
+            Set<String> observationExemptions=legacyRevisionObservationDraftExemptions.get();
+            runDrafts.entrySet().removeIf(entry->{
+                RunDraft draft=entry.getValue();
+                boolean match=sourceScopeMatches(scope,draft.packageId,draft.workerInput.path("environment").asText(null));
+                boolean preserve=match&&!configurationScope&&observationExemptions!=null
+                        &&observationExemptions.contains(entry.getKey());
+                if(match&&!preserve)removed.add(entry.getKey());
+                return match&&!preserve;
+            });
             debugDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
             quickLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
             advancedLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
@@ -5039,13 +5069,20 @@ final class ServerRuntime implements AutoCloseable {
             // H2 ownership before queueing, and still requires the supported Linux isolation
             // probe and verified terminal cleanup. All other RUNs keep their established
             // source path; request fields alone cannot authorize managed dispatch.
-            ManagedCaseInput validated=(beforeValidatedCaseIsolation!=null
-                    ||config.managedSourceDispatch.allows(draft.packageId))
-                    && draft.liveSourceApproval!=null
-                    && "validated".equals(draft.liveSourceApproval.get("status"))
-                    && draft.workerInput.path("caseIds").isArray()
-                    && !draft.workerInput.path("diagnosticMode").asBoolean(false)
-                    ?verifiedCaseInput(draft,principal,draft.packageId):null;
+            ManagedCaseInput validated;
+            try {
+                validated=(beforeValidatedCaseIsolation!=null
+                        ||config.managedSourceDispatch.allows(draft.packageId))
+                        && draft.liveSourceApproval!=null
+                        && "validated".equals(draft.liveSourceApproval.get("status"))
+                        && draft.workerInput.path("caseIds").isArray()
+                        && !draft.workerInput.path("diagnosticMode").asBoolean(false)
+                        ?verifiedCaseInput(draft,principal,draft.packageId):null;
+            } catch(StaleDraftException stale) {
+                runDrafts.remove(draft.id,draft);
+                registryBoundDrafts.remove(draft.id);
+                throw stale;
+            }
             JobExecutionSpec retained=validated!=null?validated.spec()
                     :draft.resourceDebugDraft!=null&&draft.resourceDebugDraft.containsSensitiveValues
                     ?null:capturePrevalidatedExecutionSpec("run",draft.workerInput,null);
@@ -10067,7 +10104,15 @@ final class ServerRuntime implements AutoCloseable {
         if(active!=null)return acceptedPackageRoot(active);
         Map<String,Object> row=store.get(id);
         if(row==null)throw new NotFoundException();
-        return packageRoot(String.valueOf(row.get("packageId")));
+        String packageId=String.valueOf(row.get("packageId"));
+        JobSourceSnapshotOwnership.Lookup ownership=store.sourceOwnership(id);
+        if(ownership.state()!=JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING) {
+            // Result, event and artifact sanitization need a path prefix only. Do not
+            // materialize a legacy Package revision for a managed Job after its owned
+            // source tree has been released.
+            return packageRegistry.snapshot().packages.get(packageId);
+        }
+        return packageRoot(packageId);
     }
     Path outputDirectoryForJob(String id) {
         return config.dataDir.resolve("jobs").resolve(id).resolve("output").toAbsolutePath().normalize();

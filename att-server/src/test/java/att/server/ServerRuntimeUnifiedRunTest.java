@@ -374,6 +374,11 @@ class ServerRuntimeUnifiedRunTest {
                         legacyZipCount=countMatchingFiles(snapshots,"*.zip");
                         legacyLeaseCount=countMatchingFiles(leases,"*.json");
                         legacyExecutionSnapshotCount=countMatchingFiles(packageExecutions,"R*");
+                        String approvedDraftId=String.valueOf(approvedDraft.get("draftId"));
+                        assertNotNull(runtime.getRunDraft(approvedDraftId,"alice"),
+                                "A legacy pointer refresh must not delete the current live-approved Case draft");
+                        assertNotNull(runtime.managedCaseInput(approvedDraftId,"alice","p"),
+                                "Managed admission must re-verify the retained live approval after legacy refresh");
 
                         Map<String,Object> queued=runtime.submitRunDraft(body,"alice","alice");
                         String queuedJobId=String.valueOf(queued.get("jobId"));
@@ -404,6 +409,17 @@ class ServerRuntimeUnifiedRunTest {
                                 java.nio.file.LinkOption.NOFOLLOW_LINKS));
                         assertFalse(runtime.store.workerQuarantined(queuedJobId),
                                 "A provably never-dispatched queue cancellation is not process uncertainty");
+                        Map<String,Object> changedAfterApproval=runtime.createRunDraft(definition,"alice");
+                        JsonNode changedBody=ServerRuntime.JSON.valueToTree(Map.of(
+                                "packageId","p","draftId",changedAfterApproval.get("draftId")));
+                        int jobsBeforeChangedAdmission=runtime.store.jobIds(10).size();
+                        Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),
+                                "# changed after Validate\n",java.nio.file.StandardOpenOption.APPEND);
+                        assertThrows(ServerRuntime.StaleDraftException.class,
+                                ()->runtime.submitRunDraft(changedBody,"alice","alice"),
+                                "A real source edit after Validate must still reject managed admission");
+                        assertEquals(jobsBeforeChangedAdmission,runtime.store.jobIds(10).size(),
+                                "A stale live approval must not create a Job");
                         assertEquals(1,workerLaunchAttempts.get(),
                                 "The cancelled managed Job must not reach the Worker launcher");
                         assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"),
