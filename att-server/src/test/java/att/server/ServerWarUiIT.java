@@ -404,6 +404,9 @@ class ServerWarUiIT {
         Tomcat tomcat=null;
         try {
             tomcat=startManagedWar(war,users);
+            try(var stores=Files.newDirectoryStream(allowed,".managed.att-source-revisions-*")) {
+                assertFalse(stores.iterator().hasNext(),"Fresh managed startup must not create a Package revision store");
+            }
             int port=tomcat.getConnector().getLocalPort();String origin="http://127.0.0.1:"+port;
             String api="/tools/att/api/v1",auth=basic("att");
             JsonNode definition=ServerRuntime.JSON.readTree("""

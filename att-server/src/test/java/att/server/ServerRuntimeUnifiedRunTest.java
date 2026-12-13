@@ -280,13 +280,24 @@ class ServerRuntimeUnifiedRunTest {
                     releaseFirstArtifactPublish.countDown();
                 }) {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
-            Path legacyPin=runtime.packageRoot("p");
-            assertEquals(managedDispatch?2:1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+            if(managedDispatch)try(var stores=Files.newDirectoryStream(allowed,".p.att-source-revisions-*")) {
+                assertFalse(stores.iterator().hasNext(),"Startup should leave a fresh managed Package live-only");
+            }
             JsonNode definition=managedDispatch
                     ?ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
                             +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C1\"]}}")
                     :ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
                             +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"all\":true}}");
+            if(managedDispatch) {
+                var fresh=runtime.createRunDraft(definition,"alice");
+                assertEquals("validated",ServerRuntime.JSON.valueToTree(fresh).at("/liveSourceApproval/status").asText());
+                try(var stores=Files.newDirectoryStream(allowed,".p.att-source-revisions-*")) {
+                    assertFalse(stores.iterator().hasNext(),"Fresh Validate must not create a Package revision store");
+                }
+            }
+            // Exercise the still-supported legacy reader separately from managed Validate.
+            Path legacyPin=runtime.packageRoot("p");
+            assertEquals(managedDispatch?2:1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
             Path pointer=sourceRevisionStore(root).resolve("active");
             String beforeValidation=Files.readString(pointer);
             if(managedDispatch)Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),

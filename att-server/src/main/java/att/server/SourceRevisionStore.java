@@ -342,6 +342,12 @@ final class SourceRevisionStore {
         } catch (Exception ignored) { return false; }
     }
 
+    /** Probe without lookup(), which initializes a legacy store on first use. */
+    boolean packageStoreAbsent(String scopeId,Path root) throws IOException {
+        Registration candidate=registration(ChangeSetPublisher.PACKAGE_SOURCE,scopeId,canonicalRoot(root),null);
+        return Files.notExists(candidate.store,LinkOption.NOFOLLOW_LINKS);
+    }
+
     Path storePath(String domain, String scopeId, Path root) throws Exception {
         return lookup(domain, scopeId, root).store;
     }

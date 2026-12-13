@@ -189,6 +189,10 @@ final class SourceFileTransaction {
         }
     }
 
+    boolean packageStoreAbsent(String scopeId,Path root) throws Exception {
+        return revisions.packageStoreAbsent(scopeId,root);
+    }
+
     void registerRoot(String domain, String scopeId, Path root) throws Exception { revisions.register(domain, scopeId, root); }
     void registerRoot(String domain, String scopeId, Path root, Path configuredConfigFile) throws Exception {
         revisions.register(domain, scopeId, root, configuredConfigFile);
@@ -447,18 +451,43 @@ final class SourceFileTransaction {
     /** Startup recovery for live-source reads; preserve existing Package pointers until legacy admission pins. */
     int recover(Map<String, Path> trustedRoots, RecoveryAudit audit,
                 boolean refreshConfiguredPackageSources) throws Exception {
+        return recover(trustedRoots,audit,refreshConfiguredPackageSources,java.util.Set.of());
+    }
+
+    int recover(Map<String,Path> trustedRoots,RecoveryAudit audit,boolean refreshConfiguredPackageSources,
+                java.util.Set<String> liveOnlyPackages) throws Exception {
         Lock writeLock = barrier.writeLock();
         writeLock.lock();
         List<SourceRevisionStore.WriterLock> rootLocks = new ArrayList<>();
         Throwable primaryFailure=null;
         try {
-            acquireTrustedRootLocks(trustedRoots, rootLocks);
+            if (!Files.isDirectory(transactionRoot, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(transactionRoot))
+                throw new IOException("Source recovery storage is unavailable");
+            // Taking a legacy lock creates a revision store. Defer that only for an
+            // absent managed store and an empty journal directory. A nonempty
+            // directory always requires the original complete lock set.
+            Map<String,Path> lockRoots=trustedRoots;
+            if(!refreshConfiguredPackageSources&&!liveOnlyPackages.isEmpty()) {
+                try(var entries=Files.list(transactionRoot)) {
+                    if(entries.findAny().isEmpty()) {
+                        lockRoots=new java.util.LinkedHashMap<>(trustedRoots);
+                        for(String id:liveOnlyPackages) {
+                            String key=ChangeSetPublisher.PACKAGE_SOURCE+":"+id;
+                            Path root=trustedRoots.get(key);
+                            if(root!=null&&packageStoreAbsent(id,root))lockRoots.remove(key);
+                        }
+                    }
+                }
+            }
+            acquireTrustedRootLocks(lockRoots, rootLocks);
             if (!Files.isDirectory(transactionRoot, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(transactionRoot))
                 throw new IOException("Source recovery storage is unavailable");
             List<Path> entries = new ArrayList<Path>();
             try (java.util.stream.Stream<Path> stream = Files.list(transactionRoot)) {
                 stream.forEach(entries::add);
             }
+            if(!entries.isEmpty()&&lockRoots.size()!=trustedRoots.size())
+                throw new IOException("Source transactions appeared during startup. Retry recovery with all roots locked.");
             Collections.sort(entries, Comparator.comparing(path -> path.getFileName().toString()));
             int recovered = 0;
             for (Path entry : entries) {

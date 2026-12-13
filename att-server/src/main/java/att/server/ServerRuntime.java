@@ -292,8 +292,13 @@ final class ServerRuntime implements AutoCloseable {
         // subsequent live reads observe divergence without importing it or moving that pointer.
         sourceFileTransaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
                 ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot,config.runtimeConfigPath);
-        sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit,false);
+        sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit,false,
+                config.managedSourceDispatch.enabled?Set.copyOf(config.managedSourceDispatch.packageIds):Set.of());
         for(Map.Entry<String,Path> entry:config.packages.entrySet()) {
+            // Recovery runs first. Inspect existing stores normally, including malformed
+            // entries. A fresh managed Package only needs its registry and live root.
+            if(config.managedSourceDispatch.allows(entry.getKey())
+                    &&sourceFileTransaction.packageStoreAbsent(entry.getKey(),entry.getValue()))continue;
             sourceFileTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
             // Startup validates the retained legacy pointer without importing a live mirror edit.
             // Live inspection reads the configured root; legacy admission still pins on demand.

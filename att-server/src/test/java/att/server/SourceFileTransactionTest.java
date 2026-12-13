@@ -119,6 +119,23 @@ class SourceFileTransactionTest {
         assertEquals("live edit after registration",Files.readString(root.resolve("templates/a.yaml"),StandardCharsets.UTF_8));
     }
 
+    @Test void managedRecoveryDefersOnlyAbsentStoresWhenThereAreNoTransactions() throws Exception {
+        Path root=initialTree();
+        Path data=Files.createDirectories(temp.resolve("managed-recovery"));
+        var transaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
+        Map<String,Path> trusted=Map.of(PACKAGE+":"+SCOPE,root);
+        assertEquals(0,transaction.recover(trusted,ignored->{},false,Set.of(SCOPE)));
+        assertTrue(transaction.packageStoreAbsent(SCOPE,root));
+        Path pending=Files.createDirectory(data.resolve("source-transactions/Tpending"));
+        assertEquals(0,transaction.recover(trusted,ignored->{},false,Set.of(SCOPE)));
+        assertFalse(Files.exists(pending));
+        assertFalse(transaction.packageStoreAbsent(SCOPE,root),"Pending recovery requires the full lock set");
+        Path original=transaction.activeRevisionRoot(PACKAGE,SCOPE,root);
+        var restarted=new SourceFileTransaction(data,new SourcePublicationBarrier());
+        assertEquals(0,restarted.recover(trusted,ignored->{},false,Set.of(SCOPE)));
+        assertEquals(original,restarted.activeRevisionRoot(PACKAGE,SCOPE,root));
+    }
+
     @Test void startupRecoveryCanPreservePackagePointerForLiveSourceReads() throws Exception {
         Path root=initialTree();
         Path data=Files.createDirectories(temp.resolve("live-source-recovery-data"));
