@@ -146,7 +146,7 @@ public class WorkerRequest {
     public String authoringSourceSelector;
     public Integer inspectionOffset;
     public Integer inspectionLimit;
-    /** Canonical execution-bound revision identity. */
+    /** Canonical execution-bound revision identity. For managed v3 it is the approved mounted source digest. */
     public String expectedExecutionRevisionDigest;
     /** @deprecated Legacy alias for expectedExecutionRevisionDigest. */
     @Deprecated

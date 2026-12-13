@@ -1,21 +1,81 @@
 package att.worker;
 
 import att.exec.SourceSnapshotIsolation;
+import att.exec.ManagedSourceDigest;
+import att.resource.PackageResourceInspector;
 import att.server.api.WorkerRequest;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /** Pins the managed Worker request's required protocol and Server-mounted isolation boundary. */
 class WorkerManagedSourceHandoffGapTest {
     @TempDir Path temp;
+
+    @Test void managedExecutionRevisionUsesTheApprovedClosureWhenFullPackageHasUnrelatedResources() throws Exception {
+        String packageId="fixture";
+        Path fullPackage=Files.createDirectories(temp.resolve("full-package"));
+        Path fullConfig=Files.createDirectories(temp.resolve("full-runtime/config")).resolve("config.yaml");
+        String configText="schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n";
+        Files.write(fullConfig,configText.getBytes(StandardCharsets.UTF_8));
+        Path selectedTemplate=Files.createDirectories(fullPackage.resolve("templates/SIMPLE")).resolve("template.yaml");
+        Files.write(selectedTemplate,("schemaVersion: att-template/v3.6\nname: SIMPLE\n"
+                +"description: selected\nactions: {show: {type: log, message: selected}}\n").getBytes(StandardCharsets.UTF_8));
+        Files.createDirectories(fullPackage.resolve("templates/UNRELATED"));
+        Files.write(fullPackage.resolve("templates/UNRELATED/template.yaml"),("schemaVersion: att-template/v3.6\n"
+                +"name: UNRELATED\ndescription: not selected\nactions: {show: {type: log, message: extra}}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        Files.createDirectories(fullPackage.resolve("testcase"));
+        Files.write(fullPackage.resolve("testcase/cases.yaml"),"selected workbook sidecar\n".getBytes(StandardCharsets.UTF_8));
+
+        String fullIndexRevision;
+        try(PackageResourceInspector inspector=new PackageResourceInspector(fullPackage,fullConfig,"SIT",
+                Collections.<String>emptyList(),65536,262144,true)) {
+            fullIndexRevision=inspector.executionRevisionDigest();
+        }
+
+        Path managed=temp.resolve("mounted-tree");
+        Path managedPackage=Files.createDirectories(managed.resolve("package/templates/SIMPLE")).getParent().getParent();
+        Path managedConfigRoot=Files.createDirectories(managed.resolve("config"));
+        Files.createDirectories(managedPackage.resolve("testcase"));
+        Files.copy(selectedTemplate,managedPackage.resolve("templates/SIMPLE/template.yaml"));
+        Files.copy(fullPackage.resolve("testcase/cases.yaml"),managedPackage.resolve("testcase/cases.yaml"));
+        Path mountedConfig=managedConfigRoot.resolve("config.yaml");
+        Files.copy(fullConfig,mountedConfig);
+        String approvedSourceDigest=sourceDigest(packageId,managedPackage,managedConfigRoot,"config.yaml");
+        ManagedSourceDigest.verify(packageId,managedPackage,managedConfigRoot,mountedConfig,approvedSourceDigest);
+
+        try(PackageResourceInspector inspector=new PackageResourceInspector(managedPackage,mountedConfig,"SIT",
+                Collections.<String>emptyList(),65536,262144,true)) {
+            assertThrows(PackageResourceInspector.StaleResourceCursorException.class,
+                    ()->inspector.verifyRevision(fullIndexRevision),
+                    "The legacy index revision includes an unrelated resource omitted from the accepted closure");
+        }
+        assertNotEquals(fullIndexRevision,approvedSourceDigest);
+        try(WorkerSourceSnapshot snapshot=new WorkerSourceSnapshot(managed,managedPackage,managedConfigRoot,mountedConfig,
+                packageId,new ObjectMapper().createObjectNode().put("packageId",packageId),"tree-fingerprint",
+                ()->{},true,approvedSourceDigest,repeatedHex('a'))) {
+            assertTrue(snapshot.verifyExecutionRevision(approvedSourceDigest));
+            assertThrows(IOException.class,()->snapshot.verifyExecutionRevision(fullIndexRevision));
+            assertThrows(IOException.class,()->snapshot.verifyExecutionRevision(repeatedHex('f')));
+        }
+    }
 
     @Test void sourceTreeEnvelopeWithoutArchiveIsRejectedBeforeAnyFallback() {
         WorkerRequest request = new WorkerRequest();
@@ -141,6 +201,32 @@ class WorkerManagedSourceHandoffGapTest {
         char[] characters = new char[64];
         java.util.Arrays.fill(characters, value);
         return new String(characters);
+    }
+
+    private static String sourceDigest(String packageId,Path packageRoot,Path configRoot,String configPath) throws Exception {
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        ManagedSourceDigest.header(digest,packageId,configPath);
+        updateSourceNamespace(digest,"package",packageRoot);
+        updateSourceNamespace(digest,"config",configRoot);
+        StringBuilder hex=new StringBuilder();
+        for(byte value:digest.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",value&255));
+        return hex.toString();
+    }
+
+    private static void updateSourceNamespace(MessageDigest digest,String namespace,Path root) throws Exception {
+        List<Path> files=new ArrayList<Path>();
+        try(Stream<Path> paths=Files.walk(root)) { paths.filter(Files::isRegularFile).forEach(files::add); }
+        files.sort(Comparator.comparing(path->root.relativize(path).toString()));
+        byte[] buffer=new byte[8192];
+        for(Path file:files) {
+            String logical=root.relativize(file).toString().replace(java.io.File.separatorChar,'/');
+            long size=Files.size(file);
+            ManagedSourceDigest.entry(digest,namespace,logical,size,ManagedSourceDigest.posixMode(file));
+            try(java.io.InputStream input=Files.newInputStream(file)) {
+                for(int count;(count=input.read(buffer))!=-1;)digest.update(buffer,0,count);
+            }
+            digest.update((byte)0xff);
+        }
     }
 
     private static void restoreProperty(String name,String value) {

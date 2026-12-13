@@ -247,7 +247,7 @@ class ServerRuntimeUnifiedRunTest {
                 assertEquals(List.of("cases.default.C1"),wire.caseIds);
                 assertEquals(approval.sourceDigest(),wire.managedSourceDigest);
                 assertEquals(prepared.plans().sha256(),wire.managedFilePlansSha256);
-                assertEquals(prepared.spec().revision(),wire.expectedExecutionRevisionDigest);
+                assertEquals(approval.sourceDigest(),wire.expectedExecutionRevisionDigest);
                 assertTrue(runtime.managedSourceOwnershipRecorded(wire.jobId));
                 assertFalse(runtime.managedSourceMayDispatch(wire.jobId));
                 assertEquals(List.of(wire.jobId),runtime.store.jobIds(10));

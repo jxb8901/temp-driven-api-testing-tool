@@ -118,7 +118,9 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         wire.managedSourceDigest = source.sourceDigest();
         wire.managedFilePlansSha256 = owned.filePlansSha256();
         wire.expectedSchemaRegistryDigest = approval.workerSchemaRegistryDigest();
-        wire.setExpectedExecutionRevisionDigest(spec.revision());
+        // v3 Workers verify the selected mounted closure digest. The legacy Package index
+        // revision can include unrelated resources that were intentionally not captured.
+        wire.setExpectedExecutionRevisionDigest(source.sourceDigest());
         if (!"QUEUED".equals(jobs.get(job.id).get("status"))
                 || !intent.equals(JobStore.prepareSourceOwnershipAdmission(job, requestSummary))
                 || !readyForQueue(lookup.binding()))

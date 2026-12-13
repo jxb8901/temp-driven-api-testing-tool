@@ -151,7 +151,7 @@ class ManagedSourceFilePlansOwnershipTest {
             assertEquals(candidate.handle(), wire.managedSourceHandle);
             assertEquals(approval.sourceDigest(), wire.managedSourceDigest);
             assertEquals(sha256(plans), wire.managedFilePlansSha256);
-            assertEquals("a".repeat(64), wire.expectedExecutionRevisionDigest);
+            assertEquals(approval.sourceDigest(), wire.expectedExecutionRevisionDigest);
             assertEquals(approval.workerSchemaRegistryDigest(), wire.expectedSchemaRegistryDigest);
             assertNull(wire.sourceSnapshotArchivePath);
             assertNull(job.request.managedSourceHandle);

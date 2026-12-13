@@ -56,7 +56,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
     private volatile boolean changedDuringExecution;
     private volatile boolean closed;
 
-    private WorkerSourceSnapshot(Path directory, Path packageRoot, Path configRoot, Path configPath,
+    WorkerSourceSnapshot(Path directory, Path packageRoot, Path configRoot, Path configPath,
                                  String packageId, JsonNode manifest,String executionTreeFingerprint,
                                  AutoCloseable planRegistration, boolean managed,
                                  String approvedSourceDigest,
@@ -327,6 +327,13 @@ final class WorkerSourceSnapshot implements AutoCloseable {
 
     /** Returns true when the verified archive carries the canonical accepted execution identity. */
     boolean verifyExecutionRevision(String expected) throws IOException {
+        if(managed) {
+            if(expected==null||!expected.matches("[a-f0-9]{64}")||approvedSourceDigest==null
+                    ||!java.security.MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
+                            approvedSourceDigest.getBytes(StandardCharsets.US_ASCII)))
+                throw new IOException("The managed Worker source digest does not match the approved execution identity");
+            return true;
+        }
         String accepted=manifest.path("executionRevisionDigest").asText(null);
         if(accepted==null)return false; // Older v1 archives are checked from their restored tree.
         if(expected==null||!expected.matches("[a-f0-9]{64}")||!accepted.equals(expected))
