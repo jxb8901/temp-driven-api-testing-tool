@@ -71,7 +71,7 @@ MAX_BINARY_PACKAGE_BYTES=35000000
 for command in mvn python3 tar; do
   if ! command -v "$command" >/dev/null 2>&1; then echo "$command is required to execute the ATT release gate" >&2; exit 2; fi
 done
-GIT_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+GIT_COMMIT="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
 ATT_MAVEN_THREADS="${ATT_MAVEN_THREADS:-1C}"
 case "$ATT_MAVEN_THREADS" in
   [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9]C|[1-9][0-9]C|[1-9][0-9][0-9]C) ;;
