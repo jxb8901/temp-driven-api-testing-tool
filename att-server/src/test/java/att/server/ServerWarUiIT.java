@@ -347,10 +347,12 @@ class ServerWarUiIT {
         Path allowed=Files.createDirectories(temp.resolve("managed-war-allowed"));
         Path pkg=Files.createDirectories(allowed.resolve("managed"));
         Path simple=Files.createDirectories(pkg.resolve("templates/SIMPLE"));
-        Files.writeString(simple.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: SIMPLE\n"
+        Path simpleTemplate=simple.resolve("template.yaml");
+        String initialSimpleTemplate="schemaVersion: att-template/v3.6\nname: SIMPLE\n"
                 +"description: Disposable packaged managed RUN\nactions:\n"
                 +"  wait: {type: tool, call: '#{wait()}'}\n"
-                +"  report: {type: log, message: packaged-managed-run-ok}\n");
+                +"  report: {type: log, message: packaged-managed-run-ok}\n";
+        Files.writeString(simpleTemplate,initialSimpleTemplate);
         Path cancel=Files.createDirectories(pkg.resolve("templates/CANCEL"));
         Files.writeString(cancel.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: CANCEL\n"
                 +"description: Disposable packaged managed RUN cancelled while its Worker is active\nactions:\n"
@@ -363,7 +365,7 @@ class ServerWarUiIT {
                 +"  fail: {type: assert, assert: '#{1 == 2}'}\n");
         Path tools=Files.createDirectories(pkg.resolve("tools"));
         Files.writeString(tools.resolve("wait.yaml"),"schemaVersion: att-tool/v1\nid: wait\nname: Wait\n"
-                +"description: Short local Worker lifecycle hold\ncommand: [/usr/bin/sleep, '2']\n"
+                +"description: Short local Worker lifecycle hold\ncommand: [/usr/bin/sleep, '5']\n"
                 +"stdoutFormat: text\narguments: {}\n");
         Files.writeString(tools.resolve("hold.yaml"),"schemaVersion: att-tool/v1\nid: hold\nname: Hold\n"
                 +"description: Long-enough local Worker lifecycle hold for cancellation\ncommand: [/usr/bin/sleep, '20']\n"
@@ -455,6 +457,32 @@ class ServerWarUiIT {
             assertNotNull(active.workerStartTime(),"The active Worker PID must be bound to a persisted process start time");
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"),"Managed RUN must not create an old source ZIP");
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"),"Managed RUN must not create an old source lease");
+            assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Managed admission must not create legacy source stores before Worker completion");
+            assertTrue(ProcessHandle.of(active.workerPid()).map(ProcessHandle::isAlive).orElse(false),
+                    "The Worker must still be alive while the live Package is edited");
+            Path stagedSimpleTemplate=ownedTree.resolve("package/templates/SIMPLE/template.yaml");
+            assertEquals(initialSimpleTemplate,Files.readString(stagedSimpleTemplate));
+            String updatedMessage="packaged-managed-run-after-live-edit";
+            String updatedSimpleTemplate=initialSimpleTemplate.replace("packaged-managed-run-ok",updatedMessage);
+            assertNotEquals(initialSimpleTemplate,updatedSimpleTemplate);
+            Files.writeString(simpleTemplate,updatedSimpleTemplate);
+            assertTrue(ProcessHandle.of(active.workerPid()).map(ProcessHandle::isAlive).orElse(false),
+                    "The accepted Worker must remain alive across the live Package edit");
+            assertEquals(initialSimpleTemplate,Files.readString(stagedSimpleTemplate),
+                    "A live Package edit after admission must not alter the active Job's protected source");
+            Map<String,String> storageAfterLiveEdit=sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history")));
+            String liveTemplateKey=allowed.toAbsolutePath().normalize()+"/managed/templates/SIMPLE/template.yaml";
+            assertTrue(oldStorageBefore.containsKey(liveTemplateKey),"The live fixture must be present in the source-state baseline");
+            assertNotNull(storageAfterLiveEdit.get(liveTemplateKey),"The edited live template must remain registered in the source inventory");
+            Map<String,String> expectedStorageAfterLiveEdit=new java.util.TreeMap<>(oldStorageBefore);
+            expectedStorageAfterLiveEdit.put(liveTemplateKey,storageAfterLiveEdit.get(liveTemplateKey));
+            assertEquals(expectedStorageAfterLiveEdit,storageAfterLiveEdit,
+                    "The intentional live template edit must be the only change in the source/storage inventory");
 
             JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
             assertEquals("PASS",terminal.path("status").asText(),getJson(port,api+"/jobs/"+jobId+"/result",auth).toString());
@@ -482,10 +510,52 @@ class ServerWarUiIT {
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
-            assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+            assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "A new managed RUN must not write old Package/Config revisions, source archives, leases, or history");
+
+            JsonNode refreshedDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,definition,201);
+            assertEquals("validated",refreshedDraft.path("liveSourceApproval").path("status").asText(),refreshedDraft.toString());
+            JsonNode refreshedAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
+                    Map.of("packageId","managed","draftId",refreshedDraft.path("draftId").asText()),202);
+            String refreshedJobId=refreshedAccepted.path("jobId").asText();
+            ManagedRunRow refreshedActive=null;long refreshedActiveDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,refreshedJobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null
+                        &&row.workerPid()>0&&!row.released()) {refreshedActive=row;break;}
+                Thread.sleep(10);
+            } while(System.nanoTime()<refreshedActiveDeadline);
+            assertNotNull(refreshedActive,"A fresh Validate after the live edit must admit a new managed RUN");
+            JsonNode refreshedBinding=refreshedActive.requestSummary().path("sourceSnapshotOwnership");
+            assertNotEquals(sourceDigest,refreshedBinding.path("sourceDigest").asText(),
+                    "A new Job must bind to the updated live source digest");
+            String refreshedHandle=refreshedBinding.path("handle").asText();
+            Path refreshedTree=managedRoot.resolve(refreshedHandle),refreshedManifest=metadataRoot.resolve(refreshedHandle+".json");
+            assertEquals(updatedSimpleTemplate,Files.readString(refreshedTree.resolve("package/templates/SIMPLE/template.yaml")));
+            assertEquals(1,countMatchingFiles(managedRoot,"*"));assertEquals(1,countMatchingFiles(metadataRoot,"*.json"));
+            JsonNode refreshedTerminal=awaitTerminalJobStatus(port,api+"/jobs/"+refreshedJobId,auth);
+            assertEquals("PASS",refreshedTerminal.path("status").asText(),refreshedTerminal.toString());
+            awaitArchive(port,api,refreshedJobId,auth);
+            String refreshedOutput=readArchiveEntryText(port,api+"/jobs/"+refreshedJobId+"/artifacts/archive.zip",auth,"case.log");
+            assertNotNull(refreshedOutput);assertTrue(refreshedOutput.contains(updatedMessage),refreshedOutput);
+            ManagedRunRow refreshedReleased=null;long refreshedReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            do {
+                refreshedReleased=managedRunRow(tomcat,refreshedJobId);
+                if(refreshedReleased!=null&&refreshedReleased.released()
+                        &&"WORKER_RESULT".equals(refreshedReleased.releaseReason())
+                        &&!Files.exists(refreshedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        &&!Files.exists(refreshedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                Thread.sleep(20);
+            } while(System.nanoTime()<refreshedReleaseDeadline);
+            assertNotNull(refreshedReleased);assertEquals("PASS",refreshedReleased.status());
+            assertEquals("WORKER_RESULT",refreshedReleased.releaseReason());
+            assertFalse(Files.exists(refreshedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertFalse(Files.exists(refreshedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))));
 
             JsonNode cancelDefinition=ServerRuntime.JSON.readTree("""
                     {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
@@ -547,7 +617,7 @@ class ServerWarUiIT {
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
-            assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+            assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "A cancelled managed RUN must not write old Package/Config revisions, source archives, leases, or history");
@@ -591,7 +661,7 @@ class ServerWarUiIT {
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
-            assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+            assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "A failed managed RUN must not write old Package/Config revisions, source archives, leases, or history");
@@ -601,11 +671,18 @@ class ServerWarUiIT {
             try {
                 int restartedPort=restarted.getConnector().getLocalPort();String restartedApi="/tools/att/api/v1";
                 assertEquals("PASS",getJson(restartedPort,restartedApi+"/jobs/"+jobId,auth).path("status").asText());
+                assertEquals("PASS",getJson(restartedPort,restartedApi+"/jobs/"+refreshedJobId,auth).path("status").asText());
                 ManagedRunRow afterRestart=managedRunRow(restarted,jobId);
                 assertNotNull(afterRestart);assertTrue(afterRestart.released());
                 assertEquals("WORKER_RESULT",afterRestart.releaseReason());
                 assertEquals(active.workerPid(),afterRestart.workerPid());
                 assertEquals(active.workerStartTime(),afterRestart.workerStartTime());
+                ManagedRunRow refreshedAfterRestart=managedRunRow(restarted,refreshedJobId);
+                assertNotNull(refreshedAfterRestart);assertTrue(refreshedAfterRestart.released());
+                assertEquals("PASS",refreshedAfterRestart.status());
+                assertEquals("WORKER_RESULT",refreshedAfterRestart.releaseReason());
+                assertEquals(refreshedActive.workerPid(),refreshedAfterRestart.workerPid());
+                assertEquals(refreshedActive.workerStartTime(),refreshedAfterRestart.workerStartTime());
                 assertEquals("CANCELLED",getJson(restartedPort,restartedApi+"/jobs/"+cancelledJobId,auth)
                         .path("status").asText());
                 ManagedRunRow cancelledAfterRestart=managedRunRow(restarted,cancelledJobId);
@@ -625,7 +702,7 @@ class ServerWarUiIT {
                 assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertFalse(Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertFalse(Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS));
-                assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                         data.resolve("source-transactions"),data.resolve("job-source-closures"),
                         data.resolve("package-source-history"))));
             } finally {restarted.stop();restarted.destroy();}
