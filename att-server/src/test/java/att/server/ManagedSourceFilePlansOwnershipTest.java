@@ -121,6 +121,17 @@ class ManagedSourceFilePlansOwnershipTest {
         assertEquals(expected, definition);
         var approvedJob = job(config, definition);
         var approvedIdentity = approval(fixture, definition);
+        approvedJob.request.safeTextSources = List.of("scripts/**/*.yaml");
+        approvedJob.request.externalTextSources = List.of("tools/runner.sh");
+        approvedJob.request.externalSourceRoots = List.of("tools");
+        approvedJob.request.maxSourceBytes = 1024;
+        approvedJob.request.maxResponseBytes = 2048;
+        approvedJob.request.sourceBrowsingEnabled = true;
+        approvedJob.request.sourceBrowsingPolicy = "allowlisted";
+        approvedJob.request.sourceDenyGlobs = List.of("**/secrets/**");
+        approvedJob.request.redactionEnabled = true;
+        approvedJob.request.sensitivePaths = List.of("password");
+        approvedJob.request.sensitiveFieldPatterns = List.of("(?i).*token.*");
         assertTrue(ApprovedExecutionRequest.mismatchedFields(approvedJob, approvedIdentity).isEmpty());
         assertTrue(ApprovedExecutionRequest.matches(approvedJob, approvedIdentity));
         approvedJob.request.caseIds = List.of("suite.C2");

@@ -23,7 +23,12 @@ final class ApprovedExecutionRequest {
             "sourceOperationExpectedConfigurationIdentity", "sourceOperationExpectedEffectiveFingerprint",
             "executionEnvironment", "liveOutputMaxEntryChars", "liveOutputMaxEntryLines",
             "inspectionSourceRole", "inspectionCacheEpoch", "outputDirectory", "registeredPackageId",
-            "configurationProvenance", "packageId", "environment");
+            "configurationProvenance", "packageId", "environment",
+            // applyInspectionPolicy overlays these from the Server's trusted configuration;
+            // they are Worker policy, not semantic inputs approved by a RUN definition.
+            "safeTextSources", "externalTextSources", "externalSourceRoots", "maxSourceBytes",
+            "maxResponseBytes", "sourceBrowsingEnabled", "sourceBrowsingPolicy", "sourceDenyGlobs",
+            "redactionEnabled", "sensitivePaths", "sensitiveFieldPatterns");
 
     private ApprovedExecutionRequest() { }
 
