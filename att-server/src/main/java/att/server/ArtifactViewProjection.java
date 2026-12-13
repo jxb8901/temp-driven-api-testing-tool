@@ -59,7 +59,7 @@ final class ArtifactViewProjection {
         if("json".equals(extension)) {
             Object source=ServerRuntime.JSON.readValue(text,Object.class);
             JsonNode projected=ServerRuntime.JSON.valueToTree(SecretProtection.exportValue(source));
-            projectNode(projected,outputRoot,packageRoot,"");
+            projected=projectNode(projected,outputRoot,packageRoot,"");
             return ServerRuntime.JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(projected);
         }
         if("yaml".equals(extension)||"yml".equals(extension)) {
@@ -70,7 +70,7 @@ final class ArtifactViewProjection {
             loaderOptions.setCodePointLimit(TEXT_LIMIT);
             Object source=new Yaml(new SafeConstructor(loaderOptions)).load(text);
             JsonNode projected=ServerRuntime.JSON.valueToTree(SecretProtection.exportValue(source));
-            projectNode(projected,outputRoot,packageRoot,"");
+            projected=projectNode(projected,outputRoot,packageRoot,"");
             DumperOptions dumperOptions=new DumperOptions();
             dumperOptions.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
             return new Yaml(dumperOptions).dump(ServerRuntime.JSON.convertValue(projected,Object.class))
@@ -131,6 +131,13 @@ final class ArtifactViewProjection {
         return value.replace(prefix+"\\",replacement+":");
     }
 
+    private static String htmlSafeJson(JsonNode value) throws Exception {
+        return ServerRuntime.JSON.writeValueAsString(value)
+                .replace("&","\\u0026")
+                .replace("<","\\u003c")
+                .replace(">","\\u003e");
+    }
+
     private static String redactHtml(String html,Path outputRoot,Path packageRoot) throws Exception {
         Pattern pattern=Pattern.compile("(?is)<script\\b([^>]*)>(.*?)</script\\s*>");
         Matcher matcher=pattern.matcher(html);
@@ -142,8 +149,8 @@ final class ArtifactViewProjection {
             if(attributes.toLowerCase(Locale.ROOT).contains("application/json")) {
                 Object source=ServerRuntime.JSON.readValue(matcher.group(2),Object.class);
                 JsonNode projected=ServerRuntime.JSON.valueToTree(SecretProtection.exportValue(source));
-                projectNode(projected,outputRoot,packageRoot,"");
-                String json=ServerRuntime.JSON.writeValueAsString(projected);
+                projected=projectNode(projected,outputRoot,packageRoot,"");
+                String json=htmlSafeJson(projected);
                 String replacement="<script"+attributes+">"+json+"</script>";
                 matcher.appendReplacement(masked,Matcher.quoteReplacement(replacement));
                 continue;

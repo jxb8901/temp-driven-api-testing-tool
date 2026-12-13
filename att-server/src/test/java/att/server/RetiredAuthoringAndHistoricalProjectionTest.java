@@ -134,6 +134,16 @@ class RetiredAuthoringAndHistoricalProjectionTest {
             Files.createDirectories(output);
             Files.writeString(output.resolve("history.json"),
                     ServerRuntime.JSON.writeValueAsString(Map.of("path",sourcePath,"url",URL)));
+            Map<String,Object> structuredReport=Map.of(
+                    sourcePath,Map.of("path",sourcePath,"url",URL,"label","<synthetic> & report"));
+            String structuredJson=ServerRuntime.JSON.writeValueAsString(structuredReport);
+            Files.writeString(output.resolve("report.json"),structuredJson);
+            String quotedPath=ServerRuntime.JSON.writeValueAsString(sourcePath);
+            Files.writeString(output.resolve("report.yaml"),quotedPath+":\n  path: "+quotedPath
+                    +"\n  url: "+ServerRuntime.JSON.writeValueAsString(URL)
+                    +"\n  label: "+ServerRuntime.JSON.writeValueAsString("<synthetic> & report")+"\n");
+            Files.writeString(output.resolve("report.html"),"<!doctype html><html><body>"
+                    +"<script type=\"application/json\">"+structuredJson+"</script></body></html>");
             ArtifactArchive.build(output,runtime.artifactArchivePath(HISTORY_JOB),
                     ServerRuntime::validateApprovedArtifactBytes);
             Files.writeString(runtime.artifactArchivePath(HISTORY_JOB).resolveSibling("archive-status.json"),
@@ -168,6 +178,7 @@ class RetiredAuthoringAndHistoricalProjectionTest {
     }
 
     private void assertProjectedSurfaces(ServerRuntime runtime,String sourcePath,String expectedPath) throws Exception {
+        byte[] archiveBefore=Files.readAllBytes(runtime.artifactArchivePath(HISTORY_JOB));
         String result=ServerRuntime.JSON.writeValueAsString(runtime.resultRecord(HISTORY_JOB).get("result"));
         Map<String,Object> event=Map.of("path",sourcePath,"url",URL);
         String projectedEvent=ServerRuntime.JSON.writeValueAsString(runtime.publicEventData(event,
@@ -187,6 +198,70 @@ class RetiredAuthoringAndHistoricalProjectionTest {
             assertFalse(projected.contains(temp.toString()),surface+" exposed test root:\n"+projected);
             assertFalse(projected.contains(sourcePath),surface+" exposed original Package path:\n"+projected);
         }
+        assertStructuredArtifactPreviews(runtime,sourcePath,expectedPath);
+        assertArrayEquals(archiveBefore,Files.readAllBytes(runtime.artifactArchivePath(HISTORY_JOB)),
+                "Artifact previews must leave the verified ZIP bytes unchanged");
+    }
+
+    private void assertStructuredArtifactPreviews(ServerRuntime runtime,String sourcePath,String expectedPath)
+            throws Exception {
+        Set<String> roles=Set.of(runtime.config.authorization.userRole);
+        Captured jsonView=invoke(servlet(runtime),"alice",roles,"GET",
+                "/jobs/"+HISTORY_JOB+"/artifacts/view/report.json");
+        assertEquals(200,jsonView.status,jsonView.bodyText());
+        assertPreviewHeaders(jsonView,false);
+        JsonNode json=ServerRuntime.JSON.readTree(jsonView.body.toByteArray());
+        JsonNode jsonReport=json.get(expectedPath);
+        assertNotNull(jsonReport,json.toString());
+        assertEquals(expectedPath,jsonReport.path("path").asText(),json.toString());
+        assertEquals(URL,jsonReport.path("url").asText(),json.toString());
+        assertEquals("<synthetic> & report",jsonReport.path("label").asText(),json.toString());
+        assertFalse(jsonView.bodyText().contains(sourcePath),jsonView.bodyText());
+        assertFalse(jsonView.bodyText().contains(temp.toString()),jsonView.bodyText());
+
+        Captured yamlView=invoke(servlet(runtime),"alice",roles,"GET",
+                "/jobs/"+HISTORY_JOB+"/artifacts/view/report.yaml");
+        assertEquals(200,yamlView.status,yamlView.bodyText());
+        assertPreviewHeaders(yamlView,false);
+        assertTrue(yamlView.bodyText().contains(expectedPath),yamlView.bodyText());
+        assertTrue(yamlView.bodyText().contains(URL),yamlView.bodyText());
+        assertTrue(yamlView.bodyText().contains("<synthetic> & report"),yamlView.bodyText());
+        assertFalse(yamlView.bodyText().contains(sourcePath),yamlView.bodyText());
+        assertFalse(yamlView.bodyText().contains(temp.toString()),yamlView.bodyText());
+
+        Captured htmlView=invoke(servlet(runtime),"alice",roles,"GET",
+                "/jobs/"+HISTORY_JOB+"/artifacts/view/report.html");
+        assertEquals(200,htmlView.status,htmlView.bodyText());
+        assertPreviewHeaders(htmlView,true);
+        String html=htmlView.bodyText();
+        String marker="<script type=\"application/json\">";
+        int start=html.indexOf(marker);
+        assertTrue(start>=0,html);
+        start+=marker.length();
+        int end=html.indexOf("</script>",start);
+        assertTrue(end>=start,html);
+        String embedded=html.substring(start,end);
+        assertFalse(embedded.contains("<"),embedded);
+        assertTrue(embedded.contains("\\u003c"),embedded);
+        assertTrue(embedded.contains("\\u003e"),embedded);
+        assertTrue(embedded.contains("\\u0026"),embedded);
+        JsonNode htmlJson=ServerRuntime.JSON.readTree(embedded);
+        JsonNode htmlReport=htmlJson.get(expectedPath);
+        assertNotNull(htmlReport,htmlJson.toString());
+        assertEquals(expectedPath,htmlReport.path("path").asText(),htmlJson.toString());
+        assertEquals(URL,htmlReport.path("url").asText(),htmlJson.toString());
+        assertEquals("<synthetic> & report",htmlReport.path("label").asText(),htmlJson.toString());
+        assertFalse(html.contains(sourcePath),html);
+        assertFalse(html.contains(temp.toString()),html);
+    }
+
+    private void assertPreviewHeaders(Captured view,boolean html) {
+        assertEquals("private, no-store",view.headers.get("Cache-Control"));
+        assertEquals("nosniff",view.headers.get("X-Content-Type-Options"));
+        String csp=html
+                ?"sandbox allow-scripts; "+ArtifactPreviewPolicy.CONTENT_POLICY+"; frame-ancestors 'self'"
+                :"sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+        assertEquals(csp,view.headers.get("Content-Security-Policy"));
     }
 
     private Captured assertStatus(ApiServlet servlet,String actor,Set<String> roles,String method,String path,
