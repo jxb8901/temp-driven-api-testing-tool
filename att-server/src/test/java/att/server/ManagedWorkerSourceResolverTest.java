@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,7 +26,7 @@ class ManagedWorkerSourceResolverTest {
 
     @TempDir Path temp;
 
-    @Test void resolvesOwnedRootsAfterApprovalExpiryAndRefusesManagedDirectDispatch() throws Exception {
+    @Test void resolvesOwnedRootsAfterApprovalExpiryAndPreparesManagedDispatch() throws Exception {
         Fixture fixture=fixture(temp.resolve("owned-resolver"));
         LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture);
         ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("owned-store"));
@@ -47,12 +48,126 @@ class ManagedWorkerSourceResolverTest {
         assertEquals("schemaVersion: att-runtime/v1\nenvironment: SIT\n",Files.readString(resolved.configPath()));
 
         Path output=Files.createDirectories(temp.resolve("owned-output"));
-        IOException refused=assertThrows(IOException.class,()->ManagedWorkerSourceResolver.prepareDispatch(
-                store,handoff,approval,intentDigest,h2,List.of("/bin/echo","synthetic"),output));
-        assertTrue(refused.getMessage().contains("Managed-direct Worker dispatch is unavailable"));
-        assertTrue(refused.getMessage().contains("trusted Job ownership"));
-        assertTrue(refused.getMessage().contains("managed-store confidentiality"));
-        assertTrue(refused.getMessage().contains("per-Job output"));
+        att.server.api.WorkerRequest request=request(candidate);
+        // Absent revision is populated from the durable source digest, but only
+        // after the isolated command builds successfully.
+        request.setExpectedExecutionRevisionDigest(null);
+        request.sourceSnapshotArchivePath="/legacy/archive.zip";
+        if (!System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux")) {
+            // Managed dispatch fails closed where no confidential OS boundary exists yet,
+            // and the request must not be half-populated as a v3 envelope.
+            assertThrows(IOException.class,()->ManagedWorkerSourceResolver.prepareDispatch(
+                    store,handoff,approval,intentDigest,h2,request,
+                    List.of("/bin/echo","synthetic"),output,protectedRoots(fixture)));
+            assertEquals(null,request.managedSourceHandle);
+            assertEquals(null,request.expectedExecutionRevisionDigest);
+            return;
+        }
+        ManagedWorkerSourceResolver.PreparedManagedDispatch prepared=
+                ManagedWorkerSourceResolver.prepareDispatch(
+                        store,handoff,approval,intentDigest,h2,request,
+                        List.of("/bin/echo","synthetic"),output,protectedRoots(fixture));
+        List<String> command=prepared.command();
+        assertTrue(command.get(0).endsWith("bwrap"),command.toString());
+        assertTrue(command.contains("--tmpfs")&&command.contains("/"),command.toString());
+        assertFalse(command.contains("--ro-bind")&&command.indexOf("--ro-bind")<command.indexOf("--tmpfs"),
+                command.toString());
+        int sourceMount=command.indexOf("/att-managed-source");
+        assertTrue(sourceMount>1&&"--ro-bind".equals(command.get(sourceMount-2))
+                &&resolved.managedTree().toString().equals(command.get(sourceMount-1)),command.toString());
+        int outputMount=command.indexOf("/att-output");
+        assertTrue(outputMount>1&&"--bind".equals(command.get(outputMount-2))
+                &&output.toRealPath().toString().equals(command.get(outputMount-1)),command.toString());
+        assertTrue(command.contains("-Datt.worker.managed-source.isolated=os-read-only-v1"),command.toString());
+        assertTrue(command.contains("-Datt.worker.managed-source.root=/att-managed-source"),command.toString());
+        assertEquals(att.server.api.WorkerRequest.MANAGED_SOURCE_PROTOCOL,request.protocolVersion);
+        assertEquals(candidate.handle(),request.managedSourceHandle);
+        assertEquals(candidate.sourceDigest(),request.managedSourceDigest);
+        assertEquals(candidate.filePlansSha256(),request.managedFilePlansSha256);
+        // Managed v3 revision is the approved mounted source digest, in both fields.
+        assertEquals(candidate.sourceDigest(),request.expectedExecutionRevisionDigest);
+        assertEquals(candidate.sourceDigest(),request.expectedRevisionDigest);
+        assertEquals("/att-managed-source/package",request.packageRoot);
+        assertEquals("/att-managed-source/config/config.yaml",request.config);
+        assertEquals("/att-output",request.outputDirectory);
+        assertEquals("pkg",request.registeredPackageId);
+        assertEquals(null,request.sourceSnapshotArchivePath);
+    }
+
+    @Test void dispatchRejectsRevisionOtherThanOwnedClosureDigest() throws Exception {
+        Fixture fixture=fixture(temp.resolve("dispatch-gates"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("dispatch-gates-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promote(fixture,store,approval);
+        String intentDigest="d".repeat(64);
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=boundAfterFirstRead();
+        store.acknowledgeOwnership(candidate,approval,fixture.context,intentDigest,fixedClock(),h2);
+        Path output=Files.createDirectories(temp.resolve("dispatch-gates-output"));
+
+        // The legacy Package index revision is not the managed v3 revision: a request
+        // carrying it is rejected rather than silently overwritten with the source digest.
+        att.server.api.WorkerRequest legacyRevision=request(candidate);
+        legacyRevision.setExpectedExecutionRevisionDigest("a".repeat(64));
+        IOException revisionFailure=assertThrows(IOException.class,
+                ()->ManagedWorkerSourceResolver.prepareDispatch(store,
+                        ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,legacyRevision,
+                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+        assertEquals("Managed Worker request identity does not match durable ownership",
+                revisionFailure.getMessage());
+        assertEquals(null,legacyRevision.managedSourceHandle);
+        assertEquals("a".repeat(64),legacyRevision.expectedExecutionRevisionDigest);
+
+        att.server.api.WorkerRequest legacyAlias=request(candidate);
+        legacyAlias.setExpectedExecutionRevisionDigest(null);
+        legacyAlias.expectedRevisionDigest="a".repeat(64);
+        IOException aliasFailure=assertThrows(IOException.class,
+                ()->ManagedWorkerSourceResolver.prepareDispatch(store,
+                        ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,legacyAlias,
+                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+        assertEquals("Managed Worker request identity does not match durable ownership",
+                aliasFailure.getMessage());
+        assertEquals(null,legacyAlias.managedSourceHandle);
+
+        att.server.api.WorkerRequest otherJob=request(candidate);
+        otherJob.jobId="J0123456789ABCDE0";
+        IOException jobFailure=assertThrows(IOException.class,
+                ()->ManagedWorkerSourceResolver.prepareDispatch(store,
+                        ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,otherJob,
+                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+        assertEquals("Managed Worker handoff does not belong to this Job",jobFailure.getMessage());
+
+        att.server.api.WorkerRequest forged=request(candidate);
+        forged.managedFilePlansSha256="e".repeat(64);
+        IOException identityFailure=assertThrows(IOException.class,
+                ()->ManagedWorkerSourceResolver.prepareDispatch(store,
+                        ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,forged,
+                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+        assertEquals("Managed Worker request identity does not match durable ownership",
+                identityFailure.getMessage());
+        assertEquals("e".repeat(64),forged.managedFilePlansSha256);
+    }
+
+    @Test void recordedAbsentFilePlansCannotDispatch() throws Exception {
+        Fixture fixture=fixture(temp.resolve("absent-dispatch"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("absent-dispatch-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate;
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,store.stagingParent(),null,fixedClock())) {
+            candidate=store.promote("J0123456789ABCDEF",staged,approval,fixture.context,fixedClock());
+        }
+        String intentDigest="d".repeat(64);
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=boundAfterFirstRead();
+        store.acknowledgeOwnership(candidate,approval,fixture.context,intentDigest,fixedClock(),h2);
+        Path output=Files.createDirectories(temp.resolve("absent-dispatch-output"));
+        att.server.api.WorkerRequest request=request(candidate);
+
+        IOException failure=assertThrows(IOException.class,
+                ()->ManagedWorkerSourceResolver.prepareDispatch(store,
+                        ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,request,
+                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+        assertEquals("Managed Worker dispatch requires approved compiled file plans",failure.getMessage());
+        assertEquals(null,request.managedSourceHandle);
     }
 
     @Test void pendingDbCaptureCannotBeResolvedOrDispatched() throws Exception {
@@ -109,8 +224,8 @@ class ManagedWorkerSourceResolverTest {
         Path sibling=Files.createDirectories(store.storeRoot().resolve("managed").resolve("other-job-output"));
 
         IOException failure=assertThrows(IOException.class,()->ManagedWorkerSourceResolver.prepareDispatch(
-                store,ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,
-                List.of("/bin/echo"),sibling));
+                store,ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,request(candidate),
+                List.of("/bin/echo"),sibling,protectedRoots(fixture)));
         assertEquals("Worker output overlaps the managed store or owned source tree",failure.getMessage());
     }
 
@@ -130,6 +245,21 @@ class ManagedWorkerSourceResolverTest {
         assertEquals("name: approved\n",Files.readString(fixture.packageRoot.resolve("templates/use.yaml")));
     }
 
+    private static att.server.api.WorkerRequest request(
+            ManagedSourcePromotionStore.FinalizedCandidate candidate) {
+        att.server.api.WorkerRequest request=new att.server.api.WorkerRequest();
+        request.jobId=candidate.jobId();
+        request.command="run";
+        // As assembled by ownedCaseRunRequest: managed v3 revision is the source digest.
+        request.setExpectedExecutionRevisionDigest(candidate.sourceDigest());
+        return request;
+    }
+
+    private att.exec.SourceSnapshotIsolation.ProtectedRoots protectedRoots(Fixture fixture) {
+        return new att.exec.SourceSnapshotIsolation.ProtectedRoots(
+                temp,List.of(fixture.packageRoot.getParent()),fixture.configRoot,temp);
+    }
+
     private Fixture fixture(Path root) throws IOException {
         Path packageRoot=Files.createDirectories(root.resolve("package"));
         Files.createDirectories(packageRoot.resolve("templates"));
@@ -147,8 +277,10 @@ class ManagedWorkerSourceResolverTest {
     private ManagedSourcePromotionStore.FinalizedCandidate promote(Fixture fixture,
             ManagedSourcePromotionStore store,LiveSourceIdentity.ValidatedExecutionIdentity approval)
             throws Exception {
+        byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(fixture.packageRoot)
+                .encodeApprovedReferences();
         try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
-                approval,fixture.context,store.stagingParent(),fixedClock())) {
+                approval,fixture.context,store.stagingParent(),plans,fixedClock())) {
             return store.promote("J0123456789ABCDEF",staged,approval,fixture.context,fixedClock());
         }
     }

@@ -97,9 +97,15 @@ class ManagedSourceFilePlansOwnershipTest {
         assertThrows(IOException.class, () -> ManagedWorkerSourceResolver.resolve(
                 store, forgedHandoff, approval, intentDigest, h2));
         Path output = Files.createDirectories(temp.resolve("substituted-output"));
+        var request = new att.server.api.WorkerRequest();
+        request.jobId = candidate.jobId();
+        // For managed v3 the execution revision is the approved mounted source digest.
+        request.setExpectedExecutionRevisionDigest(candidate.sourceDigest());
+        var protectedRoots = new att.exec.SourceSnapshotIsolation.ProtectedRoots(
+                temp, List.of(fixture.packageRoot.getParent()), fixture.context.globalConfigRoot(), temp);
         assertThrows(IOException.class, () -> ManagedWorkerSourceResolver.prepareDispatch(
                 store, ManagedWorkerSourceHandoff.from(candidate), approval, intentDigest, h2,
-                List.of("/bin/echo"), output));
+                request, List.of("/bin/echo"), output, protectedRoots));
     }
 
     @Test void frozenApprovalRetainsOnlyResolvedCasesAndRejectsConflictingScope() throws Exception {

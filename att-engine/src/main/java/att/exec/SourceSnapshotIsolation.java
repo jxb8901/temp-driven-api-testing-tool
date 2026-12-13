@@ -127,11 +127,11 @@ public final class SourceSnapshotIsolation {
     }
 
     /** Required host roots supplied by trusted Server configuration only. */
-    static final class ProtectedRoots {
+    public static final class ProtectedRoots {
         final Path data, config, home;
         final List<Path> packages;
 
-        ProtectedRoots(Path data, List<Path> packages, Path config, Path home) {
+        public ProtectedRoots(Path data, List<Path> packages, Path config, Path home) {
             this.data=data;
             this.packages=packages==null ? Collections.<Path>emptyList() : new ArrayList<Path>(packages);
             this.config=config;
@@ -148,6 +148,23 @@ public final class SourceSnapshotIsolation {
                 throw new IOException("Managed source and output must be inside protected storage");
             return result;
         }
+    }
+
+    /**
+     * Wraps one cold Worker command so it sees only the durably owned managed source tree
+     * read-only at {@link #MANAGED_SOURCE_MOUNT} and its own output directory at
+     * {@link #MANAGED_OUTPUT_MOUNT}. Linux only; every other platform fails closed until an
+     * equivalent confidential boundary exists there. A protected root overlapping a managed
+     * system mount (or its merged-usr alias) also fails closed, so the minimal system
+     * runtime can never expose protected host paths. The caller must have verified durable
+     * ownership of {@code managedSourceDirectory} before calling this: the sandbox enforces
+     * confidentiality and read-only source, it does not authenticate which tree was mounted.
+     */
+    public static List<String> wrapManaged(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, ProtectedRoots protectedRoots)
+            throws IOException {
+        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
+                protectedRoots, System.getProperty("os.name", ""));
     }
 
     /** Resolves the configured Linux sandbox executable before returning a launch command. */
