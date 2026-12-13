@@ -493,6 +493,9 @@ class ServerWarUiIT {
     }
 
     private static ManagedRunRow managedRunRow(Path data,String jobId) throws Exception {
+        // The embedded WAR registers H2 from its child WebappClassLoader. Load a copy in
+        // the Failsafe caller's classloader so DriverManager exposes it to this observer.
+        Class.forName("org.h2.Driver");
         String url="jdbc:h2:file:"+data.resolve("db/att-server").toString().replace('\\','/')
                 +";DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=FALSE";
         try(var connection=java.sql.DriverManager.getConnection(url,"sa","");
