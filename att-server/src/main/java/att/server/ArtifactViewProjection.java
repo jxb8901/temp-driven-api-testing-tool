@@ -30,6 +30,10 @@ final class ArtifactViewProjection {
     private static final int TEXT_LIMIT=16*1024*1024;
     private static final Set<String> TEXT_EXTENSIONS=Set.of(
             "txt","log","json","yaml","yml","xml","html","htm","css","csv","md");
+    private static final Set<String> SEMANTIC_LOCATION_FIELDS=Set.of(
+            "queue","requestQueue","requestQueues","requestQueueDefault","replyQueue","replyQueueDefault",
+            "channel","queueManager","replyQueueManager","remotePath","remoteDirectory","remoteFile",
+            "host","hostname","url","baseUrl");
 
     private ArtifactViewProjection() {}
 
@@ -55,7 +59,7 @@ final class ArtifactViewProjection {
         if("json".equals(extension)) {
             Object source=ServerRuntime.JSON.readValue(text,Object.class);
             JsonNode projected=ServerRuntime.JSON.valueToTree(SecretProtection.exportValue(source));
-            projectNode(projected,outputRoot,packageRoot);
+            projectNode(projected,outputRoot,packageRoot,"");
             return ServerRuntime.JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(projected);
         }
         if("yaml".equals(extension)||"yml".equals(extension)) {
@@ -66,7 +70,7 @@ final class ArtifactViewProjection {
             loaderOptions.setCodePointLimit(TEXT_LIMIT);
             Object source=new Yaml(new SafeConstructor(loaderOptions)).load(text);
             JsonNode projected=ServerRuntime.JSON.valueToTree(SecretProtection.exportValue(source));
-            projectNode(projected,outputRoot,packageRoot);
+            projectNode(projected,outputRoot,packageRoot,"");
             DumperOptions dumperOptions=new DumperOptions();
             dumperOptions.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
             return new Yaml(dumperOptions).dump(ServerRuntime.JSON.convertValue(projected,Object.class))
@@ -78,27 +82,37 @@ final class ArtifactViewProjection {
         return text.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static void projectNode(JsonNode node,Path outputRoot,Path packageRoot) {
-        if(node==null)return;
+    private static JsonNode projectNode(JsonNode node,Path outputRoot,Path packageRoot,String field) {
+        if(node==null)return null;
+        if(node.isTextual())return TextNode.valueOf(projectValue(node.asText(),field,outputRoot,packageRoot));
         if(node.isObject()) {
-            ObjectNode object=(ObjectNode)node;
-            List<String> names=new ArrayList<>();
-            Iterator<String> fields=object.fieldNames();
-            while(fields.hasNext())names.add(fields.next());
-            for(String name:names) {
-                JsonNode child=object.get(name);
-                if(child!=null&&child.isTextual())object.set(name,TextNode.valueOf(redactText(
-                        child.asText(),outputRoot,packageRoot)));
-                else projectNode(child,outputRoot,packageRoot);
-            }
-        } else if(node.isArray()) {
-            ArrayNode array=(ArrayNode)node;
-            for(int i=0;i<array.size();i++) {
-                JsonNode child=array.get(i);
-                if(child.isTextual())array.set(i,TextNode.valueOf(redactText(child.asText(),outputRoot,packageRoot)));
-                else projectNode(child,outputRoot,packageRoot);
-            }
+            ObjectNode projected=ServerRuntime.JSON.createObjectNode();
+            node.fields().forEachRemaining(entry->{
+                String name=projectKey(entry.getKey(),outputRoot,packageRoot);
+                if(projected.has(name))throw new IllegalArgumentException("Artifact fields collide after path projection");
+                projected.set(name,projectNode(entry.getValue(),outputRoot,packageRoot,entry.getKey()));
+            });
+            return projected;
         }
+        if(node.isArray()) {
+            ArrayNode projected=ServerRuntime.JSON.createArrayNode();
+            for(JsonNode item:node)projected.add(projectNode(item,outputRoot,packageRoot,field));
+            return projected;
+        }
+        return node.deepCopy();
+    }
+
+    private static String projectKey(String key,Path outputRoot,Path packageRoot) {
+        String safe=replacePathPrefix(key,outputRoot,"artifact");
+        if(packageRoot!=null)safe=replacePathPrefix(safe,packageRoot,"package");
+        return att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(safe,packageRoot);
+    }
+
+    private static String projectValue(String value,String field,Path outputRoot,Path packageRoot) {
+        String safe=replacePathPrefix(value,outputRoot,"artifact");
+        if(packageRoot!=null)safe=replacePathPrefix(safe,packageRoot,"package");
+        return SEMANTIC_LOCATION_FIELDS.contains(field)?safe
+                :att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(safe,packageRoot);
     }
 
     private static String redactText(String value,Path outputRoot,Path packageRoot) {
@@ -108,16 +122,13 @@ final class ArtifactViewProjection {
     }
 
     private static String replacePathPrefix(String value,Path root,String replacement) {
-        if(value==null||value.isEmpty()||root==null)return value;
-        String absolute=root.toAbsolutePath().normalize().toString();
-        String[] prefixes={absolute,absolute.replace('\\','/'),absolute.replace('/','\\')};
-        String safe=value;
-        for(String prefix:prefixes) {
-            safe=safe.replace(prefix+"/",replacement+"/");
-            safe=safe.replace(prefix+"\\",replacement+"/");
-            if(safe.equals(prefix))safe=replacement;
-        }
-        return safe;
+        if(value==null||root==null)return value;
+        String prefix=root.toString();
+        if(value.equals(prefix))return replacement+":";
+        String separator=java.io.File.separator;
+        value=value.replace(prefix+separator,replacement+":");
+        if("\\".equals(separator))return value.replace(prefix+"/",replacement+":");
+        return value.replace(prefix+"\\",replacement+":");
     }
 
     private static String redactHtml(String html,Path outputRoot,Path packageRoot) throws Exception {
@@ -131,7 +142,7 @@ final class ArtifactViewProjection {
             if(attributes.toLowerCase(Locale.ROOT).contains("application/json")) {
                 Object source=ServerRuntime.JSON.readValue(matcher.group(2),Object.class);
                 JsonNode projected=ServerRuntime.JSON.valueToTree(SecretProtection.exportValue(source));
-                projectNode(projected,outputRoot,packageRoot);
+                projectNode(projected,outputRoot,packageRoot,"");
                 String json=ServerRuntime.JSON.writeValueAsString(projected);
                 String replacement="<script"+attributes+">"+json+"</script>";
                 matcher.appendReplacement(masked,Matcher.quoteReplacement(replacement));
