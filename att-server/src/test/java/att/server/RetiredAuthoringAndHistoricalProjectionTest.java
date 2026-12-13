@@ -134,11 +134,16 @@ class RetiredAuthoringAndHistoricalProjectionTest {
                 "GET","/jobs/"+HISTORY_JOB+"/artifacts/view/history.json");
         assertEquals(200,view.status,view.bodyText());
         String artifact=view.bodyText();
-        for(String projected:List.of(result,projectedEvent,artifact)) {
-            assertTrue(projected.contains(expectedPath),projected);
-            assertTrue(projected.contains(URL),projected);
-            assertFalse(projected.contains(temp.toString()),projected);
-            assertFalse(projected.contains(sourcePath),projected);
+        String[] surfaceNames={"result","event","artifact"};
+        String[] surfaces={result,projectedEvent,artifact};
+        for(int index=0;index<surfaces.length;index++) {
+            String surface=surfaceNames[index];
+            String projected=surfaces[index];
+            assertTrue(projected.contains(expectedPath),
+                    surface+" did not contain "+expectedPath+":\n"+projected);
+            assertTrue(projected.contains(URL),surface+" did not retain URL:\n"+projected);
+            assertFalse(projected.contains(temp.toString()),surface+" exposed test root:\n"+projected);
+            assertFalse(projected.contains(sourcePath),surface+" exposed original Package path:\n"+projected);
         }
     }
 
