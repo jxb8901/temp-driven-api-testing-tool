@@ -340,6 +340,7 @@ class ServerWarUiIT {
                 "Managed source dispatch requires the supported Linux Worker boundary");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
+        Files.createDirectories(home.resolve("config"));
         Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
                 "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
                 +"templates: {root: templates}\ntestcase: {root: testcase}\n");
