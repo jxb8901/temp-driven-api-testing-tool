@@ -5006,11 +5006,11 @@ final class ServerRuntime implements AutoCloseable {
         RunDraft draft=runDraft(draftId,principal,required(body,"packageId"));
         synchronized(draft) {
             if(runDrafts.get(draft.id)!=draft)throw new NotFoundException();
-            // Reuse the trusted approval on the existing snapshot route. A non-dispatchable
-            // approval never grants permission to promote a managed Job or launch v3.
-            // The managed-source experiment is reachable only through the package-private
-            // capture probe. The ordinary user submit keeps the established snapshot route
-            // until protected Worker dispatch and terminal cleanup are integrated.
+            // Reuse only the Server-retained approval for an explicitly allowlisted manual
+            // Case RUN. The submit path stages that exact validated closure, records durable
+            // H2 ownership before queueing, and still requires the supported Linux isolation
+            // probe and verified terminal cleanup. All other RUNs keep their established
+            // source path; request fields alone cannot authorize managed dispatch.
             ManagedCaseInput validated=(beforeValidatedCaseIsolation!=null
                     ||config.managedSourceDispatch.allows(draft.packageId))
                     && draft.liveSourceApproval!=null

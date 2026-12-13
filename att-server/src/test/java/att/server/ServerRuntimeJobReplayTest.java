@@ -2534,7 +2534,8 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void liveSourceProvenanceSurvivesRestartAndRejectsStrictMismatchWithoutFallback() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),"Requires known build and schema identity");
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
+                "Requires a known build identity and the supported Linux Worker isolation boundary");
         Fixture fixture=fixture();
         String original;
         Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
@@ -2588,7 +2589,8 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void strictReplayKeepsRegistrationBindingAcrossUnrelatedRegistryChangeRestoreAndRepoint() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),"Requires known build and schema identity");
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
+                "Requires a known build identity and the supported Linux Worker isolation boundary");
         Fixture fixture=fixture();
         String original;
         try(ServerRuntime runtime=fixture.open()) {
@@ -2644,7 +2646,8 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void scheduleOccurrenceUsesRecordedLiveSourceAndMetadataEditKeepsIt() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),"Requires known build and schema identity");
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
+                "Requires a known build identity and the supported Linux Worker isolation boundary");
         Fixture fixture=fixture();
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
@@ -2676,7 +2679,8 @@ class ServerRuntimeJobReplayTest {
     }
 
     private static boolean liveReplayIdentityReady() {
-        return ServerBuildInfo.GIT_COMMIT!=null&&!"unknown".equalsIgnoreCase(ServerBuildInfo.GIT_COMMIT);
+        return System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux")
+                &&ServerBuildInfo.GIT_COMMIT!=null&&!"unknown".equalsIgnoreCase(ServerBuildInfo.GIT_COMMIT);
     }
 
     private static String submitSimpleRun(ServerRuntime runtime,String principal) throws Exception {

@@ -167,6 +167,13 @@ class ServerRuntimeUnifiedRunTest {
         workbookApproval(false,true,true,true);
     }
 
+    @Test void managedAllowlistedCaseRunFailsClosedWithoutLegacyFallbackOnUnsupportedPlatform() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "Linux coverage exercises the supported managed Worker path");
+        workbookApproval(false,true,true,false,true);
+    }
+
     private void workbookApproval(boolean admit,boolean submit) throws Exception {
         workbookApproval(admit,submit,false);
     }
@@ -177,6 +184,11 @@ class ServerRuntimeUnifiedRunTest {
 
     private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
                                   boolean queuedCancellation) throws Exception {
+        workbookApproval(admit,submit,managedDispatch,queuedCancellation,false);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
+                                  boolean queuedCancellation,boolean expectUnsupportedPlatform) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
@@ -289,14 +301,35 @@ class ServerRuntimeUnifiedRunTest {
                 assertFalse(live.has("casePlans"));
                 var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",approvedDraft.get("draftId")));
                 if(managedDispatch) {
-                    assertTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
-                            "The managed admission identity must contain the exact tested build commit");
                     Path snapshots=data.resolve("job-source-closures/snapshots");
                     Path leases=data.resolve("job-source-closures/leases");
                     Path packageExecutions=sourceRevisionStore(root).resolve("executions");
                     long legacyZipCount=countMatchingFiles(snapshots,"*.zip");
                     long legacyLeaseCount=countMatchingFiles(leases,"*.json");
                     long legacyExecutionSnapshotCount=countMatchingFiles(packageExecutions,"R*");
+                    if(expectUnsupportedPlatform) {
+                        ServerRuntime.JobConflictException blocked=assertThrows(
+                                ServerRuntime.JobConflictException.class,
+                                ()->runtime.submitRunDraft(body,"alice","alice"));
+                        assertEquals("ATT-SOURCE-ISOLATION-UNAVAILABLE",blocked.code);
+                        assertTrue(runtime.store.jobIds(10).isEmpty(),
+                                "An explicitly managed RUN must not be persisted when its platform boundary is unsupported");
+                        assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"),
+                                "Unsupported isolation must not fall back to a legacy Worker ZIP");
+                        assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
+                                "Unsupported isolation must not fall back to a legacy source lease");
+                        assertEquals(legacyExecutionSnapshotCount,countMatchingFiles(packageExecutions,"R*"),
+                                "Unsupported isolation must not create a legacy Package execution snapshot");
+                        Path stagingDirectory=data.resolve("managed-sources/staging");
+                        if(Files.isDirectory(stagingDirectory))try(var staging=Files.list(stagingDirectory)) {
+                            assertEquals(0,staging.count(),"Failed managed admission must discard its staging tree");
+                        }
+                        else assertFalse(Files.exists(stagingDirectory),
+                                "Failed managed admission must not leave a staging path");
+                        return;
+                    }
+                    assertTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
+                            "The managed admission identity must contain the exact tested build commit");
                     if(queuedCancellation) {
                         // Draft creation itself starts an inspection Worker through the same
                         // launcher. Arm the fixture only after that preflight is complete so
