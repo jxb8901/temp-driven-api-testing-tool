@@ -2115,19 +2115,33 @@ final class ServerRuntime implements AutoCloseable {
         // release queue if the durable release or filesystem cleanup is temporarily
         // unavailable. Unknown process evidence is still quarantined below and cannot
         // authorize source deletion.
-        if(ManagedWorkerSourceResolver.requested(job.request)&&"PASS".equals(job.status)) {
-            if(managedSources==null)return false;
-            try {
-                if(!managedSources.releaseSuccessfulRun(store,job)) {
-                    // Durable release requires completed result finalization, which
-                    // includes artifact publication (artifact_recovery starts TRUE).
-                    // Publish the archive first, then retry release through the
-                    // deferred queue; scheduling it only after a successful release
-                    // would deadlock finalization against source cleanup.
+        if(ManagedWorkerSourceResolver.requested(job.request)&&job.terminal()) {
+            if(job.processFence!=null&&!job.processFence.verified()) {
+                // Unknown descendant evidence can never authorize source deletion.
+                // Durably quarantine (tree retained for operator reconciliation) and
+                // reclaim capacity below instead of pinning the lease on deferred
+                // retries that can never succeed.
+                try {store.quarantineWorker(job.id);}
+                catch(Exception unavailable){return false;}
+            } else if(managedSources==null) {
+                jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
+                return false;
+            } else {
+                try {
+                    if(!managedSources.releaseTerminalRun(store,job)) {
+                        // Durable release requires completed result finalization, which
+                        // includes artifact publication (artifact_recovery starts TRUE).
+                        // Publish the archive first, then retry release through the
+                        // deferred queue; scheduling it only after a successful release
+                        // would deadlock finalization against source cleanup.
+                        jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
+                        return false;
+                    }
+                } catch(Exception unavailable){
                     jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
                     return false;
                 }
-            } catch(Exception unavailable){return false;}
+            }
         }
         if(job.processFence!=null&&!job.processFence.verified()) {
             // Reclaim execution capacity only after known processes exit and a durable
@@ -2472,9 +2486,16 @@ final class ServerRuntime implements AutoCloseable {
         if("local".equals(config.authMode))requireJobOwner(id,principal);
         Job j=jobs.get(id);if(j==null){Map<String,Object> stored=store.get(id);if(stored==null||!JOB_ID.matcher(id).matches())throw new NotFoundException();return String.valueOf(stored.get("status"));}
         boolean stopProcess=false;OutputStream controlStream=null;
+        AdmissionLease queuedManagedLease=null;
         synchronized(j){if(j.terminal())return j.status;append(j,"status",Map.of("jobId",id,"status","CANCEL_REQUESTED"));
-            Process p=j.process;if(p==null){FutureTask<Void> task=tasks.remove(id);if(task!=null){boolean cancelled=task.cancel(false);workers.remove(task);if(cancelled){AdmissionLease lease=leases.remove(id);if(lease!=null)lease.release();}}finish(j,"CANCELLED",143);jobs.remove(id,j);scheduleArtifactArchive(id);}
+            Process p=j.process;if(p==null){FutureTask<Void> task=tasks.remove(id);boolean cancelled=false;if(task!=null){cancelled=task.cancel(false);workers.remove(task);if(cancelled&&!ManagedWorkerSourceResolver.requested(j.request)){AdmissionLease lease=leases.remove(id);if(lease!=null)lease.release();}}finish(j,"CANCELLED",143);jobs.remove(id,j);scheduleArtifactArchive(id);
+                // A queued managed Job that never dispatched still owns its tree:
+                // retain the lease and release through the same terminal path (and
+                // deferred retry) as an executed Job, instead of leaking OWNED/BOUND.
+                if(cancelled&&ManagedWorkerSourceResolver.requested(j.request))queuedManagedLease=leases.get(id);}
             else {j.cancelRequested=true;controlStream=j.workerControlStream;stopProcess=true;}}
+        if(queuedManagedLease!=null&&!releaseStoppedWorker(j,queuedManagedLease)&&!closing
+                &&deferredWorkerReleaseIds.add(id))deferredWorkerReleases.add(j);
         // Never hold the Job monitor while waiting for the Worker to exit. The
         // protocol reader needs that same monitor to accept the final live LOAD
         // snapshot and RESULT during graceful cancellation.

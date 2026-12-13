@@ -58,7 +58,7 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
         JobSourceSnapshotOwnership.Binding binding;
         String intentDigest;
         if (released) {
-            JobStore.SuccessfulRunReleaseReceipt receipt = jobs.successfulRunReleaseReceipt(manifest.jobId());
+            JobStore.TerminalReleaseReceipt receipt = jobs.terminalRunReleaseReceipt(manifest.jobId());
             if (receipt == null || jobs.workerMayBeAlive(manifest.jobId())
                     || jobs.sourceResultFinalization(manifest.jobId())
                     != JobSourceSnapshotOwnership.ResultFinalization.COMPLETE)
@@ -94,6 +94,25 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
                         binding.source().handle(), binding.source().sourceDigest(), intentDigest,
                         manifest.executionFingerprint(), definition,
                         binding.source().filePlansSha256(), binding.source().filePlansSize()));
+    }
+
+    /**
+     * Startup release initiation for a terminal BOUND Job (crash before release, or an
+     * interrupted stale Job from a previous restart). Only dispatched-worker evidence
+     * in the durable row qualifies; never-dispatched release is never inferred from
+     * pid absence after a restart. Identity was already matched by lookup() and the
+     * caller's manifest verification before this is invoked.
+     */
+    @Override
+    public boolean initiateTerminalRelease(ManagedSourcePromotionStore.ManifestSnapshot manifest)
+            throws Exception {
+        if (lookup(manifest).state() != ManagedSourcePromotionStore.DurableOwnershipState.BOUND)
+            return false;
+        JobStore.SourceOwnershipRow row = jobs.sourceOwnershipRow(manifest.jobId());
+        if (row == null) return false;
+        if (jobs.sourceResultFinalization(manifest.jobId())
+                != JobSourceSnapshotOwnership.ResultFinalization.COMPLETE) return false;
+        return jobs.releaseTerminalRunSourceFromRow(manifest.jobId(), row.requestSummary());
     }
 
     private static String definitionDigest(String executionSpec) {
