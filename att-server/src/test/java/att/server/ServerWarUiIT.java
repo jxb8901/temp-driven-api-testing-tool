@@ -457,7 +457,7 @@ class ServerWarUiIT {
             assertNotNull(active.workerStartTime(),"The active Worker PID must be bound to a persisted process start time");
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"),"Managed RUN must not create an old source ZIP");
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"),"Managed RUN must not create an old source lease");
-            assertEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "Managed admission must not create legacy source stores before Worker completion");
@@ -481,7 +481,7 @@ class ServerWarUiIT {
             assertNotNull(storageAfterLiveEdit.get(liveTemplateKey),"The edited live template must remain registered in the source inventory");
             Map<String,String> expectedStorageAfterLiveEdit=new java.util.TreeMap<>(oldStorageBefore);
             expectedStorageAfterLiveEdit.put(liveTemplateKey,storageAfterLiveEdit.get(liveTemplateKey));
-            assertEquals(expectedStorageAfterLiveEdit,storageAfterLiveEdit,
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,storageAfterLiveEdit,
                     "The intentional live template edit must be the only change in the source/storage inventory");
 
             JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
@@ -510,13 +510,19 @@ class ServerWarUiIT {
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
-            assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "A new managed RUN must not write old Package/Config revisions, source archives, leases, or history");
 
             JsonNode refreshedDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,definition,201);
             assertEquals("validated",refreshedDraft.path("liveSourceApproval").path("status").asText(),refreshedDraft.toString());
+            // Validation may advance the legacy Package preview revision pointer after the
+            // intentional live edit. P4D-09 compares Job side effects against this post-Validate
+            // boundary; P4D-06 separately tracks removal of fresh-start/Validate revision writes.
+            Map<String,String> storageAfterRefreshValidation=sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history")));
             JsonNode refreshedAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
                     Map.of("packageId","managed","draftId",refreshedDraft.path("draftId").asText()),202);
             String refreshedJobId=refreshedAccepted.path("jobId").asText();
@@ -553,9 +559,10 @@ class ServerWarUiIT {
             assertEquals("WORKER_RESULT",refreshedReleased.releaseReason());
             assertFalse(Files.exists(refreshedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
             assertFalse(Files.exists(refreshedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
-            assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(storageAfterRefreshValidation,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
-                    data.resolve("package-source-history"))));
+                    data.resolve("package-source-history"))),
+                    "The second managed RUN must not add legacy source-store writes after Validate");
 
             JsonNode cancelDefinition=ServerRuntime.JSON.readTree("""
                     {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
@@ -587,7 +594,13 @@ class ServerWarUiIT {
             assertEquals(cancelBinding.path("sourceDigest").asText(),cancelManifestJson.path("sourceDigest").asText());
             assertEquals(cancelBinding.path("filePlansSha256").asText(),cancelManifestJson.path("filePlansSha256").asText());
             assertEquals(cancelBinding.path("filePlansSize").asLong(),cancelManifestJson.path("filePlansSize").asLong());
-            Thread.sleep(500);
+            ProcessHandle toolDescendant=awaitManagedToolDescendant(cancelActive.workerPid(),"/sleep",
+                    System.nanoTime()+TimeUnit.SECONDS.toNanos(5));
+            assertNotNull(toolDescendant,
+                    "The running packaged Worker must expose its synthetic /usr/bin/sleep tool descendant");
+            long toolDescendantPid=toolDescendant.pid();
+            var toolDescendantStart=toolDescendant.info().startInstant().orElseThrow(
+                    ()->new AssertionError("The synthetic tool process must have a verifiable start identity"));
             JsonNode cancellation=apiJsonResponse(port,"DELETE",api+"/jobs/"+cancelledJobId,auth,origin,null,200);
             assertEquals("CANCELLED",cancellation.path("status").asText(),cancellation.toString());
             JsonNode cancelledTerminal=awaitTerminalJobStatus(port,api+"/jobs/"+cancelledJobId,auth);
@@ -611,13 +624,15 @@ class ServerWarUiIT {
             assertEquals(cancelActive.workerStartTime(),cancelReleased.workerStartTime());
             assertFalse(ProcessHandle.of(cancelActive.workerPid()).map(ProcessHandle::isAlive).orElse(false),
                     "The cancelled Worker process must have exited before source release");
+            assertFalse(sameLiveProcess(toolDescendantPid,toolDescendantStart),
+                    "The observed synthetic tool descendant must exit before source ownership is released");
             assertFalse(Files.exists(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
             assertFalse(Files.exists(cancelManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
             assertEquals(0,countMatchingFiles(data.resolve("managed-sources/staging"),"*"));
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
-            assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(storageAfterRefreshValidation,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "A cancelled managed RUN must not write old Package/Config revisions, source archives, leases, or history");
@@ -661,7 +676,7 @@ class ServerWarUiIT {
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
-            assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(storageAfterRefreshValidation,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "A failed managed RUN must not write old Package/Config revisions, source archives, leases, or history");
@@ -702,9 +717,10 @@ class ServerWarUiIT {
                 assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertFalse(Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertFalse(Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS));
-                assertEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                assertSourceStateEquals(storageAfterRefreshValidation,sourceState(List.of(allowed,home.resolve("config"),
                         data.resolve("source-transactions"),data.resolve("job-source-closures"),
-                        data.resolve("package-source-history"))));
+                        data.resolve("package-source-history"))),
+                        "Terminal managed Job restart must not alter legacy source storage");
             } finally {restarted.stop();restarted.destroy();}
         } finally {
             if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
@@ -794,6 +810,13 @@ class ServerWarUiIT {
         return state;
     }
 
+    private static void assertSourceStateEquals(Map<String,String> expected,Map<String,String> actual,String message) {
+        Set<String> paths=new java.util.TreeSet<>();paths.addAll(expected.keySet());paths.addAll(actual.keySet());
+        List<String> changes=paths.stream().filter(path->!java.util.Objects.equals(expected.get(path),actual.get(path)))
+                .map(path->path+": "+expected.get(path)+" -> "+actual.get(path)).toList();
+        assertTrue(changes.isEmpty(),()->message+"; changed entries: "+changes);
+    }
+
     private static String sha256(byte[] bytes) throws Exception {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
     }
@@ -816,6 +839,28 @@ class ServerWarUiIT {
             }
         }
         return total;
+    }
+
+    private static ProcessHandle awaitManagedToolDescendant(long workerPid,String commandSuffix,long deadlineNanos)
+            throws Exception {
+        do {
+            ProcessHandle worker=ProcessHandle.of(workerPid).orElse(null);
+            if(worker!=null)try(var descendants=worker.descendants()) {
+                ProcessHandle tool=descendants.filter(ProcessHandle::isAlive)
+                        .filter(handle->handle.info().command().map(command->command.endsWith(commandSuffix)).orElse(false))
+                        .findFirst().orElse(null);
+                if(tool!=null)return tool;
+            }
+            Thread.sleep(10);
+        } while(System.nanoTime()<deadlineNanos);
+        return null;
+    }
+
+    private static boolean sameLiveProcess(long pid,java.time.Instant start) {
+        ProcessHandle process=ProcessHandle.of(pid).orElse(null);
+        if(process==null||!process.isAlive())return false;
+        java.time.Instant currentStart=process.info().startInstant().orElse(null);
+        return currentStart==null||start.equals(currentStart);
     }
 
     private Tomcat startManagedWar(Path war,Path users) throws Exception {
