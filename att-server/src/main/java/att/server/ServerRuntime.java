@@ -3528,7 +3528,7 @@ final class ServerRuntime implements AutoCloseable {
             Set<String> preserve=new java.util.HashSet<>();
             synchronized(draftLock) {
                 for(RunDraft draft:runDrafts.values()) {
-                    if(config.managedSourceDispatch.allows(draft.packageId)
+                    if((beforeValidatedCaseIsolation!=null||config.managedSourceDispatch.allows(draft.packageId))
                             &&scopeMatchesManagedLiveCaseDraft(scope,draft))preserve.add(draft.id);
                 }
             }
