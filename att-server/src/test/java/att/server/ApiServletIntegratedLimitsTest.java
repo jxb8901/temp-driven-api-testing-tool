@@ -248,30 +248,55 @@ class ApiServletIntegratedLimitsTest {
             assertTrue(firstPage.path("nextCursor").isTextual(),firstPage.toString());
             String staleCursor=firstPage.path("nextCursor").asText();
 
-            Files.writeString(secondTemplate,"schemaVersion: att-template/v3.6\nname: SECOND AFTER\n"
-                    +"description: live cursor fixture\nactions:\n  note:\n    type: log\n    message: second\n");
-            Captured stale=invoke(servlet,"GET","/packages/p/resources",
-                    Map.of("type","template","limit","1","cursor",staleCursor),new byte[0]);
-            assertEquals(409,stale.status,stale.bodyText());
-            assertEquals("ATT-RESOURCE-CURSOR-STALE",
-                    ServerRuntime.JSON.readTree(stale.body()).path("error").path("code").asText(),stale.bodyText());
+            Set<java.nio.file.attribute.PosixFilePermission> originalMode=Files.getPosixFilePermissions(secondTemplate);
+            Set<java.nio.file.attribute.PosixFilePermission> changedMode=new java.util.HashSet<>(originalMode);
+            if(!changedMode.remove(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE))
+                changedMode.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE);
+            try {
+                Files.setPosixFilePermissions(secondTemplate,changedMode);
+                assertStaleResourceCursor(servlet,staleCursor);
 
-            Captured refreshed=invoke(servlet,"GET","/packages/p/resources",
-                    Map.of("type","template","limit","1","refresh","true"),new byte[0]);
-            JsonNode refreshedPage=ServerRuntime.JSON.readTree(refreshed.body());
-            assertEquals(200,refreshed.status,refreshed.bodyText());
-            assertTrue(refreshedPage.path("nextCursor").isTextual(),refreshedPage.toString());
-            Captured next=invoke(servlet,"GET","/packages/p/resources",
-                    Map.of("type","template","limit","1","cursor",refreshedPage.path("nextCursor").asText()),
-                    new byte[0]);
-            JsonNode nextPage=ServerRuntime.JSON.readTree(next.body());
-            assertEquals(200,next.status,next.bodyText());
-            assertEquals("SECOND AFTER",nextPage.path("items").get(0).path("name").asText(),nextPage.toString());
+                Captured modeRefresh=invoke(servlet,"GET","/packages/p/resources",
+                        Map.of("type","template","limit","1","refresh","true"),new byte[0]);
+                JsonNode modeRefreshPage=ServerRuntime.JSON.readTree(modeRefresh.body());
+                assertEquals(200,modeRefresh.status,modeRefresh.bodyText());
+                assertTrue(modeRefreshPage.path("nextCursor").isTextual(),modeRefreshPage.toString());
+                Captured modeNext=invoke(servlet,"GET","/packages/p/resources",
+                        Map.of("type","template","limit","1","cursor",modeRefreshPage.path("nextCursor").asText()),
+                        new byte[0]);
+                JsonNode modeNextPage=ServerRuntime.JSON.readTree(modeNext.body());
+                assertEquals(200,modeNext.status,modeNext.bodyText());
+                assertEquals("SECOND BEFORE",modeNextPage.path("items").get(0).path("name").asText(),modeNextPage.toString());
+
+                Files.writeString(secondTemplate,"schemaVersion: att-template/v3.6\nname: SECOND AFTER\n"
+                        +"description: live cursor fixture\nactions:\n  note:\n    type: log\n    message: second\n");
+                assertStaleResourceCursor(servlet,modeRefreshPage.path("nextCursor").asText());
+
+                Captured refreshed=invoke(servlet,"GET","/packages/p/resources",
+                        Map.of("type","template","limit","1","refresh","true"),new byte[0]);
+                JsonNode refreshedPage=ServerRuntime.JSON.readTree(refreshed.body());
+                assertEquals(200,refreshed.status,refreshed.bodyText());
+                assertTrue(refreshedPage.path("nextCursor").isTextual(),refreshedPage.toString());
+                Captured next=invoke(servlet,"GET","/packages/p/resources",
+                        Map.of("type","template","limit","1","cursor",refreshedPage.path("nextCursor").asText()),
+                        new byte[0]);
+                JsonNode nextPage=ServerRuntime.JSON.readTree(next.body());
+                assertEquals(200,next.status,next.bodyText());
+                assertEquals("SECOND AFTER",nextPage.path("items").get(0).path("name").asText(),nextPage.toString());
+            } finally { Files.setPosixFilePermissions(secondTemplate,originalMode); }
             assertEquals(packageRevisionState,revisionStoreState(packageRoot),
                     "Live listing, stale-cursor rejection and refresh must not publish a persistent Package revision");
             assertTrue(runtime.store.jobIds(10).isEmpty());
             assertTrue(runtime.store.schedules().isEmpty());
         }
+    }
+
+    private void assertStaleResourceCursor(ApiServlet servlet,String cursor) throws Exception {
+        Captured stale=invoke(servlet,"GET","/packages/p/resources",
+                Map.of("type","template","limit","1","cursor",cursor),new byte[0]);
+        assertEquals(409,stale.status,stale.bodyText());
+        assertEquals("ATT-RESOURCE-CURSOR-STALE",
+                ServerRuntime.JSON.readTree(stale.body()).path("error").path("code").asText(),stale.bodyText());
     }
 
     @Test void nativeArtifactStatusSurvivesNonLoadJobsAndCorruptOptionalLoadMetadata() throws Exception {

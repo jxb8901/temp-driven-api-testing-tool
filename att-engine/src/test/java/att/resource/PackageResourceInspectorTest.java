@@ -1621,6 +1621,40 @@ class PackageResourceInspectorTest {
         }
     }
 
+    @Test void cachedCursorInvalidatesForModeOnlyChanges() throws Exception {
+        Path root=packageWithTemplate("cached-mode-cursor", "PAYMENT", "description: unchanged bytes");
+        Path source=root.resolve("templates/PAYMENT/template.yaml");
+        Set<PosixFilePermission> original;
+        try { original=Files.getPosixFilePermissions(source); }
+        catch (UnsupportedOperationException unsupported) {
+            org.junit.jupiter.api.Assumptions.abort("POSIX permissions are unavailable in this test environment");
+            return;
+        }
+        try (PackageResourceInspector inspector=new PackageResourceInspector(root,Paths.get("config/config.yaml"),"SIT",
+                Collections.<String>emptyList(),65536,262144,true)) {
+            Map<String,Object> first=inspector.inspect("list","template",null,null,0,1);
+            String firstRevision=String.valueOf(first.get("revisionDigest"));
+            long initialBuilds=inspector.indexBuildCount();
+            assertTrue(cachedSnapshotIsFresh(inspector));
+
+            Set<PosixFilePermission> changed=new java.util.HashSet<PosixFilePermission>(original);
+            if(!changed.remove(PosixFilePermission.OWNER_EXECUTE))changed.add(PosixFilePermission.OWNER_EXECUTE);
+            try {
+                Files.setPosixFilePermissions(source,changed);
+                alignCachedIndexVersionWithWatcher(inspector);
+                assertFalse(cachedSnapshotIsFresh(inspector),
+                        "A permission-only edit must invalidate a cache hit even if the watcher version matches");
+                assertThrows(PackageResourceInspector.StaleResourceCursorException.class,
+                        ()->inspector.inspect("list","template",null,null,1,1,firstRevision));
+
+                Map<String,Object> refreshed=inspector.inspect("list","template",null,null,0,1);
+                assertNotEquals(firstRevision,String.valueOf(refreshed.get("revisionDigest")),
+                        "The resource revision must include the changed file mode");
+                assertTrue(inspector.indexBuildCount()>initialBuilds);
+            } finally { Files.setPosixFilePermissions(source,original); }
+        }
+    }
+
     @Test void watcherOverflowForcesACompleteAtomicRebuild() throws Exception {
         Path root=packageWithTemplate("overflow-index","PAYMENT","description: first");
         PackageResourceInspector inspector=new PackageResourceInspector(root,Paths.get("config/config.yaml"),"SIT",Collections.<String>emptyList(),65536,262144,true);

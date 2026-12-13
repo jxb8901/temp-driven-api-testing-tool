@@ -46,6 +46,8 @@ import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.DosFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -2223,7 +2225,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (Files.isSymbolicLink(directory)) throw new IllegalArgumentException("Watched directory is a symbolic link");
         BasicFileAttributes attributes = Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!attributes.isDirectory()) throw new IllegalArgumentException("Watched path is not a directory");
-        return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey());
+        return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey(), modeFingerprint(directory));
     }
 
     private FileStamp validationConfigStamp() throws Exception {
@@ -2235,7 +2237,23 @@ public final class PackageResourceInspector implements AutoCloseable {
         if(Files.isSymbolicLink(file))throw new IllegalArgumentException("Validation source is a symbolic link");
         BasicFileAttributes attributes=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
         if(!attributes.isRegularFile())throw new IllegalArgumentException("Validation source is not a regular file");
-        return new FileStamp(attributes.size(),attributes.lastModifiedTime(),attributes.fileKey());
+        return new FileStamp(attributes.size(),attributes.lastModifiedTime(),attributes.fileKey(),modeFingerprint(file));
+    }
+
+    private static long modeFingerprint(Path path) throws java.io.IOException {
+        try {
+            return att.exec.ManagedSourceDigest.posixMode(path);
+        } catch (UnsupportedOperationException unsupportedPosix) {
+            DosFileAttributeView view = Files.getFileAttributeView(path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view == null) throw new java.io.IOException("Reliable resource mode metadata is unavailable", unsupportedPosix);
+            DosFileAttributes attributes = view.readAttributes();
+            long bits = 0x200L;
+            if (attributes.isReadOnly()) bits |= 1L;
+            if (attributes.isHidden()) bits |= 1L << 1;
+            if (attributes.isSystem()) bits |= 1L << 2;
+            if (attributes.isArchive()) bits |= 1L << 3;
+            return bits;
+        }
     }
 
     /** Revision of the indexed content rooted in this Package, without Engine or shared configuration identity. */
@@ -3616,6 +3634,9 @@ public final class PackageResourceInspector implements AutoCloseable {
             byte[] name = utf8(resource.logicalName());
             digest.update(name);
             digest.update((byte) 0);
+            FileStamp before = fileStamp(resource.canonicalPath());
+            digest.update(utf8("ATT_RESOURCE_MODE=" + before.modeFingerprint));
+            digest.update((byte) 0);
             try (InputStream input = Files.newInputStream(resource.canonicalPath())) {
                 int read;
                 while ((read = input.read(buffer)) >= 0) {
@@ -3625,6 +3646,8 @@ public final class PackageResourceInspector implements AutoCloseable {
                     digest.update(buffer, 0, read);
                 }
             }
+            if (!before.equals(fileStamp(resource.canonicalPath())))
+                throw new java.io.IOException("Resource changed while computing its revision digest");
             digest.update((byte) 0xff);
         }
         for (Map.Entry<String, Path> sidecar : debugSidecars.entrySet()) {
@@ -4078,13 +4101,17 @@ public final class PackageResourceInspector implements AutoCloseable {
         final long size;
         final FileTime modified;
         final Object fileKey;
-        FileStamp(long size,FileTime modified,Object fileKey) { this.size=size;this.modified=modified;this.fileKey=fileKey; }
+        final long modeFingerprint;
+        FileStamp(long size,FileTime modified,Object fileKey,long modeFingerprint) {
+            this.size=size;this.modified=modified;this.fileKey=fileKey;this.modeFingerprint=modeFingerprint;
+        }
         @Override public boolean equals(Object value) {
             if(!(value instanceof FileStamp))return false;
             FileStamp other=(FileStamp)value;
-            return size==other.size&&modified.equals(other.modified)&&java.util.Objects.equals(fileKey,other.fileKey);
+            return size==other.size&&modified.equals(other.modified)&&java.util.Objects.equals(fileKey,other.fileKey)
+                    &&modeFingerprint==other.modeFingerprint;
         }
-        @Override public int hashCode() { return java.util.Objects.hash(size,modified,fileKey); }
+        @Override public int hashCode() { return java.util.Objects.hash(size,modified,fileKey,modeFingerprint); }
     }
 
     private static final class Resource {
