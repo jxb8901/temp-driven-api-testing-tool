@@ -61,6 +61,46 @@ class RetiredAuthoringAndHistoricalProjectionTest {
                     "GET","/packages/p/authoring-source",410,"ATT-SOURCE-AUTHORING-RETIRED");
             assertStatus(servlet,"alice",Set.of(runtime.config.authorization.userRole),
                     "GET","/packages/p/source-history",410,"ATT-SOURCE-AUTHORING-RETIRED");
+
+            List<String> packageEditorRoutes=List.of(
+                    "/packages/p/native-testcase-preview","/packages/p/change-sets",
+                    "/packages/p/package-configuration/drafts","/packages/p/package-configuration/history",
+                    "/packages/p/package-configuration/rollback","/packages/p/sut-metrics/resource",
+                    "/packages/p/sut-metrics/drafts","/packages/p/source-history/restore");
+            for(String route:packageEditorRoutes) {
+                assertStatus(servlet,null,Set.of(),"GET",route,401,"ATT-SERVER-AUTHENTICATION-REQUIRED");
+                assertStatus(servlet,"alice",Set.of(runtime.config.authorization.userRole),
+                        "GET",route,403,"ATT-PACKAGE-SOURCE-DENIED");
+                assertStatus(servlet,"bob",Set.of(runtime.config.authorization.userRole),
+                        "GET",route,410,"ATT-SOURCE-AUTHORING-RETIRED");
+            }
+            for(String route:List.of("/packages/p/source-history/diff")) {
+                assertStatus(servlet,null,Set.of(),"GET",route,401,"ATT-SERVER-AUTHENTICATION-REQUIRED");
+                assertStatus(servlet,"alice",Set.of(runtime.config.authorization.userRole),
+                        "GET",route,410,"ATT-SOURCE-AUTHORING-RETIRED");
+            }
+
+            List<String> settingsRoutes=List.of("/configuration/change-sets",
+                    "/configuration/source-history","/configuration/source-history/diff",
+                    "/configuration/change-sets/C1/impact");
+            for(String route:settingsRoutes) {
+                assertStatus(servlet,null,Set.of(),"GET",route,401,"ATT-SERVER-AUTHENTICATION-REQUIRED");
+                assertStatus(servlet,"alice",Set.of(runtime.config.authorization.userRole),
+                        "GET",route,403,null);
+                assertStatus(servlet,"admin",Set.of(runtime.config.authorization.adminRole),
+                        "GET",route,410,"ATT-SOURCE-AUTHORING-RETIRED");
+            }
+
+            List<String> metricAdminRoutes=List.of("/admin/sut-metrics/sources",
+                    "/admin/sut-metrics/sources/fixture","/admin/sut-metrics/profiles",
+                    "/admin/sut-metrics/metric-sources","/admin/sut-metrics/groups");
+            for(String route:metricAdminRoutes) {
+                assertStatus(servlet,null,Set.of(),"GET",route,401,"ATT-SERVER-AUTHENTICATION-REQUIRED");
+                assertStatus(servlet,"alice",Set.of(runtime.config.authorization.userRole),
+                        "GET",route,403,null);
+                assertStatus(servlet,"admin",Set.of(runtime.config.authorization.adminRole),
+                        "GET",route,410,"ATT-SOURCE-AUTHORING-RETIRED");
+            }
         }
     }
 
@@ -99,8 +139,10 @@ class RetiredAuthoringAndHistoricalProjectionTest {
             Files.writeString(runtime.artifactArchivePath(HISTORY_JOB).resolveSibling("archive-status.json"),
                     "{\"state\":\"READY\"}");
 
-            assertEquals(originalRoot,runtime.packageRootForJob(HISTORY_JOB));
             Map<Path,List<String>> initialStores=revisionStoreState(originalRoot,replacementRoot);
+            assertEquals(originalRoot,runtime.packageRootForJob(HISTORY_JOB));
+            assertEquals(initialStores,revisionStoreState(originalRoot,replacementRoot),
+                    "Resolving terminal managed history must not create or advance a legacy revision store");
             assertProjectedSurfaces(runtime,sourcePath,"package:templates/fixture.yaml");
             assertEquals(initialStores,revisionStoreState(originalRoot,replacementRoot),
                     "Reading terminal managed history must not create or advance a legacy revision store");

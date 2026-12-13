@@ -1286,19 +1286,12 @@ class ServerWarUiIT {
                                 assertFalse(preview.getHeaderField("Content-Disposition").contains("attachment"));
                                 byte[] viewed;
                                 try(var in=preview.getInputStream()){viewed=in.readAllBytes();}
-                                String previewText=null;
-                                boolean validUtf8=true;
-                                try {
-                                    previewText=java.nio.charset.StandardCharsets.UTF_8.newDecoder()
-                                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                                            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-                                            .decode(java.nio.ByteBuffer.wrap(viewed)).toString();
-                                } catch(java.nio.charset.CharacterCodingException binary) {
-                                    validUtf8=false;
-                                }
-                                if(!validUtf8||previewText.indexOf('\0')>=0)
-                                    assertArrayEquals(published,viewed,logical);
-                                else assertFalse(previewText.contains(pkg.toString()),logical+" exposed the Package root");
+                                Set<String> projectedTextExtensions=Set.of(
+                                        "txt","log","json","yaml","yml","xml","html","htm","css","csv","md");
+                                if(projectedTextExtensions.contains(extension)) {
+                                    String previewText=new String(viewed,java.nio.charset.StandardCharsets.UTF_8);
+                                    assertFalse(previewText.contains(pkg.toString()),logical+" exposed the Package root");
+                                } else assertArrayEquals(published,viewed,logical);
                                 if(entry.path("report").asBoolean())assertTrue(preview.getHeaderField("Content-Security-Policy").contains("sandbox allow-scripts"));
                                 else assertTrue(preview.getHeaderField("Content-Security-Policy").contains("sandbox; default-src 'none'"));
                                 assertTrue(preview.getHeaderField("Content-Security-Policy").contains("frame-ancestors 'self'"));
