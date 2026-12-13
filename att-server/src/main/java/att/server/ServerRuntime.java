@@ -1852,8 +1852,7 @@ final class ServerRuntime implements AutoCloseable {
                         finishQuietly(submittedJob,"ERROR",3,"ATT-MANAGED-SUBMIT-FAILED",
                                 "Managed Job admission failed after ownership was recorded; source cleanup was scheduled");
                         scheduleArtifactArchive(id);
-                        if(!releaseStoppedWorker(submittedJob,lease)&&!closing
-                                &&deferredWorkerReleaseIds.add(id))deferredWorkerReleases.add(submittedJob);
+                        if(!releaseStoppedWorker(submittedJob,lease))deferWorkerRelease(submittedJob);
                     } else {
                         leases.remove(id);
                         if(persisted&&!managedOwnershipAttempted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
@@ -2058,8 +2057,17 @@ final class ServerRuntime implements AutoCloseable {
             tasks.remove(job.id);completed.incrementAndGet();
             // A terminal RESULT is not the execution cleanup fence. Publish only
             // after cleanup and admission release, never while this Job is active.
-            if(!releaseStoppedWorker(job,lease)&&!closing&&deferredWorkerReleaseIds.add(job.id))deferredWorkerReleases.add(job);
+            if(!releaseStoppedWorker(job,lease))deferWorkerRelease(job);
         }
+    }
+
+    private void deferWorkerRelease(Job job) {
+        if(job==null||closing||!deferredWorkerReleaseIds.add(job.id))return;
+        deferredWorkerReleases.add(job);
+        // Close the race where artifact publication finishes between the first
+        // release attempt and insertion into this deferred queue. The attempt is
+        // bounded; a still-pending publication is picked up by periodic retry.
+        reconcileWorkerReleases();
     }
 
     private boolean sourceDispatchValid(Job job) {
@@ -2522,8 +2530,7 @@ final class ServerRuntime implements AutoCloseable {
                 // deferred retry) as an executed Job, instead of leaking OWNED/BOUND.
                 if(cancelled&&ManagedWorkerSourceResolver.requested(j.request))queuedManagedLease=leases.get(id);}
             else {j.cancelRequested=true;controlStream=j.workerControlStream;stopProcess=true;}}
-        if(queuedManagedLease!=null&&!releaseStoppedWorker(j,queuedManagedLease)&&!closing
-                &&deferredWorkerReleaseIds.add(id))deferredWorkerReleases.add(j);
+        if(queuedManagedLease!=null&&!releaseStoppedWorker(j,queuedManagedLease))deferWorkerRelease(j);
         // Never hold the Job monitor while waiting for the Worker to exit. The
         // protocol reader needs that same monitor to accept the final live LOAD
         // snapshot and RESULT during graceful cancellation.
@@ -10607,7 +10614,10 @@ final class ServerRuntime implements AutoCloseable {
                 metrics.value.zipBytes=Files.size(archive);
                 metrics.value.outcome="READY";
                 metrics.phase("cleanup");
-                try {deleteTree(output);cleanupArtifactStaging(archive.getParent());store.artifactRecoveryNeeded(id,false);}
+                try {
+                    deleteTree(output);cleanupArtifactStaging(archive.getParent());
+                    store.artifactRecoveryNeeded(id,false);
+                }
                 catch(Exception cleanupFailure){metrics.fail("cleanup_failed");metrics.value.outcome="CLEANUP_PENDING";java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Artifact cleanup will be retried for Job "+id);}
                 try {store.audit("SYSTEM","ARTIFACT_PUBLICATION",id,null,"READY");}
                 catch(Exception auditFailure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to audit artifact publication for Job "+id);}

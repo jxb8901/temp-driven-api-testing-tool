@@ -658,11 +658,12 @@ class ManagedSourceStartupRecoveryTest {
         java.util.Set<PosixFilePermission> originalPermissions = Files.getPosixFilePermissions(metadata);
         try (JobStore jobs = new JobStore(setup.config())) {
             Job job = recordOwned(setup, jobs);
-            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 0").start();
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "cat >/dev/null; exit 0").start();
             job.workerPid = worker.pid();
             job.workerStartTime = worker.info().startInstant().orElseThrow();
             job.processFence = new WorkerProcessFence(worker);
             jobs.rememberWorkerProcesses(job.id, job.processFence.identities());
+            worker.getOutputStream().close();
             assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
             job.resultReceived = true;
             job.resultJson = "{\"status\":\"PASS\"}";
@@ -712,11 +713,12 @@ class ManagedSourceStartupRecoveryTest {
             assertTrue(setup.sources().reconcileRetainedCleanup(
                     new ManagedSourceStartupOwnership(jobs), Set.of()).isEmpty(),
                     "an active OWNED Job is never verified or released by periodic retry");
-            Process worker = new ProcessBuilder("/bin/sh", "-c", "exit 5").start();
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "cat >/dev/null; exit 5").start();
             job.workerPid = worker.pid();
             job.workerStartTime = worker.info().startInstant().orElseThrow();
             jobs.rememberWorkerProcesses(job.id,
                     List.of(new WorkerProcessFence.ProcessIdentity(job.workerPid, job.workerStartTime)));
+            worker.getOutputStream().close();
             assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
             job.resultReceived = true;
             job.resultJson = "{\"status\":\"FAIL\"}";

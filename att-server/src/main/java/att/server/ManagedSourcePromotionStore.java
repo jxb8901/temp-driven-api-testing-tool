@@ -739,7 +739,12 @@ final class ManagedSourcePromotionStore {
         if (!managedDirectory.equals(tree.getParent()))
             throw new IOException("Managed-source cleanup path is not a direct owned child");
         boolean treeExists = Files.exists(tree, LinkOption.NOFOLLOW_LINKS);
-        if (treeExists != manifest.managedTreePresent())
+        // An authorized cleanup may have deleted the full tree before a later
+        // metadata deletion failed. Permit that partial-progress state only
+        // while RELEASING; a new tree where none was recorded remains unsafe.
+        if ((treeExists && !manifest.managedTreePresent())
+                || (!treeExists && manifest.managedTreePresent()
+                && manifest.state() != State.RELEASING))
             throw new IOException("Managed-source tree changed during authorized cleanup");
         if (treeExists) {
             if (Files.isSymbolicLink(tree) || !Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS))

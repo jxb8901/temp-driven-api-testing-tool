@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -159,11 +160,23 @@ class ServerRuntimeUnifiedRunTest {
         workbookApproval(false,true,true);
     }
 
+    @Test void managedAllowlistedQueuedCancelReleasesWithoutStartingAWorker() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This end-to-end test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true,true);
+    }
+
     private void workbookApproval(boolean admit,boolean submit) throws Exception {
         workbookApproval(admit,submit,false);
     }
 
     private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch) throws Exception {
+        workbookApproval(admit,submit,managedDispatch,false);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
+                                  boolean queuedCancellation) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
@@ -172,6 +185,11 @@ class ServerRuntimeUnifiedRunTest {
                 +"templates: {root: templates}\ntestcase: {root: testcase}\n");
         Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),"schemaVersion: att-template/v3.6\nname: SIMPLE\n"
                 +"description: RUN divergence fixture\nactions:\n  show: {type: log, message: once}\n");
+        if(queuedCancellation)
+            Files.writeString(Files.createDirectories(root.resolve("templates/flows/simple")).resolve("flow.yaml"),
+                    "schemaVersion: att-flow/v3.6\nid: simple.flow.v1\nname: Queue cancellation fixture\n"
+                            +"description: Holds the worker slot while a managed Case is cancelled in queue\nactions:\n"
+                            +"  show: {type: log, message: once}\n");
         Path workbook=root.resolve("testcase/cases.xlsx");
         if(managedDispatch) {
             Files.writeString(Files.createDirectories(root.resolve("templates/BAD")).resolve("template.yaml"),
@@ -201,10 +219,48 @@ class ServerRuntimeUnifiedRunTest {
             ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
 
-        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString())) {
+        CountDownLatch firstWorkerLaunchEntered=new CountDownLatch(1),releaseFirstWorkerLaunch=new CountDownLatch(1);
+        CountDownLatch firstArtifactPublishEntered=new CountDownLatch(1),releaseFirstArtifactPublish=new CountDownLatch(1);
+        AtomicInteger workerLaunchAttempts=new AtomicInteger();
+        AtomicInteger artifactPublishAttempts=new AtomicInteger();
+        ServerRuntime.WorkerProcessLauncher processLauncher=queuedCancellation?builder->{
+            if(workerLaunchAttempts.getAndIncrement()==0) {
+                firstWorkerLaunchEntered.countDown();
+                try {
+                    if(!releaseFirstWorkerLaunch.await(30,TimeUnit.SECONDS))
+                        throw new java.io.IOException("Timed out waiting to release the fixture Worker launch");
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException("Interrupted while holding the fixture Worker launch",interrupted);
+                }
+            }
+            return builder.start();
+        }:null;
+        ServerRuntime.ArtifactPublisher artifactPublisher=queuedCancellation?(output,archive,validator)->{
+            if(artifactPublishAttempts.getAndIncrement()==0) {
+                firstArtifactPublishEntered.countDown();
+                try {
+                    if(!releaseFirstArtifactPublish.await(30,TimeUnit.SECONDS))
+                        throw new java.io.IOException("Timed out waiting to release the fixture artifact publication");
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException("Interrupted while holding the fixture artifact publication",interrupted);
+                }
+            }
+            return ArtifactArchive.build(output,archive,validator);
+        }:null;
+        ServerRuntime opened=processLauncher==null
+                ?new ServerRuntime(ServerConfig.load(server),libs.toString())
+                :new ServerRuntime(ServerConfig.load(server),libs.toString(),processLauncher,
+                        Clock.systemUTC(),artifactPublisher);
+        try(ServerRuntime runtime=opened;
+                AutoCloseable releaseFixtureLatches=()->{
+                    releaseFirstWorkerLaunch.countDown();
+                    releaseFirstArtifactPublish.countDown();
+                }) {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
             Path legacyPin=runtime.packageRoot("p");
-            assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+            assertEquals(managedDispatch?2:1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
             JsonNode definition=managedDispatch
                     ?ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
                             +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C1\"]}}")
@@ -230,6 +286,57 @@ class ServerRuntimeUnifiedRunTest {
                     Path leases=data.resolve("job-source-closures/leases");
                     long legacyZipCount=countMatchingFiles(snapshots,"*.zip");
                     long legacyLeaseCount=countMatchingFiles(leases,"*.json");
+                    if(queuedCancellation) {
+                        Map<String,Object> legacyAccepted=runtime.submit("run",ServerRuntime.JSON.valueToTree(Map.of(
+                                "packageId","p","environment","SIT",
+                                "target",Map.of("type","flow","id","simple.flow.v1"))),"alice");
+                        String legacyJobId=String.valueOf(legacyAccepted.get("jobId"));
+                        assertTrue(firstWorkerLaunchEntered.await(20,TimeUnit.SECONDS),
+                                "The first legacy Worker must hold the only active slot");
+                        legacyZipCount=countMatchingFiles(snapshots,"*.zip");
+                        legacyLeaseCount=countMatchingFiles(leases,"*.json");
+
+                        Map<String,Object> queued=runtime.submitRunDraft(body,"alice","alice");
+                        String queuedJobId=String.valueOf(queued.get("jobId"));
+                        assertEquals("QUEUED",queued.get("status"));
+                        assertEquals("CANCELLED",runtime.cancel(queuedJobId,"alice"));
+                        assertTrue(firstArtifactPublishEntered.await(20,TimeUnit.SECONDS),
+                                "The cancelled Job's terminal artifact publication must start");
+                        releaseFirstArtifactPublish.countDown();
+
+                        JobStore.TerminalReleaseReceipt receipt=null;
+                        long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                        while(System.nanoTime()<releaseDeadline) {
+                            receipt=runtime.store.terminalRunReleaseReceipt(queuedJobId);
+                            if(receipt!=null&&runtime.store.sourceOwnership(queuedJobId).state()
+                                    ==JobSourceSnapshotOwnership.LookupState.RELEASED)break;
+                            Thread.sleep(20);
+                        }
+                        assertNotNull(receipt,"A cancelled queued owner must reach durable terminal cleanup");
+                        assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                            runtime.store.sourceOwnership(queuedJobId).state(),
+                            "the terminal receipt must release the exact durable source owner");
+                        assertEquals("CANCELLED",receipt.status());
+                        assertEquals(JobStore.TerminalReleaseReason.NEVER_DISPATCHED,receipt.reason());
+                        String handle=receipt.binding().source().handle();
+                        assertFalse(Files.exists(data.resolve("managed-sources/managed").resolve(handle),
+                                java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                        assertFalse(Files.exists(data.resolve("managed-sources/metadata").resolve(handle+".json"),
+                                java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                        assertFalse(runtime.store.workerQuarantined(queuedJobId),
+                                "A provably never-dispatched queue cancellation is not process uncertainty");
+                        assertEquals(1,workerLaunchAttempts.get(),
+                                "The cancelled managed Job must not reach the Worker launcher");
+                        assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"),
+                                "The managed queue cancellation must not create a legacy Worker ZIP");
+                        assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
+                                "The managed queue cancellation must not create a legacy source lease");
+
+                        releaseFirstWorkerLaunch.countDown();
+                        Map<String,Object> legacyResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,legacyJobId);
+                        assertEquals("PASS",((Map<?,?>)legacyResult.get("job")).get("status"),legacyResult.toString());
+                        return;
+                    }
                     Map<String,Object> accepted=runtime.submitRunDraft(body,"alice","alice");
                     String jobId=String.valueOf(accepted.get("jobId"));
                     Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
@@ -418,6 +525,9 @@ class ServerRuntimeUnifiedRunTest {
     }
 
     @Test void caseRunScheduleProjectsTopLevelFailFastAndAllowsDisable() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "Scheduled Worker submission requires the supported Linux isolation boundary");
         Path root=Files.createDirectories(temp.resolve("failfast-package"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));
