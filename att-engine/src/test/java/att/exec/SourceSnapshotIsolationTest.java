@@ -157,6 +157,28 @@ class SourceSnapshotIsolationTest {
                 Arrays.asList("/bin/echo"), incomplete, output, null, "Linux", "/usr/bin/bwrap"));
     }
 
+    @Test void managedLinuxPlanRejectsProtectedRootsUnderSystemMountsAndAliases() throws Exception {
+        Path systemRoot=Files.createDirectories(temporary.resolve("fake-linux-root"));
+        Files.createDirectories(systemRoot.resolve("usr/local/share"));
+        Files.createDirectories(systemRoot.resolve("usr/bin"));
+        Files.createSymbolicLink(systemRoot.resolve("bin"),Paths.get("usr/bin"));
+        Path data=Files.createDirectories(temporary.resolve("system-mount-data"));
+        Path live=Files.createDirectories(temporary.resolve("system-mount-packages"));
+        Path home=Files.createDirectories(temporary.resolve("system-mount-home"));
+        Path managed=Files.createDirectories(data.resolve("managed-sources/managed/M0123456789abcdef0123456789abcdef"));
+        Files.createDirectories(managed.resolve("package"));Files.createDirectories(managed.resolve("config"));
+        Path output=Files.createDirectories(data.resolve("jobs/J0123456789ABCDEF/output"));
+        for(Path config:Arrays.asList(
+                Files.createDirectories(systemRoot.resolve("usr/local/share/registered-config")),
+                Files.createDirectories(systemRoot.resolve("bin/alias-config")))) {
+            SourceSnapshotIsolation.ProtectedRoots roots=
+                    new SourceSnapshotIsolation.ProtectedRoots(data,Arrays.asList(live),config,home);
+            assertThrows(java.io.IOException.class,()->SourceSnapshotIsolation.managedCommandPlan(
+                    Arrays.asList("/usr/bin/java","-cp","/tmp/worker.jar","att.worker.WorkerMain"),
+                    managed,output,roots,"Linux","/usr/bin/bwrap",systemRoot));
+        }
+    }
+
     @Test void linuxManagedMountProtectsScratchInputsAndAllowsOnlyJobOutput() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue("1".equals(System.getenv("ATT_TEST_MANAGED_MOUNT")),
                 "Requires the Linux CI runner with bubblewrap configured");

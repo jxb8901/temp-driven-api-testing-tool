@@ -28,6 +28,17 @@ public final class SourceSnapshotIsolation {
             "ld.so.cache", "services", "protocols", "krb5.conf", "alternatives", "ssl",
             "ca-certificates", "pki", "crypto-policies", "fonts"};
 
+    private static final class ManagedSystemMount {
+        final Path source;
+        final Path destination;
+        final String symlinkTarget;
+        final boolean etcEntry;
+
+        ManagedSystemMount(Path source, Path destination, String symlinkTarget, boolean etcEntry) {
+            this.source=source;this.destination=destination;this.symlinkTarget=symlinkTarget;this.etcEntry=etcEntry;
+        }
+    }
+
     private SourceSnapshotIsolation() { }
 
     /** Wraps one cold Worker command so its descendants cannot write accepted source bytes. */
@@ -154,6 +165,15 @@ public final class SourceSnapshotIsolation {
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
                                            Path outputDirectory, ProtectedRoots protectedRoots,
                                            String operatingSystem, String bubblewrapExecutable) throws IOException {
+        return managedCommandPlan(workerCommand,managedSourceDirectory,outputDirectory,protectedRoots,
+                operatingSystem,bubblewrapExecutable,Paths.get("/"));
+    }
+
+    /** Test seam for filesystem layouts. Production always plans from the host root. */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, ProtectedRoots protectedRoots,
+                                           String operatingSystem, String bubblewrapExecutable,
+                                           Path systemRoot) throws IOException {
         if (workerCommand == null || workerCommand.isEmpty())
             throw new IllegalArgumentException("A Worker command is required");
         Path source = requiredDirectory(managedSourceDirectory, "managed source");
@@ -179,6 +199,8 @@ public final class SourceSnapshotIsolation {
         // below starts from an empty tmpfs root, so protected host paths are simply absent unless
         // an explicit runtime mount would expose them, which appendManagedRuntimeMounts rejects.
         List<Path> protectedPaths = protectedRoots.masks(source,output);
+        List<ManagedSystemMount> systemMounts=managedSystemMounts(systemRoot);
+        rejectProtectedSystemMountOverlaps(protectedPaths,systemMounts,systemRoot);
         Path mountedOutput = Paths.get(MANAGED_OUTPUT_MOUNT);
         Path mountedSource = Paths.get(MANAGED_SOURCE_MOUNT);
         if (overlaps(mountedSource, mountedOutput))
@@ -216,7 +238,7 @@ public final class SourceSnapshotIsolation {
         // sources and sibling Job outputs are therefore absent, not merely masked.
         command.add("--perms"); command.add("0555");
         command.add("--tmpfs"); command.add("/");
-        appendManagedSystemMounts(command);
+        appendManagedSystemMounts(command,systemMounts);
         command.add("--dev"); command.add("/dev");
         command.add("--chmod"); command.add("0555"); command.add("/dev");
         command.add("--proc"); command.add("/proc");
@@ -243,33 +265,61 @@ public final class SourceSnapshotIsolation {
      * /etc entries the JVM and its descendants need for DNS, TLS trust, time zone, fonts and
      * user/group lookup. Everything else on the host, including the rest of /etc, stays absent.
      */
-    private static void appendManagedSystemMounts(List<String> command) throws IOException {
-        Path usr = Paths.get("/usr");
-        if (Files.isDirectory(usr)) {
-            // Bind the resolved directory so a symlinked /usr still lands at /usr.
-            command.add("--ro-bind"); command.add(usr.toRealPath().toString()); command.add("/usr");
-        }
-        for (String name : new String[]{"bin", "sbin", "lib", "lib64", "lib32", "libx32"}) {
-            Path entry = Paths.get("/" + name);
-            if (Files.isSymbolicLink(entry)) {
-                // Merged-usr layout, e.g. /bin -> usr/bin. Recreate the link rather than
-                // binding through it, so /bin/sh and the dynamic loader resolve as on the host.
-                command.add("--symlink");
-                command.add(Files.readSymbolicLink(entry).toString());
-                command.add("/" + name);
-            } else if (Files.isDirectory(entry)) {
-                command.add("--ro-bind"); command.add("/" + name); command.add("/" + name);
+    private static List<ManagedSystemMount> managedSystemMounts(Path systemRoot) throws IOException {
+        if(systemRoot==null||!Files.isDirectory(systemRoot))throw new IOException("Managed system root is unavailable");
+        Path root=systemRoot.toRealPath();
+        List<ManagedSystemMount> mounts=new ArrayList<ManagedSystemMount>();
+        Path usr=systemRootPath(root,"/usr");
+        if(Files.isDirectory(usr))mounts.add(new ManagedSystemMount(usr.toRealPath(),Paths.get("/usr"),null,false));
+        for(String name:new String[]{"bin","sbin","lib","lib64","lib32","libx32"}) {
+            Path entry=systemRootPath(root,"/"+name);
+            if(Files.isSymbolicLink(entry)) {
+                // Recreate merged-usr aliases in the empty root, then check their resolved host path.
+                mounts.add(new ManagedSystemMount(null,Paths.get("/"+name),
+                        Files.readSymbolicLink(entry).toString(),false));
+            } else if(Files.isDirectory(entry)) {
+                mounts.add(new ManagedSystemMount(entry.toRealPath(),Paths.get("/"+name),null,false));
             }
         }
+        for(String name:MANAGED_ETC_ENTRIES) {
+            Path entry=systemRootPath(root,"/etc/"+name);
+            if(Files.exists(entry))mounts.add(new ManagedSystemMount(entry.toRealPath(),
+                    Paths.get("/etc",name),null,true));
+        }
+        return mounts;
+    }
+
+    private static Path systemRootPath(Path root,String absolutePath) {
+        return root.resolve(absolutePath.substring(1)).normalize();
+    }
+
+    private static void rejectProtectedSystemMountOverlaps(List<Path> protectedPaths,
+            List<ManagedSystemMount> mounts,Path systemRoot) throws IOException {
+        Path root=systemRoot.toRealPath();
+        for(ManagedSystemMount mount:mounts) {
+            List<Path> visiblePaths=new ArrayList<Path>();
+            if(mount.source!=null)visiblePaths.add(mount.source);
+            Path destination=systemRootPath(root,mount.destination.toString());
+            visiblePaths.add(destination);
+            if(Files.exists(destination))visiblePaths.add(destination.toRealPath());
+            for(Path visible:visiblePaths)for(Path protectedPath:protectedPaths)
+                if(overlaps(visible,protectedPath))
+                    throw new IOException("A protected Worker root overlaps a managed system mount");
+        }
+    }
+
+    private static void appendManagedSystemMounts(List<String> command,List<ManagedSystemMount> mounts) {
+        for(ManagedSystemMount mount:mounts)if(!mount.etcEntry)appendSystemMount(command,mount);
         command.add("--perms"); command.add("0555");
         command.add("--dir"); command.add("/etc");
-        for (String name : MANAGED_ETC_ENTRIES) {
-            Path entry = Paths.get("/etc", name);
-            // Bind follows symlinks (resolv.conf and localtime usually are), so the Worker
-            // sees the target's content at the canonical /etc path without /run being exposed.
-            if (Files.exists(entry)) {
-                command.add("--ro-bind"); command.add(entry.toString()); command.add(entry.toString());
-            }
+        for(ManagedSystemMount mount:mounts)if(mount.etcEntry)appendSystemMount(command,mount);
+    }
+
+    private static void appendSystemMount(List<String> command,ManagedSystemMount mount) {
+        if(mount.symlinkTarget!=null) {
+            command.add("--symlink");command.add(mount.symlinkTarget);command.add(mount.destination.toString());
+        } else {
+            command.add("--ro-bind");command.add(mount.source.toString());command.add(mount.destination.toString());
         }
     }
 
