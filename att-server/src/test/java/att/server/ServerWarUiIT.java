@@ -335,7 +335,7 @@ class ServerWarUiIT {
         }
     }
 
-        @Test void packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot() throws Exception {
+    @Test void packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot() throws Exception {
         Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
                 "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
@@ -350,14 +350,17 @@ class ServerWarUiIT {
         Files.createDirectories(pkg.resolve("testcase"));
         String templateText="schemaVersion: att-template/v3.6\nname: QUICK_SOURCE\n"
                 +"description: Disposable packaged Quick Load source pin\nactions:\n"
-                +"  hold: {type: tool, call: '#{pause()}'}\n"
-                +"  report: {type: log, message: quick-load-source-A}\n";
+                +"  record: {type: tool, call: \"#{record(marker='quick-load-source-A')}\"}\n";
         Files.writeString(template,templateText);
         Path tools=Files.createDirectories(pkg.resolve("tools"));
-        Files.writeString(tools.resolve("pause.yaml"),
-                "schemaVersion: att-tool/v1\nid: pause\nname: Pause\n"
-                        +"description: Short local Quick Load source-pin hold\ncommand: [/usr/bin/sleep, '5']\n"
-                        +"stdoutFormat: text\narguments: {}\n");
+        Path recordScript=Files.writeString(tools.resolve("record-source.sh"),
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$ATT_CASE_OUTPUT_DIR/quick-load-source.txt\"\nsleep 5\n");
+        recordScript.toFile().setExecutable(true);
+        Files.writeString(tools.resolve("record.yaml"),
+                "schemaVersion: att-tool/v1\nid: record\nname: Record\n"
+                        +"description: Record the selected synthetic source in the Job output\n"
+                        +"command: [./tools/record-source.sh, \"${marker}\"]\n"
+                        +"stdoutFormat: text\narguments:\n  marker: {name: Marker, required: true}\n");
         copySchemas(pkg);
 
         Path data=temp.resolve("quick-load-source-data");
@@ -433,9 +436,13 @@ class ServerWarUiIT {
             assertEquals("PASS",terminal.path("status").asText(),terminal.toString());
             JsonNode result=getJson(port,api+"/jobs/"+jobId+"/result",auth);
             assertEquals("PASS",result.path("job").path("status").asText(),result.toString());
-            awaitArchive(port,api,jobId,auth);
-            String output=readArchiveEntryText(port,api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,"case.log");
-            assertNotNull(output,"Terminal Quick Load must publish a Case output");
+            JsonNode archive=awaitArchive(port,api,jobId,auth);
+            List<String> artifactPaths=java.util.stream.StreamSupport.stream(archive.path("items").spliterator(),false)
+                    .map(item->item.path("path").asText()).toList();
+            assertTrue(artifactPaths.stream().anyMatch(path->path.endsWith("quick-load-source.txt")),
+                    "The supported artifact index must include the synthetic Tool output: "+artifactPaths);
+            String output=readArchiveEntryText(port,api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,"quick-load-source.txt");
+            assertNotNull(output,"Terminal Quick Load must publish its synthetic Tool output");
             assertTrue(output.contains("quick-load-source-B"),"Worker must run the freshly accepted source: "+output);
             assertFalse(output.contains("quick-load-source-A"),output);
             assertFalse(output.contains("quick-load-source-C"),
@@ -463,7 +470,7 @@ class ServerWarUiIT {
         }
     }
 
-@Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
+    @Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
         Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
                 "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
