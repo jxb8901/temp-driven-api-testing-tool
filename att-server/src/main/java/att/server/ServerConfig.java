@@ -50,6 +50,7 @@ public final class ServerConfig {
     public final LiveOutput liveOutput;
     public final ArchiveCompression archiveCompression;
     public final ExecutionPool executionPool;
+    public final ManagedSourceDispatch managedSourceDispatch;
     final PackageConfigurationPolicy packageConfiguration;
 
     private ServerConfig(Path sourceFile, Path dataDir, Path runtimeConfigPath, Path javaExecutable, int maxConcurrent, int queuedLimit,
@@ -60,7 +61,7 @@ public final class ServerConfig {
                          Map<String,List<String>> packageEditors,List<Path> allowedRoots, List<Path> workerLibraryDirs, Inspection inspection,
                          ValidationRecords validationRecords, InlineLoad inlineLoad, Scheduling scheduling, Authorization authorization,
                          JobStorage jobStorage, LiveOutput liveOutput, ArchiveCompression archiveCompression, ExecutionPool executionPool,
-                         PackageConfigurationPolicy packageConfiguration, String sourceDigest, Map<?,?> sourceDocument) {
+                         PackageConfigurationPolicy packageConfiguration, ManagedSourceDispatch managedSourceDispatch, String sourceDigest, Map<?,?> sourceDocument) {
         this.sourceFile=sourceFile;this.dataDir=dataDir; this.runtimeConfigPath=runtimeConfigPath; this.javaExecutable=javaExecutable; this.maxConcurrent=maxConcurrent;
         this.sourceDigest=sourceDigest;this.sourceDocument=Collections.unmodifiableMap(new LinkedHashMap<>(sourceDocument));
         this.queuedLimit=queuedLimit; this.maxConcurrentLoad=maxConcurrentLoad; this.gracefulStopMs=gracefulStopMs;this.jobRetentionDays=jobRetentionDays;
@@ -81,7 +82,7 @@ public final class ServerConfig {
         this.scheduling=scheduling;
         this.authorization=authorization;
         this.jobStorage=jobStorage;this.liveOutput=liveOutput;this.archiveCompression=archiveCompression;
-        this.executionPool=executionPool;this.packageConfiguration=packageConfiguration;
+        this.executionPool=executionPool;this.packageConfiguration=packageConfiguration;this.managedSourceDispatch=managedSourceDispatch;
     }
 
     public static ServerConfig load(Path file) throws Exception {
@@ -148,6 +149,7 @@ public final class ServerConfig {
         if(heapInitial>0&&heapMax==0)throw new IllegalArgumentException("workers.heapInitialMb requires workers.heapMaxMb");
         if(heapInitial>heapMax)throw new IllegalArgumentException("workers.heapInitialMb must not exceed workers.heapMaxMb");
         ExecutionPool executionPool=executionPool(workers.get("executionPool"),resolved,heapMax);
+        ManagedSourceDispatch managedSourceDispatch=managedSourceDispatch(server.get("managedSourceDispatch"),resolved);
         int retention=intValue(server,"jobRetentionDays",30,1,3650);
         JobStorage jobStorage=jobStorage(server.get("jobStorage"));
         LiveOutput liveOutput=liveOutput(server.get("liveOutput"));
@@ -196,7 +198,7 @@ public final class ServerConfig {
         return new ServerConfig(configFile,realData,runtimeConfig,java,max,queue,load,stop,retention,heapInitial,heapMax,request,
                 events,eventJournalBytes,artifacts,authenticationRequired,centralConfigurationEditingEnabled,authMode,security,
                 resolved,packageRoots.editors(),allowed,workerLibraries,inspection,validationRecords,inlineLoad,scheduling,authorization,jobStorage,
-                liveOutput,archiveCompression,executionPool,packageConfiguration,
+                liveOutput,archiveCompression,executionPool,packageConfiguration,managedSourceDispatch,
                 digest(sourceBytes),root);
     }
 
@@ -263,6 +265,41 @@ public final class ServerConfig {
         if(enabled&&(heapMax==0||(long)max*heapMax>budget||ids.isEmpty()))
             throw new IllegalArgumentException("Enabled workers.executionPool requires packageIds, workers.heapMaxMb and enough heapBudgetMb for maxIdle");
         return new ExecutionPool(enabled,min,max,budget,idle,startup,ids);
+    }
+
+    /**
+     * Default-off gate for managed-source Worker dispatch. Enabling it never grants
+     * dispatch by itself: a Job must also carry a re-verified durable OWNED binding,
+     * be a manual local Case RUN, and pass the dispatch fence. Package allowlist
+     * entries must be registered packages, mirroring workers.executionPool.
+     */
+    public static final class ManagedSourceDispatch {
+        static final ManagedSourceDispatch DISABLED=new ManagedSourceDispatch(false,List.of());
+        public final boolean enabled;
+        public final List<String> packageIds;
+        ManagedSourceDispatch(boolean enabled,List<String> packageIds) {
+            this.enabled=enabled;this.packageIds=List.copyOf(packageIds);
+        }
+        public boolean allows(String packageId) {
+            return enabled&&packageId!=null&&packageIds.contains(packageId);
+        }
+    }
+    private static ManagedSourceDispatch managedSourceDispatch(Object raw,Map<String,Path> packages) {
+        if(raw==null)return ManagedSourceDispatch.DISABLED;
+        Map<?,?> values=map(raw,"server.managedSourceDispatch");
+        for(Object key:values.keySet())if(!Set.of("enabled","packageIds").contains(key))
+            throw new IllegalArgumentException("server.managedSourceDispatch contains an unknown setting");
+        boolean enabled=boolValue(values,"enabled",false);
+        List<String> ids=new java.util.ArrayList<>();
+        if(values.get("packageIds")!=null)for(Object value:list(values.get("packageIds"),"server.managedSourceDispatch.packageIds")) {
+            String id=string(value,"server.managedSourceDispatch.packageIds entry");
+            if(!packages.containsKey(id)||ids.contains(id))
+                throw new IllegalArgumentException("server.managedSourceDispatch.packageIds must contain unique registered package IDs");
+            ids.add(id);
+        }
+        if(enabled&&ids.isEmpty())
+            throw new IllegalArgumentException("Enabled server.managedSourceDispatch requires packageIds");
+        return new ManagedSourceDispatch(enabled,ids);
     }
 
     public static Path configPath() {

@@ -549,6 +549,30 @@ final class ManagedSourcePromotionStore {
                 manifest.filePlansSha256(), manifest.filePlansSize());
     }
 
+    /** Durable identity an execute-time dispatch needs, reconstructed from the OWNED
+     * manifest only. Callers must still re-verify through the resolver/fence; this
+     * record grants nothing by itself. */
+    record DispatchIdentity(LiveSourceIdentity.ValidatedExecutionIdentity approval,
+                            String admissionIntentDigest, ManagedWorkerSourceHandoff handoff) { }
+
+    DispatchIdentity dispatchIdentity(String handle) throws IOException {
+        Objects.requireNonNull(handle, "managed-source handle");
+        return withLock(() -> {
+            ManifestSnapshot manifest = readManifestUnlocked(handle);
+            if (manifest.state() != State.OWNED || !manifest.managedTreePresent()
+                    || manifest.admissionIntentDigest() == null
+                    || !manifest.filePlansIdentityRecorded())
+                throw new IOException("Managed-source dispatch identity is unavailable");
+            var approval = approvalFrom(manifest);
+            if (!sameDigest(LiveSourceIdentity.executionFingerprint(approval),
+                    manifest.executionFingerprint()))
+                throw new IOException("Managed-source fingerprint does not match the durable approval");
+            var handoff = new ManagedWorkerSourceHandoff(manifest.jobId(), manifest.handle(),
+                    manifest.sourceDigest(), manifest.filePlansSha256(), manifest.filePlansSize());
+            return new DispatchIdentity(approval, manifest.admissionIntentDigest(), handoff);
+        });
+    }
+
     static LiveSourceIdentity.ValidatedExecutionIdentity approvalFrom(ManifestSnapshot manifest) {
         return new LiveSourceIdentity.ValidatedExecutionIdentity(manifest.sourceDigest(),
                 manifest.executionFingerprint(), manifest.definitionDigest(), manifest.packageId(),

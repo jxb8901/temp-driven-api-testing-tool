@@ -1970,7 +1970,8 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private boolean sourceDispatchValid(Job job) {
-        if(!JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id))return false;
+        if(!JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id,
+                config.managedSourceDispatch,job.packageId))return false;
         return job.sourceLeaseId==null||jobSourceClosures.verifyDispatch(job.sourceLeaseId,
                 JobSourceClosureStore.JOB_OWNER_PREFIX+job.id,job.request.sourceSnapshotArchivePath,
                 job.request.sourceSnapshotArchiveSha256,job.request.sourceSnapshotConfigPath);
@@ -1983,6 +1984,19 @@ final class ServerRuntime implements AutoCloseable {
 
     boolean managedSourceMayDispatch(String jobId) {
         return JobSourceDispatchFence.mayStartWorker(store,managedSources,jobId);
+    }
+
+    /** Narrow eligibility for managed dispatch: gate-allowlisted manual local Case
+     * RUN with a re-verified durable OWNED binding. Everything else (schedule,
+     * rerun/replay, DEBUG/LOAD, gate off, unlisted package) stays on the legacy
+     * path or the existing fail-closed rejection. */
+    boolean managedDispatchEligible(Job job) {
+        return job!=null&&config.managedSourceDispatch.allows(job.packageId)
+                &&"run".equals(job.command)&&"manual".equals(job.submissionSource)
+                &&job.scheduleOccurrenceId==null&&job.rerunOfJobId==null
+                &&managedSources!=null
+                &&JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id,
+                        config.managedSourceDispatch,job.packageId);
     }
 
     JobSourceClosureStore.SourceSnapshot sourceSnapshotForOwner(String owner) throws Exception {
@@ -5758,6 +5772,29 @@ final class ServerRuntime implements AutoCloseable {
     byte[] workerRequestBytes(WorkerRequest request) throws Exception {
         request.normalizeExpectedExecutionRevisionDigest();
         return JSON.writeValueAsBytes(applyWorkerPolicy(request));
+    }
+    /**
+     * Wire bytes for a server-assembled managed v3 envelope. applyWorkerPolicy
+     * still strips managed fields on every public/legacy path; this variant
+     * restores only the exact server-set identity of an already-populated
+     * managed request after policy sanitisation, and refuses anything that is
+     * not a complete v3 envelope. Callers must have populated the request from
+     * durable ownership (prepareDispatch/ownedCaseRunRequest), never from a
+     * public body.
+     */
+    byte[] workerRequestBytesManaged(WorkerRequest request) throws Exception {
+        if(request==null||!WorkerRequest.MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)
+                ||request.managedSourceHandle==null||request.managedSourceDigest==null
+                ||request.managedFilePlansSha256==null)
+            throw new IllegalArgumentException("A complete server-assembled managed Worker envelope is required");
+        String handle=request.managedSourceHandle,digest=request.managedSourceDigest,
+                plans=request.managedFilePlansSha256;
+        request.normalizeExpectedExecutionRevisionDigest();
+        applyWorkerPolicy(request);
+        request.protocolVersion=WorkerRequest.MANAGED_SOURCE_PROTOCOL;
+        request.managedSourceHandle=handle;request.managedSourceDigest=digest;
+        request.managedFilePlansSha256=plans;
+        return JSON.writeValueAsBytes(request);
     }
     private byte[] workerRequestBytes(WorkerRequest request,boolean warm) throws Exception {
         if(!warm)return workerRequestBytes(request);

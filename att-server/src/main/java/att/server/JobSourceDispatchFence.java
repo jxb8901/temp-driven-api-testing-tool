@@ -52,14 +52,29 @@ final class JobSourceDispatchFence {
      * A managed binding stays closed here because no trusted managed-root resolver is wired.
      */
     static boolean mayStartWorker(JobStore jobs, ManagedSourcePromotionStore sources, String jobId) {
+        return mayStartWorker(jobs, sources, jobId, null, null);
+    }
+
+    /**
+     * Gate-aware Worker start. Legacy Jobs are unchanged. A BOUND managed Job may
+     * start only when the default-off dispatch gate allows its package AND the full
+     * ownership receipt re-verifies (OWNED manifest, intent, definition, plan
+     * identity, intact tree, confirmed H2 binding). Gate-off, unlisted package,
+     * absent Job and every failed read stay closed.
+     */
+    static boolean mayStartWorker(JobStore jobs, ManagedSourcePromotionStore sources, String jobId,
+                                  ServerConfig.ManagedSourceDispatch gate, String packageId) {
         if (jobs == null || jobId == null) return false;
         try {
             JobSourceSnapshotOwnership.Lookup ownership = jobs.sourceOwnership(jobId);
             if (ownership.state() == JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING)
                 return true;
-            if (ownership.state() == JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED)
+            if (ownership.state() != JobSourceSnapshotOwnership.LookupState.BOUND)
                 return false;
-            return false;
+            if (gate == null || !gate.allows(packageId)) return false;
+            JobStore.SourceOwnershipRow row = jobs.sourceOwnershipRow(jobId);
+            if (row == null || !packageId.equals(row.packageId())) return false;
+            return ownershipRecorded(jobs, sources, jobId);
         } catch (Exception unavailable) {
             return false;
         }
