@@ -94,7 +94,8 @@ class RetiredAuthoringAndHistoricalProjectionTest {
             Files.createDirectories(output);
             Files.writeString(output.resolve("history.json"),
                     ServerRuntime.JSON.writeValueAsString(Map.of("path",sourcePath,"url",URL)));
-            ArtifactArchive.build(output,runtime.artifactArchivePath(HISTORY_JOB));
+            ArtifactArchive.build(output,runtime.artifactArchivePath(HISTORY_JOB),
+                    ServerRuntime::validateApprovedArtifactBytes);
             Files.writeString(runtime.artifactArchivePath(HISTORY_JOB).resolveSibling("archive-status.json"),
                     "{\"state\":\"READY\"}");
 
