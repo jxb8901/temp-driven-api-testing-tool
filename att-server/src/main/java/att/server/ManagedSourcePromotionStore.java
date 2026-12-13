@@ -93,10 +93,11 @@ final class ManagedSourcePromotionStore {
     }
 
     /**
-     * Returned only by an H2 adapter after an exact durable BOUND readback. The adapter must
-     * derive these values from the persisted Job and require its admission-intent digest to
-     * cover the same execution fingerprint and definition digest; it must not echo the request.
-     * If the row cannot prove those links, lookup must return UNKNOWN.
+     * Returned only after exact durable H2 BOUND readback and a matching validated source
+     * manifest/approval. Recompute the admission intent and definition from the persisted Job,
+     * match its source binding to the manifest, and derive the execution fingerprint from that
+     * independently validated approval evidence. Never copy expected fields from the intent.
+     * If the cross-store links cannot be established, lookup must return UNKNOWN.
      */
     record DurableOwnershipProof(String jobId, String handle, String sourceDigest,
                                  String admissionIntentDigest, String executionFingerprint,
@@ -122,9 +123,10 @@ final class ManagedSourcePromotionStore {
         /**
          * Read the exact Job row. ABSENT_CONFIRMED is permitted only when the authoritative
          * H2 query confirms no Job row; legacy, conflicting, invalid, and failed reads are UNKNOWN.
-         * A BOUND proof must be recomputed from durable row data, including the same admission
-         * intent, execution fingerprint, and definition digest; implementations must not copy the
-         * expected fields from this argument into a result without checking the stored Job.
+         * A BOUND proof must recompute the admission intent and definition from the row, then
+         * cross-check the source binding and independently validated execution fingerprint against
+         * the durable manifest/approval. Implementations must not copy expected fields from this
+         * argument without checking both durable records.
          */
         DurableOwnershipLookup lookup(OwnershipIntent intent) throws Exception;
 
@@ -490,7 +492,10 @@ final class ManagedSourcePromotionStore {
         OwnershipIntent intent = new OwnershipIntent(candidate.jobId(), candidate.handle(),
                 candidate.sourceDigest(), admissionIntentDigest, approval.executionFingerprint(),
                 approval.definitionDigest(), candidate.filePlansSha256(), candidate.filePlansSize());
-        withLock(() -> {
+        // The H2 adapter may need to read the source manifest to compare the durable Job row
+        // with the approved execution identity. Do not call it under this store's OS file lock:
+        // opening the same lock from a second channel can fail with OverlappingFileLockException.
+        ManifestSnapshot observed = withLock(() -> {
             ManifestSnapshot manifest = readManifestUnlocked(intent.handle());
             requireCandidateMatches(candidate, manifest);
             requireManifestMatchesApproval(manifest, approval);
@@ -499,9 +504,21 @@ final class ManagedSourcePromotionStore {
             if (manifest.state() != State.OWNED
                     || !intent.admissionIntentDigest().equals(manifest.admissionIntentDigest()))
                 throw new IOException("Managed-source ownership is not durably acknowledged");
-            DurableOwnershipLookup lookup = invokeOwnershipPort(
-                    () -> h2.lookup(intent), "Owned Job source binding could not be confirmed");
-            requireBoundLookup(intent, lookup);
+            return manifest;
+        });
+        DurableOwnershipLookup lookup = invokeOwnershipPort(
+                () -> h2.lookup(intent), "Owned Job source binding could not be confirmed");
+        requireBoundLookup(intent, lookup);
+        withLock(() -> {
+            ManifestSnapshot manifest = readManifestUnlocked(intent.handle());
+            if (!observed.equals(manifest))
+                throw new IOException("Managed-source manifest changed during durable ownership confirmation");
+            requireCandidateMatches(candidate, manifest);
+            requireManifestMatchesApproval(manifest, approval);
+            if (!manifest.filePlansIdentityRecorded()
+                    || manifest.state() != State.OWNED
+                    || !intent.admissionIntentDigest().equals(manifest.admissionIntentDigest()))
+                throw new IOException("Managed-source ownership changed during durable confirmation");
             verifyCapturedTree(manifest, intent, approval);
             return null;
         });

@@ -304,6 +304,37 @@ class LiveSourceStagingTest {
                 "Owned verification still enforces captured bytes and modes");
     }
 
+    @Test void ownedVerificationDoesNotHoldSourceLockAcrossH2Readback() throws Exception {
+        Fixture fixture=fixture(temp.resolve("owned-verification-lock-order"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("owned-verification-lock-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF",approval);
+        String intentDigest="e".repeat(64);
+        AtomicInteger reads=new AtomicInteger();
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=new ManagedSourcePromotionStore.DurableOwnershipPort() {
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) throws Exception {
+                if(reads.incrementAndGet()==1)
+                    return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                            ManagedSourcePromotionStore.DurableOwnershipState.ABSENT_CONFIRMED,null);
+                // Mirrors the runtime adapter: check the H2 row against the durable source
+                // identity. This must happen outside the source store's OS file lock.
+                assertEquals(ManagedSourcePromotionStore.State.OWNED,
+                        store.inspect(intent.handle()).state());
+                return boundLookup(intent);
+            }
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                return boundLookup(intent);
+            }
+        };
+
+        store.acknowledgeOwnership(candidate,approval,fixture.context,intentDigest,fixedClock(),h2);
+        assertDoesNotThrow(()->store.verifyOwnedCapture(candidate,approval,intentDigest,h2));
+        assertEquals(2,reads.get());
+    }
+
     @Test void expiredPendingCandidateCannotReachH2OwnershipCommit() throws Exception {
         Fixture fixture=fixture(temp.resolve("expired-pending-candidate"));
         LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);

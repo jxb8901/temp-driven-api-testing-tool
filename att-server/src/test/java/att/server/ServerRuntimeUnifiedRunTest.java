@@ -221,10 +221,12 @@ class ServerRuntimeUnifiedRunTest {
 
         CountDownLatch firstWorkerLaunchEntered=new CountDownLatch(1),releaseFirstWorkerLaunch=new CountDownLatch(1);
         CountDownLatch firstArtifactPublishEntered=new CountDownLatch(1),releaseFirstArtifactPublish=new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean countFixtureLaunches=new java.util.concurrent.atomic.AtomicBoolean();
         AtomicInteger workerLaunchAttempts=new AtomicInteger();
         AtomicInteger artifactPublishAttempts=new AtomicInteger();
         ServerRuntime.WorkerProcessLauncher processLauncher=queuedCancellation?builder->{
-            if(workerLaunchAttempts.getAndIncrement()==0) {
+            int fixtureAttempt=countFixtureLaunches.get()?workerLaunchAttempts.incrementAndGet():0;
+            if(fixtureAttempt==1) {
                 firstWorkerLaunchEntered.countDown();
                 try {
                     if(!releaseFirstWorkerLaunch.await(30,TimeUnit.SECONDS))
@@ -287,6 +289,10 @@ class ServerRuntimeUnifiedRunTest {
                     long legacyZipCount=countMatchingFiles(snapshots,"*.zip");
                     long legacyLeaseCount=countMatchingFiles(leases,"*.json");
                     if(queuedCancellation) {
+                        // Draft creation itself starts an inspection Worker through the same
+                        // launcher. Arm the fixture only after that preflight is complete so
+                        // this latch holds the submitted legacy RUN in the sole worker slot.
+                        countFixtureLaunches.set(true);
                         Map<String,Object> legacyAccepted=runtime.submit("run",ServerRuntime.JSON.valueToTree(Map.of(
                                 "packageId","p","environment","SIT",
                                 "target",Map.of("type","flow","id","simple.flow.v1"))),"alice");
@@ -335,6 +341,8 @@ class ServerRuntimeUnifiedRunTest {
                         releaseFirstWorkerLaunch.countDown();
                         Map<String,Object> legacyResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,legacyJobId);
                         assertEquals("PASS",((Map<?,?>)legacyResult.get("job")).get("status"),legacyResult.toString());
+                        assertEquals(1,workerLaunchAttempts.get(),
+                                "the cancelled managed Job must still not launch after the worker slot opens");
                         return;
                     }
                     Map<String,Object> accepted=runtime.submitRunDraft(body,"alice","alice");

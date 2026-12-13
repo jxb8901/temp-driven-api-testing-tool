@@ -681,9 +681,13 @@ class ManagedSourceStartupRecoveryTest {
             Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
             ManagedSourcePromotionStore.forceDirectoryStrict(metadata);
 
-            var retrying = new ManagedSourcePromotionStore(setup.root(), ignored ->
+            java.util.concurrent.atomic.AtomicBoolean failManifestDeleteOnce =
+                    new java.util.concurrent.atomic.AtomicBoolean(true);
+            var retrying = new ManagedSourcePromotionStore(setup.root(), ignored -> {
+                if (failManifestDeleteOnce.compareAndSet(true, false))
                     Files.setPosixFilePermissions(metadata, Set.of(PosixFilePermission.OWNER_READ,
-                            PosixFilePermission.OWNER_EXECUTE)));
+                            PosixFilePermission.OWNER_EXECUTE));
+            });
             try {
                 var first = retrying.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
                 assertEquals(1, first.size());
@@ -697,6 +701,7 @@ class ManagedSourceStartupRecoveryTest {
             assertEquals(1, second.size());
             assertEquals(ManagedSourcePromotionStore.State.RELEASED, second.get(0).state(),
                     "the next periodic retry completes cleanup without a restart");
+            assertFalse(failManifestDeleteOnce.get(), "the injected deletion failure is one-shot");
             assertFalse(Files.exists(setup.tree()));
             assertFalse(Files.exists(manifestFile));
             assertTrue(retrying.reconcileRetainedCleanup(
