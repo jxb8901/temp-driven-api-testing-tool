@@ -567,22 +567,27 @@ class ServerWarUiIT {
             assertEquals("FAIL",failedResult.path("job").path("status").asText(),failedResult.toString());
             awaitArchive(port,api,failedJobId,auth);
             JsonNode failRequestSummary=null;ManagedRunRow failedReleased=null;
+            Path failedTree=null,failedManifest=null;
             long failReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
             do {
                 failedReleased=managedRunRow(tomcat,failedJobId);
                 if(failedReleased!=null&&failedReleased.released()
                         &&"WORKER_RESULT".equals(failedReleased.releaseReason())) {
-                    failRequestSummary=failedReleased.requestSummary();break;
+                    failRequestSummary=failedReleased.requestSummary();
+                    String failedHandle=failRequestSummary.path("sourceSnapshotOwnership").path("handle").asText();
+                    failedTree=managedRoot.resolve(failedHandle);failedManifest=metadataRoot.resolve(failedHandle+".json");
+                    if(!Files.exists(failedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            &&!Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
                 }
                 Thread.sleep(20);
             } while(System.nanoTime()<failReleaseDeadline);
-            assertNotNull(failedReleased,"A failed managed RUN must have a durable terminal release receipt");
+            assertNotNull(failRequestSummary,"A failed managed RUN must have a durable terminal release receipt");
             assertEquals("FAIL",failedReleased.status());assertEquals("WORKER_RESULT",failedReleased.releaseReason());
             assertNotNull(failedReleased.exitCode());assertNotEquals(0,failedReleased.exitCode());
-            String failedHandle=failRequestSummary.path("sourceSnapshotOwnership").path("handle").asText();
-            Path failedTree=managedRoot.resolve(failedHandle),failedManifest=metadataRoot.resolve(failedHandle+".json");
-            assertFalse(Files.exists(failedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
-            assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertFalse(Files.exists(failedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "The durable failure receipt must be followed by terminal source cleanup");
+            assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "The durable failure receipt must be followed by ownership metadata cleanup");
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
@@ -1207,7 +1212,15 @@ class ServerWarUiIT {
                 var storeField=deployedRuntime.getClass().getDeclaredField("store");storeField.setAccessible(true);Object deployedStore=storeField.get(deployedRuntime);
                 var claim=deployedStore.getClass().getDeclaredMethod("claimRequestedDeletion",String.class,long.class);claim.setAccessible(true);assertEquals(true,claim.invoke(deployedStore,id,Long.MAX_VALUE));
                 assertEquals("ALREADY_CLAIMED",apiJsonResponse(port,"POST",api+"/jobs/"+id+"/delete",peer,origin,Map.of("requested",false),409).path("outcome").asText());
-                var reconcile=deployedRuntime.getClass().getDeclaredMethod("reconcileDeletingJobs");reconcile.setAccessible(true);assertEquals(true,reconcile.invoke(deployedRuntime));
+                var reconcile=deployedRuntime.getClass().getDeclaredMethod("reconcileDeletingJobs");reconcile.setAccessible(true);
+                long reconcileDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);boolean reconciled=false;
+                do {
+                    reconciled=Boolean.TRUE.equals(reconcile.invoke(deployedRuntime));
+                    if(reconciled)break;
+                    Thread.sleep(20);
+                } while(System.nanoTime()<reconcileDeadline);
+                assertTrue(reconciled,"Claimed deletion must finish after transient archive/worker fences clear; directoryExists="
+                        +Files.exists(temp.resolve("data/jobs").resolve(id)));
                 assertEquals("ALREADY_UNAVAILABLE",apiJsonResponse(port,"POST",api+"/jobs/"+id+"/delete",peer,origin,Map.of("confirm",true),200).path("outcome").asText());
                 for(String suffix:List.of("","/result","/events","/artifacts","/artifacts/archive.zip"))assertEquals(404,get(port,api+"/jobs/"+id+suffix,auth));
                 assertFalse(Files.exists(temp.resolve("data/jobs").resolve(id)));
