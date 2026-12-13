@@ -1479,13 +1479,19 @@ final class ServerRuntime implements AutoCloseable {
         // that retained tree directly.
         Path root;
         if(scheduledSnapshot!=null)root=scheduledSnapshot.packageRoot;
-        else if(managedCaseAdmission)root=pinPackageRoot(registry,packageId);
+        else if(managedCaseAdmission) {
+            validateLiveSourceContext(validatedCase.context());
+            root=validatedCase.context().packageRoot();
+        }
         else root=pinExecutionPackageRoot(registry,packageId);
         if(root==null)throw new IllegalArgumentException("Unknown packageId");
-        if(scheduledSnapshot==null)validatePackageRoot(root);
-        String acceptedPackageTreeDigest=SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,root);
+        if(scheduledSnapshot==null&&!managedCaseAdmission)validatePackageRoot(root);
+        // Only legacy dispatch consumes a full immutable Package tree digest.
+        // Managed dispatch verifies the approved closure at staging, ownership and launch.
+        String acceptedPackageTreeDigest=managedCaseAdmission?null:
+                SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,root);
         Path sourceClosurePackageRoot=root;
-        if(scheduledSnapshot==null&&List.of("run","debug","load").contains(command)) {
+        if(scheduledSnapshot==null&&!managedCaseAdmission&&List.of("run","debug","load").contains(command)) {
             sourceClosurePackageRoot=pinPackageRoot(registry,packageId);
             if(sourceClosurePackageRoot==null||!acceptedPackageTreeDigest.equals(
                     SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,sourceClosurePackageRoot)))
@@ -1515,7 +1521,10 @@ final class ServerRuntime implements AutoCloseable {
             String expectedExecutionRevisionDigest=revisionFields.expectedExecutionRevisionDigest;
             if(expectedExecutionRevisionDigest==null&&prevalidatedSpec!=null)
                 expectedExecutionRevisionDigest=prevalidatedSpec.revision();
-            selectedConfiguration=resolvePinnedExecutionConfiguration(
+            if(managedCaseAdmission) {
+                selectedConfiguration=managedCaseConfiguration(validatedCase,requestedEnvironment,
+                        retainedConfiguration,expectedExecutionRevisionDigest);
+            } else selectedConfiguration=resolvePinnedExecutionConfiguration(
                     packageId,root,requestedEnvironment,retainedConfiguration,expectedExecutionRevisionDigest);
         }
         Map<String,Object> configuration=selectedConfiguration.evidence;
@@ -1619,6 +1628,7 @@ final class ServerRuntime implements AutoCloseable {
                         JobSourceClosureStore.validationFingerprint(scheduledSource.sourceProvenance),
                         scheduledSnapshot.dependencies,scheduledSnapshot.packageLogicalPaths,
                         scheduledSnapshot.configLogicalPaths,null,null);
+                else if(managedCaseAdmission)sourceProvenance=managedCaseProvenance(validatedCase,configuration,request);
                 else sourceProvenance=jobSourceProvenance(packageId,registry,sourceClosurePackageRoot,selectedConfiguration,configuration,
                         request.expectedExecutionRevisionDigest,scheduleOccurrenceId,request);
             } catch(Exception failure) {
@@ -4449,10 +4459,17 @@ final class ServerRuntime implements AutoCloseable {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(!config.inspection.enabled)throw new NotFoundException();
         String packageId=run.workerInput.path("packageId").asText();
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();Path root=pinPackageRoot(registry,packageId);
-        if(root==null)throw new NotFoundException();validatePackageRoot(root);
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         ObjectNode input=run.workerInput.deepCopy();
-        Map<String,Object> configuration=resolveExecutionConfiguration(packageId,root,optionalText(input,"environment"));
+        String requested=optionalText(input,"environment");
+        boolean liveCase=includeLiveSourceApproval&&config.managedSourceDispatch.allows(packageId)
+                &&!run.resourceTarget&&!run.nativeCaseTarget&&!run.nativeSuiteTarget&&!input.path("diagnosticMode").asBoolean();
+        ResolvedLiveSourceContext previewContext=liveCase?resolveLiveSourceContext(registry,packageId,requested):null;
+        Path root=liveCase?previewContext.packageRoot():pinPackageRoot(registry,packageId);
+        if(root==null)throw new NotFoundException();
+        if(liveCase)validateLiveSourceContext(previewContext);else validatePackageRoot(root);
+        Map<String,Object> configuration=liveCase?resolveLiveExecutionConfiguration(previewContext,requested,null)
+                :resolveExecutionConfiguration(packageId,root,requested);
         if(approvedConfiguration!=null)configuration=approvedConfiguration;
         input.put("environment",(String)configuration.get("environment"));
         // The request omits config when using the Server's shared runtime configuration.
@@ -4547,13 +4564,19 @@ final class ServerRuntime implements AutoCloseable {
             WorkerRequest request=applyWorkerPolicy(JSON.treeToValue(input,WorkerRequest.class));
             request.protocolVersion="att-worker/v1";request.command="inspect";request.packageRoot=root.toString();
             request.jobId="I"+UUID.randomUUID().toString().replace("-","");request.inspectionAction="run-input";
-            request.config=workerConfigPath().toString();
+            request.config=liveCase?previewContext.globalConfigPath().toString():workerConfigPath().toString();
             request.suites=safePaths(request.suites,"suites");if(request.suites!=null)for(String suite:request.suites)validatePackagePath(root,suite,"suites");
             request.suiteDirectory=safeRelative(request.suiteDirectory,"suiteDirectory");validatePackagePath(root,request.suiteDirectory,"suiteDirectory");
             if(request.environment!=null)request.environment=inspectionEnvironment(request.environment,"environment");
             ObjectNode policy=JSON.createObjectNode();applyInspectionPolicy(policy,packageId);
             JSON.readerForUpdating(request).readValue(policy);
-            preview=executeInspection(root,request);revision=(String)preview.remove("revisionDigest");
+            if(liveCase) {
+                var selected=previewContext.withEnvironment(request.environment);
+                String expected=requiredLiveApprovalDigest(configuration,"executionRevisionDigest");
+                preview=executeLiveInspection(selected,trustedLiveApprovalValidationRequest(selected,request,expected));
+                if(!expected.equals(preview.get("revisionDigest")))throw new StaleDraftException();
+            } else preview=executeInspection(root,request);
+            revision=(String)preview.remove("revisionDigest");
             Object ids=preview.get("selectedCaseIds");
             if(!(ids instanceof List<?> selected)||selected.isEmpty()||selected.size()>10000)throw new IllegalArgumentException("RUN must select between 1 and 10000 cases");
             // Freeze the resolved selection; never reevaluate tags or rerun history when a schedule fires.
@@ -6832,6 +6855,59 @@ final class ServerRuntime implements AutoCloseable {
 
     private LiveSourceClosure resolveLiveSourceClosure(ResolvedLiveSourceContext context,RevisionSet revisions,
             Map<String,Object> configuration,String executionRevision,WorkerRequest selection) throws Exception {
+        return consumeLiveClosure(context,revisions,configuration,executionRevision,selection,
+                (closure,payload,contents)->closure);
+    }
+
+    @FunctionalInterface
+    private interface LiveClosureConsumer<T> {
+        T accept(LiveSourceClosure closure,byte[] plans,att.server.api.internal.WorkerInspectionArtifact.Contents contents) throws Exception;
+    }
+
+    PinnedExecutionConfiguration managedCaseConfiguration(ManagedCaseInput validatedCase,String requestedEnvironment,
+            Map<String,Object> retainedConfiguration,String expectedExecutionRevisionDigest) throws Exception {
+        var context=validatedCase.context();
+        if(retainedConfiguration==null||expectedExecutionRevisionDigest==null
+                ||!context.environment().equals(requestedEnvironment))throw new StaleDraftException();
+        String selection=switch(String.valueOf(retainedConfiguration.get("environmentOrigin"))) {
+            case "global","package" -> null;
+            case "request","context" -> requestedEnvironment;
+            default -> throw new StaleDraftException();
+        };
+        var evidence=resolveLiveExecutionConfiguration(context,selection,expectedExecutionRevisionDigest);
+        if(!sameConfigurationEvidence(retainedConfiguration,evidence))throw new StaleDraftException();
+        // Live paths are inspection inputs only. No legacy execution revision was pinned.
+        return new PinnedExecutionConfiguration(evidence,context.globalConfigPath(),context.globalConfigRoot(),
+                context.globalConfigPath(),null,null);
+    }
+
+    JobSourceClosureStore.SourceProvenance managedCaseProvenance(ManagedCaseInput accepted,
+            Map<String,Object> configuration,WorkerRequest request) throws Exception {
+        var context=accepted.context();
+        String revision=request.expectedExecutionRevisionDigest;
+        if(!accepted.spec().revision().equals(revision))throw new StaleDraftException();
+        return consumeLiveClosure(context,liveApprovalRevisions(context,configuration,revision),configuration,revision,request,
+                (closure,payload,contents)->{
+                    var paths=selectedLiveSourcePaths(closure,context,request);
+                    if(!paths.packagePaths().equals(accepted.approval().packageLogicalPaths())
+                            ||!paths.configPaths().equals(accepted.approval().configLogicalPaths())
+                            ||!accepted.plans().equals(closure.plans()))throw new StaleDraftException();
+                    validateLiveSourceContext(context);
+                    List<Map<String,Object>> dependencies=JSON.convertValue(closure.resolution().dependencies,List.class);
+                    var lease=contents.takeLease();
+                    try {
+                        return jobSourceClosures.provenance(closure.resolution().revisions,revision,dependencies,
+                                paths.packagePaths(),paths.configPaths(),payload,lease);
+                    } catch(RuntimeException failure) {
+                        if(lease!=null)lease.close();
+                        throw failure;
+                    }
+                });
+    }
+
+    private <T> T consumeLiveClosure(ResolvedLiveSourceContext context,RevisionSet revisions,
+            Map<String,Object> configuration,String executionRevision,WorkerRequest selection,
+            LiveClosureConsumer<T> consumer) throws Exception {
         WorkerRequest operation=liveInspectionRequest(context);
         operation.sourceOperation="execution-source-closure";
         operation.sourceOperationPackageId=context.packageId();operation.sourceOperationEnvironment=context.environment();
@@ -6862,11 +6938,13 @@ final class ServerRuntime implements AutoCloseable {
             contents.checkDeadline();
             verifyLiveSourceClosure(context,revisions,closure,executionRevision);
             validateLiveSourceContext(context);
-            CasePlans plans=selection!=null&&"run".equals(selection.command)
+            boolean caseSelection=selection!=null&&"run".equals(selection.command)
                     &&selection.caseIds!=null&&!selection.caseIds.isEmpty()
-                    &&!Boolean.TRUE.equals(selection.diagnosticMode)?CasePlans.from(contents.takePayload()):null;
+                    &&!Boolean.TRUE.equals(selection.diagnosticMode);
+            byte[] payload=caseSelection?contents.takePayload():null;
+            CasePlans plans=caseSelection?CasePlans.from(payload):null;
             contents.checkDeadline();
-            return new LiveSourceClosure(closure,List.copyOf(paths),plans);
+            return consumer.accept(new LiveSourceClosure(closure,List.copyOf(paths),plans),payload,contents);
         }
     }
 

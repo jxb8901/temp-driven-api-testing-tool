@@ -410,13 +410,17 @@ class ServerWarUiIT {
                     {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
                      "environment":"SIT","selection":{"caseIds":["cases.default.C1"]},"options":{"debug":false}}
                     """);
-            JsonNode draft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,definition,201);
-            assertEquals("validated",draft.path("liveSourceApproval").path("status").asText(),draft.toString());
             Path snapshots=data.resolve("job-source-closures/snapshots"),leases=data.resolve("job-source-closures/leases");
             long oldZipCount=countMatchingFiles(snapshots,"*.zip"),oldLeaseCount=countMatchingFiles(leases,"*.json");
             Map<String,String> oldStorageBefore=sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history")));
+            JsonNode draft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,definition,201);
+            assertEquals("validated",draft.path("liveSourceApproval").path("status").asText(),draft.toString());
+            assertSourceStateEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Initial managed Validate must not change legacy storage");
             JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
                     Map.of("packageId","managed","draftId",draft.path("draftId").asText()),202);
             String jobId=accepted.path("jobId").asText();assertTrue(jobId.matches("J[A-F0-9]{16}"),accepted.toString());
@@ -517,12 +521,10 @@ class ServerWarUiIT {
 
             JsonNode refreshedDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,definition,201);
             assertEquals("validated",refreshedDraft.path("liveSourceApproval").path("status").asText(),refreshedDraft.toString());
-            // Validation may advance the legacy Package preview revision pointer after the
-            // intentional live edit. P4D-09 compares Job side effects against this post-Validate
-            // boundary; P4D-06 separately tracks removal of fresh-start/Validate revision writes.
-            Map<String,String> storageAfterRefreshValidation=sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
-                    data.resolve("package-source-history")));
+                    data.resolve("package-source-history"))),
+                    "Managed Validate must not publish the live edit into legacy source storage");
             JsonNode refreshedAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
                     Map.of("packageId","managed","draftId",refreshedDraft.path("draftId").asText()),202);
             String refreshedJobId=refreshedAccepted.path("jobId").asText();
@@ -559,7 +561,7 @@ class ServerWarUiIT {
             assertEquals("WORKER_RESULT",refreshedReleased.releaseReason());
             assertFalse(Files.exists(refreshedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
             assertFalse(Files.exists(refreshedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
-            assertSourceStateEquals(storageAfterRefreshValidation,sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "The second managed RUN must not add legacy source-store writes after Validate");
@@ -632,7 +634,7 @@ class ServerWarUiIT {
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
-            assertSourceStateEquals(storageAfterRefreshValidation,sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "A cancelled managed RUN must not write old Package/Config revisions, source archives, leases, or history");
@@ -676,7 +678,7 @@ class ServerWarUiIT {
             assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
             assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
             assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
-            assertSourceStateEquals(storageAfterRefreshValidation,sourceState(List.of(allowed,home.resolve("config"),
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                     data.resolve("source-transactions"),data.resolve("job-source-closures"),
                     data.resolve("package-source-history"))),
                     "A failed managed RUN must not write old Package/Config revisions, source archives, leases, or history");
@@ -717,7 +719,7 @@ class ServerWarUiIT {
                 assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertFalse(Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
                 assertFalse(Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS));
-                assertSourceStateEquals(storageAfterRefreshValidation,sourceState(List.of(allowed,home.resolve("config"),
+                assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
                         data.resolve("source-transactions"),data.resolve("job-source-closures"),
                         data.resolve("package-source-history"))),
                         "Terminal managed Job restart must not alter legacy source storage");

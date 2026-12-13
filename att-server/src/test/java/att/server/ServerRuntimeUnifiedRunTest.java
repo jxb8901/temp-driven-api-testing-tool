@@ -287,6 +287,10 @@ class ServerRuntimeUnifiedRunTest {
                             +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C1\"]}}")
                     :ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
                             +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"all\":true}}");
+            Path pointer=sourceRevisionStore(root).resolve("active");
+            String beforeValidation=Files.readString(pointer);
+            if(managedDispatch)Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),
+                    "# live preview edit\n",java.nio.file.StandardOpenOption.APPEND);
             var approvedDraft=runtime.createRunDraft(definition,"alice");
             JsonNode live=ServerRuntime.JSON.valueToTree(approvedDraft.get("liveSourceApproval"));
             assertEquals("validated",live.path("status").asText(),live.toString());
@@ -307,6 +311,21 @@ class ServerRuntimeUnifiedRunTest {
                     long legacyZipCount=countMatchingFiles(snapshots,"*.zip");
                     long legacyLeaseCount=countMatchingFiles(leases,"*.json");
                     long legacyExecutionSnapshotCount=countMatchingFiles(packageExecutions,"R*");
+                    assertEquals(beforeValidation,Files.readString(pointer));
+                    var acceptedInput=runtime.managedCaseInput((String)approvedDraft.get("draftId"),"alice","p");
+                    var selection=new att.server.api.WorkerRequest();
+                    selection.command="run";selection.caseIds=List.of("cases.default.C1");
+                    selection.expectedExecutionRevisionDigest=acceptedInput.spec().revision();
+                    var selectedConfig=runtime.managedCaseConfiguration(acceptedInput,"SIT",
+                            ServerRuntime.JSON.convertValue(approvedDraft.get("configuration"),Map.class),acceptedInput.spec().revision());
+                    assertEquals(runtimeConfig.toRealPath(),selectedConfig.workerConfigPath);
+                    try(var proof=runtime.managedCaseProvenance(acceptedInput,selectedConfig.evidence,selection)) {
+                        acceptedInput.spec().withSourceProvenance(proof.view());
+                        assertEquals(acceptedInput.approval().packageLogicalPaths(),proof.packageLogicalPaths);
+                        assertEquals(acceptedInput.approval().configLogicalPaths(),proof.configLogicalPaths);
+                        assertEquals(acceptedInput.plans(),ServerRuntime.CasePlans.from(proof.compiledFilePlans));
+                    }
+                    assertEquals(beforeValidation,Files.readString(pointer));
                     if(expectUnsupportedPlatform) {
                         ServerRuntime.JobConflictException blocked=assertThrows(
                                 ServerRuntime.JobConflictException.class,
