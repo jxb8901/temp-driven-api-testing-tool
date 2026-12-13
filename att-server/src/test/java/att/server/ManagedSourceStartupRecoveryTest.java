@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -80,7 +81,7 @@ class ManagedSourceStartupRecoveryTest {
                 assertFalse(jobs.workerMayBeAlive(job.id));
                 assertTrue(sources.releaseSuccessfulRun(jobs, job));
                 assertFalse(Files.exists(tree));
-                assertFalse(sources.releaseSuccessfulRun(jobs, job));
+                assertTrue(sources.releaseSuccessfulRun(jobs, job));
             } finally {
                 Files.writeString(done, "");
                 if (child.isAlive()) child.destroyForcibly().waitFor();
@@ -93,6 +94,113 @@ class ManagedSourceStartupRecoveryTest {
             assertFalse(JobSourceDispatchFence.mayStartWorker(reopened, restarted, JOB_ID));
             assertEquals("PASS", reopened.get(JOB_ID).get("status"));
             assertTrue(Files.exists(temp.resolve("release/package/templates/use.yaml")));
+        }
+    }
+
+    @Test void interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailure() throws Exception {
+        Fixture fixture = fixture(temp.resolve("release-retry"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ServerConfig config = config("release-retry");
+        Path root = config.dataDir.resolve("managed-sources");
+        Path metadata = root.resolve("metadata");
+        var candidateStore = new ManagedSourcePromotionStore(root);
+        var candidate = promote(fixture, candidateStore, approval);
+        Path tree = root.resolve("managed").resolve(candidate.handle());
+        Path manifestFile = metadata.resolve(candidate.handle() + ".json");
+        java.util.Set<PosixFilePermission> originalPermissions;
+        try (JobStore jobs = new JobStore(config)) {
+            Job job = job(config, definition);
+            String summary = "{\"environment\":\"SIT\"}";
+            var port = new ManagedSourceOwnershipPort(candidateStore, candidate, approval,
+                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC));
+            JobSourceOwnershipHandoffCoordinator.recordOwnership(
+                    port, jobs, binding(candidate), job, summary, Set.of());
+
+            Process worker = new ProcessBuilder("/bin/sh", "-c", "sleep 0.2").start();
+            job.workerPid = worker.pid();
+            job.workerStartTime = worker.info().startInstant().orElseThrow();
+            job.processFence = new WorkerProcessFence(worker);
+            jobs.rememberWorkerProcesses(job.id, job.processFence.identities());
+            assertTrue(worker.waitFor(10, java.util.concurrent.TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (!job.processFence.stopped() && System.nanoTime() < deadline) {
+                job.processFence.observe();
+                Thread.sleep(10);
+            }
+            assertTrue(job.processFence.confirmedExit(job.workerPid, job.workerStartTime));
+            job.resultReceived = true;
+            job.resultJson = "{\"status\":\"PASS\"}";
+            job.status = "PASS";
+            job.exitCode = worker.exitValue();
+            job.finishedAt = Instant.now();
+            jobs.update(job);
+            jobs.artifactRecoveryNeeded(job.id, false);
+            assertFalse(jobs.workerMayBeAlive(job.id));
+
+            // Simulate a crash after the durable H2 release receipt commits.
+            String persistedSummary = jobs.sourceOwnershipRow(job.id).requestSummary();
+            assertTrue(jobs.releaseSuccessfulRunSource(job, persistedSummary));
+            assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED, jobs.sourceOwnership(job.id).state());
+            assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, candidateStore, job.id));
+
+            // Recreate the last durable cleanup phase and a partially removed source tree.
+            assertTrue(Files.deleteIfExists(tree.resolve("package/templates/use.yaml")));
+            var manifest = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    ServerRuntime.JSON.readTree(Files.readAllBytes(manifestFile));
+            manifest.put("state", "RELEASING");
+            Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
+            ManagedSourcePromotionStore.forceDirectoryStrict(metadata);
+
+            var unknown = candidateStore.reconcileStartup(ignored ->
+                    new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                            ManagedSourcePromotionStore.DurableOwnershipState.UNKNOWN, null));
+            assertEquals(ManagedSourcePromotionStore.State.RELEASING, unknown.get(0).state());
+            assertTrue(Files.exists(tree), "unknown H2 evidence must retain the partial source tree");
+            var conflict = candidateStore.reconcileStartup(ignored ->
+                    new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                            ManagedSourcePromotionStore.DurableOwnershipState.CONFLICT, null));
+            assertEquals(ManagedSourcePromotionStore.State.QUARANTINED, conflict.get(0).state());
+            assertTrue(Files.exists(tree), "conflicting H2 evidence must retain the source tree");
+            manifest = (com.fasterxml.jackson.databind.node.ObjectNode)
+                    ServerRuntime.JSON.readTree(Files.readAllBytes(manifestFile));
+            manifest.put("state", "RELEASING");
+            Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
+            ManagedSourcePromotionStore.forceDirectoryStrict(metadata);
+            originalPermissions = Files.getPosixFilePermissions(metadata);
+        }
+
+        try (JobStore reopened = new JobStore(config)) {
+            var restarted = new ManagedSourcePromotionStore(root, ignored ->
+                    Files.setPosixFilePermissions(metadata, Set.of(PosixFilePermission.OWNER_READ,
+                            PosixFilePermission.OWNER_EXECUTE)));
+            var reconciled = restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened));
+            assertEquals(1, reconciled.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASING, reconciled.get(0).state());
+            assertFalse(Files.exists(tree), "startup must resume deletion from a partial tree");
+            assertTrue(Files.exists(manifestFile), "failed manifest deletion must leave a retry receipt");
+            assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                    reopened.sourceOwnership(JOB_ID).state());
+            assertFalse(JobSourceDispatchFence.mayStartWorker(reopened, restarted, JOB_ID));
+        } finally {
+            Files.setPosixFilePermissions(metadata, originalPermissions);
+        }
+        try (JobStore reopened = new JobStore(config)) {
+            var restarted = new ManagedSourcePromotionStore(root);
+            var reconciled = restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened));
+            assertEquals(1, reconciled.size());
+            assertEquals(ManagedSourcePromotionStore.State.RELEASED, reconciled.get(0).state());
+            assertFalse(Files.exists(tree));
+            assertFalse(Files.exists(manifestFile));
+            assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                    reopened.sourceOwnership(JOB_ID).state());
+            assertFalse(JobSourceDispatchFence.mayStartWorker(reopened, restarted, JOB_ID));
+        }
+        try (JobStore reopenedAgain = new JobStore(config)) {
+            var restartedAgain = new ManagedSourcePromotionStore(root);
+            assertTrue(restartedAgain.reconcileStartup(new ManagedSourceStartupOwnership(reopenedAgain)).isEmpty());
+            assertEquals("PASS", reopenedAgain.get(JOB_ID).get("status"));
+            assertTrue(Files.exists(temp.resolve("release-retry/package/templates/use.yaml")));
         }
     }
 

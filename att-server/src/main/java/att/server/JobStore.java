@@ -358,6 +358,49 @@ final class JobStore implements AutoCloseable {
     }
 
     /**
+     * Returns the immutable H2 cleanup authorization written only after a successful, verified RUN
+     * exit. The original source binding and admission digest remain in request_summary after the
+     * Job becomes RELEASED; callers must still match them against the OWNED manifest and must
+     * re-check process quiescence before removing any managed files.
+     */
+    synchronized SuccessfulRunReleaseReceipt successfulRunReleaseReceipt(String jobId) throws Exception {
+        try (Connection c=connect(); PreparedStatement p=c.prepareStatement(
+                "SELECT request_summary,managed_source_released,command,status,finished_at,exit_code,result_json,worker_pid,worker_start_time,worker_quarantined,artifact_recovery FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);
+            try (ResultSet r=p.executeQuery()) {
+                if (!r.next() || !r.getBoolean(2)) return null;
+                int exitCode=r.getInt(6);
+                boolean missingExitCode=r.wasNull();
+                long workerPid=r.getLong(8);
+                boolean missingWorkerPid=r.wasNull();
+                String workerStartTime=r.getString(9);
+                try { if (workerStartTime!=null) Instant.parse(workerStartTime); }
+                catch (RuntimeException invalid) { return null; }
+                if (!"run".equals(r.getString(3)) || !"PASS".equals(r.getString(4))
+                        || r.getString(5)==null || missingExitCode || exitCode!=0
+                        || r.getString(7)==null || missingWorkerPid || workerPid<=0 || workerStartTime==null
+                        || r.getBoolean(10) || r.getBoolean(11)) return null;
+                String summary=r.getString(1);
+                JobSourceSnapshotOwnership.Lookup persisted=JobSourceSnapshotOwnership.fromRequestSummary(summary);
+                String admissionIntentDigest=JobSourceSnapshotOwnership.admissionIntentDigest(summary);
+                if (persisted.state()!=JobSourceSnapshotOwnership.LookupState.BOUND
+                        || !jobId.equals(persisted.binding().jobId()) || admissionIntentDigest==null)
+                    return null;
+                return new SuccessfulRunReleaseReceipt(persisted.binding(),admissionIntentDigest);
+            }
+        }
+    }
+
+    record SuccessfulRunReleaseReceipt(JobSourceSnapshotOwnership.Binding binding,
+                                       String admissionIntentDigest) {
+        SuccessfulRunReleaseReceipt {
+            java.util.Objects.requireNonNull(binding,"released source binding");
+            if (admissionIntentDigest==null || !admissionIntentDigest.matches("[a-f0-9]{64}"))
+                throw new IllegalArgumentException("Released admission intent digest is invalid");
+        }
+    }
+
+    /**
      * Offline evidence adapter for the existing durable artifact/report recovery gates. Missing
      * rows and SQL errors are not proof of completion; errors propagate for callers to quarantine.
      */

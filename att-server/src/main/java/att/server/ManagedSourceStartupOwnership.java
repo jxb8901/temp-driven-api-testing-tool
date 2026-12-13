@@ -23,9 +23,23 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
         if (ownership.state() == JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING
                 || ownership.state() == JobSourceSnapshotOwnership.LookupState.INVALID_METADATA)
             return unknown();
-        if (ownership.state() != JobSourceSnapshotOwnership.LookupState.BOUND || ownership.binding() == null)
-            return unknown();
-        JobSourceSnapshotOwnership.Binding binding = ownership.binding();
+        boolean released = ownership.state() == JobSourceSnapshotOwnership.LookupState.RELEASED;
+        JobSourceSnapshotOwnership.Binding binding;
+        String intentDigest;
+        if (released) {
+            JobStore.SuccessfulRunReleaseReceipt receipt = jobs.successfulRunReleaseReceipt(manifest.jobId());
+            if (receipt == null || jobs.workerMayBeAlive(manifest.jobId())
+                    || jobs.sourceResultFinalization(manifest.jobId())
+                    != JobSourceSnapshotOwnership.ResultFinalization.COMPLETE)
+                return unknown();
+            binding = receipt.binding();
+            intentDigest = receipt.admissionIntentDigest();
+        } else {
+            if (ownership.state() != JobSourceSnapshotOwnership.LookupState.BOUND || ownership.binding() == null)
+                return unknown();
+            binding = ownership.binding();
+            intentDigest = JobSourceSnapshotOwnership.admissionIntentDigest(row.requestSummary());
+        }
         if (!manifest.jobId().equals(binding.jobId())
                 || !manifest.handle().equals(binding.source().handle())
                 || !same(manifest.sourceDigest(), binding.source().sourceDigest())
@@ -34,7 +48,6 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
                         manifest.filePlansSha256(), manifest.filePlansSize(),
                         binding.source().filePlansSha256(), binding.source().filePlansSize()))
             return conflict();
-        String intentDigest = JobSourceSnapshotOwnership.admissionIntentDigest(row.requestSummary());
         if (intentDigest == null) return unknown();
         if (!manifest.packageId().equals(row.packageId())
                 || !manifest.principal().equals(row.principal())
@@ -44,7 +57,8 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
         if (definition == null) return unknown();
         if (!same(definition, manifest.definitionDigest())) return conflict();
         return new ManagedSourcePromotionStore.DurableOwnershipLookup(
-                ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
+                released ? ManagedSourcePromotionStore.DurableOwnershipState.RELEASED
+                        : ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                 new ManagedSourcePromotionStore.DurableOwnershipProof(binding.jobId(),
                         binding.source().handle(), binding.source().sourceDigest(), intentDigest,
                         manifest.executionFingerprint(), definition,

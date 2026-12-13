@@ -61,7 +61,13 @@ final class ManagedSourcePromotionStore {
             PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
     private static final ConcurrentHashMap<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
 
-    enum State { PREPARING, PENDING_DB, OWNED, QUARANTINED }
+    /** Narrow deterministic fault point for testing an interrupted manifest deletion. */
+    @FunctionalInterface
+    interface ReleaseCleanupObserver {
+        void beforeManifestDelete(Path manifestFile) throws IOException;
+    }
+
+    enum State { PREPARING, PENDING_DB, OWNED, RELEASING, RELEASED, QUARANTINED }
 
     /**
      * Promoted candidate. {@code filePlansSha256}/{@code filePlansSize} are the approved
@@ -102,13 +108,13 @@ final class ManagedSourcePromotionStore {
         }
     }
 
-    enum DurableOwnershipState { BOUND, ABSENT_CONFIRMED, UNKNOWN, CONFLICT }
+    enum DurableOwnershipState { BOUND, RELEASED, ABSENT_CONFIRMED, UNKNOWN, CONFLICT }
 
     record DurableOwnershipLookup(DurableOwnershipState state, DurableOwnershipProof proof) {
         DurableOwnershipLookup {
             Objects.requireNonNull(state, "durable ownership lookup state");
-            if ((state == DurableOwnershipState.BOUND) != (proof != null))
-                throw new IllegalArgumentException("Only exact durable BOUND state carries an ownership proof");
+            if ((state == DurableOwnershipState.BOUND || state == DurableOwnershipState.RELEASED) != (proof != null))
+                throw new IllegalArgumentException("Only exact durable BOUND or RELEASED state carries an ownership proof");
         }
     }
 
@@ -186,6 +192,7 @@ final class ManagedSourcePromotionStore {
     private final Path metadataDirectory;
     private final Path lockPath;
     private final ReentrantLock jvmLock;
+    private final ReleaseCleanupObserver releaseCleanupObserver;
 
     /** Managed execution requires POSIX private modes and directory synchronization. */
     static boolean storageSupported(Path parent) {
@@ -202,7 +209,13 @@ final class ManagedSourcePromotionStore {
     }
 
     ManagedSourcePromotionStore(Path requestedRoot) throws IOException {
+        this(requestedRoot, ignored -> { });
+    }
+
+    ManagedSourcePromotionStore(Path requestedRoot, ReleaseCleanupObserver releaseCleanupObserver)
+            throws IOException {
         Objects.requireNonNull(requestedRoot, "managed-source store root");
+        this.releaseCleanupObserver=Objects.requireNonNull(releaseCleanupObserver,"release cleanup observer");
         Path requested = requestedRoot.toAbsolutePath().normalize();
         Path suppliedParent = requested.getParent();
         if (suppliedParent == null || Files.isSymbolicLink(suppliedParent)
@@ -512,8 +525,38 @@ final class ManagedSourcePromotionStore {
             if (lookup == null || lookup.state() == DurableOwnershipState.UNKNOWN)
                 return new StartupRecovery(handle, current.jobId(), current.state(),
                         "H2 ownership is unknown; candidate retained");
+            if (lookup.state() == DurableOwnershipState.RELEASED) {
+                if (current.state() != State.OWNED && current.state() != State.RELEASING
+                        && current.state() != State.RELEASED) {
+                    writeManifest(copyState(current, State.QUARANTINED, current.managedTreePresent()));
+                    return new StartupRecovery(handle, current.jobId(), State.QUARANTINED,
+                            "Released H2 receipt does not match an owned managed-source candidate");
+                }
+                try {
+                    requireReleasedManifest(current, lookup);
+                } catch (IOException invalidReceipt) {
+                    writeManifest(copyState(current, State.QUARANTINED, current.managedTreePresent()));
+                    return new StartupRecovery(handle, current.jobId(), State.QUARANTINED,
+                            "Released H2 receipt conflicts with managed-source metadata");
+                }
+                ManifestSnapshot releasing = current;
+                try {
+                    if (current.state() != State.RELEASING) {
+                        releasing = copyState(current, State.RELEASING, current.managedTreePresent());
+                        writeManifest(releasing);
+                    }
+                    cleanupReleasedCandidate(releasing);
+                    return new StartupRecovery(handle, current.jobId(), State.RELEASED,
+                            "Authorized managed-source cleanup completed");
+                } catch (IOException incompleteCleanup) {
+                    return new StartupRecovery(handle, current.jobId(), releasing.state(),
+                            "Authorized managed-source cleanup is incomplete; candidate retained for retry");
+                }
+            }
             if (lookup.state() == DurableOwnershipState.CONFLICT
-                    || (current.state() == State.OWNED && lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED)) {
+                    || (current.state() == State.OWNED && lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED)
+                    || ((current.state() == State.RELEASING || current.state() == State.RELEASED)
+                    && lookup.state() != DurableOwnershipState.UNKNOWN)) {
                 writeManifest(copyState(current, State.QUARANTINED, current.managedTreePresent()));
                 return new StartupRecovery(handle, current.jobId(), State.QUARANTINED,
                         "Managed-source ownership conflicts with the durable Job binding");
@@ -539,6 +582,81 @@ final class ManagedSourcePromotionStore {
                         "Managed-source ownership could not be reconstructed");
             }
         });
+    }
+
+    /** Validate H2's durable release authorization without hashing a partially removed tree. */
+    private static void requireReleasedManifest(ManifestSnapshot manifest, DurableOwnershipLookup lookup)
+            throws IOException {
+        if (lookup == null || lookup.state() != DurableOwnershipState.RELEASED
+                || manifest.admissionIntentDigest() == null || !manifest.filePlansIdentityRecorded())
+            throw new IOException("Durable managed-source release receipt is incomplete");
+        OwnershipIntent intent = intentFrom(manifest, lookup.proof());
+        requireDurableProof(intent, lookup.proof());
+        if (!sameDigest(manifest.admissionIntentDigest(), intent.admissionIntentDigest()))
+            throw new IOException("Released manifest is bound to a different admission intent");
+        LiveSourceIdentity.ValidatedExecutionIdentity approval = approvalFrom(manifest);
+        if (!sameDigest(LiveSourceIdentity.executionFingerprint(approval), manifest.executionFingerprint()))
+            throw new IOException("Released manifest fingerprint does not match its approval");
+    }
+
+    /**
+     * Idempotently finishes an H2-authorized deletion. The exact Job/binding/intent is checked
+     * before this method; no content digest is required because partial deletion is expected.
+     */
+    private void cleanupReleasedCandidate(ManifestSnapshot manifest) throws IOException {
+        if (manifest.state() != State.RELEASING && manifest.state() != State.RELEASED)
+            throw new IOException("Managed-source cleanup has no durable release phase");
+        if (Files.isSymbolicLink(managedDirectory) || !managedDirectory.toRealPath().equals(managedDirectory)
+                || Files.isSymbolicLink(metadataDirectory) || !metadataDirectory.toRealPath().equals(metadataDirectory))
+            throw new IOException("Managed-source cleanup root changed or is unsafe");
+        verifyPrivateDirectory(managedDirectory);
+        verifyPrivateDirectory(metadataDirectory);
+
+        Path tree = managedDirectory.resolve(manifest.handle()).normalize();
+        if (!managedDirectory.equals(tree.getParent()))
+            throw new IOException("Managed-source cleanup path is not a direct owned child");
+        boolean treeExists = Files.exists(tree, LinkOption.NOFOLLOW_LINKS);
+        if (treeExists != manifest.managedTreePresent())
+            throw new IOException("Managed-source tree changed during authorized cleanup");
+        if (treeExists) {
+            if (Files.isSymbolicLink(tree) || !Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Managed-source cleanup candidate is unsafe");
+            Files.walkFileTree(tree, new SimpleFileVisitor<>() {
+                @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attrs)
+                        throws IOException {
+                    if (attrs.isSymbolicLink() || !attrs.isDirectory() || Files.isSymbolicLink(directory))
+                        throw new IOException("Managed-source cleanup directory is unsafe");
+                    verifyPrivateDirectory(directory);
+                    return FileVisitResult.CONTINUE;
+                }
+                @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs)
+                        throws IOException {
+                    if (attrs.isSymbolicLink() || !attrs.isRegularFile() || Files.isSymbolicLink(file))
+                        throw new IOException("Managed-source cleanup file is unsafe");
+                    Files.delete(file);
+                    return FileVisitResult.CONTINUE;
+                }
+                @Override public FileVisitResult postVisitDirectory(Path directory, IOException failure)
+                        throws IOException {
+                    if (failure != null) throw failure;
+                    forceDirectoryStrict(directory);
+                    Files.delete(directory);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        }
+        forceDirectoryStrict(managedDirectory);
+
+        Path manifestFile = manifestPath(manifest.handle());
+        if (Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(manifestFile)
+                    || !Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Managed-source cleanup metadata is unsafe");
+            verifyPrivateFile(manifestFile);
+            releaseCleanupObserver.beforeManifestDelete(manifestFile);
+            Files.delete(manifestFile);
+        }
+        forceDirectoryStrict(metadataDirectory);
     }
 
     private static OwnershipIntent intentFrom(ManifestSnapshot manifest, DurableOwnershipProof proof)
@@ -591,11 +709,14 @@ final class ManagedSourcePromotionStore {
      * Never infer process quiescence from a terminal row alone.
      */
     boolean releaseSuccessfulRun(JobStore jobs, Job job) throws IOException {
-        if (job.processFence == null || !job.processFence.stopped()) return false;
+        if (jobs == null || job == null || job.id == null || job.processFence == null
+                || !job.processFence.stopped()) return false;
         return withLock(() -> {
             synchronized (jobs) {
                 try {
                     var ownership = jobs.sourceOwnership(job.id);
+                    if (ownership.state() == JobSourceSnapshotOwnership.LookupState.RELEASED)
+                        return resumeReleasedCleanup(jobs, job.id);
                     if (ownership.state() != JobSourceSnapshotOwnership.LookupState.BOUND) return false;
                     String handle = ownership.binding().source().handle();
                     ManifestSnapshot current = readManifestUnlocked(handle);
@@ -617,29 +738,44 @@ final class ManagedSourcePromotionStore {
                     }
                     String summary = jobs.sourceOwnershipRow(job.id).requestSummary();
                     if (!jobs.releaseSuccessfulRunSource(job, summary)) return false;
-                    Files.walkFileTree(tree, new SimpleFileVisitor<>() {
-                        @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs)
-                                throws IOException {
-                            if (!attrs.isRegularFile()) throw new IOException("Unexpected managed source entry");
-                            Files.delete(file);
-                            return FileVisitResult.CONTINUE;
-                        }
-                        @Override public FileVisitResult postVisitDirectory(Path dir, IOException error)
-                                throws IOException {
-                            if (error != null) throw error;
-                            Files.delete(dir);
-                            return FileVisitResult.CONTINUE;
-                        }
-                    });
-                    forceDirectoryStrict(managedDirectory);
-                    Files.delete(manifestPath(handle));
-                    forceDirectoryStrict(metadataDirectory);
-                    return true;
+                    return resumeReleasedCleanup(jobs, job.id);
                 } catch (Exception failure) {
                     throw new IOException("Managed RUN release could not be completed", failure);
                 }
             }
         });
+    }
+
+    /** Completes or retries cleanup only from the exact H2 RELEASED receipt. */
+    private boolean resumeReleasedCleanup(JobStore jobs, String jobId) throws Exception {
+        if (jobs.sourceOwnership(jobId).state() != JobSourceSnapshotOwnership.LookupState.RELEASED)
+            return false;
+        JobStore.SuccessfulRunReleaseReceipt receipt = jobs.successfulRunReleaseReceipt(jobId);
+        if (receipt == null || !jobId.equals(receipt.binding().jobId())) return false;
+        if (jobs.workerMayBeAlive(jobId)
+                || jobs.sourceResultFinalization(jobId) != JobSourceSnapshotOwnership.ResultFinalization.COMPLETE)
+            return false;
+        String handle = receipt.binding().source().handle();
+        Path manifestFile = manifestPath(handle);
+        Path tree = managedDirectory.resolve(handle).normalize();
+        if (!managedDirectory.equals(tree.getParent())) return false;
+        if (!Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS))
+            return !Files.exists(tree, LinkOption.NOFOLLOW_LINKS);
+
+        ManifestSnapshot current = readManifestUnlocked(handle);
+        if (!jobId.equals(current.jobId())) return false;
+        DurableOwnershipLookup lookup = new ManagedSourceStartupOwnership(jobs).lookup(current);
+        if (lookup == null || lookup.state() != DurableOwnershipState.RELEASED) return false;
+        requireReleasedManifest(current, lookup);
+        ManifestSnapshot releasing = current;
+        if (current.state() != State.RELEASING) {
+            if (current.state() != State.OWNED && current.state() != State.RELEASED) return false;
+            releasing = copyState(current, State.RELEASING, current.managedTreePresent());
+            writeManifest(releasing);
+        }
+        cleanupReleasedCandidate(releasing);
+        return !Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS)
+                && !Files.exists(tree, LinkOption.NOFOLLOW_LINKS);
     }
 
     /** Captured tree integrity for an OWNED manifest. This does not authorize a Worker. */
@@ -745,8 +881,9 @@ final class ManagedSourcePromotionStore {
             }
         }
         if (admissionIntentDigest != null) requireDigest(admissionIntentDigest);
-        if (state == State.OWNED && admissionIntentDigest == null)
-            throw new IOException("Owned managed-source metadata has no admission intent binding");
+        if ((state == State.OWNED || state == State.RELEASING || state == State.RELEASED)
+                && admissionIntentDigest == null)
+            throw new IOException("Owned or releasing managed-source metadata has no admission intent binding");
         long generation = requiredLong(node, "packageRegistryGeneration");
         Instant expiresAt;
         try { expiresAt = Instant.parse(requiredText(node, "expiresAt")); }
@@ -770,8 +907,9 @@ final class ManagedSourcePromotionStore {
     }
 
     private void writeManifest(ManifestSnapshot manifest) throws IOException {
-        if (manifest.state() == State.OWNED && manifest.admissionIntentDigest() == null)
-            throw new IOException("Owned managed-source metadata requires an admission intent binding");
+        if ((manifest.state() == State.OWNED || manifest.state() == State.RELEASING
+                || manifest.state() == State.RELEASED) && manifest.admissionIntentDigest() == null)
+            throw new IOException("Owned or releasing managed-source metadata requires an admission intent binding");
         if (manifest.admissionIntentDigest() != null) requireDigest(manifest.admissionIntentDigest());
         ObjectNode node = ServerRuntime.JSON.createObjectNode();
         node.put("schemaVersion", MANIFEST_VERSION);
