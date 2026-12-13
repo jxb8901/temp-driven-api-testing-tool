@@ -26,6 +26,122 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 /** Pins the managed Worker request's required protocol and Server-mounted isolation boundary. */
 class WorkerManagedSourceHandoffGapTest {
     @TempDir Path temp;
+    private WorkerRequest prepareWorkbook(Path tree) throws Exception {
+        Path pkg=Files.createDirectory(tree.resolve("package"));
+        Path config=Files.createDirectory(tree.resolve("config"));
+        Files.write(config.resolve("config.yaml"),("schemaVersion: att-config/v2.12\nenvironment: SIT\n"
+                +"environments: {SIT: {}}\ntemplates: {root: templates}\ntestcase: {root: testcase}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        Files.write(Files.createDirectories(pkg.resolve("templates/SIMPLE")).resolve("template.yaml"),
+                ("schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Managed RUN fixture\n"
+                +"actions:\n  show: {type: log, message: once}\n").getBytes(StandardCharsets.UTF_8));
+        Path cases=Files.createDirectory(pkg.resolve("testcase"));
+        Files.write(cases.resolve("cases.yaml"),("schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n"
+                +"  sheet: default=Cases\n  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n"
+                +"    template: Template\n    required: true\n").getBytes(StandardCharsets.UTF_8));
+        Path workbook=cases.resolve("cases.xlsx");
+        try(org.apache.poi.xssf.usermodel.XSSFWorkbook book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+            java.io.OutputStream out=Files.newOutputStream(workbook)) {
+            org.apache.poi.ss.usermodel.Sheet sheet=book.createSheet("Cases");
+            String[][] rows={{"ID","Tags","Template"},{"C1","smoke","name: SIMPLE"}};
+            for(int i=0;i<rows.length;i++) {
+                org.apache.poi.ss.usermodel.Row row=sheet.createRow(i);
+                for(int j=0;j<rows[i].length;j++)row.createCell(j).setCellValue(rows[i][j]);
+            }
+            book.write(out);
+        }
+        new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(pkg,config.resolve("config.yaml"),
+                "SIT",Collections.singletonList(workbook),null,Collections.<String>emptySet(),false));
+        byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(pkg).encodeApprovedReferences();
+        Files.write(tree.resolve("file-plans.bin"),plans);
+        WorkerRequest request=new WorkerRequest();
+        request.command="run";
+        request.protocolVersion=WorkerRequest.MANAGED_SOURCE_PROTOCOL;
+        request.registeredPackageId="fixture";
+        request.jobId="J0123456789ABCDEF";
+        request.runId="managed-case";
+        request.environment="SIT";
+        request.caseIds=Collections.singletonList("cases.default.C1");
+        request.packageRoot=SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT+"/package";
+        request.config=SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT+"/config/config.yaml";
+        request.outputDirectory=SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT;
+        request.managedSourceHandle="M0123456789abcdef0123456789abcdef";
+        request.managedSourceDigest=sourceDigest("fixture",pkg,config,"config.yaml");
+        request.setExpectedExecutionRevisionDigest(request.managedSourceDigest);
+        request.expectedSchemaRegistryDigest=att.validation.SchemaFiles.registryDigest();
+        request.managedFilePlansSha256=hex(MessageDigest.getInstance("SHA-256").digest(plans));
+        return request;
+    }
+
+    @Test void workbookFixtureHasVerifiedSourceAndReadablePlans() throws Exception {
+        Path tree=Files.createDirectory(temp.resolve("fixture"));
+        WorkerRequest request=prepareWorkbook(tree);
+        ManagedSourceDigest.verify("fixture",tree.resolve("package"),tree.resolve("config"),
+                tree.resolve("config/config.yaml"),request.managedSourceDigest);
+        assertEquals(0,att.template.FileExpressionResolver.FileExpressionSnapshot.open(
+                tree.resolve("package"),Files.readAllBytes(tree.resolve("file-plans.bin"))).size());
+    }
+
+    @Test void packagedManagedWorkerRunsSelectedWorkbookAndExits() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue("1".equals(System.getenv("ATT_TEST_MANAGED_MOUNT")));
+        Path data=Files.createDirectory(temp.resolve("data"));
+        Path tree=Files.createDirectories(data.resolve("sources/one"));
+        Path output=Files.createDirectories(data.resolve("jobs/one/output"));
+        Path live=Files.createDirectory(temp.resolve("live"));
+        Path global=Files.createDirectory(temp.resolve("global"));
+        Path home=Files.createDirectory(temp.resolve("home"));
+        Files.write(Files.createDirectories(live.resolve("templates/UNRELATED")).resolve("template.yaml"),
+                "name: UNRELATED\n".getBytes(StandardCharsets.UTF_8));
+        WorkerRequest request=prepareWorkbook(tree);
+        Path pkg=tree.resolve("package"),config=tree.resolve("config");
+
+        // CI packages the reactor before verify. Use the packaged Worker, excluding test/classes directories.
+        Path jar=java.nio.file.Paths.get("att-worker/target/att-worker-"+att.Version.PRODUCT+".jar").toRealPath();
+        List<String> jars=new ArrayList<String>();
+        jars.add(jar.toString());
+        for(String module:java.util.Arrays.asList("att-engine","att-server-api","att-security")) {
+            Path moduleJar=java.nio.file.Paths.get(module,"target",module+"-"+att.Version.PRODUCT+".jar");
+            jars.add(moduleJar.toRealPath().toString());
+        }
+        String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+        for(String entry:cp.split(java.io.File.pathSeparator)) {
+            Path path=java.nio.file.Paths.get(entry);
+            if(entry.endsWith(".jar")&&Files.isRegularFile(path))jars.add(path.toRealPath().toString());
+        }
+        List<String> worker=java.util.Arrays.asList(java.nio.file.Paths.get(System.getProperty("java.home"),"bin","java").toString(),
+                "-cp",String.join(java.io.File.pathSeparator,jars),WorkerMain.class.getName());
+        Path stdout=temp.resolve("events"),stderr=temp.resolve("errors");
+        Process process=new ProcessBuilder(att.exec.ManagedWorkerFixture.command(worker,tree,output,data,live,global,home))
+                .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+        ObjectMapper mapper=new ObjectMapper();
+        try {
+            try(java.io.OutputStream input=process.getOutputStream()){mapper.writeValue(input,request);}
+            assertTrue(process.waitFor(60,java.util.concurrent.TimeUnit.SECONDS),"Worker timeout");
+            assertEquals(0,process.exitValue(),()->readLog(stderr)+readLog(stdout));
+            int results=0;
+            for(String line:Files.readAllLines(stdout,StandardCharsets.UTF_8)) {
+                com.fasterxml.jackson.databind.JsonNode event=mapper.readTree(line);
+                if(!"RESULT".equals(event.path("type").asText()))continue;
+                results++;
+                assertEquals(request.jobId,event.path("jobId").asText());
+                assertEquals("PASS",event.path("status").asText());
+                assertEquals(request.runId,event.at("/result/executionId").asText());
+            }
+            assertEquals(1,results);
+            assertTrue(Files.size(output.resolve("latest-run.yaml"))>0);
+            ManagedSourceDigest.verify("fixture",pkg,config,config.resolve("config.yaml"),request.managedSourceDigest);
+            assertTrue(Files.isRegularFile(live.resolve("templates/UNRELATED/template.yaml")));
+        } finally {
+            if(process.isAlive())process.destroyForcibly();
+            assertTrue(process.waitFor(10,java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    private static String readLog(Path file) {
+        try {return new String(Files.readAllBytes(file),StandardCharsets.UTF_8);}
+        catch(IOException unavailable){return unavailable.toString();}
+    }
+
 
     @Test void managedExecutionRevisionUsesTheApprovedClosureWhenFullPackageHasUnrelatedResources() throws Exception {
         String packageId="fixture";
@@ -208,8 +324,12 @@ class WorkerManagedSourceHandoffGapTest {
         ManagedSourceDigest.header(digest,packageId,configPath);
         updateSourceNamespace(digest,"package",packageRoot);
         updateSourceNamespace(digest,"config",configRoot);
+        return hex(digest.digest());
+    }
+
+    private static String hex(byte[] bytes) {
         StringBuilder hex=new StringBuilder();
-        for(byte value:digest.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",value&255));
+        for(byte value:bytes)hex.append(String.format(java.util.Locale.ROOT,"%02x",value&255));
         return hex.toString();
     }
 
