@@ -1284,7 +1284,21 @@ class ServerWarUiIT {
                             try {
                                 assertEquals(200,preview.getResponseCode(),logical);assertTrue(preview.getHeaderField("Cache-Control").contains("no-store"));
                                 assertFalse(preview.getHeaderField("Content-Disposition").contains("attachment"));
-                                try(var in=preview.getInputStream()){assertArrayEquals(published,in.readAllBytes(),logical);}
+                                byte[] viewed;
+                                try(var in=preview.getInputStream()){viewed=in.readAllBytes();}
+                                String previewText=null;
+                                boolean validUtf8=true;
+                                try {
+                                    previewText=java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                                            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                                            .decode(java.nio.ByteBuffer.wrap(viewed)).toString();
+                                } catch(java.nio.charset.CharacterCodingException binary) {
+                                    validUtf8=false;
+                                }
+                                if(!validUtf8||previewText.indexOf('\0')>=0)
+                                    assertArrayEquals(published,viewed,logical);
+                                else assertFalse(previewText.contains(pkg.toString()),logical+" exposed the Package root");
                                 if(entry.path("report").asBoolean())assertTrue(preview.getHeaderField("Content-Security-Policy").contains("sandbox allow-scripts"));
                                 else assertTrue(preview.getHeaderField("Content-Security-Policy").contains("sandbox; default-src 'none'"));
                                 assertTrue(preview.getHeaderField("Content-Security-Policy").contains("frame-ancestors 'self'"));
@@ -1294,6 +1308,13 @@ class ServerWarUiIT {
                         Files.createDirectories(target.getParent());Files.write(target,published);
                     }
                 }
+                HttpURLConnection archiveAfterPreview=open(port,archiveRoute,peer);
+                try {
+                    assertEquals(200,archiveAfterPreview.getResponseCode());
+                    try(var in=archiveAfterPreview.getInputStream()) {
+                        assertArrayEquals(bytes,in.readAllBytes(),"Viewing projected entries must not rewrite the verified archive");
+                    }
+                } finally {archiveAfterPreview.disconnect();}
                 for(JsonNode report:index.path("primaryReports")) {
                     Path html=extracted.resolve(report.path("path").asText());
                     for(var link:org.jsoup.Jsoup.parse(Files.readString(html)).select("a[href]")) {
