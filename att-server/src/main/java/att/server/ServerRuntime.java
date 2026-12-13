@@ -2117,8 +2117,17 @@ final class ServerRuntime implements AutoCloseable {
         // authorize source deletion.
         if(ManagedWorkerSourceResolver.requested(job.request)&&"PASS".equals(job.status)) {
             if(managedSources==null)return false;
-            try {if(!managedSources.releaseSuccessfulRun(store,job))return false;}
-            catch(Exception unavailable){return false;}
+            try {
+                if(!managedSources.releaseSuccessfulRun(store,job)) {
+                    // Durable release requires completed result finalization, which
+                    // includes artifact publication (artifact_recovery starts TRUE).
+                    // Publish the archive first, then retry release through the
+                    // deferred queue; scheduling it only after a successful release
+                    // would deadlock finalization against source cleanup.
+                    jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
+                    return false;
+                }
+            } catch(Exception unavailable){return false;}
         }
         if(job.processFence!=null&&!job.processFence.verified()) {
             // Reclaim execution capacity only after known processes exit and a durable
@@ -2200,7 +2209,7 @@ final class ServerRuntime implements AutoCloseable {
     /** Exercise the exact managed mount policy with a harmless JVM version probe before H2 admission. */
     private void verifyManagedWorkerIsolation(ManagedSourcePromotionStore.FinalizedCandidate candidate,
                                                Path output) throws IOException {
-        Path tree=managedSources.ownedManagedTree(candidate.handle());
+        Path tree=managedSources.candidateTreeForIsolationProbe(candidate);
         List<String> probe=workerCommand(false);
         if(probe.isEmpty()||!"att.worker.WorkerMain".equals(probe.get(probe.size()-1)))
             throw new IOException("The packaged Worker command is unavailable for the managed isolation probe");

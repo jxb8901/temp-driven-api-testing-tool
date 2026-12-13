@@ -273,6 +273,32 @@ final class ManagedSourcePromotionStore {
     }
 
     /**
+     * Returns the canonical tree of one exact promoted candidate that is still
+     * {@code PENDING_DB}, for the pre-admission Worker isolation probe only. This
+     * grants no ownership or dispatch authority: the manifest must still match the
+     * candidate's Job, source digest and file-plan identity exactly, and admission
+     * must still record durable H2 ownership before any Job can be queued.
+     */
+    Path candidateTreeForIsolationProbe(FinalizedCandidate candidate) throws IOException {
+        Objects.requireNonNull(candidate, "managed candidate");
+        requireHandle(candidate.handle());
+        return withLock(() -> {
+            ManifestSnapshot manifest = readManifestUnlocked(candidate.handle());
+            if (manifest.state() != State.PENDING_DB
+                    || !candidate.jobId().equals(manifest.jobId())
+                    || !candidate.handle().equals(manifest.handle())
+                    || !candidate.sourceDigest().equals(manifest.sourceDigest())
+                    || !Objects.equals(candidate.filePlansSha256(), manifest.filePlansSha256())
+                    || candidate.filePlansSize() != manifest.filePlansSize())
+                throw new IOException("Managed candidate is not pending durable ownership");
+            Path tree = managedDirectory.resolve(candidate.handle());
+            if (Files.isSymbolicLink(tree) || !Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Pending managed-source tree is unavailable");
+            return tree.toRealPath();
+        });
+    }
+
+    /**
      * Durably promotes one already verified capture using one same-filesystem atomic rename.
      * The manifest becomes PENDING_DB before this method returns; it never claims DB ownership.
      */
