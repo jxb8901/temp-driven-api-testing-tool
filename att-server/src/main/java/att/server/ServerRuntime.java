@@ -6124,6 +6124,14 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     private void cleanupSourceHistoryScope(String domain,String scopeId,Path root) {
+        // Managed Jobs have no legacy lease. Absence of one is not authority to
+        // prune pre-cutover revisions or audit history during startup or retention.
+        // Global Config is shared by every managed Package.
+        if(config.managedSourceDispatch.enabled && (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)
+                || config.managedSourceDispatch.allows(scopeId))) {
+            updateSourceHistoryScopeMetric(domain,scopeId,"PRESERVED",false,0,0,0,0);
+            return;
+        }
         sourceHistoryCleanupAttempts.incrementAndGet();
         java.util.concurrent.locks.Lock publicationLock=sourcePublicationBarrier.writeLock();
         if(!publicationLock.tryLock()) {

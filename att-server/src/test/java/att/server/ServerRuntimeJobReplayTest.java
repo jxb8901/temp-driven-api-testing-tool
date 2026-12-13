@@ -1529,6 +1529,36 @@ class ServerRuntimeJobReplayTest {
                 "The legacy configuration alias remains consistent with the execution identity");
     }
 
+    @Test void managedCutoverKeepsExistingScheduleAndJobSourcesReadable() throws Exception {
+        Fixture fixture=fixture();
+        String scheduleId,jobId;
+        Path original;
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            original=runtime.packageRoot("p");
+            LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
+                    "name","Existing schedule","executionType","load","packageId","p","environment","SIT",
+                    "scenario","load/smoke.yaml","timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
+            scheduleId=schedule.id;
+            Map<String,Object> occurrence=runtime.triggerLoadSchedule(scheduleId,"alice");
+            assertEquals("submitted",occurrence.get("status"),occurrence.toString());
+            jobId=String.valueOf(occurrence.get("jobId"));
+            await(runtime,jobId);
+            assertEquals("PASS",runtime.jobRecord(jobId).get("status"));
+            Files.writeString(fixture.root.resolve("load/smoke.yaml"),"# later edit\n",java.nio.file.StandardOpenOption.APPEND);
+            assertNotEquals(original,runtime.packageRoot("p"));
+        }
+        Files.writeString(fixture.server,Files.readString(fixture.server).replace("server:\n",
+                "server:\n  managedSourceDispatch: {enabled: true, packageIds: [p]}\n"));
+        try(ServerRuntime restarted=fixture.open()) {
+            assertTrue(restarted.config.managedSourceDispatch.allows("p"));
+            assertTrue(Files.isRegularFile(original.resolve("load/smoke.yaml")));
+            assertEquals(true,restarted.loadScheduleView(restarted.loadSchedule(scheduleId),"alice").get("sourceSnapshotAvailable"));
+            assertEquals(true,restarted.jobRecord(jobId).get("sourceSnapshotAvailable"));
+            assertEquals("PASS",restarted.jobRecord(jobId).get("status"));
+        }
+    }
+
     @Test void schedulePoliciesPreserveSourceAndAllowStaleMetadataEditsAcrossRestart() throws Exception {
         Fixture fixture=fixture();String strictId,pauseId,ignoreId,stored;
         ServerRuntimeTestSupport.MutableClock clock=new ServerRuntimeTestSupport.MutableClock(Instant.parse("2026-10-22T00:00:00Z"));

@@ -87,6 +87,31 @@ class ServerRuntimeTest {
         return new java.util.LinkedHashMap<>(Map.of("id",id,"target",Map.of("type","template","id","T"),"load",load));
     }
 
+    @Test void managedRestartPreservesSupersededLegacyPackageRevision() throws Exception {
+        Path allowed=Files.createDirectory(temp.resolve("retained-packages"));
+        Path pkg=Files.createDirectory(allowed.resolve("p"));
+        Path source=Files.writeString(pkg.resolve("fixture.txt"),"legacy");
+        Path yaml=Files.writeString(temp.resolve("retained.yaml"),"server:\n  dataDir: "+temp.resolve("retained-data")
+                +"\n  managedSourceDispatch: {enabled: true, packageIds: [p]}"
+                +"\nworkers: {}\npackages:\n  allowedRoots:\n    - "+allowed+"\n  entries:\n    p: "+pkg+"\n");
+        String libs=Files.createDirectory(temp.resolve("retained-libs")).toString();
+        Path original,current;
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(yaml),libs)) {
+            original=runtime.packageRoot("p");
+            Files.writeString(source,"current");
+            current=runtime.packageRoot("p");
+            assertNotEquals(original,current);
+            assertEquals("legacy",Files.readString(original.resolve("fixture.txt")));
+        }
+        try(ServerRuntime restarted=new ServerRuntime(ServerConfig.load(yaml),libs)) {
+            assertEquals("legacy",Files.readString(original.resolve("fixture.txt")));
+            assertEquals(current,restarted.packageRoot("p"));
+            assertEquals("current",Files.readString(current.resolve("fixture.txt")));
+            Map<?,?> history=(Map<?,?>)restarted.counts().get("sourceHistoryRetention");
+            assertEquals(0L,history.get("removedSnapshotsSinceStart"));
+        }
+    }
+
     @Test void compactionFailureAlertCounterSurvivesActiveJobEviction() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("compaction-counter-packages"));
         Path pkg=Files.createDirectory(allowed.resolve("p"));
