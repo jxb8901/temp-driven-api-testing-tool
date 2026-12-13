@@ -152,7 +152,18 @@ class ServerRuntimeUnifiedRunTest {
         workbookApproval(false,true);
     }
 
+    @Test void managedAllowlistedCaseRunUsesDurableOwnerAndCleansAfterVerifiedPass() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This end-to-end test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true);
+    }
+
     private void workbookApproval(boolean admit,boolean submit) throws Exception {
+        workbookApproval(admit,submit,false);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
@@ -175,7 +186,9 @@ class ServerRuntimeUnifiedRunTest {
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)
                 +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
                 +"\n  auth: {mode: local}\n  inspection: {enabled: true, timeoutMs: 30000}\n"
-                +"  scheduling: {enabled: true}\nworkers: {maxConcurrent: 1, queuedLimit: 2}\n"
+                +"  scheduling: {enabled: true}\n"
+                +(managedDispatch?"  managedSourceDispatch: {enabled: true, packageIds: [p]}\n":"")
+                +"workers: {maxConcurrent: 1, queuedLimit: 2}\n"
                 +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
                 +"  entries: {p: "+ServerRuntimeTestSupport.yaml(root)+"}\n");
         Path libs=Files.createDirectory(temp.resolve("run-divergence-libs"));
@@ -202,6 +215,45 @@ class ServerRuntimeUnifiedRunTest {
             if(submit) {
                 assertFalse(live.has("casePlans"));
                 var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",approvedDraft.get("draftId")));
+                if(managedDispatch) {
+                    assertTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
+                            "The managed admission identity must contain the exact tested build commit");
+                    Path snapshots=data.resolve("job-source-closures/snapshots");
+                    Path leases=data.resolve("job-source-closures/leases");
+                    long legacyZipCount=countMatchingFiles(snapshots,"*.zip");
+                    long legacyLeaseCount=countMatchingFiles(leases,"*.json");
+                    Map<String,Object> accepted=runtime.submitRunDraft(body,"alice","alice");
+                    String jobId=String.valueOf(accepted.get("jobId"));
+                    Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
+                    assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());
+                    assertTrue(runtime.events(jobId).after(0).stream().anyMatch(event->"result".equals(event.get("event"))),
+                            "The user-facing Case RUN must deliver its Worker result");
+                    JobStore.SuccessfulRunReleaseReceipt receipt=runtime.store.successfulRunReleaseReceipt(jobId);
+                    assertNotNull(receipt,"Only a verified PASS with durable finalization may release this owner");
+                    assertEquals(jobId,receipt.binding().jobId());
+                    String handle=receipt.binding().source().handle();
+                    assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,runtime.store.sourceOwnership(jobId).state());
+                    assertFalse(runtime.managedSourceMayDispatch(jobId),"Released ownership must never dispatch again");
+                    assertFalse(Files.exists(data.resolve("managed-sources/managed").resolve(handle),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS),"The exact owned tree must be removed after its verified exit");
+                    assertFalse(Files.exists(data.resolve("managed-sources/metadata").resolve(handle+".json"),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS),"The exact release manifest must be removed after its verified exit");
+                    assertEquals(0,countMatchingFiles(data.resolve("managed-sources/staging"),"*"),
+                            "Managed staging must be empty after admission returns");
+                    assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"),
+                            "Managed RUN must not create another legacy Worker ZIP");
+                    assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
+                            "Managed RUN must not create another legacy source lease");
+                    assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
+                            ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId),
+                            "The managed Job must not retain a legacy source owner");
+                    assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")),
+                            "The preexisting legacy-readable Package snapshot remains available");
+                    awaitArchivedOutput(runtime,jobId,data.resolve("jobs").resolve(jobId).resolve("output"));
+                    assertTrue(runtime.archiveEntry(jobId,"latest-run.yaml").length>0,
+                            "The completed Case result remains readable after source cleanup");
+                    return;
+                }
                 var candidate=new AtomicReference<String>();
                 runtime.beforeValidatedCaseIsolation=(id,step)->candidate.set(id);
                 assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
@@ -292,6 +344,14 @@ class ServerRuntimeUnifiedRunTest {
     private static int countWorkbookCases(Path workbook) throws Exception {
         try(var input=Files.newInputStream(workbook);var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(input)) {
             return Math.max(0,book.getSheet("Cases").getPhysicalNumberOfRows()-1);
+        }
+    }
+
+    private static long countMatchingFiles(Path directory,String glob) throws Exception {
+        if(!Files.isDirectory(directory))return 0;
+        try(var entries=Files.newDirectoryStream(directory,glob)) {
+            long count=0;for(Path ignored:entries)count++;
+            return count;
         }
     }
 

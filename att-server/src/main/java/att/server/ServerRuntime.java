@@ -1389,6 +1389,8 @@ final class ServerRuntime implements AutoCloseable {
         admissionLifecycle.readLock().lock();
         sourcePublicationBarrier.readLock().lock();
         JobSourceClosureStore.SourceProvenance sourceProvenance=null;
+        JobSourceClosureStore.StagedSourceTrees managedStaged=null;
+        boolean managedOwnershipAttempted=false;
         try {
         if(closing)throw new QueueFullException("Server is shutting down");
         ensureRuntimeConfigDispatchable();
@@ -1398,6 +1400,18 @@ final class ServerRuntime implements AutoCloseable {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         if(!serverIssuedDraft&&"run".equals(command)&&Set.of("nativeCase","nativeSuite").contains(input.path("target").path("type").asText()))
             throw new IllegalArgumentException("Native Case and Suite RUNs require a validated /drafts/run request");
+        boolean managedCaseAdmission=validatedCase!=null&&beforeValidatedCaseIsolation==null
+                &&config.managedSourceDispatch.allows(packageId)
+                &&"run".equals(command)&&serverIssuedDraft&&provenance==null
+                &&scheduleOccurrenceId==null&&!scheduleIssued&&rerunOfJobId==null&&!fileBackedReplay;
+        if(managedCaseAdmission) {
+            if(managedSources==null)
+                throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                        "The configured managed source store is unavailable; no Job was accepted.");
+            if(!System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux"))
+                throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                        "Managed Case RUN requires the supported Linux Worker isolation boundary; no Job was accepted.");
+        }
         LoadSchedule scheduledSource=null;String scheduledSourceOwner=null;JobSourceClosureStore.SourceSnapshot scheduledSnapshot=null;
         ScheduleSourceOverride sourceOverride=scheduleOccurrenceId==null?null:scheduledSourceOverrides.remove(scheduleOccurrenceId);
         if(sourceOverride!=null) {
@@ -1603,7 +1617,7 @@ final class ServerRuntime implements AutoCloseable {
                 throw failure;
             }
         }
-        if(sourceProvenance!=null&&sourceProvenance.revisions.executionRevisionDigest!=null) {
+        if(!managedCaseAdmission&&sourceProvenance!=null&&sourceProvenance.revisions.executionRevisionDigest!=null) {
             String acceptedRevision=sourceProvenance.revisions.executionRevisionDigest.revision;
             if(request.expectedExecutionRevisionDigest!=null
                     &&!request.expectedExecutionRevisionDigest.equals(acceptedRevision))
@@ -1666,7 +1680,20 @@ final class ServerRuntime implements AutoCloseable {
         String id=null;Path jobPath=null;boolean persisted=false,handedOff=false;att.server.api.source.SourceManagementContracts.SourceLease sourceLease=null;
         try {
             id="J"+UUID.randomUUID().toString().replace("-","").substring(0,16).toUpperCase();request.jobId=id;
-            if(sourceProvenance!=null) {
+            if(managedCaseAdmission) {
+                if(sourceProvenance==null||!validatedCase.plans().equals(CasePlans.from(sourceProvenance.compiledFilePlans)))
+                    throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case file plans changed.");
+                try {
+                    managedStaged=JobSourceClosureStore.stageApprovedSourceForVerification(validatedCase.approval(),
+                            validatedCase.context(),managedSources.stagingParent(),sourceProvenance.compiledFilePlans,clock);
+                } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
+                    throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case sources changed.",stale);
+                } catch(Exception unavailable) {
+                    throw sourceSnapshotAdmissionFailure(requestId,unavailable);
+                }
+                if(executionSpec!=null)
+                    executionSpec=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view()).json();
+            } else if(sourceProvenance!=null) {
                 JobSourceClosureStore.SourceSnapshot workerSnapshot;
                 try {
                     if(scheduledSnapshot!=null) {
@@ -1734,7 +1761,7 @@ final class ServerRuntime implements AutoCloseable {
             job.acceptedCentralSourceRoot=selectedConfiguration.centralSourceRoot;
             job.acceptedCentralTreeDigest=selectedConfiguration.centralTreeDigest;
             if(sourceProvenance!=null) {
-                job.sourceLeaseId=sourceLease.leaseId();
+                if(sourceLease!=null)job.sourceLeaseId=sourceLease.leaseId();
                 job.sourceProvenance=sourceProvenance.view();
             }
             if(provenance==null) {
@@ -1764,7 +1791,36 @@ final class ServerRuntime implements AutoCloseable {
             job.targetIdentity=JobListIdentity.from(listDefinition);
             summaryFields.put("targetIdentity",job.targetIdentity);
             String summary=JSON.writeValueAsString(summaryFields);
-            store.insert(job,summary,JobListIdentity.searchTargets(listDefinition));persisted=true;jobs.put(id,job);append(job,"status",Map.of("jobId",id,"status","QUEUED"));
+            if(managedCaseAdmission) {
+                if(managedStaged==null)throw new IllegalStateException("Managed Case capture was not staged");
+                var candidate=managedSources.promote(id,managedStaged,validatedCase.approval(),validatedCase.context(),clock);
+                if(!validatedCase.plans().sha256().equals(candidate.filePlansSha256())
+                        ||validatedCase.plans().size()!=candidate.filePlansSize()) {
+                    managedSources.quarantine(candidate);
+                    throw new StaleDraftException();
+                }
+                Path output=jobPath.resolve("output").toRealPath();
+                try {verifyManagedWorkerIsolation(candidate,output);}
+                catch(Exception unavailable) {
+                    managedSources.quarantine(candidate);
+                    throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                            "The managed Linux Worker boundary could not be verified; no Job was accepted.",unavailable);
+                }
+                managedOwnershipAttempted=true;
+                WorkerRequest managedRequest;
+                try {
+                    managedRequest=recordCaseOwnership(job,validatedCase,candidate,summary,
+                            JobListIdentity.searchTargets(listDefinition));
+                } catch(Exception failedHandoff) {
+                    try {managedSources.quarantine(candidate);}catch(Exception quarantine){failedHandoff.addSuppressed(quarantine);}
+                    throw failedHandoff;
+                }
+                job.request=managedRequest;
+                persisted=true;
+            } else {
+                store.insert(job,summary,JobListIdentity.searchTargets(listDefinition));persisted=true;
+            }
+            jobs.put(id,job);append(job,"status",Map.of("jobId",id,"status","QUEUED"));
             FutureTask<Void> task=new FutureTask<>(()->{execute(job,activeJobPath,lease);return null;});tasks.put(id,task);leases.put(id,lease);
             job.admittedNanos=System.nanoTime();
             // Saved-revision submission holds the store monitor until admission is complete.
@@ -1783,7 +1839,7 @@ final class ServerRuntime implements AutoCloseable {
                     FutureTask<Void> task=tasks.remove(id);
                     if(task!=null)task.cancel(false);
                     jobs.remove(id);leases.remove(id);
-                    if(persisted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                    if(persisted&&!managedOwnershipAttempted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
                     if(jobPath!=null)try{deleteTree(jobPath);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
                 }
                 if(sourceLease!=null)sourceLease.close();
@@ -1795,6 +1851,7 @@ final class ServerRuntime implements AutoCloseable {
             throw failure;
         }
         } finally {
+            if(managedStaged!=null)try{managedStaged.close();}catch(Exception ignored){}
             if(sourceProvenance!=null)sourceProvenance.close();
             sourcePublicationBarrier.readLock().unlock();admissionLifecycle.readLock().unlock();
         }
@@ -1843,19 +1900,20 @@ final class ServerRuntime implements AutoCloseable {
     private void execute(Job job,Path jobPath,AdmissionLease lease) {
         job.workerStartedNanos=System.nanoTime();
         ExecutionWorkerPool.Lease warm=null;
+        boolean managedDispatch=ManagedWorkerSourceResolver.requested(job.request);
         try {
+            if(managedDispatch&&!managedDispatchEligible(job)) {
+                finishQuietly(job,"ERROR",3,"ATT-MANAGED-SOURCE-HANDOFF-UNAVAILABLE",
+                        "Managed source ownership or the configured dispatch gate is unavailable.");
+                return;
+            }
             if(!sourceDispatchValid(job)) {
                 finishQuietly(job,"ERROR",3,"ATT-SOURCE-REVISION-STALE","The approved source snapshot is unavailable; validate the execution again.");
                 return;
             }
-            if(ManagedWorkerSourceResolver.requested(job.request)) {
-                finishQuietly(job,"ERROR",3,"ATT-MANAGED-SOURCE-HANDOFF-UNAVAILABLE",
-                        "Managed source execution is unavailable until trusted ownership and OS isolation are proven.");
-                return;
-            }
             // Inspector work must not hold the cancellation/process-publication lock.
-            String warmRevision=prewarmRevision(job);
-            Path approvedRoot=acceptedPackageRoot(job);
+            String warmRevision=managedDispatch?null:prewarmRevision(job);
+            Path approvedRoot=managedDispatch?null:acceptedPackageRoot(job);
             Process process;
             OutputStream workerInput;
             admissionLifecycle.readLock().lock();
@@ -1870,13 +1928,13 @@ final class ServerRuntime implements AutoCloseable {
                         finishQuietly(job,"ERROR",3,"ATT-SOURCE-REVISION-STALE","The approved source snapshot is unavailable; validate the execution again.");
                         return;
                     }
-                    if(ManagedWorkerSourceResolver.requested(job.request)) {
+                    if(managedDispatch&&!managedDispatchEligible(job)) {
                         finishQuietly(job,"ERROR",3,"ATT-MANAGED-SOURCE-HANDOFF-UNAVAILABLE",
-                                "Managed source execution is unavailable until trusted ownership and OS isolation are proven.");
+                                "Managed source ownership or the configured dispatch gate is unavailable.");
                         return;
                     }
                     transition(job,"PREPARING");
-                    if(job.sourceLeaseId==null) {
+                    if(job.sourceLeaseId==null&&!managedDispatch) {
                         validateAcceptedPackageRoot(approvedRoot);
                         if(job.acceptedPackageTreeDigest==null
                                 ||!job.acceptedPackageTreeDigest.equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,approvedRoot)))
@@ -1887,7 +1945,7 @@ final class ServerRuntime implements AutoCloseable {
                     // Accepted source closures must enter a cold OS-sandboxed Worker. READY
                     // prewarmed JVMs were started before the snapshot was known, so they cannot
                     // safely inherit the required read-only mount/policy.
-                    if(warmRevision!=null&&job.sourceLeaseId==null) {
+                    if(warmRevision!=null&&job.sourceLeaseId==null&&!managedDispatch) {
                         Path selectedRoot=executionPackageRoot(job.packageId);
                         if(selectedRoot==null||!selectedRoot.equals(approvedRoot)) {
                             warmRevision=null;job.prewarmFallbackReason="registry_changed";
@@ -1898,10 +1956,25 @@ final class ServerRuntime implements AutoCloseable {
                             else job.prewarmFallbackReason="no_ready_worker";
                         }
                     }
-                    ProcessBuilder coldBuilder=warm==null?workerBuilder(false,job.packageId,
-                            job.sourceLeaseId==null?approvedRoot:config.dataDir,
-                            job.request.sourceSnapshotDirectory,job.request.sourceSnapshotArchivePath,
-                            job.request.outputDirectory):null;
+                    ProcessBuilder coldBuilder=null;
+                    if(warm==null&&managedDispatch) {
+                        if(managedSources==null||job.request.managedSourceHandle==null)
+                            throw new java.io.IOException("Managed source resolver is unavailable");
+                        Path output=jobPath.resolve("output").toRealPath();
+                        ManagedSourcePromotionStore.DispatchIdentity identity=
+                                managedSources.dispatchIdentity(job.request.managedSourceHandle);
+                        var prepared=ManagedWorkerSourceResolver.prepareDispatch(managedSources,identity.handoff(),
+                                identity.approval(),identity.admissionIntentDigest(),
+                                new ManagedSourceStartupOwnership(store,managedSources),job.request,workerCommand(false),output,
+                                managedWorkerProtectedRoots());
+                        coldBuilder=new ProcessBuilder(prepared.command());
+                        coldBuilder.environment().put("TMPDIR","/tmp");coldBuilder.environment().put("TMP","/tmp");coldBuilder.environment().put("TEMP","/tmp");
+                    } else if(warm==null) {
+                        coldBuilder=workerBuilder(false,job.packageId,
+                                job.sourceLeaseId==null?approvedRoot:config.dataDir,
+                                job.request.sourceSnapshotDirectory,job.request.sourceSnapshotArchivePath,
+                                job.request.outputDirectory);
+                    }
                     job.workerSpawnStartedNanos=System.nanoTime();
                     process=warm==null?startWorkerProcess(coldBuilder):warm.process;
                     job.workerSpawnedNanos=System.nanoTime();job.process=process;job.processFence=warm==null?new WorkerProcessFence(process):warm.fence;
@@ -1912,7 +1985,7 @@ final class ServerRuntime implements AutoCloseable {
                 }
             } finally {admissionLifecycle.readLock().unlock();}
             startStderrDrainer(process,"att-server-worker-stderr");
-            workerInput.write(workerRequestBytes(job.request,warm!=null));workerInput.write('\n');workerInput.flush();
+            workerInput.write(managedDispatch?workerRequestBytesManaged(job.request):workerRequestBytes(job.request,warm!=null));workerInput.write('\n');workerInput.flush();
             if(!"load".equals(job.command))workerInput.close();
             else synchronized(job) {job.workerControlStream=workerInput;}
             try(var reader=new java.io.BufferedInputStream(process.getInputStream())) {
@@ -1925,7 +1998,9 @@ final class ServerRuntime implements AutoCloseable {
             int exit=process.waitFor();job.workerTerminatedNanos=System.nanoTime();job.exitCode=exit;
             if(!job.terminal()) {
                 try {
-                    if(job.sourceLeaseId!=null) {
+                    if(managedDispatch) {
+                        if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted managed source ownership changed during Worker execution");
+                    } else if(job.sourceLeaseId!=null) {
                         if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted source snapshot archive changed during Worker execution");
                     } else {
                         Path executedRoot=acceptedPackageRoot(job);
@@ -2034,6 +2109,17 @@ final class ServerRuntime implements AutoCloseable {
     private boolean releaseStoppedWorker(Job job,AdmissionLease lease) {
         try {if((job.processFence!=null&&!job.processFence.observedStopped())||(job.process!=null&&job.process.isAlive()))return false;}
         catch(RuntimeException unavailable){return false;}
+        // A managed source tree is an execution input, so a successful terminal Worker
+        // result is not enough to release it: the identity-aware process fence and the
+        // H2 finalization receipt must also agree. Retry through the existing deferred
+        // release queue if the durable release or filesystem cleanup is temporarily
+        // unavailable. Unknown process evidence is still quarantined below and cannot
+        // authorize source deletion.
+        if(ManagedWorkerSourceResolver.requested(job.request)&&"PASS".equals(job.status)) {
+            if(managedSources==null)return false;
+            try {if(!managedSources.releaseSuccessfulRun(store,job))return false;}
+            catch(Exception unavailable){return false;}
+        }
         if(job.processFence!=null&&!job.processFence.verified()) {
             // Reclaim execution capacity only after known processes exit and a durable
             // quarantine independently prohibits publication AND retention across restart.
@@ -2075,11 +2161,7 @@ final class ServerRuntime implements AutoCloseable {
     private ProcessBuilder workerBuilder(boolean prewarm,String packageId,Path packageRoot,
                                          String sourceSnapshotDirectory,String sourceSnapshotArchivePath,
                                          String outputDirectory) {
-        List<String> command=new ArrayList<>();command.add(config.javaExecutable.toString());
-        if(config.workerHeapInitialMb>0)command.add("-Xms"+config.workerHeapInitialMb+"m");
-        if(config.workerHeapMaxMb>0)command.add("-Xmx"+config.workerHeapMaxMb+"m");
-        command.add("-cp");command.add(String.join(java.io.File.pathSeparator,workerClasspath()));command.add("att.worker.WorkerMain");
-        if(prewarm)command.add("--prewarmed-one-shot");
+        List<String> command=workerCommand(prewarm);
         if(packageRoot==null)throw new NotFoundException();
         if(sourceSnapshotDirectory!=null) {
             if(prewarm||sourceSnapshotArchivePath==null||outputDirectory==null)
@@ -2098,6 +2180,51 @@ final class ServerRuntime implements AutoCloseable {
             builder.environment().put("TMPDIR","/tmp");builder.environment().put("TMP","/tmp");builder.environment().put("TEMP","/tmp");
         }
         return builder;
+    }
+    private List<String> workerCommand(boolean prewarm) {
+        List<String> command=new ArrayList<>();command.add(config.javaExecutable.toString());
+        if(config.workerHeapInitialMb>0)command.add("-Xms"+config.workerHeapInitialMb+"m");
+        if(config.workerHeapMaxMb>0)command.add("-Xmx"+config.workerHeapMaxMb+"m");
+        command.add("-cp");command.add(String.join(java.io.File.pathSeparator,workerClasspath()));command.add("att.worker.WorkerMain");
+        if(prewarm)command.add("--prewarmed-one-shot");
+        return command;
+    }
+    private att.exec.SourceSnapshotIsolation.ProtectedRoots managedWorkerProtectedRoots() throws IOException {
+        String home=System.getProperty("user.home");
+        if(home==null||home.isBlank())throw new IOException("The Worker home root is unavailable");
+        Path configRoot=config.runtimeConfigPath.getParent();
+        if(configRoot==null)throw new IOException("The registered Config root is unavailable");
+        return new att.exec.SourceSnapshotIsolation.ProtectedRoots(config.dataDir,
+                new ArrayList<>(config.packages.values()),configRoot,Path.of(home));
+    }
+    /** Exercise the exact managed mount policy with a harmless JVM version probe before H2 admission. */
+    private void verifyManagedWorkerIsolation(ManagedSourcePromotionStore.FinalizedCandidate candidate,
+                                               Path output) throws IOException {
+        Path tree=managedSources.ownedManagedTree(candidate.handle());
+        List<String> probe=workerCommand(false);
+        if(probe.isEmpty()||!"att.worker.WorkerMain".equals(probe.get(probe.size()-1)))
+            throw new IOException("The packaged Worker command is unavailable for the managed isolation probe");
+        probe.set(probe.size()-1,"-version");
+        List<String> command=att.exec.SourceSnapshotIsolation.wrapManaged(probe,tree,output,managedWorkerProtectedRoots());
+        ProcessBuilder builder=new ProcessBuilder(command).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().put("TMPDIR","/tmp");builder.environment().put("TMP","/tmp");builder.environment().put("TEMP","/tmp");
+        Process process=null;
+        try {
+            process=startWorkerProcess(builder);
+            if(!process.waitFor(10,TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                if(!process.waitFor(2,TimeUnit.SECONDS))throw new IOException("The managed Worker isolation probe did not stop");
+                throw new IOException("The managed Worker isolation probe timed out");
+            }
+            if(process.exitValue()!=0)throw new IOException("The managed Worker isolation probe failed");
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            if(process!=null&&process.isAlive())process.destroyForcibly();
+            throw new IOException("The managed Worker isolation probe was interrupted",interrupted);
+        } finally {
+            if(process!=null&&process.isAlive())process.destroyForcibly();
+        }
     }
     private boolean environmentFitsPrewarm() {
         // JVM bootstrap options cannot be applied after READY. Keep those
@@ -4684,7 +4811,7 @@ final class ServerRuntime implements AutoCloseable {
         RunDraft draft=runDrafts.get(id);if(draft==null)throw new NotFoundException();
         return runDraftView(runDraft(id,principal,draft.packageId));
     }
-    /** Capture-only handoff. The legacy admission path must never insert or dispatch this Job. */
+    /** Capture-only fixture. The ordinary legacy admission path never inserts this candidate. */
     private WorkerRequest recordCaseOwnership(String id,String principal,ManagedCaseInput input,
             JobSourceClosureStore.StagedSourceTrees staged) throws Exception {
         var approval=input.approval();
@@ -4710,11 +4837,30 @@ final class ServerRuntime implements AutoCloseable {
             managedSources.quarantine(candidate);
             throw new StaleDraftException();
         }
-        var binding=new JobSourceSnapshotOwnership.Binding(id,new JobSourceSnapshotOwnership.FinalizedManagedSource(
+        return recordCaseOwnership(job,input,candidate,summary,JobListIdentity.searchTargets(definition));
+    }
+
+    /** Records ownership for the exact Job that will be admitted to the ordinary worker queue. */
+    private WorkerRequest recordCaseOwnership(Job job,ManagedCaseInput input,
+            ManagedSourcePromotionStore.FinalizedCandidate candidate,String summary,
+            Set<Map<String,String>> targets) throws Exception {
+        var approval=input.approval();
+        if(!approval.principal().equals(job.principal)||!approval.packageId().equals(job.packageId)
+                ||!"run".equals(job.command)||!"manual".equals(job.submissionSource)
+                ||job.scheduleOccurrenceId!=null||job.rerunOfJobId!=null
+                ||!liveReplayBuildIdentityAvailable()||!ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"))
+            throw new JobConflictException("ATT-SOURCE-IDENTITY-UNAVAILABLE",
+                    "Managed Case ownership requires a verified principal, build and Worker schema.");
+        if(!input.plans().sha256().equals(candidate.filePlansSha256())
+                ||input.plans().size()!=candidate.filePlansSize()) {
+            managedSources.quarantine(candidate);
+            throw new StaleDraftException();
+        }
+        if(!ApprovedExecutionRequest.matches(job,approval))throw new StaleDraftException();
+        var binding=new JobSourceSnapshotOwnership.Binding(job.id,new JobSourceSnapshotOwnership.FinalizedManagedSource(
                 candidate.handle(),candidate.sourceDigest(),candidate.filePlansSha256(),candidate.filePlansSize()));
         var port=new ManagedSourceOwnershipPort(managedSources,candidate,approval,input.context(),store,job,summary,clock);
-        var result=JobSourceOwnershipHandoffCoordinator.recordOwnership(port,store,binding,job,summary,
-                JobListIdentity.searchTargets(definition));
+        var result=JobSourceOwnershipHandoffCoordinator.recordOwnership(port,store,binding,job,summary,targets);
         if(result.outcome()!=JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED)
             throw new java.io.IOException("Case source ownership was not acknowledged");
         return port.ownedCaseRunRequest();
@@ -4782,7 +4928,8 @@ final class ServerRuntime implements AutoCloseable {
             // The managed-source experiment is reachable only through the package-private
             // capture probe. The ordinary user submit keeps the established snapshot route
             // until protected Worker dispatch and terminal cleanup are integrated.
-            ManagedCaseInput validated=beforeValidatedCaseIsolation!=null
+            ManagedCaseInput validated=(beforeValidatedCaseIsolation!=null
+                    ||config.managedSourceDispatch.allows(draft.packageId))
                     && draft.liveSourceApproval!=null
                     && "validated".equals(draft.liveSourceApproval.get("status"))
                     && draft.workerInput.path("caseIds").isArray()

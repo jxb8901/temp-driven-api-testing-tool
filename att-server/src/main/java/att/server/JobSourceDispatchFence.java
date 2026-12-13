@@ -48,8 +48,8 @@ final class JobSourceDispatchFence {
     }
 
     /**
-     * Worker start. Legacy Jobs without a binding remain eligible for the existing lease check.
-     * A managed binding stays closed here because no trusted managed-root resolver is wired.
+     * Compatibility entry point without a managed dispatch gate: legacy Jobs remain eligible,
+     * while managed Jobs are refused. Runtime managed dispatch must use the gate-aware overload.
      */
     static boolean mayStartWorker(JobStore jobs, ManagedSourcePromotionStore sources, String jobId) {
         return mayStartWorker(jobs, sources, jobId, null, null);

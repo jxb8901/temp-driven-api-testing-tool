@@ -23,7 +23,7 @@ final class Job {
     volatile long requestReceivedNanos=System.nanoTime();
     volatile long admittedNanos,workerStartedNanos,workerSpawnStartedNanos,workerSpawnedNanos;
     volatile long workerReadyNanos,executionReadyNanos,resultReceivedNanos,workerTerminatedNanos;
-    final WorkerRequest request;
+    volatile WorkerRequest request;
     volatile String status="QUEUED";
     volatile Instant startedAt,finishedAt;
     volatile Long workerPid;

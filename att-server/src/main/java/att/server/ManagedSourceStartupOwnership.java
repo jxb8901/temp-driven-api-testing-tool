@@ -6,11 +6,42 @@ import java.util.Objects;
  * Rebuilds the durable ownership proof from the persisted Job row and manifest. It does not
  * insert, queue, rerun, or delete. A failed read is thrown so startup retains the candidate.
  */
-final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore.StartupOwnershipPort {
+final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore.StartupOwnershipPort,
+        ManagedSourcePromotionStore.DurableOwnershipPort {
     private final JobStore jobs;
+    private final ManagedSourcePromotionStore sources;
 
     ManagedSourceStartupOwnership(JobStore jobs) {
+        this(jobs,null);
+    }
+
+    ManagedSourceStartupOwnership(JobStore jobs,ManagedSourcePromotionStore sources) {
         this.jobs = Objects.requireNonNull(jobs, "job store");
+        this.sources = sources;
+    }
+
+    /** Read-only execute-time adapter: rebuild the proof from the OWNED manifest and H2 row. */
+    @Override
+    public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+            ManagedSourcePromotionStore.OwnershipIntent intent) throws Exception {
+        Objects.requireNonNull(intent,"ownership intent");
+        if(sources==null)return unknown();
+        ManagedSourcePromotionStore.ManifestSnapshot manifest=sources.inspect(intent.handle());
+        if(!intent.jobId().equals(manifest.jobId())||!intent.handle().equals(manifest.handle())
+                ||!same(intent.sourceDigest(),manifest.sourceDigest())
+                ||!same(intent.admissionIntentDigest(),manifest.admissionIntentDigest())
+                ||!same(intent.executionFingerprint(),manifest.executionFingerprint())
+                ||!same(intent.definitionDigest(),manifest.definitionDigest())
+                ||!ManagedSourcePromotionStore.sameFilePlansIdentity(intent.filePlansSha256(),intent.filePlansSize(),
+                        manifest.filePlansSha256(),manifest.filePlansSize()))return conflict();
+        return lookup(manifest);
+    }
+
+    /** This adapter never inserts or retargets; execute-time calls may only confirm existing ownership. */
+    @Override
+    public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+            ManagedSourcePromotionStore.OwnershipIntent intent) throws Exception {
+        return lookup(intent);
     }
 
     @Override
@@ -94,4 +125,5 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
         return new ManagedSourcePromotionStore.DurableOwnershipLookup(
                 ManagedSourcePromotionStore.DurableOwnershipState.CONFLICT, null);
     }
+
 }
