@@ -1472,7 +1472,15 @@ final class ServerRuntime implements AutoCloseable {
                 validatePackageBackedReplayLoadLimits(config.inlineLoad,scenario);
             } else if(scheduleIssued)validateScheduledLoadLimits(config.inlineLoad,scenario);else enforceInlineLoadLimits(scenario);
         }
-        Path root=scheduledSnapshot==null?pinExecutionPackageRoot(registry,packageId):scheduledSnapshot.packageRoot;
+        // Managed Case RUNs stage the exact validated source closure into their
+        // durable ownership tree below. Reusing the immutable Package revision pin
+        // avoids writing a second, persistent execution copy of the whole Package.
+        // Other execution modes still use executionPin because their Worker reads
+        // that retained tree directly.
+        Path root;
+        if(scheduledSnapshot!=null)root=scheduledSnapshot.packageRoot;
+        else if(managedCaseAdmission)root=pinPackageRoot(registry,packageId);
+        else root=pinExecutionPackageRoot(registry,packageId);
         if(root==null)throw new IllegalArgumentException("Unknown packageId");
         if(scheduledSnapshot==null)validatePackageRoot(root);
         String acceptedPackageTreeDigest=SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,root);

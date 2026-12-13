@@ -293,8 +293,10 @@ class ServerRuntimeUnifiedRunTest {
                             "The managed admission identity must contain the exact tested build commit");
                     Path snapshots=data.resolve("job-source-closures/snapshots");
                     Path leases=data.resolve("job-source-closures/leases");
+                    Path packageExecutions=sourceRevisionStore(root).resolve("executions");
                     long legacyZipCount=countMatchingFiles(snapshots,"*.zip");
                     long legacyLeaseCount=countMatchingFiles(leases,"*.json");
+                    long legacyExecutionSnapshotCount=countMatchingFiles(packageExecutions,"R*");
                     if(queuedCancellation) {
                         // Draft creation itself starts an inspection Worker through the same
                         // launcher. Arm the fixture only after that preflight is complete so
@@ -308,6 +310,7 @@ class ServerRuntimeUnifiedRunTest {
                                 "The first legacy Worker must hold the only active slot");
                         legacyZipCount=countMatchingFiles(snapshots,"*.zip");
                         legacyLeaseCount=countMatchingFiles(leases,"*.json");
+                        legacyExecutionSnapshotCount=countMatchingFiles(packageExecutions,"R*");
 
                         Map<String,Object> queued=runtime.submitRunDraft(body,"alice","alice");
                         String queuedJobId=String.valueOf(queued.get("jobId"));
@@ -344,6 +347,8 @@ class ServerRuntimeUnifiedRunTest {
                                 "The managed queue cancellation must not create a legacy Worker ZIP");
                         assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
                                 "The managed queue cancellation must not create a legacy source lease");
+                        assertEquals(legacyExecutionSnapshotCount,countMatchingFiles(packageExecutions,"R*"),
+                                "The managed queue cancellation must not create a persistent Package execution snapshot");
 
                         releaseFirstWorkerLaunch.countDown();
                         Map<String,Object> legacyResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,legacyJobId);
@@ -390,6 +395,8 @@ class ServerRuntimeUnifiedRunTest {
                             "Managed RUN must not create another legacy Worker ZIP");
                     assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
                             "Managed RUN must not create another legacy source lease");
+                    assertEquals(legacyExecutionSnapshotCount,countMatchingFiles(packageExecutions,"R*"),
+                            "Managed RUN must not create a persistent Package execution snapshot");
                     assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
                             ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId),
                             "The managed Job must not retain a legacy source owner");
@@ -549,6 +556,19 @@ class ServerRuntimeUnifiedRunTest {
         try(var entries=Files.newDirectoryStream(directory,glob)) {
             long count=0;for(Path ignored:entries)count++;
             return count;
+        }
+    }
+
+    private static Path sourceRevisionStore(Path sourceRoot) throws Exception {
+        String glob="."+sourceRoot.getFileName()+".att-source-revisions-*";
+        try(var entries=Files.newDirectoryStream(sourceRoot.getParent(),glob)) {
+            Path found=null;
+            for(Path entry:entries) {
+                if(found!=null)throw new java.io.IOException("Package source has ambiguous revision stores");
+                found=entry;
+            }
+            if(found==null)throw new java.io.IOException("Package source revision store was not initialized");
+            return found;
         }
     }
 
