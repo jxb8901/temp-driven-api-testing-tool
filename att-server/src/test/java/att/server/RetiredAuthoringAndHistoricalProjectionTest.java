@@ -207,8 +207,8 @@ class RetiredAuthoringAndHistoricalProjectionTest {
                 +(legacyEditing?"\n      editors: [bob]\n":"\n");
         return "server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n"
                 +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(sharedConfig)+"\n"
-                +"  authenticationRequired: "+legacyEditing+"\n"
-                +(legacyEditing?"  auth: {mode: container}\n  centralConfigurationEditingEnabled: true\n"
+                +"  authenticationRequired: true\n  auth: {mode: container}\n"
+                +(legacyEditing?"  centralConfigurationEditingEnabled: true\n"
                         +"  packageConfiguration: {sourceEditingEnabled: true}\n":"")
                 +"  inspection: {enabled: false}\nworkers: {}\npackages:\n"
                 +"  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(packages)+"\n"+entries;
