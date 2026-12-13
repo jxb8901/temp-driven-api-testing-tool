@@ -190,6 +190,9 @@ class ServerRuntimeUnifiedRunTest {
                     "schemaVersion: att-flow/v3.6\nid: simple.flow.v1\nname: Queue cancellation fixture\n"
                             +"description: Holds the worker slot while a managed Case is cancelled in queue\nactions:\n"
                             +"  show: {type: log, message: once}\n");
+        if(queuedCancellation)
+            Files.writeString(root.resolve("templates/flows/simple/debug.yaml"),
+                    "schemaVersion: att-debug/v1.2\ninputs: {}\n");
         Path workbook=root.resolve("testcase/cases.xlsx");
         if(managedDispatch) {
             Files.writeString(Files.createDirectories(root.resolve("templates/BAD")).resolve("template.yaml"),
@@ -390,7 +393,7 @@ class ServerRuntimeUnifiedRunTest {
                     assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
                             ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId),
                             "The managed Job must not retain a legacy source owner");
-                    assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")),
+                    assertEquals(managedDispatch?2:1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")),
                             "The preexisting legacy-readable Package snapshot remains available");
                     awaitArchivedOutput(runtime,jobId,data.resolve("jobs").resolve(jobId).resolve("output"));
                     assertTrue(runtime.archiveEntry(jobId,"latest-run.yaml").length>0,
