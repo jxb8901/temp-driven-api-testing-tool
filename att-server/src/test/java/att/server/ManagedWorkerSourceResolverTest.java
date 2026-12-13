@@ -72,10 +72,11 @@ class ManagedWorkerSourceResolverTest {
         assertTrue(command.contains("--tmpfs")&&command.contains("/"),command.toString());
         assertFalse(command.contains("--ro-bind")&&command.indexOf("--ro-bind")<command.indexOf("--tmpfs"),
                 command.toString());
-        int sourceMount=command.indexOf("/att-managed-source");
+        // lastIndexOf: the mount destination also appears as the preceding --dir argument.
+        int sourceMount=command.lastIndexOf("/att-managed-source");
         assertTrue(sourceMount>1&&"--ro-bind".equals(command.get(sourceMount-2))
                 &&resolved.managedTree().toString().equals(command.get(sourceMount-1)),command.toString());
-        int outputMount=command.indexOf("/att-output");
+        int outputMount=command.lastIndexOf("/att-output");
         assertTrue(outputMount>1&&"--bind".equals(command.get(outputMount-2))
                 &&output.toRealPath().toString().equals(command.get(outputMount-1)),command.toString());
         assertTrue(command.contains("-Datt.worker.managed-source.isolated=os-read-only-v1"),command.toString());
