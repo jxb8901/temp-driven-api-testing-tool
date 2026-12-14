@@ -20,7 +20,9 @@ public final class ManagedSourceStartupRecoveryRestartProbe {
 
     public static void main(String[] args) throws Exception {
         if (args.length != 4) throw new IllegalArgumentException("Expected phase, config, source root, and libs");
+        reportPhase("before-config");
         ServerConfig config = ServerConfig.load(Path.of(args[1]));
+        reportPhase("after-config");
         Path fixtureRoot = Path.of(args[2]);
         Path libs = Path.of(args[3]);
         switch (args[0]) {
@@ -31,6 +33,7 @@ public final class ManagedSourceStartupRecoveryRestartProbe {
     }
 
     private static void writeOwnedQueuedJob(ServerConfig config, Path fixtureRoot) throws Exception {
+        reportPhase("before-source-setup");
         ResolvedLiveSourceContext context = fixture(fixtureRoot);
         var definition = runDefinition();
         String digest = LiveSourceIdentity.sourceDigest(context, PACKAGE_PATHS, CONFIG_PATHS);
@@ -47,7 +50,9 @@ public final class ManagedSourceStartupRecoveryRestartProbe {
 
         Job job = job(config, definition);
         String summary = "{\"environment\":\"SIT\"}";
+        reportPhase("before-store-open");
         try (JobStore jobs = new JobStore(config)) {
+            reportPhase("store-open");
             ManagedSourceOwnershipPort lostAcknowledgement = new ManagedSourceOwnershipPort(
                     sources, candidate, approval, context, jobs, job, summary,
                     Clock.fixed(NOW, ZoneOffset.UTC), true);
@@ -56,10 +61,13 @@ public final class ManagedSourceStartupRecoveryRestartProbe {
             if (JobSourceDispatchFence.mayStartWorker(jobs, sources, JOB_ID))
                 throw new IllegalStateException("Unacknowledged managed ownership allowed a Worker to start");
         }
+        reportPhase("writer-store-closed");
     }
 
     private static void verifyServerRecovery(ServerConfig config, Path libs) throws Exception {
+        reportPhase("before-server-runtime");
         try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
+            reportPhase("server-runtime-open");
             if (!"ERROR".equals(runtime.store.get(JOB_ID).get("status")))
                 throw new IllegalStateException("Restart did not fail the queued Job closed");
             var ownership = runtime.store.sourceOwnership(JOB_ID);
@@ -74,6 +82,12 @@ public final class ManagedSourceStartupRecoveryRestartProbe {
             if (runtime.managedSourceMayDispatch(JOB_ID))
                 throw new IllegalStateException("Restarted Server allowed the queued Job to dispatch");
         }
+        reportPhase("server-runtime-closed");
+    }
+
+    private static void reportPhase(String phase) {
+        System.out.println("[restart-probe] ManagedSource " + phase);
+        System.out.flush();
     }
 
     private static ResolvedLiveSourceContext fixture(Path root) throws Exception {

@@ -301,6 +301,32 @@ class ManagedSourceStartupRecoveryTest {
 
     @Test void interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailure() throws Exception {
         assumeLinuxProcessInspection();
+        Path logFile = temp.resolve("cleanup-retry.probe.log");
+        Path javaBinary = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win")
+                        ? "java.exe" : "java");
+        Process probe = new ProcessBuilder(javaBinary.toString(), "-cp", restartProbeClassPath(),
+                ManagedSourceStartupRecoveryDirectTestProbe.class.getName(), temp.toString())
+                .redirectErrorStream(true)
+                .redirectOutput(logFile.toFile())
+                .start();
+        try {
+            boolean exited = probe.waitFor(60, TimeUnit.SECONDS);
+            if (!exited) {
+                probe.destroyForcibly();
+                probe.waitFor(5, TimeUnit.SECONDS);
+            }
+            String output = Files.exists(logFile) ? Files.readString(logFile) : "";
+            assertTrue(exited, "Cleanup-retry test process did not exit within 60 seconds: " + output);
+            assertEquals(0, probe.exitValue(), "Cleanup-retry test process failed: " + output);
+        } finally {
+            if (probe.isAlive()) probe.destroyForcibly();
+        }
+    }
+
+    void interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailureBody() throws Exception {
+        assumeLinuxProcessInspection();
+        reportPhase("cleanup-retry-body-start");
         Fixture fixture = fixture(temp.resolve("release-retry"));
         var definition = runDefinition();
         var approval = approval(fixture, definition);
@@ -309,6 +335,7 @@ class ManagedSourceStartupRecoveryTest {
         Path metadata = root.resolve("metadata");
         var candidateStore = new ManagedSourcePromotionStore(root);
         var candidate = promote(fixture, candidateStore, approval);
+        reportPhase("candidate-promoted");
         Path tree = root.resolve("managed").resolve(candidate.handle());
         Path manifestFile = metadata.resolve(candidate.handle() + ".json");
         java.util.Set<PosixFilePermission> originalPermissions;
@@ -356,6 +383,7 @@ class ManagedSourceStartupRecoveryTest {
                     "automatic quota eviction must not claim a Job with outstanding managed files");
             assertFalse(jobs.markDeleting(JOB_ID, Instant.parse("9999-12-31T23:59:59Z")),
                     "retention claims must wait for physical managed-source cleanup");
+            reportPhase("before-release-receipt-assertions");
             assertFalse(jobs.markManualDeleting(JOB_ID, "cleanup-retry-test"),
                     "manual deletion must keep the durable cleanup receipt available");
             assertThrows(IllegalStateException.class, () -> jobs.deleteJob(JOB_ID));
@@ -386,13 +414,17 @@ class ManagedSourceStartupRecoveryTest {
             Files.write(manifestFile, ServerRuntime.JSON.writeValueAsBytes(manifest));
             ManagedSourcePromotionStore.forceDirectoryStrict(metadata);
             originalPermissions = Files.getPosixFilePermissions(metadata);
+            reportPhase("prepared-partial-tree-and-release-receipt");
         }
 
+        reportPhase("before-first-store-reopen");
         try (JobStore reopened = new JobStore(config)) {
             var restarted = new ManagedSourcePromotionStore(root, ignored ->
                     Files.setPosixFilePermissions(metadata, Set.of(PosixFilePermission.OWNER_READ,
                             PosixFilePermission.OWNER_EXECUTE)));
+            reportPhase("before-first-reconcile");
             var reconciled = restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened));
+            reportPhase("after-first-reconcile");
             assertEquals(1, reconciled.size());
             assertEquals(ManagedSourcePromotionStore.State.RELEASING, reconciled.get(0).state());
             assertFalse(Files.exists(tree), "startup must resume deletion from a partial tree");
@@ -403,9 +435,12 @@ class ManagedSourceStartupRecoveryTest {
         } finally {
             Files.setPosixFilePermissions(metadata, originalPermissions);
         }
+        reportPhase("before-second-store-reopen");
         try (JobStore reopened = new JobStore(config)) {
             var restarted = new ManagedSourcePromotionStore(root);
+            reportPhase("before-second-reconcile");
             var reconciled = restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened));
+            reportPhase("after-second-reconcile");
             assertEquals(1, reconciled.size());
             assertEquals(ManagedSourcePromotionStore.State.RELEASED, reconciled.get(0).state());
             assertFalse(Files.exists(tree));
@@ -414,9 +449,12 @@ class ManagedSourceStartupRecoveryTest {
                     reopened.sourceOwnership(JOB_ID).state());
             assertFalse(JobSourceDispatchFence.mayStartWorker(reopened, restarted, JOB_ID));
         }
+        reportPhase("before-history-store-reopen");
         try (JobStore reopenedAgain = new JobStore(config)) {
             var restartedAgain = new ManagedSourcePromotionStore(root);
+            reportPhase("before-history-reconcile");
             assertTrue(restartedAgain.reconcileStartup(new ManagedSourceStartupOwnership(reopenedAgain)).isEmpty());
+            reportPhase("after-history-reconcile");
             assertEquals("PASS", reopenedAgain.get(JOB_ID).get("status"));
             assertTrue(Files.exists(temp.resolve("release-retry/package/templates/use.yaml")));
             assertTrue(reopenedAgain.managedSourceCleanupComplete(JOB_ID),
@@ -426,6 +464,7 @@ class ManagedSourceStartupRecoveryTest {
             assertTrue(reopenedAgain.markManualDeleting(JOB_ID, "cleanup-retry-test"));
             reopenedAgain.deleteJobWithAudit(JOB_ID, "cleanup-retry-test", "JOB_DELETE", "DELETED");
             assertFalse(reopenedAgain.jobRowExists(JOB_ID));
+            reportPhase("history-check-complete");
         }
     }
 
@@ -931,10 +970,12 @@ class ManagedSourceStartupRecoveryTest {
         Path javaBinary = Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win")
                         ? "java.exe" : "java");
+        Path logFile = configFile.resolveSibling(configFile.getFileName() + "." + phase + ".probe.log");
         Process probe = new ProcessBuilder(javaBinary.toString(), "-cp", classPath,
                 ManagedSourceStartupRecoveryRestartProbe.class.getName(), phase,
                 configFile.toString(), fixtureRoot.toString(), libs.toString())
                 .redirectErrorStream(true)
+                .redirectOutput(logFile.toFile())
                 .start();
         try {
             boolean exited = probe.waitFor(30, TimeUnit.SECONDS);
@@ -942,8 +983,7 @@ class ManagedSourceStartupRecoveryTest {
                 probe.destroyForcibly();
                 probe.waitFor(5, TimeUnit.SECONDS);
             }
-            String output = new String(probe.getInputStream().readAllBytes(),
-                    java.nio.charset.StandardCharsets.UTF_8);
+            String output = Files.exists(logFile) ? Files.readString(logFile) : "";
             assertTrue(exited, phase + " startup recovery probe did not exit within 30 seconds: " + output);
             assertEquals(0, probe.exitValue(), phase + " startup recovery probe failed: " + output);
         } finally {

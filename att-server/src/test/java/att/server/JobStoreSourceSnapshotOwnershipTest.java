@@ -65,9 +65,11 @@ class JobStoreSourceSnapshotOwnershipTest {
         Path javaBinary = Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win")
                         ? "java.exe" : "java");
+        Path logFile = configFile.resolveSibling(configFile.getFileName() + "." + phase + ".probe.log");
         Process probe = new ProcessBuilder(javaBinary.toString(), "-cp", classPath,
                 JobStoreSourceSnapshotRestartProbe.class.getName(), phase, configFile.toString())
                 .redirectErrorStream(true)
+                .redirectOutput(logFile.toFile())
                 .start();
         try {
             boolean exited = probe.waitFor(30, TimeUnit.SECONDS);
@@ -75,8 +77,7 @@ class JobStoreSourceSnapshotOwnershipTest {
                 probe.destroyForcibly();
                 probe.waitFor(5, TimeUnit.SECONDS);
             }
-            String output = new String(probe.getInputStream().readAllBytes(),
-                    java.nio.charset.StandardCharsets.UTF_8);
+            String output = Files.exists(logFile) ? Files.readString(logFile) : "";
             assertTrue(exited, phase + " store probe did not exit within 30 seconds: " + output);
             assertEquals(0, probe.exitValue(), phase + " store probe failed: " + output);
         } finally {
