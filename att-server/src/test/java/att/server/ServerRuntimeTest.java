@@ -196,7 +196,7 @@ class ServerRuntimeTest {
         } finally {runtime.close();}
     }
 
-    @Test void centralConfigPublicationDuringResolutionKeepsEvidenceAndWorkerOnOnePinnedTree() throws Exception {
+    @Test void centralConfigRefreshDuringResolutionKeepsEvidenceAndWorkerOnOnePinnedTree() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("config-fence-packages"));
         Path packageRoot=Files.createDirectory(allowed.resolve("p"));
         Path runtimeRoot=Files.createDirectory(temp.resolve("config-fence-runtime"));
@@ -237,14 +237,11 @@ class ServerRuntimeTest {
             assertTrue(Files.isRegularFile(ready)&&Files.size(ready)>0,"configuration resolver did not publish its inspection fence");
             String resolvedAgainst=Files.readString(ready);
             SourceFileTransaction otherServer=new SourceFileTransaction(data,new SourcePublicationBarrier());
-            Path active=otherServer.pin(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,runtimeRoot.toRealPath());
-            Map<String,SourceFileTransaction.Write> writes=Map.of("config/config.yaml",
-                    new SourceFileTransaction.Write("config/config.yaml",newConfig.getBytes(java.nio.charset.StandardCharsets.UTF_8),digest(oldConfig)));
-            otherServer.commit(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,active,"other-server",
-                    digest(oldConfig),digest(newConfig),writes,()->{});
+            otherServer.pin(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,runtimeRoot.toRealPath());
+            Files.writeString(runtimeConfig,newConfig,java.nio.charset.StandardCharsets.UTF_8);
             Path current=otherServer.pin(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,runtimeRoot.toRealPath())
                     .resolve("config/config.yaml");
-            assertNotEquals(current.toString(),resolvedAgainst,"central publication should advance the active pointer during resolution");
+            assertNotEquals(current.toString(),resolvedAgainst,"external Config refresh should advance the active pointer during resolution");
 
             Files.writeString(release,"go");
             Map<String,Object> accepted=submission.get(15,TimeUnit.SECONDS);

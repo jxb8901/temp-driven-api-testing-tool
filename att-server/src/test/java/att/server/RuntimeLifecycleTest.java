@@ -152,8 +152,11 @@ class RuntimeLifecycleTest {
                 "R11111111111111111111111111111111",null,"ACTIVE","2026-11-18T12:34:56Z");
         try(JobStore store=new JobStore(config)) {
             store.persistSourcePublicationAudit(committed);
-            SourceFileTransaction.AuditRecord rolledBack=committed.withOutcome("ROLLED_BACK")
-                    .withActivationStatus("FAILED");
+            SourceFileTransaction.AuditRecord rolledBack=new SourceFileTransaction.AuditRecord(
+                    committed.transactionId,committed.actor,committed.domain,committed.scopeId,committed.action,"ROLLED_BACK",
+                    committed.beforeRevision,committed.afterRevision,committed.requestId,committed.resources,
+                    committed.beforeSnapshotId,committed.afterSnapshotId,committed.validationRevision,"FAILED",
+                    committed.createdAt,committed.restoredFromSnapshotId);
             store.persistSourcePublicationAudit(rolledBack);
             store.persistSourcePublicationAudit(rolledBack); // Startup journal replay is idempotent.
 

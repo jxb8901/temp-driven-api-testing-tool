@@ -11,7 +11,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -86,7 +85,7 @@ class ExecutionWorkerSemanticParityTest {
         assertEquals("cold",load.dispatch,"LOAD must keep the existing isolated cold one-shot path");
     }
 
-    @Test void revisionPublicationKeepsSourcePinnedRunAndDebugOnTheColdPath() throws Exception {
+    @Test void sourceRefreshKeepsSourcePinnedRunAndDebugOnTheColdPath() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("published-allowed"));
         Path pkg=Files.createDirectories(allowed.resolve("p"));
         Path template=Files.createDirectories(pkg.resolve("templates/SIMPLE"));
@@ -123,7 +122,7 @@ class ExecutionWorkerSemanticParityTest {
         try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString())) {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
             awaitReady(runtime,15);
-            publishTemplateRevision(runtime,pkg,"# published before RUN\n");
+            refreshTemplateRevision(runtime,pkg,"# external refresh before RUN\n");
             awaitReadyRoot(runtime,runtime.executionPackageRoot("p"),15);
             var runDefinition=ServerRuntime.JSON.createObjectNode();
             runDefinition.put("schemaVersion",RunDefinition.VERSION);runDefinition.put("executionType","run");runDefinition.put("packageId","p");
@@ -135,13 +134,13 @@ class ExecutionWorkerSemanticParityTest {
             String runId=String.valueOf(runAccepted.get("jobId"));
             Job runJob=runtime.jobs.get(runId);
             assertEquals(WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL,runJob.request.protocolVersion,
-                    "Published source-pinned RUNs require a Worker that understands the snapshot contract");
+                    "Refreshed source-pinned RUNs require a Worker that understands the snapshot contract");
             assertNotNull(runJob.request.sourceSnapshotArchiveSha256);
             Map<String,Object> runResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,runId);
             assertEquals("PASS",((Map<?,?>)runResult.get("job")).get("status"),runResult.toString());
-            assertEquals("cold",workerDispatch(runResult),"A source-pinned RUN must use the isolated cold Worker after publication");
+            assertEquals("cold",workerDispatch(runResult),"A source-pinned RUN must use the isolated cold Worker after external source refresh");
 
-            publishTemplateRevision(runtime,pkg,"# published before DEBUG\n");
+            refreshTemplateRevision(runtime,pkg,"# external refresh before DEBUG\n");
             awaitReadyRoot(runtime,runtime.executionPackageRoot("p"),15);
             var debugDefinition=ServerRuntime.JSON.createObjectNode();debugDefinition.put("packageId","p");
             debugDefinition.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","SIMPLE")));
@@ -152,11 +151,11 @@ class ExecutionWorkerSemanticParityTest {
             String debugId=String.valueOf(debugAccepted.get("jobId"));
             Job debugJob=runtime.jobs.get(debugId);
             assertEquals(WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL,debugJob.request.protocolVersion,
-                    "Published source-pinned DEBUGs require a Worker that understands the snapshot contract");
+                    "Refreshed source-pinned DEBUGs require a Worker that understands the snapshot contract");
             assertNotNull(debugJob.request.sourceSnapshotArchiveSha256);
             Map<String,Object> debugResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,debugId);
             assertEquals("PASS",((Map<?,?>)debugResult.get("job")).get("status"),debugResult.toString());
-            assertEquals("cold",workerDispatch(debugResult),"A source-pinned DEBUG must use the isolated cold Worker after publication");
+            assertEquals("cold",workerDispatch(debugResult),"A source-pinned DEBUG must use the isolated cold Worker after external source refresh");
         }
     }
 
@@ -479,16 +478,14 @@ class ExecutionWorkerSemanticParityTest {
         fail("The prewarm Worker did not become READY for the current Package revision");
     }
 
-    private static void publishTemplateRevision(ServerRuntime runtime,Path configuredRoot,String marker) throws Exception {
-        Field transactionField=ServerRuntime.class.getDeclaredField("sourceFileTransaction");transactionField.setAccessible(true);
-        SourceFileTransaction transaction=(SourceFileTransaction)transactionField.get(runtime);
-        Path active=runtime.packageRoot("p");
-        Path source=active.resolve("templates/SIMPLE/template.yaml");
-        byte[] before=Files.readAllBytes(source);
-        byte[] after=(new String(before,java.nio.charset.StandardCharsets.UTF_8)+marker).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        Map<String,SourceFileTransaction.Write> writes=Map.of("templates/SIMPLE/template.yaml",
-                new SourceFileTransaction.Write("templates/SIMPLE/template.yaml",after,sha256(before)));
-        transaction.commit(SourceRevisionDomains.PACKAGE_SOURCE,"p",configuredRoot,"test-publisher",sha256(before),sha256(after),writes,()->{ });
+    private static void refreshTemplateRevision(ServerRuntime runtime,Path configuredRoot,String marker) throws Exception {
+        Path source=configuredRoot.resolve("templates/SIMPLE/template.yaml");
+        String contents=Files.readString(source,java.nio.charset.StandardCharsets.UTF_8);
+        Files.writeString(source,contents+marker,java.nio.charset.StandardCharsets.UTF_8);
+        Path refreshed=runtime.packageRoot("p");
+        assertTrue(Files.readString(refreshed.resolve("templates/SIMPLE/template.yaml"),
+                java.nio.charset.StandardCharsets.UTF_8).contains(marker.trim()),
+                "The normal Package pin must import the external source edit");
     }
 
     private static String workerDispatch(Map<String,Object> result) {
@@ -497,9 +494,7 @@ class ExecutionWorkerSemanticParityTest {
         return String.valueOf(performance.get("workerDispatch"));
     }
 
-    private static String sha256(byte[] bytes) throws Exception {
-        return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-    }
+
 
     private static void awaitArchive(ServerRuntime runtime,String id,int seconds) throws Exception {
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(seconds);
