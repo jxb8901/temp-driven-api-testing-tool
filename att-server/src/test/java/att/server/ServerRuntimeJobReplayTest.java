@@ -1218,8 +1218,6 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
-    private static 
-
     @Test void acceptedLoadSurvivesPackageRepointRemovalAndSelectedScenarioTestdataDeletion() throws Exception {
         assumeSourceSnapshotIsolationAvailable();
         Fixture fixture=fixture(3);
