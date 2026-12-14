@@ -1,4 +1,4 @@
-<!-- att-doc-status: current release=4.6.2 -->
+<!-- att-doc-status: current release=4.7.0 -->
 
 # Server versus Worker dependency matrix
 

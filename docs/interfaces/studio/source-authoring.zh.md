@@ -1,4 +1,4 @@
-<!-- att-doc-status: current release=4.6.2 status=current legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.7.0 status=current legacy-code-line=4.3.1 -->
 
 # 在 Studio 編輯及發布來源
 
@@ -10,7 +10,7 @@
 - 編輯 Package source 時，使用 active `USER` account；login ID 必須與已登錄 Package ID 相同，或列於該 Package 的 trusted registry `editors`。`default` Package 不可編輯。
 - 編輯共用 Runtime Config 時，使用 `ADMIN` 帳戶。Server 必須啟用 `server.centralConfigurationEditingEnabled: true`；變更此部署設定需要重啟 Server。
 - 將相關 source 檔案放在所選 Package。Global Runtime Config 管理共用 Data Source connection 及 security policy；每個 Package 擁有自己的 Metric Sources、Groups 及 Profiles。
-- 執行 Worker acceptance 時，使用支援的隔離環境：Linux 必須在 `PATH` 提供 `bwrap` 並啟用 user namespace，或 macOS 必須提供 `/usr/bin/sandbox-exec`。若無法建立隔離邊界，Worker execution 會 fail closed；詳見 [source change 與 Worker isolation contract](../../system-design/source-change-contracts.md)。
+- Worker 和 Helper 程式會以 Server service account 的檔案系統權限執行。請只使用可信任的 executable source，並為服務配置專用的 least-privilege account；應用層來源檢查不能隔離惡意程式。詳見[source change 與 Worker execution contract](../../system-design/source-change-contracts.md)。
 
 ## 使用 source workflow
 

@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.catalina.core.StandardHost;
 import org.apache.catalina.realm.MemoryRealm;
 import org.apache.catalina.startup.Tomcat;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -110,8 +109,6 @@ class ServerWarUiIT {
     }
 
     @Test void packagedWarRunAndDebugKeepColdEquivalentResultsWhenLeasingOneShotWorkers() throws Exception {
-        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
-                "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -184,7 +181,7 @@ class ServerWarUiIT {
             assertPackagedTimeout(cold.timedOutDebug(),"cold DEBUG");
             assertPackagedTimeout(warm.timedOutDebug(),"warm DEBUG");
             assertEquals("cold",cold.run().dispatch());assertEquals("cold",cold.debug().dispatch());
-            assertEquals("cold",warm.run().dispatch(),"Source-pinned RUN must use the isolated cold Worker");assertEquals("cold",warm.debug().dispatch(),"Source-pinned DEBUG must use the isolated cold Worker");
+            assertEquals("cold",warm.run().dispatch(),"Source-pinned RUN must use the cold Worker");assertEquals("cold",warm.debug().dispatch(),"Source-pinned DEBUG must use the cold Worker");
         } finally {
             if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
             if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
@@ -192,8 +189,6 @@ class ServerWarUiIT {
     }
 
     @Test void packagedWarSelectedClosureAndLocatorPinSurviveDraftAdmission() throws Exception {
-        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
-                "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -336,8 +331,6 @@ class ServerWarUiIT {
     }
 
     @Test void packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot() throws Exception {
-        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
-                "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -503,8 +496,6 @@ class ServerWarUiIT {
     }
 
     @Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
-        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
-                "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -629,8 +620,6 @@ class ServerWarUiIT {
     }
 
     @Test void newLocalRunOwnsOneTreeAndCleansTerminalSource() throws Exception {
-        Assumptions.assumeTrue(System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "Managed source dispatch requires the supported Linux Worker boundary");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -1217,25 +1206,6 @@ class ServerWarUiIT {
             sites.add(dependency.path("callSite").asText());
         }
         return sites;
-    }
-
-    private boolean sourceSnapshotSandboxAvailable() throws Exception {
-        Path source=Files.createDirectories(temp.resolve("sandbox-probe/source/package"));
-        Path snapshot=source.getParent();
-        Path archive=Files.write(temp.resolve("sandbox-probe/source.tar"),new byte[]{1});
-        Path output=Files.createDirectories(temp.resolve("sandbox-probe/output"));
-        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
-                System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("win")?"java.exe":"java");
-        final List<String> command;
-        try {
-            command=att.exec.SourceSnapshotIsolation.wrap(List.of(javaBin.toString(),"-version"),snapshot,archive,output);
-        } catch(java.io.IOException unavailable) {
-            return false;
-        }
-        Process probe=new ProcessBuilder(command).redirectErrorStream(true)
-                .redirectOutput(temp.resolve("sandbox-probe.log").toFile()).start();
-        if(!probe.waitFor(10,TimeUnit.SECONDS)) { probe.destroyForcibly(); return false; }
-        return probe.exitValue()==0;
     }
 
     private PackagedWarModeCapture exercisePackagedWarMode(Path war,Path home,Path allowed,Path pkg,Path users,

@@ -1,4 +1,4 @@
-<!-- att-doc-status: current release=4.6.2 status=current legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.7.0 status=current legacy-code-line=4.3.1 -->
 
 # Author and publish source in Studio
 
@@ -10,7 +10,7 @@ Use this guide to edit Package resources or shared Runtime Config in ATT Studio.
 - To edit a Package source, use an active `USER` account whose login matches the registered Package ID or appears in that Package's trusted registry `editors` list. The default `default` Package is not editable.
 - To edit shared Runtime Config, use an `ADMIN` account. The Server must have `server.centralConfigurationEditingEnabled: true`; changing this deployment setting requires a Server restart.
 - Keep related source files in the selected Package. Global Runtime Config owns shared Data Source connections and security policy; each Package owns its Metric Sources, Groups, and Profiles.
-- For Worker execution acceptance, use a supported isolation host: Linux with `bwrap` on `PATH` and user namespaces enabled, or macOS with `/usr/bin/sandbox-exec`. Worker execution fails closed when that boundary is unavailable; see [source change and Worker isolation contracts](../../system-design/source-change-contracts.md).
+- Worker and Helper code runs with the Server service account's filesystem permissions. Use trusted executable sources and a dedicated least-privilege account; application-level source checks do not isolate hostile code. See [source change and Worker execution contracts](../../system-design/source-change-contracts.md).
 
 ## Use the source workflow
 

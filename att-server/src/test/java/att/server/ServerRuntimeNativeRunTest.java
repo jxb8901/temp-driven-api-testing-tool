@@ -524,7 +524,6 @@ class ServerRuntimeNativeRunTest {
     }
 
     @Test void implicitSuiteDraftFreezesSelectionForJobsAndSchedules() throws Exception {
-        assumeSourceSnapshotIsolationAvailable();
         Path allowed=Files.createDirectories(temp.resolve("suite-allowed"));
         Path packageRoot=Files.createDirectories(allowed.resolve("p"));
         Path transferFlow=Files.createDirectories(packageRoot.resolve("flows/payments/transfer/v1"))
@@ -628,7 +627,6 @@ class ServerRuntimeNativeRunTest {
     }
 
     @Test void nativeSuiteRerunFailedFreezesOwnedSourceAndRetriesOnlyExecutedFailedCases() throws Exception {
-        assumeSourceSnapshotIsolationAvailable();
         Path allowed=Files.createDirectories(temp.resolve("retry-allowed"));
         Path packageRoot=Files.createDirectories(allowed.resolve("p"));
         Path flow=Files.createDirectories(packageRoot.resolve("flows/payments/transfer/v1"))
@@ -1036,21 +1034,6 @@ class ServerRuntimeNativeRunTest {
                 +"    - recordId: first\n      data: {amount: "+firstAmount+"}\n"
                 +"    - recordId: second\n      data: {amount: "+secondAmount+"}\n"
                 +"inputs:\n  amount:\n    from: DATA.amount\n";
-    }
-
-    private void assumeSourceSnapshotIsolationAvailable() throws Exception {
-        Path probe=Files.createDirectories(temp.resolve("source-isolation-probe"));
-        Path snapshot=Files.createDirectories(probe.resolve("snapshot/package"));
-        Path archive=Files.write(probe.resolve("snapshot.zip"),new byte[0]);
-        Path output=Files.createDirectories(probe.resolve("output"));
-        Path javaExecutable=Path.of(System.getProperty("java.home"),"bin",
-                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
-        try {
-            att.exec.SourceSnapshotIsolation.verifyAvailable(javaExecutable,snapshot.getParent(),archive,output);
-        } catch(java.io.IOException unavailable) {
-            org.junit.jupiter.api.Assumptions.assumeTrue(false,
-                    "The host cannot launch a Worker through the OS source sandbox: "+unavailable.getMessage());
-        }
     }
 
     private static String definitionYamlWithoutFirst(int secondAmount) {

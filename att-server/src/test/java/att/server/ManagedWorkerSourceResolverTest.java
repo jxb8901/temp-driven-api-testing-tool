@@ -49,38 +49,16 @@ class ManagedWorkerSourceResolverTest {
 
         Path output=Files.createDirectories(temp.resolve("owned-output"));
         att.server.api.WorkerRequest request=request(candidate);
-        // Absent revision is populated from the durable source digest, but only
-        // after the isolated command builds successfully.
+        // Absent revision is populated from the durable source digest after the
+        // verified host paths have been resolved.
         request.setExpectedExecutionRevisionDigest(null);
         request.sourceSnapshotArchivePath="/legacy/archive.zip";
-        if (!System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux")) {
-            // Managed dispatch fails closed where no confidential OS boundary exists yet,
-            // and the request must not be half-populated as a v3 envelope.
-            assertThrows(IOException.class,()->ManagedWorkerSourceResolver.prepareDispatch(
-                    store,handoff,approval,intentDigest,h2,request,
-                    List.of("/bin/echo","synthetic"),output,protectedRoots(fixture)));
-            assertEquals(null,request.managedSourceHandle);
-            assertEquals(null,request.expectedExecutionRevisionDigest);
-            return;
-        }
         ManagedWorkerSourceResolver.PreparedManagedDispatch prepared=
                 ManagedWorkerSourceResolver.prepareDispatch(
                         store,handoff,approval,intentDigest,h2,request,
-                        List.of("/bin/echo","synthetic"),output,protectedRoots(fixture));
+                        List.of("/bin/echo","synthetic"),output);
         List<String> command=prepared.command();
-        assertTrue(command.get(0).endsWith("bwrap"),command.toString());
-        assertTrue(command.contains("--tmpfs")&&command.contains("/"),command.toString());
-        assertFalse(command.contains("--ro-bind")&&command.indexOf("--ro-bind")<command.indexOf("--tmpfs"),
-                command.toString());
-        // lastIndexOf: the mount destination also appears as the preceding --dir argument.
-        int sourceMount=command.lastIndexOf("/att-managed-source");
-        assertTrue(sourceMount>1&&"--ro-bind".equals(command.get(sourceMount-2))
-                &&resolved.managedTree().toString().equals(command.get(sourceMount-1)),command.toString());
-        int outputMount=command.lastIndexOf("/att-output");
-        assertTrue(outputMount>1&&"--bind".equals(command.get(outputMount-2))
-                &&output.toRealPath().toString().equals(command.get(outputMount-1)),command.toString());
-        assertTrue(command.contains("-Datt.worker.managed-source.isolated=os-read-only-v1"),command.toString());
-        assertTrue(command.contains("-Datt.worker.managed-source.root=/att-managed-source"),command.toString());
+        assertEquals(List.of("/bin/echo","synthetic"),command);
         assertEquals(att.server.api.WorkerRequest.MANAGED_SOURCE_PROTOCOL,request.protocolVersion);
         assertEquals(candidate.handle(),request.managedSourceHandle);
         assertEquals(candidate.sourceDigest(),request.managedSourceDigest);
@@ -88,9 +66,9 @@ class ManagedWorkerSourceResolverTest {
         // Managed v3 revision is the approved mounted source digest, in both fields.
         assertEquals(candidate.sourceDigest(),request.expectedExecutionRevisionDigest);
         assertEquals(candidate.sourceDigest(),request.expectedRevisionDigest);
-        assertEquals("/att-managed-source/package",request.packageRoot);
-        assertEquals("/att-managed-source/config/config.yaml",request.config);
-        assertEquals("/att-output",request.outputDirectory);
+        assertEquals(resolved.packageRoot().toString(),request.packageRoot);
+        assertEquals(resolved.configPath().toString(),request.config);
+        assertEquals(output.toRealPath().toString(),request.outputDirectory);
         assertEquals("pkg",request.registeredPackageId);
         assertEquals(null,request.sourceSnapshotArchivePath);
     }
@@ -112,7 +90,7 @@ class ManagedWorkerSourceResolverTest {
         IOException revisionFailure=assertThrows(IOException.class,
                 ()->ManagedWorkerSourceResolver.prepareDispatch(store,
                         ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,legacyRevision,
-                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+                        List.of("/bin/echo"),output));
         assertEquals("Managed Worker request identity does not match durable ownership",
                 revisionFailure.getMessage());
         assertEquals(null,legacyRevision.managedSourceHandle);
@@ -124,7 +102,7 @@ class ManagedWorkerSourceResolverTest {
         IOException aliasFailure=assertThrows(IOException.class,
                 ()->ManagedWorkerSourceResolver.prepareDispatch(store,
                         ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,legacyAlias,
-                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+                        List.of("/bin/echo"),output));
         assertEquals("Managed Worker request identity does not match durable ownership",
                 aliasFailure.getMessage());
         assertEquals(null,legacyAlias.managedSourceHandle);
@@ -134,7 +112,7 @@ class ManagedWorkerSourceResolverTest {
         IOException jobFailure=assertThrows(IOException.class,
                 ()->ManagedWorkerSourceResolver.prepareDispatch(store,
                         ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,otherJob,
-                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+                        List.of("/bin/echo"),output));
         assertEquals("Managed Worker handoff does not belong to this Job",jobFailure.getMessage());
 
         att.server.api.WorkerRequest forged=request(candidate);
@@ -142,7 +120,7 @@ class ManagedWorkerSourceResolverTest {
         IOException identityFailure=assertThrows(IOException.class,
                 ()->ManagedWorkerSourceResolver.prepareDispatch(store,
                         ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,forged,
-                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+                        List.of("/bin/echo"),output));
         assertEquals("Managed Worker request identity does not match durable ownership",
                 identityFailure.getMessage());
         assertEquals("e".repeat(64),forged.managedFilePlansSha256);
@@ -166,7 +144,7 @@ class ManagedWorkerSourceResolverTest {
         IOException failure=assertThrows(IOException.class,
                 ()->ManagedWorkerSourceResolver.prepareDispatch(store,
                         ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,request,
-                        List.of("/bin/echo"),output,protectedRoots(fixture)));
+                        List.of("/bin/echo"),output));
         assertEquals("Managed Worker dispatch requires approved compiled file plans",failure.getMessage());
         assertEquals(null,request.managedSourceHandle);
     }
@@ -226,7 +204,7 @@ class ManagedWorkerSourceResolverTest {
 
         IOException failure=assertThrows(IOException.class,()->ManagedWorkerSourceResolver.prepareDispatch(
                 store,ManagedWorkerSourceHandoff.from(candidate),approval,intentDigest,h2,request(candidate),
-                List.of("/bin/echo"),sibling,protectedRoots(fixture)));
+                List.of("/bin/echo"),sibling));
         assertEquals("Worker output overlaps the managed store or owned source tree",failure.getMessage());
     }
 
@@ -254,11 +232,6 @@ class ManagedWorkerSourceResolverTest {
         // As assembled by ownedCaseRunRequest: managed v3 revision is the source digest.
         request.setExpectedExecutionRevisionDigest(candidate.sourceDigest());
         return request;
-    }
-
-    private att.exec.SourceSnapshotIsolation.ProtectedRoots protectedRoots(Fixture fixture) {
-        return new att.exec.SourceSnapshotIsolation.ProtectedRoots(
-                temp,List.of(fixture.packageRoot.getParent()),fixture.configRoot,temp);
     }
 
     private Fixture fixture(Path root) throws IOException {

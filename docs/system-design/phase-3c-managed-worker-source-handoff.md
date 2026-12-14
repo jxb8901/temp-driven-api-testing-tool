@@ -1,6 +1,6 @@
 # Phase 3C managed Worker source handoff
 
-Status: review proposal for #451. Merged #484 now provides durable `OWNED` acknowledgement and post-acceptance integrity verification. This checkpoint adds a trusted resolver that derives Package/Config roots only from that owned store state. Managed-direct Worker launch remains unavailable on every platform. Legacy v1/v2 archive handling is unchanged.
+Historical checkpoint for #451, written before #498. #498 removes the OS-enforced source boundary and enables managed Workers to use the retained owned tree through resolved host paths. This page remains a record of the earlier ownership handoff review; its managed-direct unavailability and isolation-gate conclusions are superseded. See [source change contracts](source-change-contracts.md) for the current trusted-code execution model. Legacy v1/v2 archive handling is unchanged.
 
 ## One source identity
 

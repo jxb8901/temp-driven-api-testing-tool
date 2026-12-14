@@ -280,7 +280,6 @@ class ServerRuntimeJobReplayTest {
 
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
-            assumeSourceSnapshotIsolationAvailable();
             String id=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
                     "packageId","p","environment","SIT","scenario","load/selected-group.yaml")),"alice").get("jobId"));
             await(runtime,id);
@@ -305,7 +304,6 @@ class ServerRuntimeJobReplayTest {
 
     @Test void selectedSymbolicTemplateAndHelperBackedAliasRunFromSnapshotWithIncompleteHelperInventory() throws Exception {
         Fixture fixture=fixture();
-        assumeSourceSnapshotIsolationAvailable();
 
         Path config=fixture.root.getParent().resolve("unified-runtime/config/config.yaml");
         Files.writeString(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\n"
@@ -426,7 +424,6 @@ class ServerRuntimeJobReplayTest {
 
     @Test void targetExecutionSnapshotsCaptureAutoAndExplicitDebugInputsAndLoadPolicy() throws Exception {
         Fixture fixture=fixture();
-        assumeSourceSnapshotIsolationAvailable();
         Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Auto Debug sidecar fixture\nactions:\n"
                         +"  check: {type: assert, assert: '#{${EXEC.INPUT.value} == \"auto\"}'}\n");
@@ -494,7 +491,6 @@ class ServerRuntimeJobReplayTest {
 
     @Test void acceptedWorkerSnapshotPreservesSelectedHelperEnvironmentFailureCause() throws Exception {
         Fixture fixture=fixture();
-        assumeSourceSnapshotIsolationAvailable();
         String variable="ATT_PR446_MISSING_"+UUID.randomUUID().toString().replace("-","").toUpperCase();
         assertNull(System.getenv(variable),"The test environment variable must be absent");
         Path config=fixture.root.getParent().resolve("unified-runtime/config/config.yaml");
@@ -544,7 +540,6 @@ class ServerRuntimeJobReplayTest {
 
     @Test void inlineDebugTestdataSnapshotIncludesEffectiveImportsForDebugRunNowAndScheduledReplay() throws Exception {
         Fixture fixture=fixture();
-        assumeSourceSnapshotIsolationAvailable();
         Files.createDirectories(fixture.root.resolve("templates/INLINE_ONLY"));
         Files.createDirectories(fixture.root.resolve("templates/OVERRIDE"));
         Files.writeString(fixture.root.resolve("templates/INLINE_ONLY/template.yaml"),
@@ -596,7 +591,6 @@ class ServerRuntimeJobReplayTest {
 
     @Test void numericFileExpressionSnapshotExecutesInDebugRunScheduledRunAndLoadWorkers() throws Exception {
         Fixture fixture=fixture();
-        assumeSourceSnapshotIsolationAvailable();
         Files.writeString(fixture.root.resolve("files/numeric-request.xml"),"<request id=\"#{seq.next(6)}\"/>");
         Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Numeric File-expression snapshot fixture\nactions:\n"
@@ -640,7 +634,6 @@ class ServerRuntimeJobReplayTest {
 
     @Test void explicitExcelSelectionCapturesMetadataForEveryRequestedSuite() throws Exception {
         Fixture fixture=fixture();
-        assumeSourceSnapshotIsolationAvailable();
         Path second=fixture.root.resolve("testcase/second.xlsx");
         try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(second)) {
             var sheet=book.createSheet("Cases");String[] columns={"ID","Tags","Template"};var header=sheet.createRow(0);
@@ -665,7 +658,7 @@ class ServerRuntimeJobReplayTest {
                 var selection=run.putObject("selection");selection.putArray("suites").add("testcase/cases.xlsx").add("testcase/second.xlsx");
                 filter.forEach((key,value)->selection.set(key,ServerRuntime.JSON.valueToTree(value)));
                 Map<String,Object> draft=runtime.createRunDraft(run,"alice");
-                String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
+            String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
                 await(runtime,id);
                 assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
                 JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
@@ -716,7 +709,6 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void multiTargetLoadSnapshotContainsOnlySelectedMixDependencies() throws Exception {
-        assumeSourceSnapshotIsolationAvailable();
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("templates/flows/broken"));
         Files.writeString(broken.resolve("flow.yaml"),"schemaVersion: att-flow/v3.6\nid: unrelated.broken.v1\nname: Broken\n"
@@ -814,7 +806,6 @@ class ServerRuntimeJobReplayTest {
             target.putObject("selection").putArray("resolvedCaseIds").add("C1");
             Map<String,Object> draft=runtime.createRunDraft(runDefinition,"alice");
             assertNotNull(draft.get("draftId"),draft.toString());
-            assumeSourceSnapshotIsolationAvailable();
             String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
             await(runtime,id);
             assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
@@ -882,21 +873,15 @@ class ServerRuntimeJobReplayTest {
             target.putObject("selection").putArray("resolvedCaseIds").add("C1");
             Map<String,Object> draft=runtime.createRunDraft(runDefinition,"alice");
             assertNotNull(draft.get("draftId"),draft.toString());
-            try {
-                String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
-                await(runtime,id);
-                assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
-                Map<?,?> provenance=(Map<?,?>)runtime.jobRecord(id).get("sourceProvenance");
-                assertTrue(((List<?>)provenance.get("dependencyClosure")).stream().filter(Map.class::isInstance)
-                        .map(value->(Map<?,?>)value)
-                        .anyMatch(value->"FILE".equals(String.valueOf(value.get("kind")))
-                                &&"custom-flows/custom/payload.xml".equals(String.valueOf(value.get("canonicalPath")))),
-                        provenance.toString());
-            } catch(ServerRuntime.JobConflictException isolation) {
-                org.junit.jupiter.api.Assumptions.assumeFalse("ATT-SOURCE-ISOLATION-UNAVAILABLE".equals(isolation.code),
-                        "OS-enforced source snapshot sandbox is unavailable on this host");
-                throw isolation;
-            }
+            String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,id);
+            assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
+            Map<?,?> provenance=(Map<?,?>)runtime.jobRecord(id).get("sourceProvenance");
+            assertTrue(((List<?>)provenance.get("dependencyClosure")).stream().filter(Map.class::isInstance)
+                    .map(value->(Map<?,?>)value)
+                    .anyMatch(value->"FILE".equals(String.valueOf(value.get("kind")))
+                            &&"custom-flows/custom/payload.xml".equals(String.valueOf(value.get("canonicalPath")))),
+                    provenance.toString());
         }
     }
 
@@ -1029,7 +1014,6 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void acceptedJobsAndSchedulesStayPinnedAcrossPackageSourceRefresh() throws Exception {
-        assumeSourceSnapshotIsolationAvailable();
         Fixture fixture=fixture();
         Path holdDirectory=Files.createDirectories(Path.of("target/shared-refresh-hold-"+UUID.randomUUID())
                 .toAbsolutePath().normalize());
@@ -1218,7 +1202,6 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void acceptedLoadSurvivesPackageRepointRemovalAndSelectedScenarioTestdataDeletion() throws Exception {
-        assumeSourceSnapshotIsolationAvailable();
         Fixture fixture=fixture(3);
         Path acceptedScenario=fixture.root.resolve("load/snapshot.yaml");
         Path selectedOverlay=fixture.root.resolve("testdata/scenario-overlay.yaml");
@@ -1283,7 +1266,6 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void unavailableLegacyV1SnapshotRequiresExplicitCurrentReplayAndCreatesV2Lease() throws Exception {
-        assumeSourceSnapshotIsolationAvailable();
         Fixture fixture=fixture();String original;
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
@@ -1318,43 +1300,6 @@ class ServerRuntimeJobReplayTest {
             }
             assertEquals(Boolean.FALSE,runtime.jobRecord(original).get("sourceSnapshotAvailable"),
                     "Reapproval creates a new v2 Job and does not rewrite historical source evidence");
-        }
-    }
-
-    @Test void unavailableWorkerSourceSandboxRejectsAdmissionWithoutCreatingAJob() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeFalse(
-                System.getProperty("os.name", "").toLowerCase().contains("win"),
-                "Uses a POSIX probe executable");
-        Fixture fixture=fixture();
-        Path realJava=Path.of(System.getProperty("java.home"),"bin","java");
-        String rejectingProbe="#!/bin/sh\nfor argument in \"$@\"; do [ \"$argument\" = \"-version\" ] && exit 17; done\nexec "
-                +ServerRuntimeTestSupport.yaml(realJava)+" \"$@\"\n";
-        Path unavailableJava=Files.writeString(temp.resolve("java-source-sandbox-unavailable"),rejectingProbe);
-        Files.setPosixFilePermissions(unavailableJava,java.util.EnumSet.of(
-                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
-                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
-                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
-        String serverYaml=Files.readString(fixture.server).replaceFirst("(?m)^  javaExecutable:.*$",
-                "  javaExecutable: "+ServerRuntimeTestSupport.yaml(unavailableJava));
-        Files.writeString(fixture.server,serverYaml);
-        ServerRuntime runtime=fixture.open();
-        try {
-            users(runtime);
-            ServerRuntime.JobConflictException rejection=assertThrows(ServerRuntime.JobConflictException.class,
-                    ()->runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
-                            "packageId","p","environment","SIT","scenario","load/smoke.yaml")),"alice"));
-            assertEquals("ATT-SOURCE-ISOLATION-UNAVAILABLE",rejection.code);
-            assertTrue(runtime.jobs.isEmpty(),"An unavailable Worker boundary must not accept or retain a Job");
-            assertEquals(0,runtime.store.list(100).size(),"Rejected admission must not persist a Job record");
-            try(var entries=Files.list(runtime.config.dataDir.resolve("jobs"))) {
-                assertEquals(0,entries.count(),"Rejected admission must not create a durable Job directory");
-            }
-        } finally {
-            try { runtime.close(); }
-            catch(RuntimeException restrictedProcessInspection) {
-                if(!String.valueOf(restrictedProcessInspection.getMessage()).contains("sysctl failed"))
-                    throw restrictedProcessInspection;
-            }
         }
     }
 
@@ -1412,21 +1357,6 @@ class ServerRuntimeJobReplayTest {
         lease.put("snapshotArchiveSha256",java.util.HexFormat.of().formatHex(
                 java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(archivePath))));
         Files.write(leasePath,ServerRuntime.JSON.writeValueAsBytes(lease));
-    }
-
-    private void assumeSourceSnapshotIsolationAvailable() throws Exception {
-        Path probe=Files.createDirectories(temp.resolve("source-isolation-probe"));
-        Path snapshot=Files.createDirectories(probe.resolve("snapshot/package"));
-        Path archive=Files.write(probe.resolve("snapshot.zip"),new byte[0]);
-        Path output=Files.createDirectories(probe.resolve("output"));
-        Path javaExecutable=Path.of(System.getProperty("java.home"),"bin",
-                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
-        try {
-            att.exec.SourceSnapshotIsolation.verifyAvailable(javaExecutable,snapshot.getParent(),archive,output);
-        } catch(java.io.IOException unavailable) {
-            org.junit.jupiter.api.Assumptions.assumeTrue(false,
-                    "The host cannot launch a Worker through the OS source sandbox: "+unavailable.getMessage());
-        }
     }
 
     private static String sourceRevision(ServerRuntime runtime,String jobId,String kind) throws Exception {
@@ -2383,7 +2313,7 @@ class ServerRuntimeJobReplayTest {
 
     @Test void liveSourceProvenanceSurvivesRestartAndRejectsStrictMismatchWithoutFallback() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
-                "Requires a known build identity and the supported Linux Worker isolation boundary");
+                "Live-source replay provenance checks require Linux and a known build identity");
         Fixture fixture=fixture();
         String original;
         Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
@@ -2438,7 +2368,7 @@ class ServerRuntimeJobReplayTest {
 
     @Test void strictReplayKeepsRegistrationBindingAcrossUnrelatedRegistryChangeRestoreAndRepoint() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
-                "Requires a known build identity and the supported Linux Worker isolation boundary");
+                "Live-source replay provenance checks require Linux and a known build identity");
         Fixture fixture=fixture();
         String original;
         try(ServerRuntime runtime=fixture.open()) {
@@ -2495,7 +2425,7 @@ class ServerRuntimeJobReplayTest {
 
     @Test void scheduleOccurrenceUsesRecordedLiveSourceAndMetadataEditKeepsIt() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
-                "Requires a known build identity and the supported Linux Worker isolation boundary");
+                "Live-source replay provenance checks require Linux and a known build identity");
         Fixture fixture=fixture();
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);

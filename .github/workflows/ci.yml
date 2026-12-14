@@ -48,23 +48,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Linux Worker source sandbox
-        run: |
-          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
-          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
-              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
-              sudo mv "$source" "$source.att-ci-disabled"
-            fi
-          done
-          sudo apt-get update
-          sudo apt-get install --yes apparmor-profiles bubblewrap
-          # Ubuntu 24.04 restricts unprivileged user namespaces by default.
-          # Load Ubuntu's scoped profile for bwrap instead of disabling that host-wide restriction.
-          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          bwrap --die-with-parent --new-session --unshare-user --unshare-pid --disable-userns --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- /bin/true
-
       - name: Set up Java 8
         uses: actions/setup-java@v4
         with:
@@ -96,7 +79,6 @@ jobs:
 
       - name: Verify Java 8 modules
         env:
-          ATT_TEST_MANAGED_MOUNT: "1"
           # Warm already jittered; keep the verify step responsive once deps are local.
           ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
           ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
@@ -166,23 +148,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Linux Worker source sandbox
-        run: |
-          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
-          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
-              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
-              sudo mv "$source" "$source.att-ci-disabled"
-            fi
-          done
-          sudo apt-get update
-          sudo apt-get install --yes apparmor-profiles bubblewrap
-          # Ubuntu 24.04 restricts unprivileged user namespaces by default.
-          # Load Ubuntu's scoped profile for bwrap instead of disabling that host-wide restriction.
-          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          bwrap --die-with-parent --new-session --unshare-user --unshare-pid --disable-userns --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- /bin/true
-
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -227,7 +192,6 @@ jobs:
         # deadlines and flushed phase markers identify the blocked store operation;
         # fork and shell timeouts keep it from consuming the full job budget.
         env:
-          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
           ATT_MAVEN_CENTRAL_JITTER_SECONDS: "0"
           ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
         run: |
@@ -250,7 +214,6 @@ jobs:
         # Each test JVM is capped so four forks plus their Worker processes fit
         # in the runner without raising the job timeout.
         env:
-          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
           # Warm already jittered; keep the test step responsive once deps are local.
           ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
           ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
@@ -280,23 +243,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Install Linux Worker source sandbox
-        run: |
-          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
-          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
-              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
-              sudo mv "$source" "$source.att-ci-disabled"
-            fi
-          done
-          sudo apt-get update
-          sudo apt-get install --yes apparmor-profiles bubblewrap
-          # Ubuntu 24.04 restricts unprivileged user namespaces by default.
-          # Load Ubuntu's scoped profile for bwrap instead of disabling that host-wide restriction.
-          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          bwrap --die-with-parent --new-session --unshare-user --unshare-pid --disable-userns --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- /bin/true
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -338,7 +284,6 @@ jobs:
 
       - name: Verify long-running Server process and publication tests
         env:
-          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
           ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
           ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
         run: |
@@ -369,23 +314,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Linux Worker source sandbox
-        run: |
-          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
-          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
-              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
-              sudo mv "$source" "$source.att-ci-disabled"
-            fi
-          done
-          sudo apt-get update
-          sudo apt-get install --yes apparmor-profiles bubblewrap
-          # Ubuntu 24.04 restricts unprivileged user namespaces by default.
-          # Load Ubuntu's scoped profile instead of disabling the host-wide restriction.
-          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          bwrap --die-with-parent --new-session --unshare-user --unshare-pid --disable-userns --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- /bin/true
-
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -415,8 +343,6 @@ jobs:
           echo "ATT_HOME=$RUNNER_TEMP/att-server-test-home" >> "$GITHUB_ENV"
 
       - name: Run packaged managed-source RUN smoke
-        env:
-          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
         run: |
           chmod +x scripts/ci-mvn-with-central-retry.sh
           ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
@@ -442,23 +368,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Install Linux Worker source sandbox
-        run: |
-          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
-          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
-              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
-              sudo mv "$source" "$source.att-ci-disabled"
-            fi
-          done
-          sudo apt-get update
-          sudo apt-get install --yes apparmor-profiles bubblewrap
-          # Ubuntu 24.04 restricts unprivileged user namespaces by default.
-          # Load Ubuntu's scoped profile for bwrap instead of disabling that host-wide restriction.
-          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          bwrap --die-with-parent --new-session --unshare-user --unshare-pid --disable-userns --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- /bin/true
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -544,7 +453,6 @@ jobs:
         env:
           ATT_CI_SKIP_COVERED_TESTS: "true"
           ATT_UI_SERVER_PLAYWRIGHT: "1"
-          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
           ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
         run: |
           set -euo pipefail
@@ -614,23 +522,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Linux Worker source sandbox
-        run: |
-          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
-          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
-            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
-              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
-              sudo mv "$source" "$source.att-ci-disabled"
-            fi
-          done
-          sudo apt-get update
-          sudo apt-get install --yes apparmor-profiles bubblewrap
-          # Ubuntu 24.04 restricts unprivileged user namespaces by default.
-          # Load Ubuntu's scoped profile for bwrap instead of disabling that host-wide restriction.
-          sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-          bwrap --die-with-parent --new-session --unshare-user --unshare-pid --disable-userns --cap-drop ALL --ro-bind / / --dev /dev --proc /proc -- /bin/true
-
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -649,8 +540,6 @@ jobs:
       - name: Verify same-JVM redeploy lifecycle on Tomcat 11
         # ServerWarUiIT assembles a Local runtime from att-worker/target/classes,
         # so include Worker explicitly even though it is not a Server dependency.
-        env:
-          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
         run: |
           chmod +x scripts/ci-mvn-with-central-retry.sh
           ./scripts/ci-mvn-with-central-retry.sh -B -ntp -Ptomcat-11 -pl att-worker,att-server -am \

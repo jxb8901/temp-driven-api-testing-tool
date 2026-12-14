@@ -1,10 +1,10 @@
-<!-- att-doc-status: current release=4.6.2 legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.7.0 legacy-code-line=4.3.1 -->
 
 # RUN and LOAD APIs
 
 ## Native Test Case and Suite RUN (att-execution/v2)
 
-This contract is included in ATT 4.6.2. Native RUN acceptance for [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed. Use the contract only with a Server that advertises `att-execution/v2`. Native inline Test Cases use an explicit `nativeCase` target. `definitionId` identifies a Package Definition under the configured Package Test Case root (default `testcase/`); `resolvedCaseIds` contains one or more unique local Case IDs (up to 1,000). The Server resolves and validates the exact selection in a draft. Do not send Native Case fields to a direct `/jobs/run` request or translate local IDs into legacy Workbook `caseIds`.
+This contract is included in ATT 4.7.0. Native RUN acceptance for [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed. Use the contract only with a Server that advertises `att-execution/v2`. Native inline Test Cases use an explicit `nativeCase` target. `definitionId` identifies a Package Definition under the configured Package Test Case root (default `testcase/`); `resolvedCaseIds` contains one or more unique local Case IDs (up to 1,000). The Server resolves and validates the exact selection in a draft. Do not send Native Case fields to a direct `/jobs/run` request or translate local IDs into legacy Workbook `caseIds`.
 
 Create a validated draft:
 
@@ -74,7 +74,7 @@ Content-Type: application/json
 
 The Server rechecks the package revision at submission and before Worker start. A change detected during submission returns `409 ATT-SERVER-DRAFT-STALE`; a change detected after job acceptance marks the job `INVALID` with that diagnostic. Validation failures return a top-level `diagnostics` array with safe `code`, `summary`, `field`, and logical `resourceId` values; source paths and parser snippets are omitted. Worker execution receives the same immutable typed values validated for the preview; inline values remain in memory and do not create files under the package root. Existing path-based Debug requests remain supported for compatible clients.
 
-Source-pinned Jobs require an OS-enforced read-only Worker boundary. Before accepting the first such Job after Server startup, the Server probes the boundary against the accepted Package and Config snapshot. If the sandbox is unavailable, admission returns `409 ATT-SOURCE-ISOLATION-UNAVAILABLE` before creating a Job record or queue entry. See the [Server deployment requirements](../../operations/server-deployment.md) for supported hosts.
+Source-pinned Jobs use the accepted Package and Config snapshot through resolved host paths and receive a per-Job output directory. Admission and Worker staging retain source identity, ownership, digest and path-containment checks. Worker and Helper code runs with the Server service account's normal filesystem permissions; this contract is for trusted code and does not provide an OS security boundary or hostile-code isolation. See the [Server deployment requirements](../../operations/server-deployment.md).
 
 ## Target-scoped Quick Load
 

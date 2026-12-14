@@ -1,10 +1,10 @@
-# ATT v4.6.2 quick start
+# ATT v4.7.0 quick start
 
 [中文快速入門](quick-start.zh.md) · [Reference Manual](reference.md) · [Migration matrix](maintenance/native-case-default-package-migration-s12.md)
 
 Maintaining a Package authored with an earlier model? See the [Legacy documentation](legacy/README.md).
 
-This guide follows the Native Case workflow included in ATT 4.6.2. Inline and Excel Native RUN are supported. Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed for Native RUN acceptance. Default Package adoption remains open under [#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413); report acceptance remains open under [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397). Shared-editor deployment evidence remains separate under [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387).
+This guide follows the Native Case workflow included in ATT 4.7.0. Inline and Excel Native RUN are supported. Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is closed for Native RUN acceptance. Default Package adoption remains open under [#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413); report acceptance remains open under [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397). Shared-editor deployment evidence remains separate under [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387).
 
 Native LOAD Case targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) remain deferred. Existing direct LOAD and Debug paths remain supported.
 
@@ -148,7 +148,7 @@ The Excel file `testdata/quick-start-native.xlsx` is a read-only Data Source. Pr
 
 ## Studio Preview (when Server/Studio is available)
 
-With ATT Server and Studio from the 4.6.2 line:
+With ATT Server and Studio from the 4.7.0 line:
 
 1. Open the Default Package in Explorer.
 2. Open or create a `testcase.yaml` under `testcase/`.

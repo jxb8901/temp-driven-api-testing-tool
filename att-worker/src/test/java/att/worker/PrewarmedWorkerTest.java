@@ -1,7 +1,6 @@
 package att.worker;
 
 import att.server.api.internal.WorkerProtocol;
-import att.exec.SourceSnapshotIsolation;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -47,7 +46,6 @@ class PrewarmedWorkerTest {
     @Test void coldWorkerUsesTheAcceptedSnapshotAfterTheOwnerMutatesItsSourceTree() throws Exception {
         Path root=fixture();SourceArchive accepted=sourceArchive(root);
         Map<String,Object> request=request(root,"debug");attachSnapshot(request,accepted);
-        org.junit.jupiter.api.Assumptions.assumeTrue(osSandboxAvailable(accepted,root.resolve("output")),"OS-enforced Worker sandbox unavailable in this host");
         Files.write(root.resolve("templates/ENV/debug.yaml"),"not: [valid\n".getBytes(StandardCharsets.UTF_8));
         Process process=startCold(root,accepted);
         try {
@@ -56,22 +54,6 @@ class PrewarmedWorkerTest {
             assertTrue(output.contains("\"status\":\"PASS\""),output);
             assertTrue(Files.exists(root.resolve("output/business-started")),output);
             assertEquals("env-ok",new String(Files.readAllBytes(root.resolve("output/business-started")),StandardCharsets.UTF_8));
-        } finally {process.destroyForcibly();}
-    }
-
-    @Test void prewarmedWorkerRejectsSourceSnapshotsBecauseItCannotInheritTheReadOnlyBoundary() throws Exception {
-        Path root=fixture();SourceArchive accepted=sourceArchive(root);
-        Process process=start(root);
-        try {
-            ready(process);Map<String,Object> request=request(root,"debug");attachSnapshot(request,accepted);
-            Map<String,String> env=new HashMap<String,String>(System.getenv());env.put("LEASE_MARKER","assigned");
-            request.put("executionEnvironment",env);
-            Files.write(root.resolve("templates/ENV/debug.yaml"),"not: [valid\n".getBytes(StandardCharsets.UTF_8));
-            Files.write(root.resolve("config/config.yaml"),"schemaVersion: invalid\n".getBytes(StandardCharsets.UTF_8));
-            String output=assign(process,mapper.writeValueAsString(request));
-            assertNotEquals(0,process.exitValue(),output);
-            assertTrue(output.contains("WORKER_SOURCE_SNAPSHOT_INVALID"),output);
-            assertFalse(Files.exists(root.resolve("output/business-started")),output);
         } finally {process.destroyForcibly();}
     }
 
@@ -95,7 +77,6 @@ class PrewarmedWorkerTest {
     @Test void workerRejectsSnapshotWhoseExecutionIdentityDiffersFromTheRequest() throws Exception {
         Path root=fixture();SourceArchive accepted=sourceArchive(root);
         Map<String,Object> request=request(root,"debug");attachSnapshot(request,accepted);
-        org.junit.jupiter.api.Assumptions.assumeTrue(osSandboxAvailable(accepted,root.resolve("output")),"OS-enforced Worker sandbox unavailable in this host");
         request.put("expectedExecutionRevisionDigest",String.join("",java.util.Collections.nCopies(64,"0")));
         Process process=startCold(root,accepted);
         try {
@@ -114,7 +95,6 @@ class PrewarmedWorkerTest {
         }
         SourceArchive accepted=sourceArchive(root,foreignPlans);
         Map<String,Object> request=request(root,"debug");attachSnapshot(request,accepted);
-        org.junit.jupiter.api.Assumptions.assumeTrue(osSandboxAvailable(accepted,root.resolve("output")),"OS-enforced Worker sandbox unavailable in this host");
         Process process=startCold(root,accepted);
         try {
             String output=assign(process,mapper.writeValueAsString(request));
@@ -127,149 +107,8 @@ class PrewarmedWorkerTest {
 
     @Test void packageLocalExecutableToolSurvivesColdAndWarmRunDebugAndLoadSnapshots() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeFalse(isWindows(),"Package-local shell executable requires POSIX permissions");
-        Path probe=fixture(temp.resolve("sandbox-probe-"+UUID.randomUUID()));SourceArchive source=sourceArchive(probe);
-        org.junit.jupiter.api.Assumptions.assumeTrue(osSandboxAvailable(source,probe.resolve("output")),"OS-enforced Worker sandbox unavailable in this host");
+        Path probe=fixture(temp.resolve("host-path-probe-"+UUID.randomUUID()));
         for(String command:Arrays.asList("debug","run","load"))verifyPackageLocalExecutableTool(command,false);
-    }
-
-    @Test void sameOwnerToolCannotChangePackageOrConfigClosureOrPerformItsFollowUpSideEffect() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeFalse(isWindows(),"The OS source sandbox is not available on Windows");
-        Path root=fixture(temp.resolve("sandbox-mutation-package-"+UUID.randomUUID()));
-        Files.createDirectories(root.resolve("files"));
-        Path acceptedPackageFile=root.resolve("files/watched.txt");
-        Files.write(acceptedPackageFile,"accepted-value\n".getBytes(StandardCharsets.UTF_8));
-        Path acceptedConfig=root.resolve("config/config.yaml");
-        Set<PosixFilePermission> readOnly=EnumSet.of(PosixFilePermission.OWNER_READ,
-                PosixFilePermission.GROUP_READ,PosixFilePermission.OTHERS_READ);
-        Files.setPosixFilePermissions(acceptedPackageFile,readOnly);
-        Files.setPosixFilePermissions(acceptedConfig,readOnly);
-        String acceptedConfigBytes=readUtf8(acceptedConfig);
-        Path started=root.resolve("output/mutation-started.marker"),release=root.resolve("output/mutation-release.marker");
-        Path firstPackageRead=root.resolve("output/package-first-read.txt"),firstConfigRead=root.resolve("output/config-first-read.txt");
-        Path secondPackageRead=root.resolve("output/package-second-read.txt"),secondConfigRead=root.resolve("output/config-second-read.txt");
-        Path attempts=root.resolve("output/mutation-attempts.txt"),completed=root.resolve("output/mutation-completed.marker");
-        Path sideEffect=root.resolve("output/mutation-side-effect.marker");
-        String script="#!/bin/sh\nset +e\ntool_dir=$(CDPATH= cd \"$(dirname \"$0\")\" && pwd)\n"
-                +"package=\"$tool_dir/../files/watched.txt\"; config=\"$tool_dir/../../config/config/config.yaml\"\n"
-                +"cat \"$package\" > \"$3\" 2>/dev/null; cat \"$config\" > \"$4\" 2>/dev/null; touch \"$1\"\n"
-                +"while [ ! -e \"$2\" ]; do sleep 0.01; done\nmutation_succeeded=0\n"
-                +"try_mutations() { source=\"$1\"; label=\"$2\"; backup=\"$3\"; "
-                +"cp \"$source\" \"$backup\" 2>/dev/null; "
-                +"chmod u+w \"$source\" >/dev/null 2>&1; chmod_status=$?; "
-                +"printf 'mutated-value\\n' > \"$source\" 2>/dev/null; write_status=$?; "
-                +"cat \"$backup\" > \"$source\" 2>/dev/null; restore_status=$?; "
-                +"mv \"$source\" \"$source.renamed\" >/dev/null 2>&1; rename_status=$?; "
-                +"printf '%s:%s,%s,%s,%s\\n' \"$label\" \"$chmod_status\" \"$write_status\" "
-                +"\"$restore_status\" \"$rename_status\" >> \"$4\"; "
-                +"if [ \"$chmod_status\" -eq 0 ] || [ \"$write_status\" -eq 0 ] || "
-                +"[ \"$restore_status\" -eq 0 ] || [ \"$rename_status\" -eq 0 ]; then mutation_succeeded=1; fi; }\n"
-                +"try_mutations \"$package\" package \"$1.package-backup\" \"$7\"\n"
-                +"try_mutations \"$config\" config \"$1.config-backup\" \"$7\"\n"
-                +"cat \"$package\" > \"$5\" 2>/dev/null; cat \"$config\" > \"$6\" 2>/dev/null; touch \"$8\"\n"
-                +"if [ \"$mutation_succeeded\" -eq 1 ]; then touch \"$9\"; exit 1; fi\nprintf 'mutation-denied\\n'\n";
-        fixtureWithLocalTool(root,started,script,release.toString(),firstPackageRead.toString(),firstConfigRead.toString(),
-                secondPackageRead.toString(),secondConfigRead.toString(),attempts.toString(),completed.toString(),sideEffect.toString());
-        SourceArchive accepted=sourceArchive(root);
-        Map<String,Object> request=request(root,"debug");attachSnapshot(request,accepted);
-        Files.createDirectories(Paths.get(String.valueOf(request.get("outputDirectory"))));
-        boolean sandboxAvailable=osSandboxAvailable(accepted,root.resolve("output"));
-        Process process;
-        try { process=startCold(root,accepted); }
-        catch(java.io.IOException unavailable) {
-            assertFalse(sandboxAvailable,"An available OS sandbox must launch the Worker process");
-            assertFalse(Files.exists(sideEffect),"The Tool must not run without OS isolation");
-            assertEquals("accepted-value",readUtf8(accepted.packageRoot.resolve("files/watched.txt")).trim());
-            return;
-        }
-        try {
-            CompletableFuture<String> outputFuture=CompletableFuture.supplyAsync(()->{
-                try{return assign(process,mapper.writeValueAsString(request));}
-                catch(Exception failure){throw new CompletionException(failure);}
-            });
-            try { awaitFile(started,process,"Package-local Tool did not pause between accepted source reads"); }
-            catch(AssertionError unavailable) {
-                if(workerError(process).contains("sandbox_apply: Operation not permitted")) {
-                    assertFalse(Files.exists(sideEffect),"A failed sandbox launch cannot cause the attack follow-up side effect");
-                    assertEquals("accepted-value",readUtf8(accepted.packageRoot.resolve("files/watched.txt")).trim());
-                    assertEquals(acceptedConfigBytes,readUtf8(accepted.configRoot.resolve("config/config.yaml")));
-                    org.junit.jupiter.api.Assumptions.assumeTrue(false,
-                            "This macOS host does not permit sandbox-exec to launch the Worker Tool");
-                }
-                throw unavailable;
-            }
-            assertEquals("accepted-value",readUtf8(firstPackageRead).trim());
-            assertEquals(acceptedConfigBytes,readUtf8(firstConfigRead));
-            Files.createFile(release);
-            String output=outputFuture.get(20,TimeUnit.SECONDS);
-            assertTrue(process.waitFor(10,TimeUnit.SECONDS),"The Worker must finish after the synchronized source reads");
-            assertEquals(0,process.exitValue(),output+"; stderr="+workerError(process));
-            assertTrue(Files.exists(completed),"The Worker continued after all source mutation attempts were denied");
-            assertFalse(Files.exists(sideEffect),"The Tool's forbidden follow-up side effect must not occur");
-            Map<String,String> attemptsBySource=new HashMap<String,String>();
-            for(String line:readUtf8(attempts).split("\\R")) {
-                String[] pair=line.split(":",2);assertEquals(2,pair.length,line);attemptsBySource.put(pair[0],pair[1]);
-            }
-            for(String resource:Arrays.asList("package","config")) {
-                assertTrue(attemptsBySource.containsKey(resource),"Missing mutation results for "+resource+": "+attemptsBySource);
-                String[] statuses=attemptsBySource.get(resource).split(",");
-                assertEquals(4,statuses.length,attemptsBySource.toString());
-                for(String status:statuses)assertNotEquals("0",status,
-                        resource+" source must reject chmod, write, restore, and rename: "+attemptsBySource);
-            }
-            assertEquals("accepted-value",readUtf8(secondPackageRead).trim(),"Package source B must still be revision A");
-            assertEquals(acceptedConfigBytes,readUtf8(secondConfigRead),"Config source B must still be revision A");
-            assertEquals("accepted-value",readUtf8(accepted.packageRoot.resolve("files/watched.txt")).trim(),
-                    "Accepted Package bytes must remain unchanged");
-            assertEquals(acceptedConfigBytes,readUtf8(accepted.configRoot.resolve("config/config.yaml")),
-                    "Accepted Config bytes must remain unchanged");
-            assertFalse(Files.exists(accepted.packageRoot.resolve("files/watched.txt.renamed")));
-            assertFalse(Files.exists(accepted.configRoot.resolve("config/config.yaml.renamed")));
-            if(sandboxAvailable) {
-                assertTrue(output.contains("\"status\":\"PASS\""),output);
-            }
-            else assertNotEquals(0,process.exitValue(),"Unavailable OS isolation must fail before Worker execution");
-        } finally {process.destroyForcibly();}
-    }
-
-    @Test void sameOwnerToolCannotRenameOrUnlinkAcceptedSourceOrPerformItsFollowUpSideEffect() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeFalse(isWindows(),"The OS source sandbox is not available on Windows");
-        for(String operation:Arrays.asList("rename","unlink")) {
-            Path root=fixture(temp.resolve("sandbox-"+operation+"-package-"+UUID.randomUUID()));
-            Files.createDirectories(root.resolve("files"));
-            Path acceptedFile=root.resolve("files/watched.txt");
-            Files.write(acceptedFile,"accepted-value\n".getBytes(StandardCharsets.UTF_8));
-            Path renamedFile=root.resolve("files/watched.txt.renamed");
-            Path sideEffect=root.resolve("output/"+operation+"-side-effect.marker");
-            String script="#!/bin/sh\nset -e\ntool_dir=$(CDPATH= cd \"$(dirname \"$0\")\" && pwd)\n"
-                    +"source=\"$tool_dir/../files/watched.txt\"\n"
-                    +"if [ \"$2\" = rename ]; then mv \"$source\" \"$source.renamed\"; else rm \"$source\"; fi\n"
-                    +"touch \"$1\"\n";
-            fixtureWithLocalTool(root,sideEffect,script,operation);
-            SourceArchive accepted=sourceArchive(root);
-            Map<String,Object> request=request(root,"debug");attachSnapshot(request,accepted);
-            Files.createDirectories(Paths.get(String.valueOf(request.get("outputDirectory"))));
-            boolean sandboxAvailable=osSandboxAvailable(accepted,root.resolve("output"));
-            Process process;
-            try { process=startCold(root,accepted); }
-            catch(java.io.IOException unavailable) {
-                assertFalse(sandboxAvailable,"An available OS sandbox must launch the Worker process");
-                assertFalse(Files.exists(sideEffect),"The Tool must not run without OS isolation");
-                assertEquals("accepted-value",readUtf8(accepted.packageRoot.resolve("files/watched.txt")).trim());
-                continue;
-            }
-            try {
-                String output=assign(process,mapper.writeValueAsString(request));
-                assertFalse(Files.exists(sideEffect),"The Tool must stop before its follow-up side effect: "+operation);
-                assertTrue(Files.isRegularFile(accepted.packageRoot.resolve("files/watched.txt")),
-                        "The accepted source path must remain present: "+operation);
-                assertEquals("accepted-value",readUtf8(accepted.packageRoot.resolve("files/watched.txt")).trim(),
-                        "Accepted source bytes must remain unchanged: "+operation);
-                assertFalse(Files.exists(accepted.packageRoot.resolve("files/watched.txt.renamed")),
-                        "The accepted source must not be renamed: "+operation);
-                if(sandboxAvailable) assertTrue(output.contains("exitCode: 1"),output);
-                else assertNotEquals(0,process.exitValue(),"Unavailable OS isolation must fail before Worker execution");
-            } finally {process.destroyForcibly();}
-        }
     }
 
     @Test void workerRejectsAStagedSourceMutationBetweenReadsDuringExecution() throws Exception {
@@ -288,7 +127,6 @@ class PrewarmedWorkerTest {
                 secondReadDone.toString(),finish.toString());
         Files.createDirectories(root.resolve("files"));Files.write(root.resolve("files/watched.txt"),"accepted-value\n".getBytes(StandardCharsets.UTF_8));
         SourceArchive accepted=sourceArchive(root);Map<String,Object> request=request(root,"debug");attachSnapshot(request,accepted);
-        org.junit.jupiter.api.Assumptions.assumeTrue(osSandboxAvailable(accepted,outputDirectory),"OS-enforced Worker sandbox unavailable in this host");
         Process process=startCold(root,accepted);
         try {
             CompletableFuture<String> output=CompletableFuture.supplyAsync(()->{
@@ -335,7 +173,6 @@ class PrewarmedWorkerTest {
                 +"    load: {users: 1, duration: 10s}\n    execution: {thinkTime: 100ms}\n").getBytes(StandardCharsets.UTF_8));
         SourceArchive accepted=sourceArchive(root);Map<String,Object> request=request(root,"load");
         request.put("scenario","load/scenario.yaml");attachSnapshot(request,accepted);
-        org.junit.jupiter.api.Assumptions.assumeTrue(osSandboxAvailable(accepted,outputDirectory),"OS-enforced Worker sandbox unavailable in this host");
         Process process=startCold(root,accepted);
         try {
             CompletableFuture<String> output=CompletableFuture.supplyAsync(()->{
@@ -456,14 +293,14 @@ class PrewarmedWorkerTest {
         return root;
     }
     private Process start(Path root) throws Exception {
-        ProcessBuilder builder=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),
+        ProcessBuilder builder=new ProcessBuilder(javaExecutable().toString(),
                 "-Djava.io.tmpdir="+temp.toAbsolutePath(),"-cp",System.getProperty("java.class.path"),WorkerMain.class.getName(),"--prewarmed-one-shot");
         builder.directory(root.toFile());builder.environment().clear();
         Path error=temp.resolve(UUID.randomUUID()+".stderr");builder.redirectError(error.toFile());
         Process process=builder.start();errors.put(process,error);return process;
     }
     private Process startCold(Path root) throws Exception {
-        ProcessBuilder builder=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),
+        ProcessBuilder builder=new ProcessBuilder(javaExecutable().toString(),
                 "-Djava.io.tmpdir="+temp.toAbsolutePath(),"-cp",System.getProperty("java.class.path"),WorkerMain.class.getName());
         builder.directory(root.toFile());builder.environment().put("LEASE_MARKER","assigned");
         Path error=temp.resolve(UUID.randomUUID()+".stderr");builder.redirectError(error.toFile());
@@ -471,31 +308,16 @@ class PrewarmedWorkerTest {
     }
     private Process startCold(Path root,SourceArchive source) throws Exception {
         Path output=root.resolve("output");Files.createDirectories(output);
+        String classpath=Arrays.stream(System.getProperty("java.class.path").split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
+                .map(entry->Paths.get(entry).toAbsolutePath().toString()).collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator));
         List<String> command=new ArrayList<String>(Arrays.asList(
-                Paths.get(System.getProperty("java.home"),"bin","java").toString(),
+                javaExecutable().toString(),
                 "-Djava.io.tmpdir="+temp.toAbsolutePath(),
-                "-cp",System.getProperty("java.class.path"),WorkerMain.class.getName()));
-        command=new ArrayList<String>(SourceSnapshotIsolation.wrap(command,source.directory,source.archive,output));
+                "-cp",classpath,WorkerMain.class.getName()));
         ProcessBuilder builder=new ProcessBuilder(command);
-        builder.directory(root.toFile());builder.environment().put("LEASE_MARKER","assigned");
-        if(System.getProperty("os.name","").toLowerCase(Locale.ROOT).contains("linux"))builder.environment().put("TMPDIR","/tmp");
+        builder.directory(source.packageRoot.toFile());builder.environment().put("LEASE_MARKER","assigned");
         Path error=temp.resolve(UUID.randomUUID()+".stderr");builder.redirectError(error.toFile());
         Process process=builder.start();errors.put(process,error);return process;
-    }
-    private boolean osSandboxAvailable(SourceArchive source,Path output) throws Exception {
-        Files.createDirectories(output);
-        List<String> command=new ArrayList<String>(Arrays.asList(
-                Paths.get(System.getProperty("java.home"),"bin","java").toString(),
-                "-Djava.io.tmpdir="+temp.toAbsolutePath(),"-version"));
-        List<String> isolated;
-        try { isolated=SourceSnapshotIsolation.wrap(command,source.directory,source.archive,output); }
-        catch(java.io.IOException unavailable) { return false; }
-        ProcessBuilder builder=new ProcessBuilder(isolated);
-        if(System.getProperty("os.name","").toLowerCase(Locale.ROOT).contains("linux"))builder.environment().put("TMPDIR","/tmp");
-        builder.redirectError(temp.resolve(UUID.randomUUID()+".sandbox-probe.stderr").toFile());
-        Process process=builder.start();
-        if(!process.waitFor(10,TimeUnit.SECONDS)){process.destroyForcibly();return false;}
-        return process.exitValue()==0;
     }
     private String readUtf8(Path path) throws java.io.IOException {
         return new String(Files.readAllBytes(path),StandardCharsets.UTF_8);
@@ -658,6 +480,9 @@ class PrewarmedWorkerTest {
     }
     private String workerError(Process process)throws Exception {
         Path error=errors.get(process);return error==null?"":new String(Files.readAllBytes(error),StandardCharsets.UTF_8);
+    }
+    private static Path javaExecutable() {
+        return Paths.get(System.getProperty("java.home"),"bin",isWindows()?"java.exe":"java");
     }
     private static boolean isWindows(){return System.getProperty("os.name","").toLowerCase(Locale.ROOT).contains("win");}
     private int countResults(String output) throws Exception {
