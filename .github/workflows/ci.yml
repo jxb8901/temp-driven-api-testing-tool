@@ -75,7 +75,7 @@ jobs:
         run: |
           chmod +x scripts/ci-mvn-with-central-retry.sh
           ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-engine,att-cli,att-worker -am \
-            package -DskipTests
+            package -DskipTests -Datt.skipJava8ModuleTests=true
 
       - name: Verify Java 8 modules
         env:
