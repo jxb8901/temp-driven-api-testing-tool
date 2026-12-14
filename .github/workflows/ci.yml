@@ -229,7 +229,23 @@ jobs:
             -Datt.gitCommit="$(git rev-parse HEAD)" \
             -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
             -DforkCount=4 -DreuseForks=false -Dsurefire.timeout=600 -DargLine=-Xmx2g \
-            '-Dtest=**/Test*.java,**/*Test.java,**/*Tests.java,**/*TestCase.java,!ServerRuntimeJobReplayTest,!ArtifactPublicationFaultTest,!AuthenticationIntegrationTest,!ExecutionWorkerSemanticParityTest' \
+            '-Dtest=**/Test*.java,**/*Test.java,**/*Tests.java,**/*TestCase.java,!ServerRuntimeJobReplayTest,!ArtifactPublicationFaultTest,!AuthenticationIntegrationTest,!ExecutionWorkerSemanticParityTest,!JobStoreSourceSnapshotOwnershipTest,!ManagedSourceStartupRecoveryTest' \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+
+      - name: Verify H2 ownership and startup-recovery tests serially
+        # Both suites remained without reports in two parallel CI attempts while
+        # the other Server test classes completed. Run each in a fresh, bounded
+        # JVM after the parallel suite so a stall cannot hide the broader results.
+        env:
+          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
+          ATT_MAVEN_CENTRAL_JITTER_SECONDS: "5"
+          ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
+        run: |
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -T 1 -pl att-worker,att-server -am \
+            -Datt.gitCommit="$(git rev-parse HEAD)" \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
+            -DforkCount=1 -DreuseForks=false -Dsurefire.timeout=300 -DargLine=-Xmx2g \
+            '-Dtest=JobStoreSourceSnapshotOwnershipTest,ManagedSourceStartupRecoveryTest' \
             -Dsurefire.failIfNoSpecifiedTests=false test
 
       - name: Upload Server unit reports on failure
