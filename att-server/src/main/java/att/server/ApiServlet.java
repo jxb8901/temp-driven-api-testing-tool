@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
 @WebServlet(urlPatterns="/api/v1/*",asyncSupported=true)
 public final class ApiServlet extends HttpServlet {
     private static final Pattern RETIRED_CENTRAL_AUTHORING = Pattern.compile(
-            "/configuration/(?:authoring-source|change-sets|source-history)(?:/.*)?");
+            "/configuration/(?:authoring-source|change-sets|source-history|activation-status)(?:/.*)?");
     private static final Pattern RETIRED_PACKAGE_AUTHORING = Pattern.compile(
             "/packages/[^/]+/(authoring-source|native-testcase-preview|change-sets|source-history"
                     + "|package-configuration/(?:drafts|history|rollback)|sut-metrics/(?:resource|drafts))(?:/.*)?");
@@ -173,11 +173,6 @@ public final class ApiServlet extends HttpServlet {
                 if(!requireSutMetricsReadAccess(req,res,requestId,principal))return;
                 Map<String,Object> response=runtime.packageSutMetricsCatalog(segment(path,2),req.getParameter("environment"),principalExact(req),admin);
                 response.put("requestId",requestId);res.setHeader("Cache-Control","private, no-store");json(res,200,response);return;
-            }
-            if("/configuration/activation-status".equals(path)) {
-                if(!requireSystemSettingsWrite(req,res,requestId))return;
-                res.setHeader("Cache-Control","private, no-store");
-                json(res,200,runtime.configurationActivationStatus());return;
             }
             if(path.startsWith("/configuration/")||"/configuration".equals(path)) {
                 if(!requireSharedConfigurationRead(req,res,requestId))return;

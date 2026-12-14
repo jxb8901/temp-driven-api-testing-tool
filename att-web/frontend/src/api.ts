@@ -4,7 +4,7 @@ import type { JobReplay, JobReplayEditorDraft } from "./features/load/types";
 import { ApiError, type ApiEnvelope, type ApiErrorBody, type JobSummary, type LocalAuthUser, type MonitoringJobJournal, type MonitoringSnapshot, type PackageSummary, type ServerVersion } from './types';
 import type {
   AcceptedJob, ConfigurationComparisonQuery, ConfigurationFilePage, ConfigurationResponse, DebugDraftRequest, DraftResponse,
-  DebugFormResponse, EffectiveConfigurationQuery, PackageSutMetricsCatalog, ConfigurationActivationStatus,
+  DebugFormResponse, EffectiveConfigurationQuery, PackageSutMetricsCatalog,
   PackageFileIndexPage, ResourceDetail, ResourceIdentity, SourceProjection, TestdataRecordsResponse,
   ResourcePage, ResourceQuery,
 } from './features/explorer/types';
@@ -541,9 +541,6 @@ export const api = {
   getPackageManifest(packageId: string, view: ManifestView, environment?: string, signal?: AbortSignal, refresh = false): Promise<ManifestProjection> {
     return request('packages/' + encodeURIComponent(packageId) + '/package-configuration/' + view + queryString({ environment, refresh: refresh || undefined }), { signal });
   },
-  getConfigurationActivationStatus(signal?: AbortSignal): Promise<ConfigurationActivationStatus> {
-    return request('configuration/activation-status', { signal });
-  },
   getDeclaredConfiguration(packageId: string, signal?: AbortSignal): Promise<ConfigurationResponse> {
     return request<ConfigurationResponse>((packageId ? 'packages/' + encodeURIComponent(packageId) + '/configuration' : 'configuration') + queryString({ view: 'declared' }), { signal });
   },
@@ -582,7 +579,7 @@ export const api = {
   },
   previewRun(input: RunDefinition, signal?: AbortSignal): Promise<DraftResponse> {
     if (input.target?.type === 'nativeCase' && !nativeCaseRunSupported) {
-      throw new Error('Native Case RUN requires a Server that advertises att-execution/v2. Publish and preview remain available without that capability.');
+      throw new Error('Native Case RUN requires a Server that advertises att-execution/v2.');
     }
     if (input.target?.type === 'nativeSuite' && !nativeSuiteRunSupported) {
       throw new Error('Native Suite RUN requires an ATT Server that advertises att-execution/v2.');

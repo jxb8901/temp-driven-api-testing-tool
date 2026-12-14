@@ -1255,6 +1255,18 @@ class ApiServletIntegratedLimitsTest {
             assertEquals(403,readerWrite.status);
             assertEquals("private, no-store",readerWrite.headers.get("Cache-Control"));
 
+            Captured anonymousActivation=invokeAs(servlet,"GET","/configuration/activation-status",
+                    Collections.emptyMap(),new byte[0],null,Set.of());
+            assertEquals(401,anonymousActivation.status,anonymousActivation.bodyText());
+            Captured userActivation=invokeAs(servlet,"GET","/configuration/activation-status",
+                    Collections.emptyMap(),new byte[0],"alice",Set.of(userRole));
+            assertEquals(403,userActivation.status,userActivation.bodyText());
+            Captured adminActivation=invokeAs(servlet,"GET","/configuration/activation-status",
+                    Collections.emptyMap(),new byte[0],"admin",Set.of(adminRole));
+            assertEquals(410,adminActivation.status,adminActivation.bodyText());
+            assertEquals("ATT-SOURCE-AUTHORING-RETIRED",
+                    ServerRuntime.JSON.readTree(adminActivation.body()).path("error").path("code").asText());
+
             byte[] oversized=new byte[1025];
             Captured oversizedPreview=invokeAs(servlet,"POST","/admin/sut-metrics/profiles/preview",Collections.emptyMap(),oversized,"admin",Set.of(adminRole));
             JsonNode diagnostic=ServerRuntime.JSON.readTree(oversizedPreview.body()).path("diagnostics").path(0);

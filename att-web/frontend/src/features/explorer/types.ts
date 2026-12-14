@@ -329,13 +329,6 @@ export interface PackageSutMetricsCatalog {
   profiles: Array<Record<string, unknown>>;
 }
 
-export interface ConfigurationActivationStatus {
-  state: 'ACTIVE' | 'PENDING' | 'FAILED' | 'UNAVAILABLE';
-  activeRevision?: { revision: string } | null;
-  publishedRevision?: { revision: string } | null;
-  failureCode?: string | null;
-}
-
 /** Operation-level facade implemented by the shared same-origin API module. */
 export interface ExplorerApi {
   listResources(packageId: string, query: ResourceQuery, signal?: AbortSignal): Promise<ResourcePage>;
@@ -343,7 +336,6 @@ export interface ExplorerApi {
   getResource(identity: ResourceIdentity, signal?: AbortSignal): Promise<ResourceDetail>;
   getSafeSource(identity: ResourceIdentity, signal?: AbortSignal): Promise<SourceProjection>;
   getResourceSourceFile?(identity: ResourceIdentity, referenceId: string, signal?: AbortSignal, origin?: string): Promise<SourceProjection>;
-  getConfigurationActivationStatus?(signal?: AbortSignal): Promise<ConfigurationActivationStatus>;
   getDeclaredConfiguration(packageId: string, signal?: AbortSignal): Promise<ConfigurationResponse>;
   getEffectiveConfiguration(packageId: string, query: EffectiveConfigurationQuery, signal?: AbortSignal): Promise<ConfigurationResponse>;
   compareConfiguration(packageId: string, query: ConfigurationComparisonQuery, signal?: AbortSignal): Promise<ConfigurationResponse>;
