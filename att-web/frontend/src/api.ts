@@ -314,44 +314,11 @@ export const api = {
   listSutMetricSources(signal?: AbortSignal): Promise<SutMetricCatalogResponse> {
     return request('sut-metrics/sources', { signal });
   },
-  listSutMetricAcquisitions(signal?: AbortSignal): Promise<SutMetricCatalogResponse> {
-    return request('sut-metrics/metric-sources', { signal });
-  },
-  listSutMetricGroups(signal?: AbortSignal): Promise<SutMetricCatalogResponse> {
-    return request('sut-metrics/groups', { signal });
-  },
-  listSutMetricProfiles(signal?: AbortSignal): Promise<SutMetricCatalogResponse> {
-    return request('sut-metrics/profiles', { signal });
-  },
   getPackageSutMetricsCatalog(packageId: string, environment?: string, signal?: AbortSignal): Promise<PackageSutMetricsCatalog> {
     return request('packages/' + encodeURIComponent(packageId) + '/sut-metrics/catalog' + queryString({ environment }), { signal });
   },
-  saveSutMetricSource(input: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return postJson('admin/sut-metrics/sources', input);
-  },
-  deleteSutMetricSource(id: string): Promise<Record<string, unknown>> {
-    return request('admin/sut-metrics/sources/' + encodeURIComponent(id), { method: 'DELETE' });
-  },
-  saveSutMetricAcquisition(input: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return postJson('admin/sut-metrics/metric-sources', input);
-  },
-  deleteSutMetricAcquisition(id: string): Promise<Record<string, unknown>> {
-    return request('admin/sut-metrics/metric-sources/' + encodeURIComponent(id), { method: 'DELETE' });
-  },
-  saveSutMetricGroup(input: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return postJson('admin/sut-metrics/groups', input);
-  },
-  deleteSutMetricGroup(id: string): Promise<Record<string, unknown>> {
-    return request('admin/sut-metrics/groups/' + encodeURIComponent(id), { method: 'DELETE' });
-  },
   testSutMetricSource(id: string): Promise<Record<string, unknown>> {
     return postJson('admin/sut-metrics/sources/' + encodeURIComponent(id) + '/test', {});
-  },
-  saveSutMetricProfile(input: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return postJson('admin/sut-metrics/profiles', input);
-  },
-  deleteSutMetricProfile(id: string): Promise<Record<string, unknown>> {
-    return request('admin/sut-metrics/profiles/' + encodeURIComponent(id), { method: 'DELETE' });
   },
   previewSutMetricBinding(observability: Record<string, unknown>): Promise<Record<string, unknown>> {
     return postJson('admin/sut-metrics/profiles/preview', { observability });

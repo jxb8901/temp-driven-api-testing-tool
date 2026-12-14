@@ -416,7 +416,6 @@ export interface LoadJobsApi {
 
   listLoadCatalog?(packageId: string, input?: { query?: string; cursor?: string; limit?: number }, signal?: AbortSignal): Promise<LoadCatalogPage>;
   listResources?(packageId: string, query: ResourceQuery, signal?: AbortSignal): Promise<ResourcePage>;
-  listSutMetricProfiles?(signal?: AbortSignal): Promise<{ items: Array<Record<string, unknown>> }>;
   getPackageSutMetricsCatalog?(packageId: string, environment?: string, signal?: AbortSignal): Promise<{
     schemaVersion: string;
     packageId: string;

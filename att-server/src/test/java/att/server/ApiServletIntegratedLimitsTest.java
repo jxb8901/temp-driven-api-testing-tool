@@ -415,7 +415,7 @@ class ApiServletIntegratedLimitsTest {
             assertEquals(200,ownerZip.status);
             Captured ownerWorkbook=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/view/"+sourcePath,Collections.emptyMap(),new byte[0],false);
             assertEquals(200,ownerWorkbook.status);
-            assertEquals("attachment; filename=\\"native-cases.source-workbook.xlsx\\"",ownerWorkbook.headers.get("Content-Disposition"));
+            assertEquals("attachment; filename=\"native-cases.source-workbook.xlsx\"",ownerWorkbook.headers.get("Content-Disposition"));
             assertArrayEquals(sourceWorkbookBytes,ownerWorkbook.body());
 
             Captured legacyEditorZip=invokeAs(servlet,"bob","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
