@@ -43,9 +43,10 @@ class ServerRuntimeJobReplayTest {
                     ServerRuntimeTestSupport.resolvingConfiguration(ProcessBuilder::start,errorFile));
         }
     }
-    private Fixture fixture() throws Exception { return fixture(null,true); }
-    private Fixture fixture(Integer maxConcurrentLoad) throws Exception { return fixture(maxConcurrentLoad,true); }
-    private Fixture fixture(Integer maxConcurrentLoad,boolean sourceEditingEnabled) throws Exception {
+    // Default the legacy source-workbook gate off; only its dedicated compatibility tests opt in.
+    private Fixture fixture() throws Exception { return fixture(null,false); }
+    private Fixture fixture(Integer maxConcurrentLoad) throws Exception { return fixture(maxConcurrentLoad,false); }
+    private Fixture fixture(Integer maxConcurrentLoad,boolean nativeSourceWorkbookEnabled) throws Exception {
         Path root=Files.createDirectories(temp.resolve("unified-package")).toRealPath();
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));Files.createDirectories(root.resolve("templates/SNAPSHOT"));
@@ -79,7 +80,7 @@ class ServerRuntimeJobReplayTest {
         new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",List.of(workbook),null,java.util.Set.of(),false));
         Path server=temp.resolve("unified-server.yaml");
         Path ownerRoot=temp.resolve("owner-package");
-        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: "+sourceEditingEnabled+"}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n"
+        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  packageConfiguration: {sourceEditingEnabled: "+nativeSourceWorkbookEnabled+"}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n"
                 +(maxConcurrentLoad==null?"":"  maxConcurrentLoad: "+maxConcurrentLoad+"\n")
                 +"  queuedLimit: 2\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(root)+", "+ServerRuntimeTestSupport.yaml(ownerRoot)+"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(root)+"\n    owner: "+ServerRuntimeTestSupport.yaml(ownerRoot)+"\n");
         Path libs=Files.createDirectory(temp.resolve("unified-libs"));
@@ -1905,20 +1906,20 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
-    @Test void historicalJobReplayRemainsOperationalWhenLegacySourceEditingFlagIsTrue() throws Exception {
-        Fixture fixture=fixture();
+    @Test void historicalJobReplayRemainsOperationalWhenLegacySourceWorkbookFlagIsEnabled() throws Exception {
+        Fixture fixture=fixture(null,true);
         Files.writeString(fixture.root.resolve("load/smoke.yaml"),replayScenarioYaml());
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
             runtime.store.createAuthUser("admin","Admin","unused","ADMIN","csrf");
             String original=seedHistoricalReplayJob(runtime,"J0000000000000794");
             assertTrue(runtime.config.packageConfiguration.sourceEditingEnabled);
-            assertFalse(runtime.canEditPackageContent("p","alice"),"Job replay access does not grant Package source editing");
+            assertFalse(runtime.canEditPackageContent("p","alice"),"Job replay access does not grant private source-workbook access");
             assertHistoricalReplayOperatorRoutes(runtime,original);
         }
     }
 
-    @Test void historicalJobReplayRemainsOperationalWhenLegacySourceEditingFlagIsFalse() throws Exception {
+    @Test void historicalJobReplayRemainsOperationalWhenLegacySourceWorkbookFlagIsDisabled() throws Exception {
         Fixture fixture=fixture(null,false);
         Files.writeString(fixture.root.resolve("load/smoke.yaml"),replayScenarioYaml());
         try(ServerRuntime runtime=fixture.open()) {
