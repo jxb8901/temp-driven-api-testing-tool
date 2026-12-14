@@ -43,7 +43,7 @@ The call graph below was first recorded against `a040`; current-base changes and
 - `ReadOnlyStudio.test.tsx`, `ConfigurationWorkspace.test.tsx`, `PackageManifestWorkspace.test.tsx`, `ExplorerPage.test.tsx`, plus `tools/ui-acceptance/source-authoring.cjs` and `package-manifest.cjs`.
 - Preserve `ServerRuntimePackageManifestTest` operational-origin cases, `SourceAuthorizationPolicyTest`, `ServerRuntimeSourceWorkbookAuthorizationTest` and Job/Schedule/replay regression coverage.
 
-## Historical current-base review and validation (base `93ce6aa`)
+## Current-base review and validation
 
 The `99d3669` policy extraction adds `CentralSourceSnapshotPolicy.java` and its focused test, and changes `ChangeSetPublisher` to delegate the shared constants and path predicates. `SourceRevisionStore.java:699–770` still calls the compatibility methods; this branch leaves `JobSourceClosureStore` and the current-base managed-source ownership/handoff files untouched.
 
@@ -67,7 +67,7 @@ Run on branch `codex/issue-485-retired-authoring-current`, whose merge commit is
 
 No legacy data cleanup, feature reactivation, production deployment, Phase 3 implementation, merge or formal acceptance is part of this inventory.
 
-## Historical 4D follow-up on PR head `73434cff`
+## 4D follow-up on the current PR candidate
 
 At PR #489 head `73434cffd18bbce0cbd41fa9869d5acfd26a0d9a`, commit `ed9df9003cba0d8ba31ccdbeec0c7a1153473bb2` removes the Worker `authoring-source` dispatch and special raw-native-Testcase serializer. The three old private Worker request fields remain deprecated only to decode older private requests; there is no Worker handler for that action. Authenticated public retirement routes in `ApiServlet` remain, including their 410 behavior.
 
