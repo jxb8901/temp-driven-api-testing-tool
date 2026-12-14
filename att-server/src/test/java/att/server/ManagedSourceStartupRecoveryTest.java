@@ -1,6 +1,7 @@
 package att.server;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
@@ -11,6 +12,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Startup reconstruction and the queue fence over real H2 and the managed-source store. */
+@Timeout(value = 90, unit = TimeUnit.SECONDS)
 class ManagedSourceStartupRecoveryTest {
     private static final Instant NOW = Instant.parse("2026-12-11T23:00:00Z");
     private static final Instant EXPIRY = Instant.parse("2026-12-12T00:00:00Z");
