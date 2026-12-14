@@ -348,19 +348,25 @@ class ServerWarUiIT {
         Path pkg=Files.createDirectories(allowed.resolve("quick"));
         Path template=Files.createDirectories(pkg.resolve("templates/QUICK_SOURCE")).resolve("template.yaml");
         Files.createDirectories(pkg.resolve("testcase"));
-        String templateText="schemaVersion: att-template/v3.6\nname: QUICK_SOURCE\n"
+        String templateAText="schemaVersion: att-template/v3.6\nname: QUICK_SOURCE\n"
                 +"description: Disposable packaged Quick Load source pin\nactions:\n"
-                +"  record: {type: tool, call: \"#{record(marker='quick-load-source-A')}\"}\n";
-        Files.writeString(template,templateText);
+                +"  identify: {type: log, message: quick-load-source-A}\n"
+                +"  hold: {type: tool, call: '#{pause()}'}\n"
+                +"  verify: {type: assert, assert: '#{1 == 2}'}\n";
+        String templateBText=templateAText.replace("quick-load-source-A","quick-load-source-B")
+                .replace("#{1 == 2}","#{1 == 1}");
+        String templateCText=templateBText.replace("quick-load-source-B","quick-load-source-C")
+                .replace("#{1 == 1}","#{1 == 2}");
+        assertTrue(templateAText.contains("assert: '#{1 == 2}'"));
+        assertTrue(templateBText.contains("assert: '#{1 == 1}'"));
+        assertTrue(templateCText.contains("assert: '#{1 == 2}'"));
+        Files.writeString(template,templateAText);
         Path tools=Files.createDirectories(pkg.resolve("tools"));
-        Path recordScript=Files.writeString(tools.resolve("record-source.sh"),
-                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$ATT_CASE_OUTPUT_DIR/quick-load-source.txt\"\nsleep 5\n");
-        recordScript.toFile().setExecutable(true);
-        Files.writeString(tools.resolve("record.yaml"),
-                "schemaVersion: att-tool/v1\nid: record\nname: Record\n"
-                        +"description: Record the selected synthetic source in the Job output\n"
-                        +"command: [./tools/record-source.sh, \"${marker}\"]\n"
-                        +"stdoutFormat: text\narguments:\n  marker: {name: Marker, required: true}\n");
+        Files.writeString(tools.resolve("pause.yaml"),
+                "schemaVersion: att-tool/v1\nid: pause\nname: Pause\n"
+                        +"description: Short local Quick Load lifecycle hold\n"
+                        +"command: [/usr/bin/sleep, '5']\n"
+                        +"stdoutFormat: text\narguments: {}\n");
         copySchemas(pkg);
 
         Path data=temp.resolve("quick-load-source-data");
@@ -394,7 +400,7 @@ class ServerWarUiIT {
             assertEquals("validated",staleDraft.path("liveSourceApproval").path("status").asText(),staleDraft.toString());
             assertEquals(Boolean.FALSE,staleDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
                     "Quick Load source approval remains review-only on the legacy execution path");
-            Files.writeString(template,templateText.replace("quick-load-source-A","quick-load-source-B"));
+            Files.writeString(template,templateBText);
             JsonNode rejected=apiJsonResponse(port,"POST",api+"/jobs/load",auth,origin,
                     Map.of("packageId","quick","draftId",staleDraft.path("draftId").asText()),409);
             assertEquals("ATT-SERVER-DRAFT-STALE",rejected.path("error").path("code").asText(),rejected.toString());
@@ -431,7 +437,7 @@ class ServerWarUiIT {
             assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
                     "Fresh Quick Load admission must bind one durable Job source owner");
 
-            Files.writeString(template,templateText.replace("quick-load-source-A","quick-load-source-C"));
+            Files.writeString(template,templateCText);
             JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
             assertEquals("PASS",terminal.path("status").asText(),terminal.toString());
             JsonNode result=getJson(port,api+"/jobs/"+jobId+"/result",auth);
@@ -439,14 +445,40 @@ class ServerWarUiIT {
             JsonNode archive=awaitArchive(port,api,jobId,auth);
             List<String> artifactPaths=java.util.stream.StreamSupport.stream(archive.path("items").spliterator(),false)
                     .map(item->item.path("path").asText()).toList();
-            assertTrue(artifactPaths.stream().anyMatch(path->path.endsWith("quick-load-source.txt")),
-                    "The supported artifact index must include the synthetic Tool output: "+artifactPaths);
-            String output=readArchiveEntryText(port,api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,"quick-load-source.txt");
-            assertNotNull(output,"Terminal Quick Load must publish its synthetic Tool output");
-            assertTrue(output.contains("quick-load-source-B"),"Worker must run the freshly accepted source: "+output);
-            assertFalse(output.contains("quick-load-source-A"),output);
-            assertFalse(output.contains("quick-load-source-C"),
-                    "A later live Package edit must not change the accepted Quick Load: "+output);
+            JsonNode acceptedLease=sourceLeaseForOwner(leases,"job:"+jobId);
+            assertNotNull(acceptedLease,"The accepted Quick Load must retain an exact durable source lease");
+            Path acceptedSnapshot=Path.of(acceptedLease.path("snapshotArchivePath").asText()).toAbsolutePath().normalize();
+            assertTrue(acceptedSnapshot.startsWith(snapshots.toAbsolutePath().normalize()),acceptedSnapshot.toString());
+            assertEquals(acceptedLease.path("snapshotArchiveSha256").asText(),
+                    sha256(Files.readAllBytes(acceptedSnapshot)),
+                    "The accepted source archive must match its durable lease identity");
+            try(var snapshot=new java.util.zip.ZipFile(acceptedSnapshot.toFile())) {
+                var entry=snapshot.getEntry("package/templates/QUICK_SOURCE/template.yaml");
+                assertNotNull(entry,"The accepted source archive must retain the selected template");
+                String captured;
+                try(var input=snapshot.getInputStream(entry)) {
+                    captured=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+                }
+                assertEquals(templateBText,captured,
+                        "The Worker lease must refer to the validated B source, even after the live edit to C");
+            }
+
+            String workloadSummaryPath=artifactPaths.stream()
+                    .filter(path->path.matches(".*details/v1/workloads/workload-\\d{4}/summary\\.json"))
+                    .findFirst().orElse(null);
+            assertNotNull(workloadSummaryPath,
+                    "The LOAD artifact index must publish its versioned workload summary: "+artifactPaths);
+            String workloadSummaryText=readArchiveEntryText(port,
+                    api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,workloadSummaryPath);
+            assertNotNull(workloadSummaryText,workloadSummaryPath);
+            JsonNode workloadSummary=ServerRuntime.JSON.readTree(workloadSummaryText);
+            JsonNode metrics=workloadSummary.path("workload").path("metrics");
+            assertTrue(metrics.path("success").isNumber()&&metrics.path("success").asLong()>0,
+                    "The accepted B source must produce at least one successful LOAD sample: "+workloadSummary);
+            assertTrue(metrics.path("failure").isNumber(),
+                    "The accepted workload summary must report failures: "+workloadSummary);
+            assertEquals(0,metrics.path("failure").asLong(),
+                    "A/C carry the same-schema failing assertion; only the accepted B source passes: "+workloadSummary);
             long workerPid=active.workerPid();
             long exitDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
             while(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false)
@@ -1106,6 +1138,19 @@ class ServerWarUiIT {
     private static String sha256(byte[] bytes) throws Exception {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
     }
+    private static JsonNode sourceLeaseForOwner(Path leasesDirectory,String expectedOwner) throws Exception {
+        if(!Files.isDirectory(leasesDirectory))return null;
+        try(var files=Files.newDirectoryStream(leasesDirectory,"*.json")) {
+            for(Path file:files) {
+                JsonNode lease=ServerRuntime.JSON.readTree(Files.readString(file));
+                JsonNode owners=lease.path("owners");
+                if(owners.isArray())for(JsonNode owner:owners)
+                    if(expectedOwner.equals(owner.asText()))return lease;
+            }
+        }
+        return null;
+    }
+
 
     private static long countMatchingFiles(Path directory,String glob) throws Exception {
         if(!Files.isDirectory(directory))return 0;

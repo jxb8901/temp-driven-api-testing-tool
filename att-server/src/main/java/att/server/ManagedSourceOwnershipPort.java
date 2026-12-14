@@ -21,13 +21,15 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
     private final String requestSummary;
     private final Clock clock;
     private final boolean loseAcknowledgementAfterH2;
+    @FunctionalInterface interface AfterH2CommitProbe { void reached() throws Exception; }
+    private final AfterH2CommitProbe afterH2CommitProbe;
 
     ManagedSourceOwnershipPort(ManagedSourcePromotionStore store,
                                ManagedSourcePromotionStore.FinalizedCandidate candidate,
                                LiveSourceIdentity.ValidatedExecutionIdentity approval,
                                ResolvedLiveSourceContext context, JobStore jobs, Job job,
                                String requestSummary, Clock clock) {
-        this(store, candidate, approval, context, jobs, job, requestSummary, clock, false);
+        this(store, candidate, approval, context, jobs, job, requestSummary, clock, false, () -> { });
     }
 
     ManagedSourceOwnershipPort(ManagedSourcePromotionStore store,
@@ -35,6 +37,16 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
                                LiveSourceIdentity.ValidatedExecutionIdentity approval,
                                ResolvedLiveSourceContext context, JobStore jobs, Job job,
                                String requestSummary, Clock clock, boolean loseAcknowledgementAfterH2) {
+        this(store, candidate, approval, context, jobs, job, requestSummary, clock,
+                loseAcknowledgementAfterH2, () -> { });
+    }
+
+    ManagedSourceOwnershipPort(ManagedSourcePromotionStore store,
+                               ManagedSourcePromotionStore.FinalizedCandidate candidate,
+                               LiveSourceIdentity.ValidatedExecutionIdentity approval,
+                               ResolvedLiveSourceContext context, JobStore jobs, Job job,
+                               String requestSummary, Clock clock, boolean loseAcknowledgementAfterH2,
+                               AfterH2CommitProbe afterH2CommitProbe) {
         this.store = Objects.requireNonNull(store, "managed source store");
         this.candidate = Objects.requireNonNull(candidate, "finalized candidate");
         this.approval = Objects.requireNonNull(approval, "validated approval");
@@ -44,6 +56,7 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         this.requestSummary = Objects.requireNonNull(requestSummary, "request summary");
         this.clock = Objects.requireNonNull(clock, "trusted clock");
         this.loseAcknowledgementAfterH2 = loseAcknowledgementAfterH2;
+        this.afterH2CommitProbe = Objects.requireNonNull(afterH2CommitProbe, "post-commit probe");
     }
 
     Runnable beforeH2Commit;
@@ -65,6 +78,7 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         try {
             store.acknowledgeOwnership(candidate, approval, context, intent.digest(), clock,
                     new CoordinatorOwnership(exactBinding, commitAndRead, intent));
+            afterH2CommitProbe.reached();
             if (loseAcknowledgementAfterH2)
                 throw new IOException("Managed-source acknowledgement was lost after the H2 commit");
             return new JobSourceOwnershipHandoffCoordinator.SourceAcknowledgement(

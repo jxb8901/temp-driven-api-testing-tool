@@ -174,6 +174,27 @@ class ServerRuntimeUnifiedRunTest {
         workbookApproval(false,true,true,false,true);
     }
 
+    @Test void managedCaseSubmitRetriesLostAcknowledgementAfterH2Commit() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This admission recovery test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true,false,false,"after-h2-commit-before-ack");
+    }
+
+    @Test void managedCaseSubmitTerminalizesAfterOwnedH2BeforeWorkerEnvelopeFailure() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This admission recovery test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true,false,false,"before-worker-envelope");
+    }
+
+    @Test void managedCaseSubmitTerminalizesAfterOwnedH2BeforeEnqueueFailure() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This admission recovery test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true,false,false,"before-worker-enqueue");
+    }
+
     private void workbookApproval(boolean admit,boolean submit) throws Exception {
         workbookApproval(admit,submit,false);
     }
@@ -189,6 +210,12 @@ class ServerRuntimeUnifiedRunTest {
 
     private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
                                   boolean queuedCancellation,boolean expectUnsupportedPlatform) throws Exception {
+        workbookApproval(admit,submit,managedDispatch,queuedCancellation,expectUnsupportedPlatform,null);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
+                                  boolean queuedCancellation,boolean expectUnsupportedPlatform,
+                                  String managedSubmitFaultStage) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
@@ -238,14 +265,15 @@ class ServerRuntimeUnifiedRunTest {
         CountDownLatch firstArtifactPublishEntered=new CountDownLatch(1),releaseFirstArtifactPublish=new CountDownLatch(1);
         java.util.concurrent.atomic.AtomicBoolean countFixtureLaunches=new java.util.concurrent.atomic.AtomicBoolean();
         AtomicInteger workerLaunchAttempts=new AtomicInteger();
+        AtomicBoolean managedSubmitFaultInjected=new AtomicBoolean();
         AtomicInteger artifactPublishAttempts=new AtomicInteger();
-        ServerRuntime.WorkerProcessLauncher processLauncher=queuedCancellation?builder->{
+        ServerRuntime.WorkerProcessLauncher processLauncher=(queuedCancellation||managedSubmitFaultStage!=null)?builder->{
             // Managed admission runs a harmless `java -version` isolation probe.
             // Count only actual WorkerMain launches so the queue-cancel assertion
             // measures dispatch, not the pre-admission boundary probe.
             boolean workerMain=builder.command().stream().anyMatch("att.worker.WorkerMain"::equals);
             int fixtureAttempt=countFixtureLaunches.get()&&workerMain?workerLaunchAttempts.incrementAndGet():0;
-            if(fixtureAttempt==1) {
+            if(queuedCancellation&&fixtureAttempt==1) {
                 firstWorkerLaunchEntered.countDown();
                 try {
                     if(!releaseFirstWorkerLaunch.await(30,TimeUnit.SECONDS))
@@ -360,6 +388,13 @@ class ServerRuntimeUnifiedRunTest {
                     }
                     assertTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
                             "The managed admission identity must contain the exact tested build commit");
+                    if(managedSubmitFaultStage!=null) {
+                        runtime.managedCaseSubmitProbe=(stage,jobId)->{
+                            if(managedSubmitFaultStage.equals(stage)&&managedSubmitFaultInjected.compareAndSet(false,true))
+                                throw new java.io.IOException("Synthetic managed submit failure at "+stage);
+                        };
+                        countFixtureLaunches.set(true);
+                    }
                     if(queuedCancellation) {
                         // Draft creation itself starts an inspection Worker through the same
                         // launcher. Arm the fixture only after that preflight is complete so
@@ -436,7 +471,44 @@ class ServerRuntimeUnifiedRunTest {
                                 "the cancelled managed Job must still not launch after the worker slot opens");
                         return;
                     }
-                    Map<String,Object> accepted=runtime.submitRunDraft(body,"alice","alice");
+                    Map<String,Object> accepted;
+                    if("after-h2-commit-before-ack".equals(managedSubmitFaultStage)) {
+                        accepted=runtime.submitRunDraft(body,"alice","alice");
+                        assertTrue(managedSubmitFaultInjected.get(),
+                                "The synthetic lost acknowledgement must occur after the durable H2 binding");
+                    } else if(managedSubmitFaultStage!=null) {
+                        assertThrows(java.io.IOException.class,()->runtime.submitRunDraft(body,"alice","alice"));
+                        assertTrue(managedSubmitFaultInjected.get(),"The requested submit checkpoint must be reached");
+                        assertEquals(0,workerLaunchAttempts.get(),"A failed managed admission must never launch a Worker");
+                        List<String> failedIds=runtime.store.jobIds(10);
+                        assertEquals(1,failedIds.size(),"The committed owner must remain attached to one terminal Job");
+                        String failedId=failedIds.get(0);
+                        assertEquals("ERROR",runtime.store.get(failedId).get("status"));
+                        JobStore.TerminalReleaseReceipt failedReceipt=null;
+                        long failedReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                        while(System.nanoTime()<failedReleaseDeadline) {
+                            failedReceipt=runtime.store.terminalRunReleaseReceipt(failedId);
+                            if(failedReceipt!=null&&runtime.store.sourceOwnership(failedId).state()
+                                    ==JobSourceSnapshotOwnership.LookupState.RELEASED
+                                    &&!Files.exists(data.resolve("managed-sources/managed")
+                                            .resolve(failedReceipt.binding().source().handle()),
+                                            java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                    &&!Files.exists(data.resolve("managed-sources/metadata")
+                                            .resolve(failedReceipt.binding().source().handle()+".json"),
+                                            java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                            Thread.sleep(20);
+                        }
+                        assertNotNull(failedReceipt,"A durably bound but unqueued Job must terminalize and release safely");
+                        assertEquals("ERROR",failedReceipt.status());
+                        assertEquals(JobStore.TerminalReleaseReason.NEVER_DISPATCHED,failedReceipt.reason());
+                        assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                                runtime.store.sourceOwnership(failedId).state());
+                        assertEquals(0,workerLaunchAttempts.get(),"Admission fault injection must remain before Worker dispatch");
+                        awaitArchivedOutput(runtime,failedId,data.resolve("jobs").resolve(failedId).resolve("output"));
+                        return;
+                    } else {
+                        accepted=runtime.submitRunDraft(body,"alice","alice");
+                    }
                     String jobId=String.valueOf(accepted.get("jobId"));
                     Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
                     assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());

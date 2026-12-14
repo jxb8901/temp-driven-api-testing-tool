@@ -194,6 +194,8 @@ final class ServerRuntime implements AutoCloseable {
     @FunctionalInterface interface CaseCaptureProbe { void inspect(String id,CaseOwnershipStep step) throws Exception; }
     @FunctionalInterface interface CaseOwnershipStep { WorkerRequest record() throws Exception; }
     volatile CaseCaptureProbe beforeValidatedCaseIsolation;
+    @FunctionalInterface interface ManagedCaseSubmitProbe { void reached(String stage,String jobId) throws Exception; }
+    volatile ManagedCaseSubmitProbe managedCaseSubmitProbe = (stage,jobId) -> { };
     private final WorkerProcessLauncher processLauncher;
     private final Clock clock;
     private final long startedAtNanos=System.nanoTime();
@@ -1398,6 +1400,8 @@ final class ServerRuntime implements AutoCloseable {
         JobSourceClosureStore.SourceProvenance sourceProvenance=null;
         JobSourceClosureStore.StagedSourceTrees managedStaged=null;
         boolean managedOwnershipAttempted=false;
+        JobSourceSnapshotOwnership.Binding managedOwnershipBinding=null;
+        String managedAdmissionIntentDigest=null;
         try {
         if(closing)throw new QueueFullException("Server is shutting down");
         ensureRuntimeConfigDispatchable();
@@ -1831,17 +1835,26 @@ final class ServerRuntime implements AutoCloseable {
                     throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
                             "The managed Linux Worker boundary could not be verified; no Job was accepted.",unavailable);
                 }
+                managedOwnershipBinding=new JobSourceSnapshotOwnership.Binding(id,
+                        new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(),candidate.sourceDigest(),
+                                candidate.filePlansSha256(),candidate.filePlansSize()));
+                managedAdmissionIntentDigest=JobStore.prepareSourceOwnershipAdmission(job,summary).digest();
                 managedOwnershipAttempted=true;
                 WorkerRequest managedRequest;
                 try {
                     managedRequest=recordCaseOwnership(job,validatedCase,candidate,summary,
                             JobListIdentity.searchTargets(listDefinition));
                 } catch(Exception failedHandoff) {
-                    try {managedSources.quarantine(candidate);}catch(Exception quarantine){failedHandoff.addSuppressed(quarantine);}
+                    try {
+                        var ownership=store.sourceOwnershipForAdmissionIntent(id,managedAdmissionIntentDigest);
+                        if(ownership.state()==JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED)
+                            managedSources.quarantine(candidate);
+                    } catch(Exception readbackFailure) { failedHandoff.addSuppressed(readbackFailure); }
                     throw failedHandoff;
                 }
                 job.request=managedRequest;
                 persisted=true;
+                managedCaseSubmitProbe.reached("before-worker-enqueue",id);
             } else {
                 store.insert(job,summary,JobListIdentity.searchTargets(listDefinition));persisted=true;
             }
@@ -1865,18 +1878,39 @@ final class ServerRuntime implements AutoCloseable {
                 // its tree: terminalize it and release through the same deferred
                 // never-dispatched path as a queued cancel instead of stranding
                 // OWNED/BOUND until restart. The lease stays with that path.
-                boolean managedOrphan=persisted&&managedOwnershipAttempted&&submittedJob!=null
-                        &&ManagedWorkerSourceResolver.requested(submittedJob.request);
+                boolean managedOwnerConfirmed=false,managedOwnershipUncertain=false;
+                if(managedOwnershipAttempted&&id!=null&&managedOwnershipBinding!=null
+                        &&managedAdmissionIntentDigest!=null) {
+                    try {
+                        var ownership=store.sourceOwnershipForAdmissionIntent(id,managedAdmissionIntentDigest);
+                        if(ownership.state()==JobSourceSnapshotOwnership.LookupState.BOUND)
+                            managedOwnerConfirmed=managedOwnershipBinding.equals(ownership.binding());
+                        else if(ownership.state()==JobSourceSnapshotOwnership.LookupState.RELEASED) {
+                            JobStore.TerminalReleaseReceipt receipt=store.terminalRunReleaseReceipt(id);
+                            managedOwnerConfirmed=receipt!=null&&managedOwnershipBinding.equals(receipt.binding());
+                        }
+                        managedOwnershipUncertain=!managedOwnerConfirmed
+                                &&ownership.state()!=JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED;
+                    } catch(Exception readbackFailure) {
+                        managedOwnershipUncertain=true;failure.addSuppressed(readbackFailure);
+                    }
+                }
+                boolean managedOrphan=managedOwnerConfirmed&&submittedJob!=null;
                 if(id!=null){
                     FutureTask<Void> task=tasks.remove(id);
                     if(task!=null)task.cancel(false);
                     jobs.remove(id);
                     if(managedOrphan){
+                        submittedJob.managedSourceOwnerRecorded=true;
                         leases.put(id,lease);
                         finishQuietly(submittedJob,"ERROR",3,"ATT-MANAGED-SUBMIT-FAILED",
-                                "Managed Job admission failed after ownership was recorded; source cleanup was scheduled");
+                                "Managed Job admission failed after durable ownership; source cleanup was scheduled");
                         scheduleArtifactArchive(id);
                         if(!releaseStoppedWorker(submittedJob,lease))deferWorkerRelease(submittedJob);
+                    } else if(managedOwnershipUncertain) {
+                        leases.remove(id);
+                        logSubmissionFailure(requestId,"job.admission.ownership-uncertain",failure);
+                        // Keep the Job directory and managed candidate until H2 ownership can be reconciled.
                     } else {
                         leases.remove(id);
                         if(persisted&&!managedOwnershipAttempted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
@@ -2165,7 +2199,7 @@ final class ServerRuntime implements AutoCloseable {
         // release queue if the durable release or filesystem cleanup is temporarily
         // unavailable. Unknown process evidence is still quarantined below and cannot
         // authorize source deletion.
-        boolean managedRequested=ManagedWorkerSourceResolver.requested(job.request);
+        boolean managedRequested=job.managedSourceOwnerRecorded||ManagedWorkerSourceResolver.requested(job.request);
         boolean unknownManagedProcess=managedRequested&&job.terminal()
                 &&((job.workerSpawnStartedNanos!=0&&job.processFence==null)
                 ||(job.workerPid!=null&&(job.workerStartTime==null||job.processFence==null
@@ -5000,10 +5034,19 @@ final class ServerRuntime implements AutoCloseable {
         }
         var binding=new JobSourceSnapshotOwnership.Binding(job.id,new JobSourceSnapshotOwnership.FinalizedManagedSource(
                 candidate.handle(),candidate.sourceDigest(),candidate.filePlansSha256(),candidate.filePlansSize()));
-        var port=new ManagedSourceOwnershipPort(managedSources,candidate,approval,input.context(),store,job,summary,clock);
+        var port=new ManagedSourceOwnershipPort(managedSources,candidate,approval,input.context(),store,job,summary,clock,
+                false,()->managedCaseSubmitProbe.reached("after-h2-commit-before-ack",job.id));
+        var intent=JobStore.prepareSourceOwnershipAdmission(job,summary);
         var result=JobSourceOwnershipHandoffCoordinator.recordOwnership(port,store,binding,job,summary,targets);
+        if(result.outcome()!=JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED) {
+            var readback=store.sourceOwnershipForAdmissionIntent(job.id,intent.digest());
+            if(readback.state()==JobSourceSnapshotOwnership.LookupState.BOUND
+                    &&binding.equals(readback.binding()))
+                result=JobSourceOwnershipHandoffCoordinator.recordOwnership(port,store,binding,job,summary,targets);
+        }
         if(result.outcome()!=JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED)
             throw new java.io.IOException("Case source ownership was not acknowledged");
+        managedCaseSubmitProbe.reached("before-worker-envelope",job.id);
         return port.ownedCaseRunRequest();
     }
 
