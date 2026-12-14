@@ -9,12 +9,9 @@ import java.util.Set;
 
 /** Trusted deployment policy; never read from a Package Manifest. */
 final class PackageConfigurationPolicy {
-    /** Legacy gate retained for access to optional private source-workbook artifacts. */
-    final boolean sourceEditingEnabled;
     final Set<String> allowedEnvironments, requireExplicitEnvironments;
 
-    private PackageConfigurationPolicy(boolean enabled, Set<String> allowed, Set<String> explicit) {
-        sourceEditingEnabled=enabled;
+    private PackageConfigurationPolicy(Set<String> allowed, Set<String> explicit) {
         allowedEnvironments=allowed;
         requireExplicitEnvironments=explicit;
     }
@@ -25,10 +22,8 @@ final class PackageConfigurationPolicy {
         for(Object key:values.keySet())if(!Set.of("sourceEditingEnabled","maxDrafts","maxDraftsPerUser","draftTtlSeconds",
                 "maxHistory","allowedEnvironments","requireExplicitEnvironments").contains(key))
             throw new IllegalArgumentException("Unknown server.packageConfiguration field");
-        Object enabled=values.get("sourceEditingEnabled");
-        if(enabled!=null&&!(enabled instanceof Boolean))throw new IllegalArgumentException("sourceEditingEnabled must be boolean");
-        // The draft/history limits are accepted only so existing server YAML remains readable.
-        return new PackageConfigurationPolicy(Boolean.TRUE.equals(enabled),
+        // Retired authoring keys are accepted for legacy YAML but have no runtime effect.
+        return new PackageConfigurationPolicy(
                 names(values.get("allowedEnvironments")),names(values.get("requireExplicitEnvironments")));
     }
 

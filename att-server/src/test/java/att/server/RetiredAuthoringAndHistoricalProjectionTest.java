@@ -33,7 +33,7 @@ class RetiredAuthoringAndHistoricalProjectionTest {
     private static final String URL = "https://example.test/docs";
     @TempDir Path temp;
 
-    @Test void retiredAuthoringRoutesAuthorizeBeforeReturningGoneEvenWhenLegacyFlagsAreEnabled() throws Exception {
+    @Test void retiredAuthoringRoutesStayGoneAndCannotBeReenabledByLegacyFlags() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("retired-packages"));
         Path packageRoot=packageRoot(packages.resolve("p"));
         Path sharedConfig=sharedConfig("retired-runtime");
@@ -42,7 +42,6 @@ class RetiredAuthoringAndHistoricalProjectionTest {
         Path libs=workerLibraries("retired-libs");
         Files.writeString(serverFile,serverYaml(data,sharedConfig,packages,packageRoot,true));
         try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(serverFile),libs.toString())) {
-            assertTrue(runtime.isFormerPackageEditor("p","bob"));
             ApiServlet servlet=servlet(runtime);
 
             assertStatus(servlet,null,Set.of(),"GET","/configuration/authoring-source",
@@ -57,21 +56,21 @@ class RetiredAuthoringAndHistoricalProjectionTest {
             assertStatus(servlet,null,Set.of(),"GET","/packages/p/authoring-source",
                     401,"ATT-SERVER-AUTHENTICATION-REQUIRED");
             assertStatus(servlet,"alice",Set.of(runtime.config.authorization.userRole),
-                    "GET","/packages/p/authoring-source",403,"ATT-PACKAGE-SOURCE-DENIED");
+                    "GET","/packages/p/authoring-source",410,"ATT-SOURCE-AUTHORING-RETIRED");
             assertStatus(servlet,"bob",Set.of(runtime.config.authorization.userRole),
                     "GET","/packages/p/authoring-source",410,"ATT-SOURCE-AUTHORING-RETIRED");
             assertStatus(servlet,"alice",Set.of(runtime.config.authorization.userRole),
                     "GET","/packages/p/source-history",410,"ATT-SOURCE-AUTHORING-RETIRED");
 
-            List<String> packageEditorRoutes=List.of(
+            List<String> retiredPackageRoutes=List.of(
                     "/packages/p/native-testcase-preview","/packages/p/change-sets",
                     "/packages/p/package-configuration/drafts","/packages/p/package-configuration/history",
                     "/packages/p/package-configuration/rollback","/packages/p/sut-metrics/resource",
                     "/packages/p/sut-metrics/drafts","/packages/p/source-history/restore");
-            for(String route:packageEditorRoutes) {
+            for(String route:retiredPackageRoutes) {
                 assertStatus(servlet,null,Set.of(),"GET",route,401,"ATT-SERVER-AUTHENTICATION-REQUIRED");
                 assertStatus(servlet,"alice",Set.of(runtime.config.authorization.userRole),
-                        "GET",route,403,"ATT-PACKAGE-SOURCE-DENIED");
+                        "GET",route,410,"ATT-SOURCE-AUTHORING-RETIRED");
                 assertStatus(servlet,"bob",Set.of(runtime.config.authorization.userRole),
                         "GET",route,410,"ATT-SOURCE-AUTHORING-RETIRED");
             }

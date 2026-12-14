@@ -30,36 +30,6 @@ class ServerRuntimeSourcePolicyCompatibilityTest {
             runtime.auth.createUser("owner","Owner","source compatibility test owner password","USER");
         return runtime;
     }
-    @Test void containerSourceWorkbookAccessStillRequiresTrustedUserCheck() throws Exception {
-        Path allowed=Files.createDirectories(temp.resolve("container-packages"));
-        Path shared=Files.createDirectories(allowed.resolve("fpp-common"));
-        Path admin=Files.createDirectories(allowed.resolve("admin"));
-        Path runtimeConfig=Files.createDirectories(temp.resolve("container-runtime/config")).resolve("config.yaml");
-        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.15\nenvironment: SIT\nenvironments: {SIT: {}}\n");
-        Path serverConfig=temp.resolve("container-server.yaml");
-        Files.writeString(serverConfig,"server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("container-data"))+"\n"
-                +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
-                +"  authenticationRequired: true\n  auth: {mode: container}\n"
-                +"  packageConfiguration: {sourceEditingEnabled: true}\nworkers: {}\npackages:\n"
-                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries:\n"
-                +"    fpp-common:\n      path: "+ServerRuntimeTestSupport.yaml(shared)+"\n      editors: [alice]\n"
-                +"    admin:\n      path: "+ServerRuntimeTestSupport.yaml(admin)+"\n      editors: [admin]\n");
-        Path libs=Files.createDirectories(temp.resolve("container-libs"));
-        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
-            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
-        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
-        try(var runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString())) {
-            assertFalse(runtime.canEditPackageContent("fpp-common","alice"),
-                    "Container identities cannot receive USER capability from isOperationalPrincipal alone");
-            assertFalse(runtime.canEditPackageContent("admin","admin"),
-                    "An ADMIN-only identity matching a Package ID is not an active USER");
-            assertTrue(runtime.withPackageSourceAuthority("alice",login->true,
-                    ()->runtime.canEditPackageContent("fpp-common","alice")));
-            assertFalse(runtime.withPackageSourceAuthority("alice",login->false,
-                    ()->runtime.canEditPackageContent("fpp-common","alice")));
-
-        }
-    }
     @Test void retainsApprovedOriginThroughJobsSchedulesArtifactsReplayAndRestart() throws Exception {
         String jobId,scheduleId;Map<String,Object> approved;
         try(var runtime=runtimeWithPackagePolicy("")) {

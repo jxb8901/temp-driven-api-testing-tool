@@ -9,36 +9,29 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ServerConfigTest {
-    @Test void packageEditorAssignmentsAreOptionalCanonicalAndCompatibleWithExistingRegistryEntries() throws Exception {
+    @Test void legacyPackageEditorAssignmentsAreAcceptedButIgnored() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("editor-packages"));
         Path owner=Files.createDirectory(allowed.resolve("alice"));
         Path shared=Files.createDirectory(allowed.resolve("fpp-common"));
         Path runtime=Files.createDirectories(temp.resolve("editor-runtime")).resolve("config.yaml");
         Files.writeString(runtime,"engine: {}\n");
         Path config=temp.resolve("editor-registry.yaml");
-        String prefix="server:\n  dataDir: "+yaml(temp.resolve("editor-data"))+"\n  runtimeConfigPath: "+yaml(runtime)+"\nworkers: {}\npackages:\n  allowedRoots: ["+yaml(allowed)+"]\n";
-        Files.writeString(config,prefix+"  entries:\n    alice: "+yaml(owner)+"\n    fpp-common:\n      path: "+yaml(shared)+"\n      editors: [bob, alice]\n");
+        String prefix="server:\n  dataDir: "+yaml(temp.resolve("editor-data"))+"\n  runtimeConfigPath: "+yaml(runtime)
+                +"\nworkers: {}\npackages:\n  allowedRoots: ["+yaml(allowed)+"]\n";
+        Files.writeString(config,prefix+"  entries:\n    alice: "+yaml(owner)+"\n    fpp-common:\n"
+                +"      path: "+yaml(shared)+"\n      editors: [not-a-user, alice]\n");
         ServerConfig parsed=ServerConfig.validateReadOnly(config);
-        assertEquals(List.of(),parsed.packageEditors.get("alice"));
-        assertEquals(List.of("alice","bob"),parsed.packageEditors.get("fpp-common"));
+        assertEquals(owner.toRealPath(),parsed.packages.get("alice"));
+        assertEquals(shared.toRealPath(),parsed.packages.get("fpp-common"));
 
-        Files.writeString(config,prefix+"  entries:\n    - id: fpp-common\n      path: "+yaml(shared)+"\n      editors: [alice, bob]\n");
-        assertEquals(List.of("alice","bob"),ServerConfig.validateReadOnly(config).packageEditors.get("fpp-common"),
-                "The list form used by the deployment example retains the same trusted editor contract");
-
-        for(String entry:List.of(
-                "fpp-common:\n      path: "+yaml(shared)+"\n      editors: [Alice]",
-                "fpp-common:\n      path: "+yaml(shared)+"\n      editors: [alice, alice]",
-                "fpp-common:\n      path: "+yaml(shared)+"\n      editors: null",
-                "fpp-common:\n      path: "+yaml(shared)+"\n      editors: ['*']",
-                "fpp-common:\n      path: "+yaml(shared)+"\n      unexpected: true",
-                "fpp-common:\n      editors: [alice]")) {
-            Files.writeString(config,prefix+"  entries:\n    "+entry+"\n");
-            assertThrows(IllegalArgumentException.class,()->ServerConfig.validateReadOnly(config),entry);
-        }
+        Files.writeString(config,prefix+"  entries:\n    - id: fpp-common\n      path: "+yaml(shared)
+                +"\n      editors: null\n");
+        parsed=ServerConfig.validateReadOnly(config);
+        assertEquals(shared.toRealPath(),parsed.packages.get("fpp-common"),
+                "Legacy editor assignments are ignored for both supported registry entry forms");
     }
 
-    @Test void packageSourceWorkbookAndEnvironmentPoliciesRemainParsedAndEnforced() throws Exception {
+    @Test void retiredAuthoringConfigIsIgnoredWhileEnvironmentPoliciesRemainEnforced() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("legacy-policy-packages"));
         Path shared=Files.createDirectory(allowed.resolve("shared"));
         Path file=temp.resolve("legacy-policy-server.yaml");
@@ -51,8 +44,7 @@ class ServerConfigTest {
                 +"      path: "+yaml(shared)+"\n      editors: [alice]\n");
 
         ServerConfig parsed=ServerConfig.load(file);
-        assertTrue(parsed.packageConfiguration.sourceEditingEnabled);
-        assertEquals(List.of("alice"),parsed.packageEditors.get("shared"));
+        assertEquals(shared.toRealPath(),parsed.packages.get("shared"),"Legacy authoring settings do not alter registration");
         assertEquals(Set.of("sit","uat"),parsed.packageConfiguration.allowedEnvironments);
         assertEquals(Set.of("uat"),parsed.packageConfiguration.requireExplicitEnvironments);
 

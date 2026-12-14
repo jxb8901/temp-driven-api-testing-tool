@@ -384,7 +384,7 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
-    @Test void nativeSourceWorkbookArchiveRequiresCurrentPackageEditor() throws Exception {
+    @Test void nativeSourceWorkbookArchiveIsReadableByItsAuthenticatedJobOwner() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("native-source-xlsx-packages"));
         Path packageRoot=createPackage(packages.resolve("alice"));
         Path runtimeConfig=sharedRuntimeConfig("native-source-xlsx-runtime");
@@ -394,7 +394,7 @@ class ApiServletIntegratedLimitsTest {
         String server="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n"
                 +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
                 +"  authenticationRequired: true\n  auth: {mode: local}\n"
-                +"  packageConfiguration: {sourceEditingEnabled: true}\n  inspection: {enabled: true}\nworkers: {}\npackages:\n"
+                +"  packageConfiguration: {sourceEditingEnabled: false}\n  inspection: {enabled: true}\nworkers: {}\npackages:\n"
                 +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(packages)+"]\n  entries:\n"
                 +"    alice:\n      path: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n      editors: [bob]\n";
         try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(Files.writeString(serverFile,server)),libs.toString())) {
@@ -404,93 +404,50 @@ class ApiServletIntegratedLimitsTest {
             String id="J0000000000000791",runId="native-source-download";
             byte[] sourceWorkbookBytes=workbookBytes("Source",true);
             byte[] resultWorkbookBytes=workbookBytes("Cases",false);
-            createScheduledNativeSourceWorkbookFixture(runtime,id,runId,"alice",sourceWorkbookBytes,resultWorkbookBytes);
-            String nonEditorJobId="J0000000000000792",nonEditorRunId="native-source-no-editor";
-            createScheduledNativeSourceWorkbookFixture(runtime,nonEditorJobId,nonEditorRunId,"carol",
+            createNativeSourceWorkbookFixture(runtime,id,runId,"alice",sourceWorkbookBytes,resultWorkbookBytes);
+            String carolJobId="J0000000000000792",carolRunId="native-source-carol";
+            createNativeSourceWorkbookFixture(runtime,carolJobId,carolRunId,"carol",
                     sourceWorkbookBytes,resultWorkbookBytes);
 
             ApiServlet servlet=servlet(runtime);
             String sourcePath=runId+"/"+ArtifactArchive.NATIVE_SOURCE_WORKBOOK_XLSX;
-            Captured editorZip=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,editorZip.status);
-            Captured editorWorkbook=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/view/"+sourcePath,Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,editorWorkbook.status);
-            assertEquals("attachment; filename=\"native-cases.source-workbook.xlsx\"",editorWorkbook.headers.get("Content-Disposition"));
-            assertArrayEquals(sourceWorkbookBytes,editorWorkbook.body());
+            Captured ownerZip=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,ownerZip.status);
+            Captured ownerWorkbook=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/view/"+sourcePath,Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,ownerWorkbook.status);
+            assertEquals("attachment; filename=\\"native-cases.source-workbook.xlsx\\"",ownerWorkbook.headers.get("Content-Disposition"));
+            assertArrayEquals(sourceWorkbookBytes,ownerWorkbook.body());
 
-            Captured nonEditorZip=invokeAs(servlet,"carol","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
-            assertEquals(403,nonEditorZip.status,"A RUN-only USER cannot download an archive containing the source workbook");
-            Captured nonEditorWorkbook=invokeAs(servlet,"carol","GET","/jobs/"+id+"/artifacts/view/"+sourcePath,Collections.emptyMap(),new byte[0],false);
-            assertEquals(403,nonEditorWorkbook.status,"A RUN-only USER cannot download the source workbook entry");
-            Captured nonEditorStandardReport=invokeAs(servlet,"carol","GET","/jobs/"+id+"/artifacts/view/case.log",Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,nonEditorStandardReport.status,"Standard artifacts retain their existing access policy");
-            Captured nonEditorIndex=invokeAs(servlet,"carol","GET","/jobs/"+id+"/artifacts",Collections.emptyMap(),new byte[0],false);
-            assertFalse(new String(nonEditorIndex.body(),StandardCharsets.UTF_8).contains(sourcePath),
-                    "The source-workbook path is not listed after editor access is revoked or absent");
+            Captured legacyEditorZip=invokeAs(servlet,"bob","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
+            assertEquals(403,legacyEditorZip.status,"A legacy Package editor assignment does not grant access to another user's source workbook");
+            Captured legacyEditorWorkbook=invokeAs(servlet,"bob","GET","/jobs/"+id+"/artifacts/view/"+sourcePath,Collections.emptyMap(),new byte[0],false);
+            assertEquals(403,legacyEditorWorkbook.status);
+            Captured otherUserWorkbook=invokeAs(servlet,"carol","GET","/jobs/"+id+"/artifacts/view/"+sourcePath,Collections.emptyMap(),new byte[0],false);
+            assertEquals(403,otherUserWorkbook.status);
+            Captured otherUserReport=invokeAs(servlet,"carol","GET","/jobs/"+id+"/artifacts/view/case.log",Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,otherUserReport.status,"Ordinary reports retain their existing access policy");
+            Captured nonOwnerIndex=invokeAs(servlet,"carol","GET","/jobs/"+id+"/artifacts",Collections.emptyMap(),new byte[0],false);
+            String nonOwnerIndexBody=new String(nonOwnerIndex.body(),StandardCharsets.UTF_8);
+            assertFalse(nonOwnerIndexBody.contains(sourcePath),"Private source workbook paths stay hidden from other Job users");
+            assertTrue(nonOwnerIndexBody.contains("case.log"),"The ordinary artifact index remains available");
 
-            String excludedPath=nonEditorRunId+"/"+ArtifactArchive.NATIVE_SOURCE_WORKBOOK_XLSX;
-            Captured nonEditorJobZip=invokeAs(servlet,"carol","GET","/jobs/"+nonEditorJobId+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,nonEditorJobZip.status,"A non-editor Job still receives ordinary artifacts when its source workbook is omitted at build time");
-            Captured nonEditorJobIndex=invokeAs(servlet,"carol","GET","/jobs/"+nonEditorJobId+"/artifacts",Collections.emptyMap(),new byte[0],false);
-            assertFalse(new String(nonEditorJobIndex.body(),StandardCharsets.UTF_8).contains(excludedPath),
-                    "A source workbook is omitted when the stored Job principal is not a current Package editor");
+            String carolSourcePath=carolRunId+"/"+ArtifactArchive.NATIVE_SOURCE_WORKBOOK_XLSX;
+            Captured carolZip=invokeAs(servlet,"carol","GET","/jobs/"+carolJobId+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,carolZip.status,"The retired false flag does not suppress an authenticated Job owner's report");
+            Captured carolWorkbook=invokeAs(servlet,"carol","GET","/jobs/"+carolJobId+"/artifacts/view/"+carolSourcePath,Collections.emptyMap(),new byte[0],false);
+            assertEquals(200,carolWorkbook.status);
+            assertArrayEquals(sourceWorkbookBytes,carolWorkbook.body());
 
             runtime.auth.disable("alice");
-            assertThrows(ServerRuntime.AuthoringSourceDeniedException.class,()->runtime.openArtifactArchive(id,true,"alice"),
-                    "A revoked editor loses access to the containing archive");
-            assertThrows(ServerRuntime.AuthoringSourceDeniedException.class,()->runtime.archiveEntry(id,sourcePath,"alice"),
-                    "A revoked editor loses access to the individual source workbook");
-            Captured otherCurrentEditorZip=invokeAs(servlet,"bob","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,otherCurrentEditorZip.status,
-                    "Another current editor can read the existing workbook after the original principal is disabled");
-            Captured otherCurrentEditorWorkbook=invokeAs(servlet,"bob","GET","/jobs/"+id+"/artifacts/view/"+sourcePath,Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,otherCurrentEditorWorkbook.status);
-            assertArrayEquals(sourceWorkbookBytes,otherCurrentEditorWorkbook.body());
+            assertThrows(ServerRuntime.PrivateSourceArtifactDeniedException.class,
+                    ()->runtime.openArtifactArchive(id,true,"alice"),
+                    "A disabled originating user loses access to the private source workbook");
+            assertThrows(ServerRuntime.PrivateSourceArtifactDeniedException.class,
+                    ()->runtime.archiveEntry(id,sourcePath,"alice"));
         }
     }
 
-    @Test void nativeSourceWorkbookArchiveIsOmittedWhenLegacyFlagIsFalse() throws Exception {
-        Path packages=Files.createDirectories(temp.resolve("native-source-disabled-packages"));
-        Path packageRoot=createPackage(packages.resolve("alice"));
-        Path runtimeConfig=sharedRuntimeConfig("native-source-disabled-runtime");
-        Path data=temp.resolve("native-source-disabled-data");
-        Path serverFile=temp.resolve("native-source-disabled-server.yaml");
-        Path libs=workerLibraries("native-source-disabled-libs");
-        String server="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n"
-                +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
-                +"  authenticationRequired: true\n  auth: {mode: local}\n"
-                +"  packageConfiguration: {sourceEditingEnabled: false}\n  inspection: {enabled: true}\nworkers: {}\npackages:\n"
-                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(packages)+"]\n  entries:\n"
-                +"    alice:\n      path: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n";
-        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(Files.writeString(serverFile,server)),libs.toString())) {
-            runtime.auth.createUser("alice","Alice","unused Alice password","USER");
-            runtime.auth.createUser("bob","Bob","unused Bob password","USER");
-            String id="J0000000000000793",runId="native-source-disabled";
-            byte[] sourceWorkbookBytes=workbookBytes("Source",true);
-            byte[] resultWorkbookBytes=workbookBytes("Cases",false);
-            createScheduledNativeSourceWorkbookFixture(runtime,id,runId,"alice",sourceWorkbookBytes,resultWorkbookBytes);
-
-            ApiServlet servlet=servlet(runtime);
-            String sourcePath=runId+"/"+ArtifactArchive.NATIVE_SOURCE_WORKBOOK_XLSX;
-            assertFalse(runtime.config.packageConfiguration.sourceEditingEnabled);
-            Captured ownerZip=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/archive.zip",Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,ownerZip.status,"The owner retains ordinary historical artifacts");
-            Captured ownerIndex=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts",Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,ownerIndex.status);
-            assertFalse(new String(ownerIndex.body(),StandardCharsets.UTF_8).contains(sourcePath),
-                    "The legacy flag prevents the private source workbook from appearing in the archive index");
-            for(String requester:List.of("alice","bob")) {
-                Captured sourceWorkbook=invokeAs(servlet,requester,"GET","/jobs/"+id+"/artifacts/view/"+sourcePath,
-                        Collections.emptyMap(),new byte[0],false);
-                assertEquals(403,sourceWorkbook.status,requester+" cannot read the private workbook while the legacy flag is false");
-            }
-            Captured ownerStandardReport=invokeAs(servlet,"alice","GET","/jobs/"+id+"/artifacts/view/case.log",
-                    Collections.emptyMap(),new byte[0],false);
-            assertEquals(200,ownerStandardReport.status,"The flag does not disable ordinary historical artifacts");
-        }
-    }
-
-    private static void createScheduledNativeSourceWorkbookFixture(ServerRuntime runtime,String id,String runId,
+    private static void createNativeSourceWorkbookFixture(ServerRuntime runtime,String id,String runId,
             String principal,byte[] sourceWorkbookBytes,byte[] resultWorkbookBytes) throws Exception {
         Path output=Files.createDirectories(runtime.outputDirectoryForJob(id));
         Files.writeString(output.resolve("case.log"),"ordinary report remains available\n");
@@ -1035,7 +992,7 @@ class ApiServletIntegratedLimitsTest {
             assertEquals("STALE",ServerRuntime.JSON.readTree(packageSourceStale.body()).path("applicability").asText(),
                     "A live Package manifest edit after validation changes its source applicability");
             assertEquals(retainedPackageRevisionState,revisionStoreState(packageRoot),
-                    "Reading validation applicability after a live Package edit must not import the Package into a new revision");
+                    "Reading validation applicability after a live Package source change must not import the Package into a new revision");
 
             ReentrantLock workerLock=inspectionWorkerLock(runtime);workerLock.lock();
             java.util.concurrent.CountDownLatch blockerStarted=new java.util.concurrent.CountDownLatch(1);
@@ -2779,8 +2736,6 @@ class ApiServletIntegratedLimitsTest {
             }
         }
     }
-
-    private static boolean isWindows(){return System.getProperty("os.name","").toLowerCase().contains("win");}
 
     private static Object defaultValue(Class<?> type) {
         if(type==boolean.class)return Boolean.FALSE;

@@ -7077,67 +7077,36 @@ final class ServerRuntime implements AutoCloseable {
     private static Map<String,Object> retainedConfiguration(Map<String,Object> preview) {
         return att.server.api.ConfigurationSnapshot.copy((Map<?,?>)preview.get("configuration"));
     }
-    // Used only to select the response for a retired route, after the live USER-role check.
-    boolean isFormerPackageEditor(String packageId,String loginId) {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        return registry.packages.containsKey(packageId)&&SourceAuthorizationPolicy.canEditPackageContent(
-                config.authenticationRequired,true,packageId,loginId,true,registry.editors.getOrDefault(packageId,List.of()));
+    private boolean isActiveArtifactUser(String loginId) throws Exception {
+        if(!config.authenticationRequired||loginId==null||loginId.isBlank()
+                ||RequestIdentity.ANONYMOUS.equals(loginId))return false;
+        if("local".equals(config.authMode))return isActiveUserOperator(loginId);
+        PackageSourceAuthority authority=packageSourceAuthority.get();
+        return authority!=null&&authority.loginId.equals(loginId)
+                &&authority.activeUserCheck.isActiveUser(loginId);
     }
 
-    boolean canEditPackageContent(String packageId,String loginId) throws Exception {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        if(packageId==null||!registry.packages.containsKey(packageId))return false;
-        boolean activeUser=false;
-        if(config.authenticationRequired&&loginId!=null&&!loginId.isBlank()
-                &&!RequestIdentity.ANONYMOUS.equals(loginId)) {
-            if("local".equals(config.authMode))activeUser=isActiveUserOperator(loginId);
-            else {
-                PackageSourceAuthority authority=packageSourceAuthority.get();
-                // Do not infer USER status from an operational principal. In container auth
-                // modes that predicate intentionally includes ADMIN identities, while package
-                // editing is restricted to an active USER explicitly assigned to this package.
-                activeUser=authority!=null&&authority.loginId.equals(loginId)
-                        &&authority.activeUserCheck.isActiveUser(loginId);
-            }
-        }
-        return SourceAuthorizationPolicy.canEditPackageContent(config.authenticationRequired,
-                config.packageConfiguration.sourceEditingEnabled,packageId,loginId,activeUser,
-                registry.editors.getOrDefault(packageId,List.of()));
-    }
-
-    /**
-     * Source-workbook inclusion runs after the request thread that authorized a manual Job has
-     * ended. In container auth, USER role membership is available only through the live servlet
-     * request, so this path accepts only the server-persisted identity tuple from a manual Job and
-     * rechecks the current package editor policy. Artifact reads still recheck the live requester
-     * role through {@link #withPackageSourceAuthority(String, PackageSourceActiveUserCheck,
-     * PackageSourceAction)}.
-     */
-    boolean canPublishNativeSourceWorkbook(Map<String,Object> storedJob) throws Exception {
-        if(storedJob==null||!config.authenticationRequired||!config.packageConfiguration.sourceEditingEnabled)
-            return false;
-        String packageId=nullableText(storedJob.get("packageId"));
+    private static boolean hasTrustedManualSourceWorkbookOwner(Map<String,Object> storedJob) {
+        if(storedJob==null)return false;
         String principal=nullableText(storedJob.get("principal"));
         String submittedBy=nullableText(storedJob.get("submittedBy"));
         String executionPrincipal=nullableText(storedJob.get("executionPrincipal"));
-        String submissionSource=nullableText(storedJob.get("submissionSource"));
-        if(!"run".equals(storedJob.get("command"))||!"manual".equals(submissionSource)
-                ||principal==null||principal.isBlank()||RequestIdentity.ANONYMOUS.equals(principal)
-                ||!principal.equals(submittedBy)||!principal.equals(executionPrincipal)
-                ||!noText(storedJob.get("originatingScheduleId"))||!noText(storedJob.get("scheduleId"))
-                ||!noText(storedJob.get("scheduleOwner"))||!noText(storedJob.get("triggeredBy")))
-            return false;
+        return "run".equals(storedJob.get("command"))&&"manual".equals(storedJob.get("submissionSource"))
+                &&principal!=null&&!principal.isBlank()&&!RequestIdentity.ANONYMOUS.equals(principal)
+                &&principal.equals(submittedBy)&&principal.equals(executionPrincipal)
+                &&noText(storedJob.get("originatingScheduleId"))&&noText(storedJob.get("scheduleId"))
+                &&noText(storedJob.get("scheduleOwner"))&&noText(storedJob.get("triggeredBy"));
+    }
 
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        if(packageId==null||!registry.packages.containsKey(packageId))return false;
-        if("local".equals(config.authMode))return canEditPackageContent(packageId,principal);
+    boolean canReadNativeSourceWorkbook(Map<String,Object> storedJob,String requester) throws Exception {
+        return config.authenticationRequired&&hasTrustedManualSourceWorkbookOwner(storedJob)
+                &&requester!=null&&requester.equals(nullableText(storedJob.get("principal")))
+                &&isActiveArtifactUser(requester);
+    }
 
-        // In container mode, ServerRuntime records these fields only after ApiServlet's live
-        // authenticated USER-role gate. Re-evaluate the current Package/editor policy here; the
-        // live role is checked again against the requesting user before any private entry is read.
-        return SourceAuthorizationPolicy.canEditPackageContent(config.authenticationRequired,
-                config.packageConfiguration.sourceEditingEnabled,packageId,principal,true,
-                registry.editors.getOrDefault(packageId,List.of()));
+    boolean canPublishNativeSourceWorkbook(Map<String,Object> storedJob) {
+        // Use the accepted Job identity, never the current Package registry or retired editor ACL.
+        return config.authenticationRequired&&hasTrustedManualSourceWorkbookOwner(storedJob);
     }
 
     private static boolean noText(Object value) {
@@ -10114,8 +10083,7 @@ final class ServerRuntime implements AutoCloseable {
                     Map<String,Object> data=ArtifactArchive.verify(archive,false,expectedNativeRunId);
                     long archiveSize=Files.size(archive);
                     List<?> all=(List<?>)data.get("entries");
-                    boolean sourceWorkbookAllowed=requester==null
-                            ||canEditPackageContent(String.valueOf(storedJob.get("packageId")),requester);
+                    boolean sourceWorkbookAllowed=requester==null||canReadNativeSourceWorkbook(storedJob,requester);
                     if(!sourceWorkbookAllowed)all=all.stream().filter(item->!(item instanceof Map<?,?> row)
                             ||!(row.get("path") instanceof String entryPath)
                             ||!isNativeSourceWorkbookEntry(entryPath,expectedNativeRunId)).toList();
@@ -10172,8 +10140,8 @@ final class ServerRuntime implements AutoCloseable {
                 Map<String,Object> storedJob=store.get(id);if(storedJob==null)throw new NotFoundException();
                 String expectedNativeRunId=trustedArtifactRunId(id,storedJob);
                 if(isNativeSourceWorkbookEntry(requested,expectedNativeRunId)
-                        &&!canEditPackageContent(String.valueOf(storedJob.get("packageId")),requester))
-                    throw new AuthoringSourceDeniedException();
+                        &&!canReadNativeSourceWorkbook(storedJob,requester))
+                    throw new PrivateSourceArtifactDeniedException();
             }
             try(ArtifactRead read=openArtifactArchive(id,false)) { return read.verified.read(requested); }
             catch(java.io.FileNotFoundException missing){throw new NotFoundException();}
@@ -10232,8 +10200,8 @@ final class ServerRuntime implements AutoCloseable {
             String archiveState=readArchiveStatus(status).path("state").asText("FAILED");
             if(!"READY".equals(archiveState))throw new ArchiveUnavailableException(archiveState);
             if(requester!=null&&digests&&archiveContainsNativeSourceWorkbook(archive,expectedNativeRunId)
-                    &&!canEditPackageContent(String.valueOf(storedJob.get("packageId")),requester))
-                throw new AuthoringSourceDeniedException();
+                    &&!canReadNativeSourceWorkbook(storedJob,requester))
+                throw new PrivateSourceArtifactDeniedException();
             ArtifactArchive.VerifiedRead verified=null;ArtifactDownload download=null;
             try { if(digests)download=ArtifactDownload.open(archive,null,expectedNativeRunId);else verified=ArtifactArchive.openVerified(archive,false,expectedNativeRunId); }
             catch(Exception invalid){throw new ArchiveUnavailableException("FAILED");}
@@ -10341,16 +10309,10 @@ final class ServerRuntime implements AutoCloseable {
                     archiveStatus(id,"ARCHIVING","");
                     if(!Files.isDirectory(output))throw new java.io.IOException("Worker output is unavailable");
                     cleanupArtifactStaging(archive.getParent());
-                    // Preserve the exact bytes produced by the Engine/Worker; ZIP publication never rewrites them.
-                    boolean allowNativeSourceWorkbook=false;
-                    try {
-                        allowNativeSourceWorkbook=expectedNativeRunId!=null
-                                &&canPublishNativeSourceWorkbook(storedJob);
-                    } catch(Exception unavailable) {
-                        // Optional source-workbook reports fail closed without blocking standard artifacts.
-                        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).fine(
-                                "Native source-workbook report authorization was unavailable for Job "+id);
-                    }
+                    // Preserve exact Engine/Worker report bytes. Source-workbook reports are tied to
+                    // trusted manual Job identity; online Package editor configuration has been retired.
+                    boolean allowNativeSourceWorkbook=expectedNativeRunId!=null
+                            &&canPublishNativeSourceWorkbook(storedJob);
                     artifactPublisher.publish(output,archive,ServerRuntime::validateApprovedArtifactBytes,
                             expectedNativeRunId,allowNativeSourceWorkbook);
                 }
@@ -11240,7 +11202,7 @@ final class ServerRuntime implements AutoCloseable {
     }
     static final class InspectionTimeoutException extends RuntimeException {}
     static final class InspectionResponseTooLargeException extends RuntimeException {}
-    static final class AuthoringSourceDeniedException extends RuntimeException {}
+    static final class PrivateSourceArtifactDeniedException extends RuntimeException {}
     static final class StaleCursorException extends RuntimeException {}
     static final class StaleDraftException extends RuntimeException {}
     static final class DraftCapacityException extends RuntimeException {}
