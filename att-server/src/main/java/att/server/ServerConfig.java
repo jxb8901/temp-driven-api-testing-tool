@@ -189,8 +189,12 @@ public final class ServerConfig {
         if (initializeDataDirectory) {
             if(server.containsKey("centralConfigurationEditingEnabled"))
                 warnRetiredSourceFlag("server.centralConfigurationEditingEnabled");
-            if(rawPackageConfiguration instanceof Map<?,?> values&&values.containsKey("sourceEditingEnabled"))
-                warnRetiredSourceFlag("server.packageConfiguration.sourceEditingEnabled");
+            if(rawPackageConfiguration instanceof Map<?,?> values) {
+                if(values.containsKey("sourceEditingEnabled"))
+                    warnRetiredSourceFlag("server.packageConfiguration.sourceEditingEnabled");
+                for(String key:List.of("maxDrafts","maxDraftsPerUser","draftTtlSeconds","maxHistory"))
+                    if(values.containsKey(key))warnRetiredPackageAuthoringSetting("server.packageConfiguration."+key);
+            }
             privateDirectory(realData);privateDirectory(realData.resolve("db"));privateDirectory(realData.resolve("jobs"));
         }
         return new ServerConfig(configFile,realData,runtimeConfig,java,max,queue,load,stop,retention,heapInitial,heapMax,request,
@@ -203,6 +207,11 @@ public final class ServerConfig {
     private static void warnRetiredSourceFlag(String name) {
         System.getLogger(ServerConfig.class.getName()).log(System.Logger.Level.WARNING,
                 name + " is deprecated and cannot enable online source authoring.");
+    }
+
+    private static void warnRetiredPackageAuthoringSetting(String name) {
+        System.getLogger(ServerConfig.class.getName()).log(System.Logger.Level.WARNING,
+                name + " is deprecated and ignored because Package source authoring has been retired.");
     }
 
     private static String digest(byte[] bytes) throws Exception {
