@@ -95,7 +95,7 @@ class AuthenticationIntegrationTest {
         } finally {tomcat.stop();tomcat.destroy();restore(previousServerConfig);}
     }
 
-    @Test void retiredSourceAuthoringPreservesAuthenticationAndReadContracts() throws Exception {
+    @Test void retiredAuthoringAndActivationRoutesPreserveAuthenticationAndReadContracts() throws Exception {
         previousAttHome=System.getProperty("att.home");Path home=createLocalRuntime();System.setProperty("att.home",home.toString());
         Path packages=Files.createDirectories(temp.resolve("manifest-packages"));Path pkg=Files.createDirectories(packages.resolve("business-folder"));
         Path adminPackage=Files.createDirectories(packages.resolve("admin-business"));
@@ -177,7 +177,8 @@ class AuthenticationIntegrationTest {
                 assertRetired(sendWithCookie(client,port,method,changeSet+"/publish",other.cookie,origin,other.csrf,fixtures));
             }
             for(String route:List.of("/configuration/authoring-source?path=config%2Fconfig.yaml",
-                    "/configuration/source-history","/configuration/source-history/diff","/configuration/change-sets/C1/impact")) {
+                    "/configuration/source-history","/configuration/source-history/diff","/configuration/change-sets/C1/impact",
+                    "/configuration/activation-status")) {
                 assertRetired(sendWithCookie(client,port,"GET",api+route,admin.cookie,null,null,null));
                 assertEquals(403,sendWithCookie(client,port,"GET",api+route,owner.cookie,null,null,null).statusCode());
             }
@@ -186,11 +187,8 @@ class AuthenticationIntegrationTest {
                     "/configuration/change-sets/C1/publish","/configuration/change-sets/C1/discard")) {
                 assertRetired(sendWithCookie(client,port,"POST",api+route,admin.cookie,origin,admin.csrf,fixtures));
             }
-            HttpResponse<String> activationStatus=sendWithCookie(client,port,"GET",
-                    api+"/configuration/activation-status",admin.cookie,null,null,null);
-            assertEquals(200,activationStatus.statusCode(),activationStatus.body());
-            assertTrue(ServerRuntime.JSON.readTree(activationStatus.body()).path("state").isTextual(),
-                    "The protected legacy activation-status response remains available");
+            assertEquals(401,send(client,port,"GET",api+"/configuration/activation-status",null,null,null).statusCode(),
+                    "The retired activation-status route still requires authentication");
             String retired=ownerPackage+"/authoring-source?type=manifest";
             assertEquals(401,send(client,port,"GET",retired,null,null,null).statusCode());
             assertEquals(410,sendWithCookie(client,port,"GET",retired,other.cookie,null,null,null).statusCode(),
