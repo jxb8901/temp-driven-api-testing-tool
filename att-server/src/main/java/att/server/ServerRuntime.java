@@ -204,7 +204,6 @@ final class ServerRuntime implements AutoCloseable {
     private volatile MonitoringSnapshot cachedMonitoringSnapshot;
     private volatile long cachedMonitoringSnapshotAtNanos;
     final MonitoringRequestMetrics monitoringRequests=new MonitoringRequestMetrics();
-    final PackageManifestPublisher manifestPublisher;
     final ChangeSetPublisher changeSetPublisher;
     private ConfigImpactAnalyzer configImpactAnalyzer;
     private ConfigActivationCoordinator configActivationCoordinator;
@@ -345,30 +344,7 @@ final class ServerRuntime implements AutoCloseable {
                 java.time.Duration.ofMillis(PackageRegistry.MAX_OBSERVATION_MILLIS),
                 mutation->{admissionLifecycle.writeLock().lock();try{mutation.run();}finally{admissionLifecycle.writeLock().unlock();}},
                 (previous,next)->invalidateRegistryBoundState());
-        manifestPublisher=new PackageManifestPublisher(config.dataDir,config.packageConfiguration,clock,
-                this::manifestEditableRoot,this::validateManifestCandidate,
-                new PackageManifestPublisher.ResourceValidator() {
-                    @Override public Map<String,Object> validate(String packageId,String actor,String relativePath,
-                                                                  String environment,String source) throws Exception {
-                        return validatePackageMetricResourceCandidate(packageId,actor,relativePath,environment,source,
-                                null,null);
-                    }
-                    @Override public Map<String,Object> validateCandidate(String packageId,String actor,String relativePath,
-                                                                          String environment,String source,
-                                                                          String candidateManifestSource,
-                                                                          String expectedManifestDigest) throws Exception {
-                        return validatePackageMetricResourceCandidate(packageId,actor,relativePath,environment,source,
-                                candidateManifestSource,expectedManifestDigest);
-                    }
-                },
-                new PackageManifestPublisher.Audit() {
-                    @Override public void record(String actor,String action,String packageId,String detail) throws Exception {
-                        store.audit(actor,action,null,packageId,detail);
-                    }
-                    @Override public void recordCommitted(SourceFileTransaction.AuditRecord record) throws Exception {
-                        store.persistSourcePublicationAudit(record);
-                    }
-                },sourceFileTransaction);
+
         ChangeSetCandidateValidator sourceCandidateValidator=new ChangeSetCandidateValidator((packageRoot,configFile,request)->{
             request.packageRoot=packageRoot.toAbsolutePath().normalize().toString();
             request.config=configFile.toAbsolutePath().normalize().toString();
@@ -3441,7 +3417,6 @@ final class ServerRuntime implements AutoCloseable {
             catalogLoadDrafts.clear();scheduleExecutionReviews.clear();replayReviews.clear();
             registryBoundDrafts.clear();
         }
-        manifestPublisher.invalidateDrafts();
         changeSetPublisher.invalidateDrafts();
     }
 
@@ -7486,25 +7461,6 @@ final class ServerRuntime implements AutoCloseable {
     private static Map<String,Object> retainedConfiguration(Map<String,Object> preview) {
         return att.server.api.ConfigurationSnapshot.copy((Map<?,?>)preview.get("configuration"));
     }
-    private Path manifestEditableRoot(String packageId,String principal) throws Exception {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        Path root=registry.packages.get(packageId);
-        if(root==null)throw new PackageManifestPublisher.Missing();
-        if(!canEditPackageContent(packageId,principal)) {
-            store.audit(principal==null?"anonymous":principal,"PACKAGE_MANIFEST_DENIED",null,packageId,"source editing is not authorized");
-            throw new PackageManifestPublisher.Denied();
-        }
-        Path registered=sourceFileTransaction.registeredRoot(ChangeSetPublisher.PACKAGE_SOURCE,packageId);
-        if(root==null||registered==null||!root.equals(registered)
-                ||Files.isSymbolicLink(root)||!Files.isDirectory(root,java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                ||!root.equals(root.toRealPath())
-                ||registry.allowedRoots.stream().noneMatch(root::startsWith))
-            throw new PackageManifestPublisher.Missing();
-        // Manifest publication edits the registered mirror. Workers still read only pinned immutable
-        // Package revisions; pinning here would turn unrelated asset edits into a draft conflict.
-        return root;
-    }
-
     // Used only to select the response for a retired route, after the live USER-role check.
     boolean isFormerPackageEditor(String packageId,String loginId) {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
@@ -7588,22 +7544,6 @@ final class ServerRuntime implements AutoCloseable {
     @FunctionalInterface interface PackageSourceAction<T> { T run() throws Exception; }
     private record PackageSourceAuthority(String loginId,PackageSourceActiveUserCheck activeUserCheck) { }
 
-    private Map<String,Object> validateManifestCandidate(String packageId,String source) throws Exception {
-        if(!config.inspection.enabled)throw new NotFoundException();
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        WorkerRequest request=inspectionRequest(packageId,root,null);
-        request.inspectionType="package-configuration";request.inspectionAction="validate";request.packageManifestSource=source;
-        return executeInspection(root,request);
-    }
-    private Map<String,Object> validatePackageMetricResourceCandidate(String packageId,String actor,String relativePath,
-                                                                        String environment,String source,
-                                                                        String candidateManifestSource,
-                                                                        String expectedManifestDigest) throws Exception {
-        if(!config.inspection.enabled)throw new NotFoundException();
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        return sutMetrics.validatePackageMetricResource(root,packageId,actor,relativePath,environment,source,
-                candidateManifestSource,expectedManifestDigest);
-    }
     Map<String,Object> inspectPackageConfiguration(String packageId,String action,String environment,String principal) throws Exception {
         return inspectPackageConfiguration(packageId,action,environment,principal,false);
     }
@@ -11469,7 +11409,6 @@ final class ServerRuntime implements AutoCloseable {
         interruptValidationExecutions();
         packageRegistry.close();
         if(inspectionWarmup!=null)inspectionWarmup.shutdownNow();
-        manifestPublisher.close();
         changeSetPublisher.close();
         if(executionWorkers!=null)executionWorkers.close();
         if(loadScheduleScheduler!=null)loadScheduleScheduler.close();

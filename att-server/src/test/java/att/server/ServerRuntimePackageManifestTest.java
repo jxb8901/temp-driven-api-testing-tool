@@ -30,25 +30,6 @@ class ServerRuntimePackageManifestTest {
             runtime.auth.createUser("owner","Owner","manifest test owner password","USER");
         return runtime;
     }
-    @Test void stagesPrivateWorkerCandidateAndPublishesOnlyForRegisteredOwner() throws Exception {
-        try(var runtime=runtime("")) {
-            String source="schemaVersion: att-package/v1\ndefaultEnvironment: UAT\n";
-            String before=PackageManifestPublisher.digest(new byte[0]);
-            assertThrows(PackageManifestPublisher.Denied.class,()->runtime.manifestPublisher.stage("owner","alice",source,before));
-            assertThrows(PackageManifestPublisher.Missing.class,()->runtime.manifestPublisher.stage("unknown","unknown",source,before));
-            String id=(String)runtime.manifestPublisher.stage("owner","owner",source,before).get("draftId");
-            assertFalse(Files.exists(pkg.resolve("package.yaml")));
-            Map<String,Object> validated=runtime.manifestPublisher.validate("owner","owner",id);
-            assertFalse(Files.exists(pkg.resolve("package.yaml")));
-            assertEquals("validated",validated.get("state"));
-            runtime.manifestPublisher.review("owner","owner",id);runtime.manifestPublisher.publish("owner","owner",id);
-            assertEquals(source,Files.readString(pkg.resolve("package.yaml")));
-            assertEquals("UAT",runtime.inspectPackageConfiguration("owner","effective",null,"alice").get("environment"));
-            assertEquals(false,runtime.inspectPackageConfiguration("owner","declared",null,"alice").get("canEdit"));
-            assertEquals(false,runtime.inspectPackageConfiguration("owner","declared",null,"owner").get("canEdit"));
-        }
-    }
-
     @Test void legacyContainerPackageAuthorizationStillRequiresTrustedUserCheck() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("container-packages"));
         Path shared=Files.createDirectories(allowed.resolve("fpp-common"));
@@ -79,43 +60,6 @@ class ServerRuntimePackageManifestTest {
 
         }
     }
-    @Test void publishesSmallManifestInLargePackageAndStillFencesDeclaredDependencyChanges() throws Exception {
-        try(var runtime=runtime("")) {
-            Path archive=Files.createDirectories(pkg.resolve("archive"));
-            // Sparse file crosses the previous 256 MiB whole-tree cap without allocating that much disk.
-            try(var file=new java.io.RandomAccessFile(archive.resolve("business-input.bin").toFile(),"rw")) {
-                file.setLength(268435457L);
-            }
-            for(int i=0;i<10001;i++)Files.createFile(archive.resolve("fixture-"+i));
-            Path descriptor=Files.createDirectories(pkg.resolve("testdata")).resolve("base.yaml");
-            Files.writeString(descriptor,"schemaVersion: att-testdata/v1.0\nid: accounts\nrecords: [{id: first}]\n");
-            String source="schemaVersion: att-package/v1\ndefaultEnvironment: UAT\ntestdata: {descriptors: [testdata/base.yaml]}\n";
-            String before=PackageManifestPublisher.digest(new byte[0]);
-            String id=(String)runtime.manifestPublisher.stage("owner","owner",source,before).get("draftId");
-            runtime.manifestPublisher.validate("owner","owner",id);runtime.manifestPublisher.review("owner","owner",id);
-            Files.writeString(archive.resolve("unrelated.yaml"),"changed after review");
-            assertEquals(true,runtime.manifestPublisher.publish("owner","owner",id).get("published"));
-            assertEquals(source,Files.readString(pkg.resolve("package.yaml")));
-            String updated=source+"metadata: {name: Revised}\n";
-            String next=(String)runtime.manifestPublisher.stage("owner","owner",updated,PackageManifestPublisher.digest(source.getBytes(java.nio.charset.StandardCharsets.UTF_8))).get("draftId");
-            runtime.manifestPublisher.validate("owner","owner",next);runtime.manifestPublisher.review("owner","owner",next);
-            Files.writeString(descriptor,"schemaVersion: att-testdata/v1.0\nid: accounts\nrecords: [{id: second}]\n");
-            assertThrows(PackageManifestPublisher.Conflict.class,()->runtime.manifestPublisher.publish("owner","owner",next));
-            assertEquals(source,Files.readString(pkg.resolve("package.yaml")));
-        }
-    }
-    @Test void candidateDescriptorFailureIncludesRegisteredPackageAndSafeDeclaration() throws Exception {
-        try(var runtime=runtime("")) {
-            String source="schemaVersion: att-package/v1\ntestdata: {descriptors: [testdata/missing.yaml]}\n";
-            String id=(String)runtime.manifestPublisher.stage("owner","owner",source,PackageManifestPublisher.digest(new byte[0])).get("draftId");
-            ServerRuntime.DraftValidationException failure=assertThrows(ServerRuntime.DraftValidationException.class,()->runtime.manifestPublisher.validate("owner","owner",id));
-            assertEquals("owner",failure.diagnostics.get(0).get("packageId"));
-            String diagnostics=failure.diagnostics.toString();assertTrue(diagnostics.contains("testdata/missing.yaml"),diagnostics);
-            assertTrue(diagnostics.contains("missing"),diagnostics);assertTrue(diagnostics.contains("Manifest/env"),diagnostics);
-            assertFalse(diagnostics.contains(temp.toString()),diagnostics);assertFalse(Files.exists(pkg.resolve("package.yaml")));
-        }
-    }
-
     @Test void retainsApprovedOriginThroughJobsSchedulesArtifactsReplayAndRestart() throws Exception {
         String jobId,scheduleId;Map<String,Object> approved;
         try(var runtime=runtime("")) {

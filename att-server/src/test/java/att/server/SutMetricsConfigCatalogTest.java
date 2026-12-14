@@ -505,59 +505,6 @@ class SutMetricsConfigCatalogTest {
             assertTrue(maps(snapshot.get("provenance")).stream().anyMatch(item ->
                     "load/sut-metrics/profiles/basic.yaml".equals(item.get("path"))));
 
-            Path metricSourcePath = packageRoot.resolve("load/sut-metrics/sources/app-runtime.yaml");
-            byte[] liveMetricSource = Files.readAllBytes(metricSourcePath);
-            String candidateSource = Files.readString(metricSourcePath).replace("Application CPU", "Candidate CPU");
-            Map<String, Object> validated = service.validatePackageMetricResource(packageRoot, "payments", "alice",
-                    "load/sut-metrics/sources/app-runtime.yaml", "SIT", candidateSource);
-            assertEquals(true, validated.get("valid"));
-            assertEquals(sha256(candidateSource.getBytes(java.nio.charset.StandardCharsets.UTF_8)), validated.get("resourceDigest"));
-            String initialValidationRevision = (String) validated.get("validationRevision");
-            assertTrue(initialValidationRevision.matches("[a-f0-9]{64}"));
-            assertArrayEquals(liveMetricSource, Files.readAllBytes(metricSourcePath),
-                    "Candidate Package resources must be resolved as an overlay without writes.");
-
-            Files.writeString(temp.resolve("config/sut-metrics/prometheus-sit.yaml"), dataSource.formatted("SIT changed"));
-            Map<String, Object> afterGlobalDescriptorChange = service.validatePackageMetricResource(packageRoot, "payments", "alice",
-                    "load/sut-metrics/sources/app-runtime.yaml", "SIT", candidateSource);
-            assertNotEquals(initialValidationRevision, afterGlobalDescriptorChange.get("validationRevision"),
-                    "Validation revision must include referenced Runtime Config Data Source descriptor digests.");
-            assertArrayEquals(liveMetricSource, Files.readAllBytes(metricSourcePath));
-
-            String packageManifest = Files.readString(packageRoot.resolve("package.yaml"));
-            String newResourcePath = "load/sut-metrics/sources/app-memory.yaml";
-            String candidateManifest = packageManifest.replace(
-                    "load/sut-metrics/sources/app-runtime.yaml]",
-                    "load/sut-metrics/sources/app-runtime.yaml, " + newResourcePath + "]");
-            String newResourceSource = Files.readString(metricSourcePath)
-                    .replace("app-runtime", "app-memory").replace("Application CPU", "Application Memory")
-                    .replace("cpu-range", "memory-range").replace("app_cpu", "app_memory")
-                    .replace("id: cpu, title: CPU", "id: memory, title: Memory");
-            Map<String, Object> createValidation = service.validatePackageMetricResource(packageRoot, "payments", "alice",
-                    newResourcePath, "SIT", newResourceSource, candidateManifest,
-                    att.config.PackageConfig.load(packageRoot).digest());
-            assertEquals(sha256(newResourceSource.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                    createValidation.get("resourceDigest"));
-            assertEquals(sha256(candidateManifest.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                    createValidation.get("candidateManifestDigest"));
-            assertFalse(Files.exists(packageRoot.resolve(newResourcePath)));
-            assertEquals(packageManifest, Files.readString(packageRoot.resolve("package.yaml")),
-                    "Detached manifest/resource validation must not activate or write either candidate.");
-            assertThrows(IllegalArgumentException.class, () -> service.validatePackageMetricResource(packageRoot, "payments", "alice",
-                    newResourcePath, "SIT", null, candidateManifest,
-                    att.config.PackageConfig.load(packageRoot).digest()),
-                    "A create candidate without resource bytes must fail closed.");
-            assertThrows(IllegalArgumentException.class, () -> service.validatePackageMetricResource(packageRoot, "payments", "alice",
-                    newResourcePath, "SIT", "schemaVersion: invalid-resource/v1\nid: app-memory\n", candidateManifest,
-                    att.config.PackageConfig.load(packageRoot).digest()),
-                    "A non-matching Metric Source schema must not be activated.");
-            assertFalse(Files.exists(packageRoot.resolve(newResourcePath)));
-            assertEquals(packageManifest, Files.readString(packageRoot.resolve("package.yaml")),
-                    "Rejected source candidates must leave the Package inventory unchanged.");
-            assertThrows(IllegalArgumentException.class, () -> service.validatePackageMetricResource(packageRoot, "payments", "alice",
-                    newResourcePath, "SIT", newResourceSource,
-                    candidateManifest.replace("metadata: {name: Payments}", "metadata: {name: Changed}"),
-                    att.config.PackageConfig.load(packageRoot).digest()));
             assertEquals(0, ((List<?>) service.listMetricSources("alice", false).get("items")).size(),
                     "Package definitions must remain request-scoped and must not mutate the global catalog.");
         }
