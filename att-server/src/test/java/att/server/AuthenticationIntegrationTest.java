@@ -584,10 +584,9 @@ class AuthenticationIntegrationTest {
             String adminBasic="Basic "+Base64.getEncoder().encodeToString("admin:secret".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             String both="Basic "+Base64.getEncoder().encodeToString("both:secret".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             JsonNode packageItems=getJson(port,"/att/api/v1/packages",basic).path("items");
-            boolean editorCanEdit=false;
-            for(JsonNode item:packageItems)if("fpp-common".equals(item.path("packageId").asText()))
-                editorCanEdit=item.path("canEditPackageContent").asBoolean();
-            assertFalse(editorCanEdit,"Legacy editing flags do not advertise editing to a trusted USER editor");
+            assertTrue(packageItems.isArray());
+            for(JsonNode item:packageItems)
+                assertFalse(item.has("canEditPackageContent"),"The retired Package edit capability is absent from the public API");
             assertEquals(410,get(port,"/att/api/v1/packages/fpp-common/authoring-source?type=manifest",basic));
             assertEquals(403,get(port,"/att/api/v1/packages/fpp-common/authoring-source?type=manifest",peerUser),
                     "An authenticated USER without a registry grant cannot read the source");
