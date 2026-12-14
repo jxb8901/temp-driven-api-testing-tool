@@ -50,6 +50,13 @@ jobs:
 
       - name: Install Linux Worker source sandbox
         run: |
+          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
+              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
+              sudo mv "$source" "$source.att-ci-disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install --yes apparmor-profiles bubblewrap
           # Ubuntu 24.04 restricts unprivileged user namespaces by default.
@@ -161,6 +168,13 @@ jobs:
 
       - name: Install Linux Worker source sandbox
         run: |
+          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
+              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
+              sudo mv "$source" "$source.att-ci-disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install --yes apparmor-profiles bubblewrap
           # Ubuntu 24.04 restricts unprivileged user namespaces by default.
@@ -269,6 +283,13 @@ jobs:
 
       - name: Install Linux Worker source sandbox
         run: |
+          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
+              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
+              sudo mv "$source" "$source.att-ci-disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install --yes apparmor-profiles bubblewrap
           # Ubuntu 24.04 restricts unprivileged user namespaces by default.
@@ -350,6 +371,13 @@ jobs:
 
       - name: Install Linux Worker source sandbox
         run: |
+          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
+              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
+              sudo mv "$source" "$source.att-ci-disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install --yes apparmor-profiles bubblewrap
           # Ubuntu 24.04 restricts unprivileged user namespaces by default.
@@ -417,6 +445,13 @@ jobs:
 
       - name: Install Linux Worker source sandbox
         run: |
+          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
+              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
+              sudo mv "$source" "$source.att-ci-disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install --yes apparmor-profiles bubblewrap
           # Ubuntu 24.04 restricts unprivileged user namespaces by default.
@@ -581,6 +616,13 @@ jobs:
 
       - name: Install Linux Worker source sandbox
         run: |
+          # These steps only need Ubuntu packages; the runner's unrelated Microsoft feed can return 403.
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && sudo grep -q 'packages.microsoft.com' "$source"; then
+              echo "Disabling unrelated Microsoft apt feed for this sandbox install: $source"
+              sudo mv "$source" "$source.att-ci-disabled"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install --yes apparmor-profiles bubblewrap
           # Ubuntu 24.04 restricts unprivileged user namespaces by default.
