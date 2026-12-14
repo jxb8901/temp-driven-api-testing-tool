@@ -8,29 +8,29 @@ import java.util.List;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
-class ServerRuntimePackageManifestTest {
+class ServerRuntimeSourcePolicyCompatibilityTest {
     @TempDir Path temp;
     private Path pkg;
-    private ServerRuntime runtime(String policy) throws Exception {
+    private ServerRuntime runtimeWithPackagePolicy(String policy) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("packages"));pkg=Files.createDirectories(allowed.resolve("owner"));
         Path config=Files.createDirectories(temp.resolve("central/config")).resolve("config.yaml");
         Files.writeString(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\nenvironments: {SIT: {}, UAT: {}}\n");
         Path template=Files.createDirectories(pkg.resolve("templates/FORM")).resolve("template.yaml");
-        Files.writeString(template,"schemaVersion: att-template/v3.6\nname: FORM\ndescription: Manifest integration\nactions:\n  log:\n    type: log\n    message: hello\n");
+        Files.writeString(template,"schemaVersion: att-template/v3.6\nname: FORM\ndescription: Accepted source compatibility\nactions:\n  log:\n    type: log\n    message: hello\n");
         Files.createDirectories(pkg.resolve("testcase"));
         Path server=temp.resolve("server.yaml");
         Files.writeString(server,"server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("data"))+"\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(config)+"\n  auth: {mode: local}\n"
-                +"  packageConfiguration:\n    sourceEditingEnabled: true\n"+policy
+                + (policy.isEmpty()?"":"  packageConfiguration:\n"+policy)
                 +"  inlineLoad: {enabled: true}\n  scheduling: {enabled: true}\nworkers: {}\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {owner: "+ServerRuntimeTestSupport.yaml(pkg)+"}\n");
         Path libs=Files.createDirectories(temp.resolve("libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
         ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString());
         if(runtime.store.authUser("owner")==null)
-            runtime.auth.createUser("owner","Owner","manifest test owner password","USER");
+            runtime.auth.createUser("owner","Owner","source compatibility test owner password","USER");
         return runtime;
     }
-    @Test void legacyContainerPackageAuthorizationStillRequiresTrustedUserCheck() throws Exception {
+    @Test void containerSourceWorkbookAccessStillRequiresTrustedUserCheck() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("container-packages"));
         Path shared=Files.createDirectories(allowed.resolve("fpp-common"));
         Path admin=Files.createDirectories(allowed.resolve("admin"));
@@ -62,7 +62,7 @@ class ServerRuntimePackageManifestTest {
     }
     @Test void retainsApprovedOriginThroughJobsSchedulesArtifactsReplayAndRestart() throws Exception {
         String jobId,scheduleId;Map<String,Object> approved;
-        try(var runtime=runtime("")) {
+        try(var runtime=runtimeWithPackagePolicy("")) {
             Files.writeString(pkg.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: UAT\n");
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","owner");body.put("model","virtualUsers");
             body.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));
@@ -72,7 +72,7 @@ class ServerRuntimePackageManifestTest {
             assertEquals("package",approved.get("environmentOrigin"));assertEquals("UAT",approved.get("environment"));
             assertEquals("owner",approved.get("packageId"));assertNotNull(approved.get("packageRevision"));
             assertFalse(approved.toString().contains(temp.toString()));
-            var scheduleRequest=ServerRuntime.JSON.valueToTree(Map.of("name","Pinned Manifest","packageId","owner","draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false));
+            var scheduleRequest=ServerRuntime.JSON.valueToTree(Map.of("name","Pinned source","packageId","owner","draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false));
             LoadSchedule schedule=runtime.createLoadSchedule(scheduleRequest,"owner");scheduleId=schedule.id;
             assertEquals(approved,schedule.configuration);
             var submitted=runtime.submitQuickLoadDraft(ServerRuntime.JSON.valueToTree(Map.of("packageId","owner","draftId",draft.get("draftId"))),"owner");
@@ -97,7 +97,7 @@ class ServerRuntimePackageManifestTest {
             var forged=ServerRuntime.JSON.createObjectNode();forged.put("packageId","owner");forged.set("configurationProvenance",ServerRuntime.JSON.valueToTree(approved));
             assertThrows(IllegalArgumentException.class,()->runtime.submit("debug",forged,"owner"));
         }
-        try(var reopened=runtime("")) {
+        try(var reopened=runtimeWithPackagePolicy("")) {
             assertEquals(approved,reopened.jobRecord(jobId).get("configuration"));
             assertEquals(approved,reopened.loadSchedule(scheduleId).configuration);
             assertEquals(approved,reopened.jobReplay(jobId,"owner").get("configuration"));
@@ -130,7 +130,7 @@ class ServerRuntimePackageManifestTest {
     }
 
     @Test void pinsResolvedEnvironmentAndRejectsImplicitRestrictedDefaultsBeforeTargetValidation() throws Exception {
-        try(var runtime=runtime("    allowedEnvironments: [SIT, UAT]\n    requireExplicitEnvironments: [UAT]\n")) {
+        try(var runtime=runtimeWithPackagePolicy("    allowedEnvironments: [SIT, UAT]\n    requireExplicitEnvironments: [UAT]\n")) {
             Files.writeString(pkg.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: SIT\n");
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","owner");body.put("model","virtualUsers");
             body.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));

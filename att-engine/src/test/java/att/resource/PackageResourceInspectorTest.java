@@ -521,7 +521,7 @@ class PackageResourceInspectorTest {
     }
 
     @Test void incidentalLargeAndNumerousFilesDoNotAffectPackageSourceOrResourceInspection() throws Exception {
-        Path root=packageWithTemplate("incidental-source-files","PAYMENT","description: scoped authoring inputs");
+        Path root=packageWithTemplate("incidental-source-files","PAYMENT","description: scoped Package source inputs");
         Path artifacts=Files.createDirectories(root.resolve("artifacts"));
         Path archive=artifacts.resolve("unreferenced-archive.bin");
         // Sparse file: test the 256 MiB regression without allocating/writing 300 MiB.
@@ -541,11 +541,11 @@ class PackageResourceInspectorTest {
             assertEquals(executionBefore,inspector.executionRevisionDigest());
             assertEquals(list.get("revisionDigest"),inspector.inspect("list","template",null,null,0,10).get("revisionDigest"));
             assertEquals(sourceBefore,inspector.sourceRevisionDigests(null).get("packageSourceRevision"),
-                    "Unindexed binary data and VCS object churn cannot alter authoring identity");
+                    "Unindexed binary data and VCS object churn cannot alter Package source revision identity");
             writeUtf8(root.resolve("templates/PAYMENT/template.yaml"),
                     templateYaml("PAYMENT","description: modified indexed source"));
             assertNotEquals(sourceBefore,inspector.sourceRevisionDigests(null).get("packageSourceRevision"),
-                    "An actual indexed template edit must invalidate Package authoring identity");
+                    "An actual indexed template edit must invalidate the Package source revision");
         }
     }
 
@@ -573,7 +573,7 @@ class PackageResourceInspectorTest {
         try(PackageResourceInspector inspector=new PackageResourceInspector(root,shared,"SIT",Collections.<String>emptyList(),65536,262144)) {
             changed=inspector.packageSourceRevisionDigest();
         }
-        assertNotEquals(originalSit,changed,"An inactive Environment's declared Testdata source must still invalidate Package authoring identity");
+        assertNotEquals(originalSit,changed,"An inactive Environment's declared Testdata source must still invalidate the Package source revision");
     }
 
     @Test void packageSourceRevisionIgnoresSharedConfigAndEngineOnlyChanges() throws Exception {

@@ -2331,6 +2331,7 @@ class ServerRuntimeJobReplayTest {
         String scenario="schemaVersion: att-load/v1.9\nworkloads:\n  - id: smoke\n    target: {type: template, id: SIMPLE}\n    load: {users: 1, duration: 5s}\n"
                 +"observability:\n  schemaVersion: att-load-observability/v1\n  collections:\n    - profile: business-tool\n      scope: job\n  collection: {mode: post-run, before: 1m, after: 1s, step: 15s}\n  livePreview: {enabled: false}\n";
         Files.writeString(fixture.ownerRoot.resolve("load/smoke.yaml"),scenario);
+        writeSutMetricsConfig(fixture,false,packageToolMetricSource(),packageToolProfile());
         Path changedPackageFile=fixture.ownerRoot.resolve("templates/BAD/template.yaml");
         String originalTemplate=Files.readString(changedPackageFile);
         try(ServerRuntime runtime=fixture.open()) {
