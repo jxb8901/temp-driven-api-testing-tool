@@ -533,6 +533,59 @@ class ManagedSourceStartupRecoveryTest {
         }
     }
 
+    @Test void periodicCleanupKeepsInFlightAdmissionAndStillReclaimsAbandonedCandidate() throws Exception {
+        Fixture fixture = fixture(temp.resolve("inflight"));
+        var approval = approval(fixture, runDefinition());
+        Path storeRoot = temp.resolve("inflight-store");
+        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(storeRoot);
+        ManagedSourcePromotionStore.FinalizedCandidate live;
+        try (JobSourceClosureStore.StagedSourceTrees staged = JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval, fixture.context, store.stagingParent(), Clock.fixed(NOW, ZoneOffset.UTC))) {
+            live = store.promoteForAdmission(JOB_ID, staged, approval, fixture.context, Clock.fixed(NOW, ZoneOffset.UTC));
+        }
+        Path liveTree = storeRoot.resolve("managed").resolve(live.handle());
+        Path liveManifest = storeRoot.resolve("metadata").resolve(live.handle() + ".json");
+        ServerConfig config = config("inflight");
+        try (JobStore jobs = new JobStore(config)) {
+            var retained = store.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, retained.size());
+            assertTrue(retained.get(0).diagnostic().contains("admission is still in progress"),
+                    retained.get(0).diagnostic());
+            assertEquals(ManagedSourcePromotionStore.State.PENDING_DB, store.inspect(live.handle()).state());
+            assertTrue(Files.exists(liveTree), "periodic cleanup must keep a live pre-H2 candidate");
+            assertTrue(Files.exists(liveManifest), "periodic cleanup must keep the live admission record");
+
+            store.endAdmission(live);
+            var reclaimed = store.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, reclaimed.size());
+            assertTrue(reclaimed.get(0).diagnostic().contains("H2 confirmed no Job owner"),
+                    reclaimed.get(0).diagnostic());
+            assertFalse(Files.exists(liveTree), "an abandoned candidate remains reclaimable after admission ends");
+            assertFalse(Files.exists(liveManifest), "abandoned recovery metadata is removed after its tree");
+        }
+
+        Path restartRoot = temp.resolve("inflight-restart-store");
+        ManagedSourcePromotionStore crashed = new ManagedSourcePromotionStore(restartRoot);
+        ManagedSourcePromotionStore.FinalizedCandidate abandoned;
+        try (JobSourceClosureStore.StagedSourceTrees staged = JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval, fixture.context, crashed.stagingParent(), Clock.fixed(NOW, ZoneOffset.UTC))) {
+            abandoned = crashed.promoteForAdmission(JOB_ID, staged, approval, fixture.context,
+                    Clock.fixed(NOW, ZoneOffset.UTC));
+        }
+        Path abandonedTree = restartRoot.resolve("managed").resolve(abandoned.handle());
+        Path abandonedManifest = restartRoot.resolve("metadata").resolve(abandoned.handle() + ".json");
+        ServerConfig restartConfig = config("inflight-restart");
+        try (JobStore jobs = new JobStore(restartConfig)) {
+            ManagedSourcePromotionStore restarted = new ManagedSourcePromotionStore(restartRoot);
+            var recovered = restarted.reconcileStartup(new ManagedSourceStartupOwnership(jobs));
+            assertEquals(1, recovered.size());
+            assertFalse(Files.exists(abandonedTree),
+                    "startup after a crashed admission must still reclaim the never-owned tree");
+            assertFalse(Files.exists(abandonedManifest),
+                    "startup after a crashed admission must still reclaim the never-owned manifest");
+        }
+    }
+
     @Test void pendingCandidateWithoutAJobRowIsCleanedAfterH2ConfirmsAbsence() throws Exception {
         Fixture fixture = fixture(temp.resolve("pending"));
         var approval = approval(fixture, runDefinition());

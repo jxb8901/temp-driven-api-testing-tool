@@ -196,6 +196,94 @@ class ServerRuntimeUnifiedRunTest {
         workbookApproval(false,true,true,false,false,"before-worker-enqueue");
     }
 
+    @Test void managedCaseSubmitKeepsPendingTreeWhenPeriodicCleanupRunsBeforeH2() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This admission race test needs the supported Linux Worker isolation boundary");
+        Path allowed=Files.createDirectories(temp.resolve("admission-race-packages"));
+        Path root=Files.createDirectories(allowed.resolve("p"));
+        Files.createDirectories(root.resolve("testcase"));
+        Files.createDirectories(root.resolve("templates/SIMPLE"));
+        Path runtimeConfig=Files.createDirectories(temp.resolve("admission-race-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Admission race fixture\n"
+                        +"actions:\n  show: {type: log, message: once}\n");
+        Path workbook=root.resolve("testcase/cases.xlsx");
+        writeCaseWorkbook(workbook,List.of("C1"));
+        Files.writeString(root.resolve("testcase/cases.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n  sheet: default=Cases\n"
+                        +"  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n    template: Template\n    required: true\n");
+        new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",
+                List.of(workbook),null,java.util.Set.of(),false));
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path data=temp.resolve("admission-race-data");
+        Path server=temp.resolve("admission-race-server.yaml");
+        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  auth: {mode: local}\n  inspection: {enabled: true, timeoutMs: 30000}\n"
+                +"  scheduling: {enabled: true}\n"
+                +"  managedSourceDispatch: {enabled: true, packageIds: [p]}\n"
+                +"workers: {maxConcurrent: 1, queuedLimit: 2}\n"
+                +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
+                +"  entries: {p: "+ServerRuntimeTestSupport.yaml(root)+"}\n");
+        Path libs=Files.createDirectory(temp.resolve("admission-race-libs"));
+        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
+            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+
+        CountDownLatch beforeH2=new CountDownLatch(1);
+        CountDownLatch releaseAdmission=new CountDownLatch(1);
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString());
+                AutoCloseable release=releaseAdmission::countDown) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            assertTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
+                    "The managed admission identity must contain the exact tested build commit");
+            JsonNode definition=ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                    +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C1\"]}}");
+            Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
+            assertEquals("validated",ServerRuntime.JSON.valueToTree(draft).at("/liveSourceApproval/status").asText());
+            runtime.managedCaseSubmitProbe=(stage,jobId)->{
+                if(!"before-h2-ownership".equals(stage))return;
+                beforeH2.countDown();
+                if(!releaseAdmission.await(30,TimeUnit.SECONDS))
+                    throw new java.io.IOException("Timed out waiting to release managed admission before H2 commit");
+            };
+            var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",draft.get("draftId")));
+            FutureTask<Map<String,Object>> submit=new FutureTask<>(()->runtime.submitRunDraft(body,"alice","alice"));
+            Thread admission=new Thread(submit,"managed-admission-race");
+            admission.start();
+            assertTrue(beforeH2.await(30,TimeUnit.SECONDS),
+                    "Managed admission must reach the pre-H2 checkpoint");
+            assertTrue(runtime.store.jobIds(10).isEmpty(),
+                    "The latch must hold admission before the durable Job row exists");
+            Path managed=data.resolve("managed-sources/managed");
+            Path metadata=data.resolve("managed-sources/metadata");
+            List<Path> pendingTrees;
+            try(var entries=Files.list(managed)) {
+                pendingTrees=entries.filter(path->Files.isDirectory(path,java.nio.file.LinkOption.NOFOLLOW_LINKS)).toList();
+            }
+            assertEquals(1,pendingTrees.size(),"Promotion must publish exactly one pending managed tree");
+            Path pendingTree=pendingTrees.get(0);
+            Path pendingManifest=metadata.resolve(pendingTree.getFileName()+".json");
+            assertTrue(Files.isRegularFile(pendingManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            runtime.reconcileManagedSourceCleanup();
+            assertTrue(Files.isDirectory(pendingTree,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "Periodic cleanup must not remove a live pre-H2 managed tree");
+            assertTrue(Files.isRegularFile(pendingManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "Periodic cleanup must not remove a live pre-H2 recovery record");
+            assertTrue(runtime.store.jobIds(10).isEmpty());
+            releaseAdmission.countDown();
+            Map<String,Object> accepted=submit.get(30,TimeUnit.SECONDS);
+            String jobId=String.valueOf(accepted.get("jobId"));
+            Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
+            assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());
+        }
+    }
+
     private void workbookApproval(boolean admit,boolean submit) throws Exception {
         workbookApproval(admit,submit,false);
     }

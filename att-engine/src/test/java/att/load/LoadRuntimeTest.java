@@ -275,7 +275,11 @@ class LoadRuntimeTest {
 
     @Test void resourcePoolIsBoundedAndClassifiesBorrowTimeout() throws Exception {
         AtomicInteger created = new AtomicInteger(); AtomicInteger closed = new AtomicInteger();
-        LoadResourcePool<Object> pool = new LoadResourcePool<Object>(1, 5L, () -> { created.incrementAndGet(); return new Object(); }, value -> closed.incrementAndGet());
+        // Creation runs on a separate worker. A 5 ms budget can expire before that
+        // first create finishes on a loaded runner, so the successful borrow needs a
+        // budget that covers scheduling delay. The second borrow still waits for this
+        // timeout while the only resource stays leased.
+        LoadResourcePool<Object> pool = new LoadResourcePool<Object>(1, 1_000L, () -> { created.incrementAndGet(); return new Object(); }, value -> closed.incrementAndGet());
         LoadResourcePool<Object>.Lease first = pool.borrow();
         assertThrows(LoadResourcePool.PoolTimeoutException.class, pool::borrow);
         assertEquals(1, pool.total()); assertEquals(1, pool.timeoutCount());
