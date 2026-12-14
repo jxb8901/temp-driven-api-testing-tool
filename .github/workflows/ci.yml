@@ -214,7 +214,8 @@ jobs:
         # remain sequential. Four long process/replay/fault classes run in the
         # sibling job so the rest of the unit suite does not queue behind them.
         # Both jobs together include every test class and assertion exactly once.
-        # ubuntu-24.04 has 4 vCPUs. Four forks keep the suite within its memory budget.
+        # Keep Maven module execution serial so four Surefire forks do not multiply
+        # across concurrently running modules; ubuntu-24.04 has 4 vCPUs.
         # Each test JVM is capped so four forks plus their Worker processes fit
         # in the runner without raising the job timeout.
         env:
@@ -224,15 +225,15 @@ jobs:
           ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
         run: |
           chmod +x scripts/ci-mvn-with-central-retry.sh
-          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -T 1C -pl att-worker,att-server -am \
+          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -U -T 1 -pl att-worker,att-server -am \
             -Datt.gitCommit="$(git rev-parse HEAD)" \
             -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
-            -DforkCount=4 -DreuseForks=false -DargLine=-Xmx2g \
+            -DforkCount=4 -DreuseForks=false -Dsurefire.timeout=600 -DargLine=-Xmx2g \
             '-Dtest=**/Test*.java,**/*Test.java,**/*Tests.java,**/*TestCase.java,!ServerRuntimeJobReplayTest,!ArtifactPublicationFaultTest,!AuthenticationIntegrationTest,!ExecutionWorkerSemanticParityTest' \
             -Dsurefire.failIfNoSpecifiedTests=false test
 
       - name: Upload Server unit reports on failure
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: surefire-reports-server-unit-${{ github.run_id }}
