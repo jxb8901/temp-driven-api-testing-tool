@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Startup reconstruction and the queue fence over real H2 and the managed-source store. */
 class ManagedSourceStartupRecoveryTest {
@@ -255,6 +256,16 @@ class ManagedSourceStartupRecoveryTest {
             assertTrue(jobs.releaseSuccessfulRunSource(job, persistedSummary));
             assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED, jobs.sourceOwnership(job.id).state());
             assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, candidateStore, job.id));
+            assertFalse(jobs.managedSourceCleanupComplete(JOB_ID));
+            assertTrue(jobs.storageCandidates().stream().noneMatch(row -> JOB_ID.equals(row.get("jobId"))),
+                    "automatic quota eviction must not claim a Job with outstanding managed files");
+            assertFalse(jobs.markDeleting(JOB_ID, Instant.parse("9999-12-31T23:59:59Z")),
+                    "retention claims must wait for physical managed-source cleanup");
+            assertFalse(jobs.markManualDeleting(JOB_ID, "cleanup-retry-test"),
+                    "manual deletion must keep the durable cleanup receipt available");
+            assertThrows(IllegalStateException.class, () -> jobs.deleteJob(JOB_ID));
+            assertThrows(IllegalStateException.class,
+                    () -> jobs.deleteJobWithAudit(JOB_ID, "cleanup-retry-test", "JOB_DELETE", "DELETED"));
 
             // Recreate the last durable cleanup phase and a partially removed source tree.
             assertTrue(Files.deleteIfExists(tree.resolve("package/templates/use.yaml")));
@@ -313,6 +324,13 @@ class ManagedSourceStartupRecoveryTest {
             assertTrue(restartedAgain.reconcileStartup(new ManagedSourceStartupOwnership(reopenedAgain)).isEmpty());
             assertEquals("PASS", reopenedAgain.get(JOB_ID).get("status"));
             assertTrue(Files.exists(temp.resolve("release-retry/package/templates/use.yaml")));
+            assertTrue(reopenedAgain.managedSourceCleanupComplete(JOB_ID),
+                    "history becomes eligible only after tree and manifest are absent");
+            assertTrue(reopenedAgain.storageCandidates().stream().anyMatch(row -> JOB_ID.equals(row.get("jobId"))),
+                    "ordinary quota history deletion resumes after cleanup");
+            assertTrue(reopenedAgain.markManualDeleting(JOB_ID, "cleanup-retry-test"));
+            reopenedAgain.deleteJobWithAudit(JOB_ID, "cleanup-retry-test", "JOB_DELETE", "DELETED");
+            assertFalse(reopenedAgain.jobRowExists(JOB_ID));
         }
     }
 

@@ -75,6 +75,8 @@ final class JobStore implements AutoCloseable {
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_release_status VARCHAR(24)");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_release_exit_code INT");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_released_at VARCHAR(40)");
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_cleanup_complete BOOLEAN DEFAULT FALSE NOT NULL");
+            s.execute("UPDATE jobs SET managed_source_cleanup_complete=TRUE WHERE COALESCE(request_summary,'') NOT LIKE '%\"sourceSnapshotOwnership\"%'");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS att_version VARCHAR(32) DEFAULT 'unknown' NOT NULL");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS performance_json CLOB");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS archive_metrics_json CLOB");
@@ -274,13 +276,13 @@ final class JobStore implements AutoCloseable {
         try(Connection c=connect()) {
             c.setAutoCommit(false);
             try {
-                try(PreparedStatement p=c.prepareStatement("INSERT INTO jobs(job_id,command,package_id,principal,status,created_at,att_version,request_summary,schedule_occurrence_id,execution_spec,replay_unavailable,rerun_of_job_id,replay_intent,replay_owner,originating_schedule_id,target_identity,target_sort,target_group,environment,submission_source,schedule_owner,execution_principal,submitted_by,triggered_by,load_report_recovery,load_report_publication_pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                try(PreparedStatement p=c.prepareStatement("INSERT INTO jobs(job_id,command,package_id,principal,status,created_at,att_version,request_summary,schedule_occurrence_id,execution_spec,replay_unavailable,rerun_of_job_id,replay_intent,replay_owner,originating_schedule_id,target_identity,target_sort,target_group,environment,submission_source,schedule_owner,execution_principal,submitted_by,triggered_by,load_report_recovery,load_report_publication_pending,managed_source_cleanup_complete) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                     p.setString(1,job.id);p.setString(2,job.command);p.setString(3,job.packageId);p.setString(4,job.principal);p.setString(5,job.status);p.setString(6,job.createdAt.toString());p.setString(7,ServerBuildInfo.PRODUCT);p.setString(8,summary);p.setString(9,job.scheduleOccurrenceId);p.setString(10,job.executionSpec);p.setString(11,job.replayUnavailable);p.setString(12,job.rerunOfJobId);p.setString(13,job.replayIntent);p.setString(14,job.replayOwner);p.setString(15,job.originatingScheduleId);
                     var metadata=ServerRuntime.JSON.readTree(summary);var identity=metadata.path("targetIdentity");
                     p.setString(16,identity.isObject()?identity.toString():null);
                     p.setString(17,identity.hasNonNull("type")?identity.path("type").asText()+" · "+identity.path("id").asText():"Unknown target");
                     p.setString(18,identity.path("signature").asText("legacy"));p.setString(19,metadata.path("environment").asText(""));
-                    p.setString(20,job.submissionSource);p.setString(21,job.scheduleOwner);p.setString(22,job.executionPrincipal);p.setString(23,job.submittedBy);p.setString(24,job.triggeredBy);p.setBoolean(25,false);p.setBoolean(26,false);p.executeUpdate();
+                    p.setString(20,job.submissionSource);p.setString(21,job.scheduleOwner);p.setString(22,job.executionPrincipal);p.setString(23,job.submittedBy);p.setString(24,job.triggeredBy);p.setBoolean(25,false);p.setBoolean(26,false);p.setBoolean(27,!metadata.has("sourceSnapshotOwnership"));p.executeUpdate();
                 }
                 writeSearchTargets(c,job.id,targets);
                 if(job.replayIntent!=null)try(PreparedStatement p=c.prepareStatement("INSERT INTO job_replay_intents(principal,intent_id,source_job_id,job_id,expires_at) VALUES(?,?,?,?,?)")) {
@@ -1668,7 +1670,7 @@ final class JobStore implements AutoCloseable {
     }
     synchronized List<String> expiredJobIds(Instant before) throws Exception {
         List<String> ids=new ArrayList<>();
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT job_id FROM jobs WHERE pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND (retention_state IS NULL OR retention_state='') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND finished_at < ? ORDER BY finished_at LIMIT 500")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT job_id FROM jobs WHERE pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND (retention_state IS NULL OR retention_state='') AND managed_source_cleanup_complete=TRUE AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND finished_at < ? ORDER BY finished_at LIMIT 500")) {
             p.setString(1,before.toString());try(ResultSet r=p.executeQuery()){while(r.next())ids.add(r.getString(1));}
         }
         return ids;
@@ -1753,7 +1755,7 @@ final class JobStore implements AutoCloseable {
         return markDeleting(id, finishedAtOrBefore, null);
     }
     synchronized boolean markDeleting(String id, Instant finishedAtOrBefore, Long bytes) throws Exception {
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING', retention_bytes=? WHERE job_id=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND finished_at<=? AND (retention_state IS NULL OR retention_state='')")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING', retention_bytes=? WHERE job_id=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND finished_at<=? AND managed_source_cleanup_complete=TRUE AND (retention_state IS NULL OR retention_state='')")) {
             if(bytes==null||bytes<0)p.setNull(1,java.sql.Types.BIGINT);else p.setLong(1,bytes);
             p.setString(2,id);p.setString(3,finishedAtOrBefore.toString());return p.executeUpdate()==1;
         }
@@ -1781,7 +1783,7 @@ final class JobStore implements AutoCloseable {
         }
     }
     synchronized boolean markManualDeleting(String id,String actor) throws Exception {
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING',retention_actor=? WHERE job_id=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND (retention_state IS NULL OR retention_state='')")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING',retention_actor=? WHERE job_id=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND managed_source_cleanup_complete=TRUE AND (retention_state IS NULL OR retention_state='')")) {
             p.setString(1,bounded(actor,256));p.setString(2,id);return p.executeUpdate()==1;
         }
     }
@@ -1820,7 +1822,7 @@ final class JobStore implements AutoCloseable {
     }
     synchronized List<String> requestedDeletionIds(long before) throws Exception {
         List<String> ids=new ArrayList<>();
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT job_id FROM jobs WHERE retention_state='DELETE_REQUESTED' AND delete_requested_at<=? ORDER BY delete_requested_at,job_id LIMIT 100")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT job_id FROM jobs WHERE retention_state='DELETE_REQUESTED' AND managed_source_cleanup_complete=TRUE AND delete_requested_at<=? ORDER BY delete_requested_at,job_id LIMIT 100")) {
             p.setLong(1,before);try(ResultSet r=p.executeQuery()){while(r.next())ids.add(r.getString(1));}
         }return ids;
     }
@@ -1828,7 +1830,7 @@ final class JobStore implements AutoCloseable {
         try(Connection c=connect()) {
             c.setAutoCommit(false);
             try {
-                try(PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING' WHERE job_id=? AND retention_state='DELETE_REQUESTED' AND delete_requested_at<=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL")) {
+                try(PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING' WHERE job_id=? AND retention_state='DELETE_REQUESTED' AND delete_requested_at<=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND managed_source_cleanup_complete=TRUE")) {
                     p.setString(1,id);p.setLong(2,before);if(p.executeUpdate()!=1){c.rollback();return false;}
                 }
                 try(PreparedStatement p=c.prepareStatement("INSERT INTO audit(principal,action,job_id,created_at,outcome) SELECT COALESCE(retention_actor,'system:job-retention'),'JOB_DELETE_CLAIM',job_id,?,'CLAIMED' FROM jobs WHERE job_id=?")) {
@@ -1860,7 +1862,7 @@ final class JobStore implements AutoCloseable {
     }
     synchronized List<String> deletingJobIds() throws Exception {
         List<String> ids=new ArrayList<>();
-        try(Connection c=connect();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT job_id FROM jobs WHERE retention_state='DELETING' ORDER BY job_id LIMIT 200")) {
+        try(Connection c=connect();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT job_id FROM jobs WHERE retention_state='DELETING' AND managed_source_cleanup_complete=TRUE ORDER BY job_id LIMIT 200")) {
             while(r.next()) ids.add(r.getString(1));
         }
         return ids;
@@ -1872,7 +1874,7 @@ final class JobStore implements AutoCloseable {
     synchronized List<Map<String,Object>> storageCandidates(String afterFinishedAt, String afterJobId) throws Exception {
         List<Map<String,Object>> rows=new ArrayList<>();
         boolean page=afterFinishedAt!=null&&afterJobId!=null;
-        String sql="SELECT job_id,finished_at,command,status,artifact_recovery,worker_quarantined,pinned FROM jobs WHERE status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND (retention_state IS NULL OR retention_state='') AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load')"
+        String sql="SELECT job_id,finished_at,command,status,artifact_recovery,worker_quarantined,pinned FROM jobs WHERE status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND (retention_state IS NULL OR retention_state='') AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND managed_source_cleanup_complete=TRUE AND (load_report_publication_pending=FALSE OR command<>'load')"
                 +(page?" AND (finished_at>? OR (finished_at=? AND job_id>?))":"")
                 +" ORDER BY finished_at ASC, job_id ASC LIMIT "+storageCandidatePage;
         try(Connection c=connect();PreparedStatement p=c.prepareStatement(sql)) {
@@ -1888,6 +1890,38 @@ final class JobStore implements AutoCloseable {
         }
         return rows;
     }
+    synchronized boolean managedSourceCleanupComplete(String jobId) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "SELECT managed_source_cleanup_complete FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);try(ResultSet r=p.executeQuery()){return r.next()&&r.getBoolean(1);}
+        }
+    }
+    synchronized List<String> managedSourceCleanupPendingIds() throws Exception {
+        List<String> ids=new ArrayList<>();
+        try(Connection c=connect();Statement s=c.createStatement();ResultSet r=s.executeQuery(
+                "SELECT job_id FROM jobs WHERE managed_source_cleanup_complete=FALSE AND managed_source_released=TRUE "
+                        +"ORDER BY managed_source_released_at,job_id")) {
+            while(r.next())ids.add(r.getString(1));
+        }
+        return ids;
+    }
+    /** Marks cleanup complete only after the source store confirms file removal and H2 still has the exact receipt. */
+    synchronized boolean markManagedSourceCleanupComplete(String jobId,TerminalReleaseReceipt expected) throws Exception {
+        if(jobId==null||expected==null||!jobId.equals(expected.binding().jobId())
+                ||sourceOwnership(jobId).state()!=JobSourceSnapshotOwnership.LookupState.RELEASED
+                ||!expected.equals(terminalRunReleaseReceipt(jobId)))return false;
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "UPDATE jobs SET managed_source_cleanup_complete=TRUE WHERE job_id=? AND managed_source_released=TRUE "
+                        +"AND managed_source_cleanup_complete=FALSE")) {
+            p.setString(1,jobId);
+            if(p.executeUpdate()==1)return true;
+        }
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "SELECT managed_source_cleanup_complete FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);try(ResultSet r=p.executeQuery()){return r.next()&&r.getBoolean(1);}
+        }
+    }
+
     synchronized boolean jobRowExists(String id) throws Exception {
         try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT 1 FROM jobs WHERE job_id=?")) {
             p.setString(1,id);try(ResultSet r=p.executeQuery()){return r.next();}
@@ -1901,11 +1935,15 @@ final class JobStore implements AutoCloseable {
         return ids;
     }
     synchronized void deleteJob(String id) throws Exception {
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("DELETE FROM jobs WHERE job_id=?")){p.setString(1,id);p.executeUpdate();}
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("DELETE FROM jobs WHERE job_id=? AND managed_source_cleanup_complete=TRUE")) {
+            p.setString(1,id);
+            if(p.executeUpdate()==0&&jobRowExists(id))
+                throw new IllegalStateException("Managed-source cleanup is incomplete; Job history is retained");
+        }
     }
     synchronized void deleteJobWithAudit(String id,String principal,String action,String outcome) throws Exception {
         try(Connection c=connect()){c.setAutoCommit(false);try{
-            try(PreparedStatement p=c.prepareStatement("DELETE FROM jobs WHERE job_id=?")){p.setString(1,id);if(p.executeUpdate()!=1)throw new IllegalStateException("Job row was not deleted");}
+            try(PreparedStatement p=c.prepareStatement("DELETE FROM jobs WHERE job_id=? AND managed_source_cleanup_complete=TRUE")){p.setString(1,id);if(p.executeUpdate()!=1)throw new IllegalStateException("Job row is unavailable or managed-source cleanup is incomplete");}
             boolean alreadyAudited=false;
             if("JOB_STORAGE_EVICT".equals(action)&&outcome.startsWith("DELETED"))try(PreparedStatement p=c.prepareStatement("SELECT 1 FROM audit WHERE action='JOB_STORAGE_EVICT' AND job_id=? AND outcome LIKE 'DELETED%'")){
                 p.setString(1,id);try(ResultSet r=p.executeQuery()){alreadyAudited=r.next();}

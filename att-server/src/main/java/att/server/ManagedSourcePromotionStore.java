@@ -552,6 +552,9 @@ final class ManagedSourcePromotionStore {
         default boolean terminalReleaseCandidate(ManifestSnapshot manifest) throws Exception {
             return false;
         }
+
+        /** Called only after the matching managed tree and manifest are physically removed. */
+        default void cleanupCompleted(ManifestSnapshot manifest) throws Exception { }
     }
 
     record StartupRecovery(String handle, String jobId, State state, String diagnostic) { }
@@ -660,6 +663,11 @@ final class ManagedSourcePromotionStore {
                         writeManifest(releasing);
                     }
                     cleanupReleasedCandidate(releasing);
+                    try { h2.cleanupCompleted(releasing); }
+                    catch (Exception markerFailure) {
+                        return new StartupRecovery(handle,current.jobId(),State.RELEASED,
+                                "Source files were removed; durable history-cleanup marker awaits retry");
+                    }
                     return new StartupRecovery(handle, current.jobId(), State.RELEASED,
                             "Authorized managed-source cleanup completed");
                 } catch (IOException incompleteCleanup) {
@@ -708,6 +716,11 @@ final class ManagedSourcePromotionStore {
                     writeManifest(releasing);
                     try {
                         cleanupReleasedCandidate(releasing);
+                        try { h2.cleanupCompleted(releasing); }
+                        catch (Exception markerFailure) {
+                            return new StartupRecovery(handle,current.jobId(),State.RELEASED,
+                                    "Source files were removed; durable history-cleanup marker awaits retry");
+                        }
                         return new StartupRecovery(handle, current.jobId(), State.RELEASED,
                                 "Terminal managed-source cleanup completed at startup");
                     } catch (IOException incompleteCleanup) {
@@ -950,8 +963,10 @@ final class ManagedSourcePromotionStore {
         Path manifestFile = manifestPath(handle);
         Path tree = managedDirectory.resolve(handle).normalize();
         if (!managedDirectory.equals(tree.getParent())) return false;
-        if (!Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS))
-            return !Files.exists(tree, LinkOption.NOFOLLOW_LINKS);
+        if (!Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
+            if(Files.exists(tree,LinkOption.NOFOLLOW_LINKS))return false;
+            return jobs.markManagedSourceCleanupComplete(jobId,receipt);
+        }
 
         ManifestSnapshot current = readManifestUnlocked(handle);
         if (!jobId.equals(current.jobId())) return false;
@@ -965,8 +980,9 @@ final class ManagedSourcePromotionStore {
             writeManifest(releasing);
         }
         cleanupReleasedCandidate(releasing);
-        return !Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS)
-                && !Files.exists(tree, LinkOption.NOFOLLOW_LINKS);
+        if(Files.exists(manifestFile,LinkOption.NOFOLLOW_LINKS)
+                ||Files.exists(tree,LinkOption.NOFOLLOW_LINKS))return false;
+        return jobs.markManagedSourceCleanupComplete(jobId,receipt);
     }
 
     /** Captured tree integrity for an OWNED manifest. This does not authorize a Worker. */
@@ -989,6 +1005,19 @@ final class ManagedSourcePromotionStore {
         } catch (IOException | RuntimeException unavailable) {
             return false;
         }
+    }
+
+    /** True only when both private managed artifacts for one exact handle are physically absent. */
+    boolean cleanupArtifactsAbsent(String handle) throws IOException {
+        requireHandle(handle);
+        return withLock(() -> {
+            Path tree=managedDirectory.resolve(handle).normalize();
+            Path manifest=manifestPath(handle).normalize();
+            if(!managedDirectory.equals(tree.getParent())||!metadataDirectory.equals(manifest.getParent()))
+                throw new IOException("Managed-source cleanup path is not a direct store child");
+            return !Files.exists(tree,LinkOption.NOFOLLOW_LINKS)
+                    &&!Files.exists(manifest,LinkOption.NOFOLLOW_LINKS);
+        });
     }
 
     ManifestSnapshot inspect(String handle) throws IOException {

@@ -45,6 +45,25 @@ final class ManagedSourceStartupOwnership implements ManagedSourcePromotionStore
     }
 
     @Override
+    public void cleanupCompleted(ManagedSourcePromotionStore.ManifestSnapshot manifest) throws Exception {
+        Objects.requireNonNull(manifest,"cleaned managed-source manifest");
+        if((manifest.state()!=ManagedSourcePromotionStore.State.RELEASING
+                &&manifest.state()!=ManagedSourcePromotionStore.State.RELEASED)
+                ||manifest.jobId()==null||manifest.handle()==null)
+            throw new java.io.IOException("Managed-source cleanup completion has no release identity");
+        JobStore.TerminalReleaseReceipt receipt=jobs.terminalRunReleaseReceipt(manifest.jobId());
+        if(receipt==null||!manifest.jobId().equals(receipt.binding().jobId())
+                ||!manifest.handle().equals(receipt.binding().source().handle())
+                ||!same(manifest.sourceDigest(),receipt.binding().source().sourceDigest())
+                ||!same(manifest.admissionIntentDigest(),receipt.admissionIntentDigest())
+                ||!ManagedSourcePromotionStore.sameFilePlansIdentity(manifest.filePlansSha256(),
+                        manifest.filePlansSize(),receipt.binding().source().filePlansSha256(),
+                        receipt.binding().source().filePlansSize())
+                ||!jobs.markManagedSourceCleanupComplete(manifest.jobId(),receipt))
+            throw new java.io.IOException("Managed-source cleanup could not be tied to its exact H2 release receipt");
+    }
+
+    @Override
     public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
             ManagedSourcePromotionStore.ManifestSnapshot manifest) throws Exception {
         Objects.requireNonNull(manifest, "managed-source manifest");

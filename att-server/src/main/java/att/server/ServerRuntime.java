@@ -10892,12 +10892,31 @@ final class ServerRuntime implements AutoCloseable {
                 managedSources.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(store),
                         java.util.Set.copyOf(jobs.keySet()));
         StringBuilder signature=new StringBuilder();
-        int retained=0;
+        int retained=0,completedHistoryMarkers=0;
         for(ManagedSourcePromotionStore.StartupRecovery entry:recovered) {
             if(entry.state()==ManagedSourcePromotionStore.State.RELEASED)continue;
             retained++;
             signature.append(entry.handle()).append(':')
                     .append(entry.state()==null?"UNKNOWN":entry.state()).append(';');
+        }
+        // Recover a crash after file deletion but before its H2 completion marker. A RELEASED
+        // Job row remains authoritative; cleanup is complete only when both managed paths are absent.
+        for(String jobId:store.managedSourceCleanupPendingIds()) {
+            try {
+                JobStore.TerminalReleaseReceipt receipt=store.terminalRunReleaseReceipt(jobId);
+                if(receipt==null) {
+                    retained++;signature.append(jobId).append(":RELEASE_RECEIPT_UNAVAILABLE;");
+                    continue;
+                }
+                String handle=receipt.binding().source().handle();
+                if(managedSources.cleanupArtifactsAbsent(handle)
+                        &&store.markManagedSourceCleanupComplete(jobId,receipt))completedHistoryMarkers++;
+                else {
+                    retained++;signature.append(handle).append(":CLEANUP_PENDING;");
+                }
+            } catch(Exception unavailable) {
+                retained++;signature.append(jobId).append(":CLEANUP_CHECK_UNKNOWN;");
+            }
         }
         String current=signature.toString();
         if(!current.equals(lastManagedCleanupDiagnostic)) {
@@ -10907,7 +10926,7 @@ final class ServerRuntime implements AutoCloseable {
             else java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).info(
                     "Managed-source retained cleanup completed; no candidates retained");
         }
-        return recovered.size();
+        return recovered.size()+completedHistoryMarkers;
     }
     private void reconcileManagedSourceCleanupSafely() {
         try {reconcileManagedSourceCleanup();}
