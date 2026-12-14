@@ -253,9 +253,20 @@ class ServerRuntimeTest {
             assertEquals(oldConfig,Files.readString(Path.of(job.request.config)));
             assertEquals(digest(oldConfig),job.request.configurationProvenance.get("globalDigest"));
 
+            ServerRuntime.PinnedExecutionConfiguration retained=runtime.resolvePinnedExecutionConfiguration(
+                    "p",job.request.packageRoot==null?packageRoot:Path.of(job.request.packageRoot),null,
+                    job.request.configurationProvenance);
+            assertEquals(resolvedAgainst,retained.workerConfigPath.toString(),
+                    "accepted evidence must remain on the resolver's pinned Config after publication");
+            assertEquals(oldConfig,Files.readString(retained.workerConfigPath));
+            assertEquals(job.request.configurationProvenance,retained.evidence);
+
+            Map<String,Object> changedEvidence=new java.util.LinkedHashMap<>(job.request.configurationProvenance);
+            changedEvidence.put("globalDigest",digest(newConfig));
+            changedEvidence.put("configurationIdentity",digest(newConfig));
             assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.resolvePinnedExecutionConfiguration(
                     "p",job.request.packageRoot==null?packageRoot:Path.of(job.request.packageRoot),null,
-                    job.request.configurationProvenance),"retained evidence must be rejected after central publication");
+                    changedEvidence),"evidence for a different Config must not reuse the accepted pin");
         } finally {
             Files.writeString(release,"go");allowExecutionLaunch.countDown();
             if(!submission.isDone())submission.cancel(true);
