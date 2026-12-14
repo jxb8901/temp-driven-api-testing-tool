@@ -303,6 +303,16 @@ async function main() {
     // below so a persistently hidden or unreadable editor still fails this test.
     await page.locator('#att-explorer-panel-source').waitFor({ state: 'visible' });
     await editor.waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('#att-explorer-panel-source');
+      const editor = panel?.querySelector('.att-explorer-source .cm-editor');
+      const content = editor?.querySelector('.cm-content');
+      const token = content?.querySelector('.att-token-property');
+      const bounds = editor?.getBoundingClientRect();
+      return Boolean(panel && !panel.hidden && editor && content && token
+        && bounds && bounds.width > 0 && bounds.height > 0
+        && content.getClientRects().length > 0 && token.textContent?.trim());
+    }, null, { timeout: 10000 });
     const yamlDark = await inspectEditor(editor, '.att-token-property');
     assert.ok(yamlDark.text.includes('&{../../SCHEDULED/payload/request.xml}') && yamlDark.height > 0,
       `YAML Source text and layout must remain visible in the dark theme: ${JSON.stringify(yamlDark)}`);

@@ -13,9 +13,8 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
-/** Versioned, value-free contracts shared by Source publication, runtime guards, and clients. */
+/** Versioned, value-free contracts shared by live validation, immutable execution snapshots, and runtime guards. */
 public final class SourceManagementContracts {
     public static final String CONTRACT_VERSION = "att-source-management/v1";
 
@@ -23,8 +22,6 @@ public final class SourceManagementContracts {
 
     public enum Domain { PACKAGE_SOURCE, CENTRAL_RUNTIME_CONFIG }
 
-    /** Manifest metadata is deliberately separate from the six managed Package resource categories. */
-    public enum PackageCategory { TESTCASE, TEMPLATE, FLOW, LOAD, TESTDATA, FILE }
 
     public enum RevisionKind {
         PACKAGE_REGISTRATION, PACKAGE_SOURCE, BUSINESS_SOURCE, CHANGE_SET, PACKAGE_MANIFEST,
@@ -269,7 +266,7 @@ public final class SourceManagementContracts {
 
     public enum ResolutionOrigin { REQUEST, PACKAGE_MANIFEST, ENVIRONMENT_PROFILE, GLOBAL_CONFIG, RUNTIME_DEFAULT, UNKNOWN }
 
-    /** Safe effective Config projection consumed by #335. No endpoint or credential values are exposed. */
+    /** Safe effective Config projection for validation and execution review; no endpoint or credential values are exposed. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class EffectiveResolution {
         @JsonProperty(access = JsonProperty.Access.READ_ONLY)
@@ -406,47 +403,6 @@ public final class SourceManagementContracts {
         public StaleSourceException(Throwable cause) { super("The requested source revision is stale", cause); }
     }
 
-    public enum ApprovalPhase { VALIDATE, REVIEW, PRECOMMIT, COMMIT_FENCE }
-    public enum ApprovalState { APPROVED, REJECTED, STALE, UNAVAILABLE }
-
-    /** Authorization and dependency freshness are evaluated again at COMMIT_FENCE. */
-    public static final class ApprovalRequest {
-        public final CandidateValidation candidate;
-        public final String actor;
-        public final boolean administratorAuthorized;
-        public final ApprovalPhase phase;
-        public final String acknowledgementBinding;
-
-        public ApprovalRequest(CandidateValidation candidate, String actor, boolean administratorAuthorized,
-                              ApprovalPhase phase, String acknowledgementBinding) {
-            if (candidate == null || phase == null) throw new IllegalArgumentException("candidate and phase are required");
-            this.candidate = candidate;
-            this.actor = requiredToken(actor, "actor", 160);
-            this.administratorAuthorized = administratorAuthorized;
-            this.phase = phase;
-            this.acknowledgementBinding = optionalDigest(acknowledgementBinding, "acknowledgementBinding");
-        }
-    }
-
-    public static final class ApprovalDecision {
-        public final ApprovalState state;
-        public final String approvalRevision;
-        public final String code;
-
-        public ApprovalDecision(ApprovalState state, String approvalRevision, String code) {
-            if (state == null) throw new IllegalArgumentException("approval state is required");
-            this.state = state;
-            this.approvalRevision = optionalDigest(approvalRevision, "approvalRevision");
-            this.code = code == null ? null : safeCode(code);
-            if (state == ApprovalState.APPROVED && this.approvalRevision == null)
-                throw new IllegalArgumentException("an approved decision must be revision-bound");
-        }
-    }
-
-    public interface PreCommitApprovalHook {
-        ApprovalDecision evaluate(ApprovalRequest request) throws Exception;
-    }
-
     public enum ActivationState { ACTIVE, PENDING, FAILED, UNAVAILABLE }
 
     /** Published and active revisions are separate because activation can fail after source commit. */
@@ -469,29 +425,6 @@ public final class SourceManagementContracts {
         }
     }
 
-    public static final class PublicationEvent {
-        public final String schemaVersion = "att-source-publication-event/v1";
-        public final Domain domain;
-        public final String scopeId;
-        public final String requestId;
-        public final RevisionSet before;
-        public final RevisionSet after;
-        public final List<String> changedLogicalPaths;
-
-        public PublicationEvent(Domain domain, String scopeId, String requestId, RevisionSet before,
-                                RevisionSet after, List<String> changedLogicalPaths) {
-            if (domain == null) throw new IllegalArgumentException("publication domain is required");
-            this.domain = domain;
-            this.scopeId = requiredToken(scopeId, "scopeId", 160);
-            this.requestId = optionalToken(requestId, "requestId", 160);
-            this.before = before == null ? RevisionSet.empty() : before;
-            this.after = after == null ? RevisionSet.empty() : after;
-            List<String> paths = new ArrayList<String>();
-            if (changedLogicalPaths != null) for (String path : changedLogicalPaths) paths.add(requiredLogicalPath(path));
-            this.changedLogicalPaths = Collections.unmodifiableList(paths);
-        }
-    }
-
     public static final class InvalidationScope {
         public final String packageId;
         public final String environment;
@@ -506,341 +439,9 @@ public final class SourceManagementContracts {
         }
     }
 
-    public interface PublicationLifecycleHook {
-        void committed(PublicationEvent event) throws Exception;
-        void invalidate(InvalidationScope scope);
-        ActivationStatus activationStatus(String scopeId);
-    }
-
-    public enum Capability { SAFE_INSPECTION, READ_AUTHORIZED_SOURCE, EDIT_PACKAGE_SOURCE, EDIT_CENTRAL_CONFIG }
-    public enum SourceCachePolicy { NO_STORE, SAFE_INSPECTION_CACHE }
-
-    /** Separate authority context for Package owners and central ADMIN clients. */
-    public static final class AuthorityContext {
-        public final String schemaVersion = "att-source-authority/v1";
-        public final Domain domain;
-        public final String packageId;
-        public final Set<Capability> capabilities;
-        public final SourceCachePolicy cachePolicy;
-        public final boolean privilegedSource;
-
-        public AuthorityContext(Domain domain, String packageId, Set<Capability> capabilities,
-                                SourceCachePolicy cachePolicy, boolean privilegedSource) {
-            if (domain == null || cachePolicy == null) throw new IllegalArgumentException("authority domain and cache policy are required");
-            if (domain == Domain.PACKAGE_SOURCE && (packageId == null || packageId.trim().isEmpty()))
-                throw new IllegalArgumentException("Package authority requires a Package ID");
-            if (domain == Domain.CENTRAL_RUNTIME_CONFIG && packageId != null)
-                throw new IllegalArgumentException("Central Config authority is not Package-scoped");
-            Set<Capability> copy = capabilities == null ? Collections.<Capability>emptySet() : new LinkedHashSet<Capability>(capabilities);
-            if (privilegedSource && (!copy.contains(Capability.READ_AUTHORIZED_SOURCE) || cachePolicy != SourceCachePolicy.NO_STORE))
-                throw new IllegalArgumentException("Privileged source requires authorized read capability and no-store policy");
-            if (domain == Domain.CENTRAL_RUNTIME_CONFIG && copy.contains(Capability.EDIT_PACKAGE_SOURCE)
-                    || domain == Domain.PACKAGE_SOURCE && copy.contains(Capability.EDIT_CENTRAL_CONFIG))
-                throw new IllegalArgumentException("Authority capability does not match its source domain");
-            this.domain = domain;
-            this.packageId = optionalToken(packageId, "packageId", 160);
-            this.capabilities = Collections.unmodifiableSet(copy);
-            this.cachePolicy = cachePolicy;
-            this.privilegedSource = privilegedSource;
-        }
-    }
-
-    public enum DraftState {
-        DRAFT, VALIDATED, REVIEWED, PUBLISHED, CONFLICTED, REJECTED;
-        @com.fasterxml.jackson.annotation.JsonValue
-        public String wireValue() { return name().toLowerCase(java.util.Locale.ROOT); }
-    }
-
-    /** Wire DTO for Package and central source drafts; source values are represented only by ETags. */
-    public static final class ChangeSetView {
-        public final String schemaVersion = "att-source-change-set/v1";
-        public final String changeSetId;
-        public final Domain domain;
-        public final String scopeId;
-        public final DraftState state;
-        public final RevisionSet revisions;
-        public final String etag;
-        public final boolean noStore;
-        public final List<PackageCategory> categories;
-        public final boolean manifestMetadataChanged;
-        public final List<DependencyReference> inboundReferences;
-        public final List<ValidationDiagnostic> diagnostics;
-        public final String baseSourceRevision;
-        public final String registryRevision;
-        public final String manifestRevision;
-        public final String configRevision;
-        public final String schemaRevision;
-        public final String expiresAt;
-        public final List<Map<String, Object>> changedFiles;
-        public final String validationRevision;
-        public final String requestId;
-        public final Boolean snapshotGenerated;
-        public final String snapshotPath;
-        public final String snapshotSha256;
-
-        public ChangeSetView(String changeSetId, Domain domain, String scopeId, DraftState state,
-                             RevisionSet revisions, String etag, boolean noStore,
-                             List<PackageCategory> categories, boolean manifestMetadataChanged,
-                             List<DependencyReference> inboundReferences,
-                             List<ValidationDiagnostic> diagnostics) {
-            this(changeSetId, domain, scopeId, state, revisions, etag, noStore, categories,
-                    manifestMetadataChanged, inboundReferences, diagnostics, null, null, null, null,
-                    null, null, Collections.<Map<String, Object>>emptyList(), null, null, null, null, null);
-        }
-
-        public ChangeSetView(String changeSetId, Domain domain, String scopeId, DraftState state,
-                             RevisionSet revisions, String etag, boolean noStore,
-                             List<PackageCategory> categories, boolean manifestMetadataChanged,
-                             List<DependencyReference> inboundReferences,
-                             List<ValidationDiagnostic> diagnostics,
-                             String baseSourceRevision, String registryRevision, String manifestRevision,
-                             String configRevision, String schemaRevision, String expiresAt,
-                             List<Map<String, Object>> changedFiles, String validationRevision,
-                             String requestId, Boolean snapshotGenerated, String snapshotPath,
-                             String snapshotSha256) {
-            this.changeSetId = requiredToken(changeSetId, "changeSetId", 160);
-            if (domain == null || state == null) throw new IllegalArgumentException("change set domain and state are required");
-            this.domain = domain;
-            this.scopeId = requiredToken(scopeId, "scopeId", 160);
-            this.state = state;
-            this.revisions = revisions == null ? RevisionSet.empty() : revisions;
-            this.etag = optionalDigest(etag, "etag");
-            this.noStore = noStore;
-            this.categories = immutable(categories);
-            this.manifestMetadataChanged = manifestMetadataChanged;
-            this.inboundReferences = immutable(inboundReferences);
-            this.diagnostics = immutable(diagnostics);
-            this.baseSourceRevision = optionalToken(baseSourceRevision, "baseSourceRevision", 160);
-            this.registryRevision = optionalToken(registryRevision, "registryRevision", 160);
-            this.manifestRevision = optionalToken(manifestRevision, "manifestRevision", 160);
-            this.configRevision = optionalToken(configRevision, "configRevision", 160);
-            this.schemaRevision = optionalToken(schemaRevision, "schemaRevision", 160);
-            this.expiresAt = optionalToken(expiresAt, "expiresAt", 64);
-            this.changedFiles = immutableObjectMaps(changedFiles);
-            this.validationRevision = optionalToken(validationRevision, "validationRevision", 160);
-            this.requestId = optionalToken(requestId, "requestId", 160);
-            this.snapshotGenerated = snapshotGenerated;
-            this.snapshotPath = safeLogicalPath(snapshotPath);
-            this.snapshotSha256 = optionalDigest(snapshotSha256, "snapshotSha256");
-        }
-    }
-
-    public static final class PrivilegedSourceView {
-        public final String schemaVersion = "att-authorized-source/v1";
-        public final String logicalPath;
-        public final String source;
-        public final String etag;
-        public final boolean noStore = true;
-        public PrivilegedSourceView(String logicalPath, String source, String etag) {
-            this.logicalPath = requiredLogicalPath(logicalPath);
-            if (source == null) throw new IllegalArgumentException("source is required");
-            this.source = source;
-            this.etag = requiredDigest(etag, "etag");
-        }
-    }
-
-    public static final class SafeSourceView {
-        public final String schemaVersion = "att-safe-source-inspection/v1";
-        public final String logicalPath;
-        public final String preview;
-        public final boolean redacted;
-        public final boolean truncated;
-        public final boolean noStore = false;
-        public SafeSourceView(String logicalPath, String preview, boolean redacted, boolean truncated) {
-            this.logicalPath = requiredLogicalPath(logicalPath);
-            this.preview = safeText(preview, 4096);
-            this.redacted = redacted;
-            this.truncated = truncated;
-        }
-    }
-
-    public enum ApiFailureStatus { FORBIDDEN_403, CONFLICT_409, TOO_LARGE_413, INVALID_422 }
-
-    public static final class ApiFailure {
-        public final String schemaVersion = "att-source-api-failure/v1";
-        public final ApiFailureStatus status;
-        public final String code;
-        public final String requestId;
-        public final String message;
-        public final RevisionSet currentRevisions;
-        public ApiFailure(ApiFailureStatus status, String code, String requestId,
-                          String message, RevisionSet currentRevisions) {
-            if (status == null) throw new IllegalArgumentException("failure status is required");
-            this.status = status;
-            this.code = safeCode(code);
-            this.requestId = optionalToken(requestId, "requestId", 160);
-            this.message = safeText(message, 512);
-            this.currentRevisions = currentRevisions == null ? RevisionSet.empty() : currentRevisions;
-        }
-    }
-
-    public static final class Page<T> {
-        public final String schemaVersion = "att-source-page/v1";
-        public final List<T> items;
-        public final String nextCursor;
-        public final int totalEstimate;
-        public final boolean truncated;
-        public Page(List<T> items, String nextCursor, int totalEstimate, boolean truncated) {
-            if (totalEstimate < 0) throw new IllegalArgumentException("totalEstimate cannot be negative");
-            this.items = immutable(items);
-            this.nextCursor = optionalToken(nextCursor, "nextCursor", 512);
-            this.totalEstimate = totalEstimate;
-            this.truncated = truncated;
-        }
-    }
-
-    public enum Coverage { COMPLETE, PARTIAL }
-    public enum Certainty { CONFIRMED_AFFECTED, POTENTIALLY_AFFECTED, UNAFFECTED }
-    public enum ImpactDecision { COMPATIBLE, REQUIRES_REVIEW, BLOCKED }
-    public enum ScheduleAction { UNCHANGED, REVALIDATE, PAUSE_AND_REAPPROVE }
-    public enum ProviderState { AVAILABLE, UNAVAILABLE, STALE }
-
-    /** Freshness binds an impact result to every independently changing decision input. */
-    public static final class ImpactFreshnessToken {
-        public final String schemaVersion = "att-config-impact-freshness/v1";
-        public final String draftId;
-        public final String draftFingerprint;
-        public final RevisionIdentity baseConfig;
-        public final RevisionIdentity candidateConfig;
-        public final RevisionIdentity packageRegistry;
-        public final List<RevisionIdentity> packageSources;
-        public final List<RevisionIdentity> manifests;
-        public final RevisionIdentity engineSchema;
-        public final List<RevisionIdentity> scheduleSnapshots;
-
-        public ImpactFreshnessToken(String draftId, String draftFingerprint,
-                                    RevisionIdentity baseConfig, RevisionIdentity candidateConfig,
-                                    RevisionIdentity packageRegistry, List<RevisionIdentity> packageSources,
-                                    List<RevisionIdentity> manifests, RevisionIdentity engineSchema,
-                                    List<RevisionIdentity> scheduleSnapshots) {
-            this.draftId = requiredToken(draftId, "draftId", 160);
-            this.draftFingerprint = requiredDigest(draftFingerprint, "draftFingerprint");
-            this.baseConfig = requireKind(baseConfig, RevisionKind.CONFIG_SOURCE, "baseConfig");
-            this.candidateConfig = requireKind(candidateConfig, RevisionKind.CONFIG_SOURCE, "candidateConfig");
-            this.packageRegistry = requireKind(packageRegistry, RevisionKind.PACKAGE_REGISTRATION, "packageRegistry");
-            this.packageSources = identities(packageSources, RevisionKind.PACKAGE_SOURCE, RevisionKind.BUSINESS_SOURCE);
-            this.manifests = identities(manifests, RevisionKind.PACKAGE_MANIFEST);
-            this.engineSchema = requireKind(engineSchema, RevisionKind.ENGINE_SCHEMA, "engineSchema");
-            this.scheduleSnapshots = identities(scheduleSnapshots, RevisionKind.SCHEDULE_SNAPSHOT);
-        }
-    }
-
-    public static final class AffectedPackage {
-        public final String packageId;
-        public final String environment;
-        public final Certainty certainty;
-        public final String safeReason;
-        public final List<String> changedLogicalIds;
-        public AffectedPackage(String packageId, String environment, Certainty certainty,
-                               String safeReason, List<String> changedLogicalIds) {
-            this.packageId = requiredToken(packageId, "packageId", 160);
-            this.environment = requiredToken(environment, "environment", 64);
-            if (certainty == null) throw new IllegalArgumentException("certainty is required");
-            this.certainty = certainty;
-            this.safeReason = safeText(safeReason, 512);
-            this.changedLogicalIds = safeTokens(changedLogicalIds, 160);
-        }
-    }
-
-    public static final class AffectedSchedule {
-        public final String scheduleId;
-        public final String packageId;
-        public final String environment;
-        public final ScheduleAction action;
-        public final String safeReason;
-        public AffectedSchedule(String scheduleId, String packageId, String environment,
-                                ScheduleAction action, String safeReason) {
-            this.scheduleId = requiredToken(scheduleId, "scheduleId", 160);
-            this.packageId = optionalToken(packageId, "packageId", 160);
-            this.environment = optionalToken(environment, "environment", 64);
-            if (action == null) throw new IllegalArgumentException("schedule action is required");
-            this.action = action;
-            this.safeReason = safeText(safeReason, 512);
-        }
-    }
-
-    /** Reports may be unavailable while #335 is not installed; callers must not infer approval. */
-    public static final class ImpactReport {
-        public final String schemaVersion = "att-config-impact-report/v1";
-        public final ProviderState providerState;
-        public final ImpactFreshnessToken freshness;
-        public final Coverage coverage;
-        public final ImpactDecision decision;
-        public final List<AffectedPackage> affectedPackages;
-        public final Page<AffectedSchedule> schedules;
-        public final String unavailableCode;
-        public final boolean acknowledgementRequired;
-
-        public ImpactReport(ProviderState providerState, ImpactFreshnessToken freshness,
-                            Coverage coverage, ImpactDecision decision,
-                            List<AffectedPackage> affectedPackages, Page<AffectedSchedule> schedules,
-                            String unavailableCode, boolean acknowledgementRequired) {
-            if (providerState == null) throw new IllegalArgumentException("providerState is required");
-            if (providerState == ProviderState.AVAILABLE && (freshness == null || coverage == null || decision == null))
-                throw new IllegalArgumentException("available impact report requires freshness, coverage, and decision");
-            if (providerState != ProviderState.AVAILABLE && decision == ImpactDecision.COMPATIBLE)
-                throw new IllegalArgumentException("unavailable impact cannot be represented as compatible");
-            this.providerState = providerState;
-            this.freshness = freshness;
-            this.coverage = coverage;
-            this.decision = decision;
-            this.affectedPackages = immutable(affectedPackages);
-            this.schedules = schedules == null ? new Page<AffectedSchedule>(Collections.<AffectedSchedule>emptyList(), null, 0, false) : schedules;
-            this.unavailableCode = unavailableCode == null ? null : safeCode(unavailableCode);
-            this.acknowledgementRequired = acknowledgementRequired;
-        }
-
-        public static ImpactReport unavailable(String code) {
-            return new ImpactReport(ProviderState.UNAVAILABLE, null, null, null,
-                    Collections.<AffectedPackage>emptyList(), null, code, false);
-        }
-    }
-
-    public static final class ImpactAcknowledgement {
-        public final String freshnessFingerprint;
-        public final String actor;
-        public final String acknowledgementDigest;
-        public ImpactAcknowledgement(String freshnessFingerprint, String actor, String acknowledgementDigest) {
-            this.freshnessFingerprint = requiredDigest(freshnessFingerprint, "freshnessFingerprint");
-            if ((actor == null) != (acknowledgementDigest == null))
-                throw new IllegalArgumentException("actor and acknowledgementDigest must be supplied together");
-            this.actor = actor == null ? null : requiredToken(actor, "actor", 160);
-            this.acknowledgementDigest = acknowledgementDigest == null ? null
-                    : requiredDigest(acknowledgementDigest, "acknowledgementDigest");
-        }
-        /** Binds a compatible report without claiming that administrator acknowledgement was required. */
-        public ImpactAcknowledgement(String freshnessFingerprint) { this(freshnessFingerprint, null, null); }
-    }
-
-    public interface ImpactReportProvider {
-        ImpactReport report(String draftId, String pageCursor) throws Exception;
-        ApprovalDecision authorize(ApprovalRequest request, ImpactAcknowledgement acknowledgement) throws Exception;
-    }
-
     private static RevisionIdentity requireKind(RevisionIdentity value, RevisionKind expected, String field) {
         if (value != null && value.kind != expected) throw new IllegalArgumentException(field + " must be " + expected);
         return value;
-    }
-
-    private static List<RevisionIdentity> identities(List<RevisionIdentity> values, RevisionKind expected) {
-        List<RevisionIdentity> result = new ArrayList<RevisionIdentity>();
-        if (values != null) for (RevisionIdentity value : values) result.add(requireKind(value, expected, "identity"));
-        return Collections.unmodifiableList(result);
-    }
-
-    private static List<RevisionIdentity> identities(List<RevisionIdentity> values, RevisionKind expected,
-                                                      RevisionKind legacyAlias) {
-        List<RevisionIdentity> result = new ArrayList<RevisionIdentity>();
-        if (values != null) for (RevisionIdentity value : values) {
-            if (value == null) {
-                result.add(null);
-                continue;
-            }
-            if (value.kind != expected && value.kind != legacyAlias)
-                throw new IllegalArgumentException("identity must be " + expected + " or " + legacyAlias);
-            result.add(value);
-        }
-        return Collections.unmodifiableList(result);
     }
 
     private static <T> List<T> immutable(List<T> values) {
@@ -866,22 +467,6 @@ public final class SourceManagementContracts {
             copy.put(requiredToken(entry.getKey(), "semantic field", 512),
                     requiredDigest(entry.getValue(), "semantic fingerprint"));
         return Collections.unmodifiableMap(copy);
-    }
-
-    private static List<Map<String, Object>> immutableObjectMaps(List<Map<String, Object>> values) {
-        if (values == null || values.isEmpty()) return Collections.emptyList();
-        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
-        for (Map<String, Object> value : values) {
-            if (value == null) throw new IllegalArgumentException("changed file metadata is required");
-            result.add(Collections.unmodifiableMap(new LinkedHashMap<String, Object>(value)));
-        }
-        return Collections.unmodifiableList(result);
-    }
-
-    private static List<String> safeTokens(List<String> values, int max) {
-        List<String> result = new ArrayList<String>();
-        if (values != null) for (String value : values) result.add(requiredToken(value, "value", max));
-        return Collections.unmodifiableList(result);
     }
 
     private static String requiredToken(String value, String field, int max) {
