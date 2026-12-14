@@ -303,12 +303,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Keep the managed-source public RUN smoke on a short feedback loop while
-  # the full distribution job runs the complete packaged Server suite.
+  # Exercise the sandbox-free Linux environment with representative packaged
+  # managed and legacy execution routes while the full distribution job runs.
   java-17-managed-source-run-smoke:
-    name: Java 17 / Packaged managed-source RUN smoke
+    name: Java 17 / Packaged managed and legacy execution smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -342,20 +342,38 @@ jobs:
           cp -R config/. "$RUNNER_TEMP/att-server-test-home/config/"
           echo "ATT_HOME=$RUNNER_TEMP/att-server-test-home" >> "$GITHUB_ENV"
 
-      - name: Run packaged managed-source RUN smoke
+      - name: Record Linux sandbox prerequisites without changing host settings
+        shell: bash
+        run: |
+          if command -v bwrap >/dev/null 2>&1; then
+            echo "bwrap=present ($(command -v bwrap))"
+            exit 1
+          fi
+          echo "bwrap=absent"
+          if command -v unshare >/dev/null 2>&1; then
+            if unshare --user --map-root-user true >/dev/null 2>&1; then
+              echo "unprivileged_user_namespaces=available"
+            else
+              echo "unprivileged_user_namespaces=restricted"
+            fi
+          else
+            echo "unprivileged_user_namespaces=unavailable (unshare is not installed)"
+          fi
+
+      - name: Run packaged managed and legacy execution smoke
         run: |
           chmod +x scripts/ci-mvn-with-central-retry.sh
           ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
             -Datt.gitCommit="$(git rev-parse HEAD)" \
             -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -Datt.skipServerUnitTests=true \
             -Dtest=NoUnitTests -Dsurefire.failIfNoSpecifiedTests=false \
-            -Dit.test=ServerWarUiIT#newLocalRunOwnsOneTreeAndCleansTerminalSource verify
+            '-Dit.test=ServerWarUiIT#newLocalRunOwnsOneTreeAndCleansTerminalSource+packagedWarRunAndDebugKeepColdEquivalentResultsWhenLeasingOneShotWorkers+packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot+packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit+packagedWarPublishesRunAndMultiWorkloadLoadArchives+packagedWarExecutesScheduledLoadLifecycleAcrossRestartUnderNonRootContext+packagedWarUpgradesSyntheticV462HistoryAndKeepsItReadable' verify
 
-      - name: Upload packaged RUN smoke reports
+      - name: Upload packaged execution smoke reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: packaged-managed-run-smoke-${{ github.run_id }}
+          name: packaged-run-load-schedule-replay-smoke-${{ github.run_id }}
           path: att-server/target/failsafe-reports/
           if-no-files-found: ignore
           retention-days: 7
