@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import att.server.api.WorkerRequest;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.Collections;
 
 import static att.server.api.source.SourceManagementContracts.*;
@@ -111,5 +112,9 @@ class SourceManagementContractsTest {
                 Collections.<ValidationDiagnostic>emptyList());
     }
 
+
+    private static String repeat(char value) {
+        char[] result = new char[64]; Arrays.fill(result, value); return new String(result);
+    }
 
 }
