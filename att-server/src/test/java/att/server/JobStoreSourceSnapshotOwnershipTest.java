@@ -3,6 +3,9 @@ package att.server;
 import att.server.api.WorkerRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
@@ -16,6 +19,18 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Uses only a temporary JobStore database; no ServerRuntime queue or Worker is created. */
 @Timeout(value = 90, unit = TimeUnit.SECONDS)
 class JobStoreSourceSnapshotOwnershipTest {
+    @BeforeEach
+    void reportTestStart(TestInfo testInfo) {
+        System.out.println("[ci-test] " + getClass().getSimpleName() + " START " + testInfo.getDisplayName());
+        System.out.flush();
+    }
+
+    @AfterEach
+    void reportTestEnd(TestInfo testInfo) {
+        System.out.println("[ci-test] " + getClass().getSimpleName() + " END " + testInfo.getDisplayName());
+        System.out.flush();
+    }
+
     private static final String JOB_ID = "J0123456789ABCDEF";
     private static final String OTHER_JOB_ID = "J0000000000000003";
     private static final JobSourceSnapshotOwnership.FinalizedManagedSource SOURCE =

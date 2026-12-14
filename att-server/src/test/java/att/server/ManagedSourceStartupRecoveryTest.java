@@ -2,6 +2,9 @@ package att.server;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
@@ -24,6 +27,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** Startup reconstruction and the queue fence over real H2 and the managed-source store. */
 @Timeout(value = 90, unit = TimeUnit.SECONDS)
 class ManagedSourceStartupRecoveryTest {
+    @BeforeEach
+    void reportTestStart(TestInfo testInfo) {
+        System.out.println("[ci-test] " + getClass().getSimpleName() + " START " + testInfo.getDisplayName());
+        System.out.flush();
+    }
+
+    @AfterEach
+    void reportTestEnd(TestInfo testInfo) {
+        System.out.println("[ci-test] " + getClass().getSimpleName() + " END " + testInfo.getDisplayName());
+        System.out.flush();
+    }
+
     private static final Instant NOW = Instant.parse("2026-12-11T23:00:00Z");
     private static final Instant EXPIRY = Instant.parse("2026-12-12T00:00:00Z");
     private static final String JOB_ID = "J0123456789ABCDEF";

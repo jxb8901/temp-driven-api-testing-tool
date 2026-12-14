@@ -234,16 +234,18 @@ jobs:
 
       - name: Verify H2 ownership and startup-recovery tests serially
         # Run one suite at a time in fresh bounded JVMs. JUnit method deadlines
-        # and thread dumps make any remaining stall attributable to a test method.
+        # and flushed lifecycle markers identify a method stall; Surefire and the
+        # shell timeout bound fork shutdown and the whole diagnostic invocation.
         env:
           ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
           ATT_MAVEN_CENTRAL_JITTER_SECONDS: "0"
           ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
         run: |
-          ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
+          timeout --signal=TERM --kill-after=30s 8m \
+            ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
             -Datt.gitCommit="$(git rev-parse HEAD)" \
             -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
-            -DforkCount=1 -DreuseForks=false -Dsurefire.timeout=300 -Djunit.jupiter.execution.timeout.threaddump.enabled=true -DargLine=-Xmx2g \
+            -DforkCount=1 -DreuseForks=false -Dsurefire.timeout=300 -Dsurefire.exitTimeout=30 -Djunit.jupiter.execution.timeout.threaddump.enabled=true -DargLine=-Xmx2g \
             '-Dtest=JobStoreSourceSnapshotOwnershipTest,ManagedSourceStartupRecoveryTest' \
             -Dsurefire.failIfNoSpecifiedTests=false test
 
