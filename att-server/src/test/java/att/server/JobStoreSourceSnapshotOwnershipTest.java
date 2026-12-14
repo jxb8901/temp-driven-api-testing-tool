@@ -31,6 +31,11 @@ class JobStoreSourceSnapshotOwnershipTest {
         System.out.flush();
     }
 
+    private static void reportPhase(String phase) {
+        System.out.println("[ci-test] JobStoreSourceSnapshotOwnershipTest PHASE " + phase);
+        System.out.flush();
+    }
+
     private static final String JOB_ID = "J0123456789ABCDEF";
     private static final String OTHER_JOB_ID = "J0000000000000003";
     private static final JobSourceSnapshotOwnership.FinalizedManagedSource SOURCE =
@@ -39,25 +44,35 @@ class JobStoreSourceSnapshotOwnershipTest {
     @TempDir Path temp;
 
     @Test void queuedJobAndExactSourceBindingCommitTogetherAndSurviveRestart() throws Exception {
+        reportPhase("before-config");
         ServerConfig config = config("handoff");
+        reportPhase("after-config");
         JobSourceSnapshotOwnership.Binding expected = new JobSourceSnapshotOwnership.Binding(JOB_ID, SOURCE);
 
+        reportPhase("before-first-store-open");
         try (JobStore store = new JobStore(config)) {
+            reportPhase("first-store-open");
             store.insertWithSourceOwnership(job(config, JOB_ID), "{\"command\":\"run\"}", Set.of(), expected);
+            reportPhase("inserted");
             assertEquals("QUEUED", store.get(JOB_ID).get("status"));
             assertEquals(new JobSourceSnapshotOwnership.Lookup(
                             JobSourceSnapshotOwnership.LookupState.BOUND, expected),
                     store.sourceOwnership(JOB_ID));
+            reportPhase("first-read-complete");
             // Private ownership metadata is not added to the public Job view.
             assertFalse(store.get(JOB_ID).containsKey("sourceSnapshotOwnership"));
         }
 
+        reportPhase("first-store-closed");
         // Reopening the H2 database models process restart before any queue dispatch.
+        reportPhase("before-reopen");
         try (JobStore restored = new JobStore(config)) {
+            reportPhase("reopened");
             assertEquals("QUEUED", restored.get(JOB_ID).get("status"));
             assertEquals(new JobSourceSnapshotOwnership.Lookup(
                             JobSourceSnapshotOwnership.LookupState.BOUND, expected),
                     restored.sourceOwnership(JOB_ID));
+            reportPhase("reopen-reads-complete");
         }
     }
 

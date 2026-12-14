@@ -208,12 +208,29 @@ jobs:
             -Datt.skipServerUnitTests=true \
             package -DskipTests
 
+      - name: Verify H2 ownership and startup-recovery tests serially
+        # Run this previously stalled ownership shard first in fresh bounded JVMs. JUnit
+        # deadlines and flushed phase markers identify the blocked store operation;
+        # fork and shell timeouts keep it from consuming the full job budget.
+        env:
+          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
+          ATT_MAVEN_CENTRAL_JITTER_SECONDS: "0"
+          ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
+        run: |
+          timeout --signal=TERM --kill-after=30s 5m \
+            ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
+            -Datt.gitCommit="$(git rev-parse HEAD)" \
+            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
+            -DforkCount=1 -DreuseForks=false -Dsurefire.timeout=240 -Dsurefire.exitTimeout=30 -Djunit.jupiter.execution.timeout.threaddump.enabled=true -DargLine=-Xmx2g \
+            '-Dtest=JobStoreSourceSnapshotOwnershipTest,ManagedSourceStartupRecoveryTest' \
+            -Dsurefire.failIfNoSpecifiedTests=false test
+
       - name: Verify parallel Server unit tests with isolated JVMs
         # Each test class gets a separate JVM, isolating Tomcat, global properties,
         # authentication state and temporary database files. Four long process/replay/fault
-        # classes run in the sibling job. The H2 ownership/startup-recovery suites run in
-        # fresh serial forks below because parallel CI attempts left them without reports.
-        # Both jobs together include every test class and assertion exactly once.
+        # classes run in the sibling job. The H2 ownership/startup-recovery suites ran first
+        # in fresh serial forks because earlier parallel CI attempts left them without reports.
+        # Both selectors together include every test class and assertion exactly once.
         # Keep Maven module execution serial so four Surefire forks do not multiply
         # across concurrently running modules; ubuntu-24.04 has 4 vCPUs.
         # Each test JVM is capped so four forks plus their Worker processes fit
@@ -230,23 +247,6 @@ jobs:
             -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
             -DforkCount=4 -DreuseForks=false -Dsurefire.timeout=600 -DargLine=-Xmx2g \
             '-Dtest=**/Test*.java,**/*Test.java,**/*Tests.java,**/*TestCase.java,!ServerRuntimeJobReplayTest,!ArtifactPublicationFaultTest,!AuthenticationIntegrationTest,!ExecutionWorkerSemanticParityTest,!JobStoreSourceSnapshotOwnershipTest,!ManagedSourceStartupRecoveryTest' \
-            -Dsurefire.failIfNoSpecifiedTests=false test
-
-      - name: Verify H2 ownership and startup-recovery tests serially
-        # Run one suite at a time in fresh bounded JVMs. JUnit method deadlines
-        # and flushed lifecycle markers identify a method stall; Surefire and the
-        # shell timeout bound fork shutdown and the whole diagnostic invocation.
-        env:
-          ATT_CAPTURE_BWRAP_DIAGNOSTICS: "true"
-          ATT_MAVEN_CENTRAL_JITTER_SECONDS: "0"
-          ATT_MAVEN_CENTRAL_RETRY_ATTEMPTS: "6"
-        run: |
-          timeout --signal=TERM --kill-after=30s 8m \
-            ./scripts/ci-mvn-with-central-retry.sh -B -ntp -T 1 -pl att-worker,att-server -am \
-            -Datt.gitCommit="$(git rev-parse HEAD)" \
-            -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true \
-            -DforkCount=1 -DreuseForks=false -Dsurefire.timeout=300 -Dsurefire.exitTimeout=30 -Djunit.jupiter.execution.timeout.threaddump.enabled=true -DargLine=-Xmx2g \
-            '-Dtest=JobStoreSourceSnapshotOwnershipTest,ManagedSourceStartupRecoveryTest' \
             -Dsurefire.failIfNoSpecifiedTests=false test
 
       - name: Upload Server unit reports on failure
