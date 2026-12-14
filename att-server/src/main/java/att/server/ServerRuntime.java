@@ -1562,43 +1562,48 @@ final class ServerRuntime implements AutoCloseable {
             String summary=JSON.writeValueAsString(summaryFields);
             if(managedCaseAdmission) {
                 if(managedStaged==null)throw new IllegalStateException("Managed Case capture was not staged");
-                var candidate=managedSources.promote(id,managedStaged,validatedCase.approval(),validatedCase.context(),clock);
-                if(managedCapacityReservation!=null) {
-                    managedCapacityReservation.close();
-                    managedCapacityReservation=null;
-                }
-                if(!validatedCase.plans().sha256().equals(candidate.filePlansSha256())
-                        ||validatedCase.plans().size()!=candidate.filePlansSize()) {
-                    managedSources.quarantine(candidate);
-                    throw new StaleDraftException();
-                }
-                Path output=jobPath.resolve("output").toRealPath();
-                try {verifyManagedWorkerIsolation(candidate,output);}
-                catch(Exception unavailable) {
-                    managedSources.quarantine(candidate);
-                    throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
-                            "The managed Linux Worker boundary could not be verified; no Job was accepted.",unavailable);
-                }
-                managedOwnershipBinding=new JobSourceSnapshotOwnership.Binding(id,
-                        new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(),candidate.sourceDigest(),
-                                candidate.filePlansSha256(),candidate.filePlansSize()));
-                managedAdmissionIntentDigest=JobStore.prepareSourceOwnershipAdmission(job,summary).digest();
-                managedOwnershipAttempted=true;
-                WorkerRequest managedRequest;
+                var candidate=managedSources.promoteForAdmission(id,managedStaged,validatedCase.approval(),validatedCase.context(),clock);
                 try {
-                    managedRequest=recordCaseOwnership(job,validatedCase,candidate,summary,
-                            JobListIdentity.searchTargets(listDefinition));
-                } catch(Exception failedHandoff) {
+                    if(managedCapacityReservation!=null) {
+                        managedCapacityReservation.close();
+                        managedCapacityReservation=null;
+                    }
+                    if(!validatedCase.plans().sha256().equals(candidate.filePlansSha256())
+                            ||validatedCase.plans().size()!=candidate.filePlansSize()) {
+                        managedSources.quarantine(candidate);
+                        throw new StaleDraftException();
+                    }
+                    Path output=jobPath.resolve("output").toRealPath();
+                    try {verifyManagedWorkerIsolation(candidate,output);}
+                    catch(Exception unavailable) {
+                        managedSources.quarantine(candidate);
+                        throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                                "The managed Linux Worker boundary could not be verified; no Job was accepted.",unavailable);
+                    }
+                    managedOwnershipBinding=new JobSourceSnapshotOwnership.Binding(id,
+                            new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(),candidate.sourceDigest(),
+                                    candidate.filePlansSha256(),candidate.filePlansSize()));
+                    managedAdmissionIntentDigest=JobStore.prepareSourceOwnershipAdmission(job,summary).digest();
+                    managedCaseSubmitProbe.reached("before-h2-ownership",id);
+                    managedOwnershipAttempted=true;
+                    WorkerRequest managedRequest;
                     try {
-                        var ownership=store.sourceOwnershipForAdmissionIntent(id,managedAdmissionIntentDigest);
-                        if(ownership.state()==JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED)
-                            managedSources.quarantine(candidate);
-                    } catch(Exception readbackFailure) { failedHandoff.addSuppressed(readbackFailure); }
-                    throw failedHandoff;
+                        managedRequest=recordCaseOwnership(job,validatedCase,candidate,summary,
+                                JobListIdentity.searchTargets(listDefinition));
+                    } catch(Exception failedHandoff) {
+                        try {
+                            var ownership=store.sourceOwnershipForAdmissionIntent(id,managedAdmissionIntentDigest);
+                            if(ownership.state()==JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED)
+                                managedSources.quarantine(candidate);
+                        } catch(Exception readbackFailure) { failedHandoff.addSuppressed(readbackFailure); }
+                        throw failedHandoff;
+                    }
+                    job.request=managedRequest;
+                    persisted=true;
+                    managedCaseSubmitProbe.reached("before-worker-enqueue",id);
+                } finally {
+                    managedSources.endAdmission(candidate);
                 }
-                job.request=managedRequest;
-                persisted=true;
-                managedCaseSubmitProbe.reached("before-worker-enqueue",id);
             } else {
                 store.insert(job,summary,JobListIdentity.searchTargets(listDefinition));persisted=true;
             }
@@ -4618,13 +4623,17 @@ final class ServerRuntime implements AutoCloseable {
         }
         String summary=JSON.writeValueAsString(Map.of("command","run","packageId",approval.packageId(),
                 "environment",approval.environment(),"targetIdentity",job.targetIdentity));
-        var candidate=managedSources.promote(id,staged,approval,input.context(),clock);
-        if(!input.plans().sha256().equals(candidate.filePlansSha256())
-                ||input.plans().size()!=candidate.filePlansSize()) {
-            managedSources.quarantine(candidate);
-            throw new StaleDraftException();
+        var candidate=managedSources.promoteForAdmission(id,staged,approval,input.context(),clock);
+        try {
+            if(!input.plans().sha256().equals(candidate.filePlansSha256())
+                    ||input.plans().size()!=candidate.filePlansSize()) {
+                managedSources.quarantine(candidate);
+                throw new StaleDraftException();
+            }
+            return recordCaseOwnership(job,input,candidate,summary,JobListIdentity.searchTargets(definition));
+        } finally {
+            managedSources.endAdmission(candidate);
         }
-        return recordCaseOwnership(job,input,candidate,summary,JobListIdentity.searchTargets(definition));
     }
 
     /** Records ownership for the exact Job that will be admitted to the ordinary worker queue. */

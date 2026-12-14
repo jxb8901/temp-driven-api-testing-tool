@@ -237,6 +237,12 @@ final class ManagedSourcePromotionStore {
     private final ReleaseCleanupObserver releaseCleanupObserver;
     private final long maximumStoreBytes;
     private final long maximumStoreFiles;
+    /**
+     * Handles whose promote-to-H2 admission is still live in this process. H2 opens the
+     * data directory exclusively, so one Server process owns this store; a crash drops
+     * the map and startup may reclaim the abandoned candidate.
+     */
+    private final ConcurrentHashMap<String, Boolean> inFlightAdmissions = new ConcurrentHashMap<>();
 
     /** Managed execution requires POSIX private modes and directory synchronization. */
     static boolean storageSupported(Path parent) {
@@ -457,6 +463,38 @@ final class ManagedSourcePromotionStore {
         Objects.requireNonNull(clock, "trusted clock");
 
         return withLock(() -> promoteLocked(jobId, staged, approval, context, clock));
+    }
+
+    /**
+     * Promotes a capture and holds an in-flight admission fence on the new handle until
+     * {@link #endAdmission(FinalizedCandidate)}. Periodic and capacity-triggered cleanup
+     * must not treat a missing H2 row as abandonment while this fence is held.
+     */
+    FinalizedCandidate promoteForAdmission(String jobId, JobSourceClosureStore.StagedSourceTrees staged,
+                                           LiveSourceIdentity.ValidatedExecutionIdentity approval,
+                                           ResolvedLiveSourceContext context, Clock clock) throws IOException {
+        requireJobId(jobId);
+        Objects.requireNonNull(staged, "staged source");
+        Objects.requireNonNull(approval, "validated approval");
+        Objects.requireNonNull(context, "trusted live context");
+        Objects.requireNonNull(clock, "trusted clock");
+
+        return withLock(() -> {
+            FinalizedCandidate candidate = promoteLocked(jobId, staged, approval, context, clock);
+            if (inFlightAdmissions.putIfAbsent(candidate.handle(), Boolean.TRUE) != null)
+                throw new IOException("Managed-source admission fence is already held");
+            return candidate;
+        });
+    }
+
+    /** Releases the in-flight admission fence after H2 commit or an explicit abort. */
+    void endAdmission(FinalizedCandidate candidate) {
+        if (candidate == null || candidate.handle() == null) return;
+        inFlightAdmissions.remove(candidate.handle());
+    }
+
+    private boolean admissionInFlight(String handle) {
+        return handle != null && inFlightAdmissions.containsKey(handle);
     }
 
     private FinalizedCandidate promoteLocked(String jobId, JobSourceClosureStore.StagedSourceTrees staged,
@@ -727,10 +765,11 @@ final class ManagedSourcePromotionStore {
      * restart. Every attempt re-reads the manifest and H2 evidence through the same
      * reconcileOne path as startup: RELEASING/RELEASED candidates must still present
      * the exact durable release receipt, and OWNED candidates are attempted only
-     * when the port proves the Job is terminal, finalized, and quiescent. Active,
-     * pending, preparing, and quarantined candidates are never deleted, hashed, or
-     * dispatched here; they are reported as retained diagnostics only. Safe to call
-     * repeatedly: completed cleanup removes the manifest, so later calls see nothing.
+     * when the port proves the Job is terminal, finalized, and quiescent. Active Jobs
+     * stay retained. Never-owned PREPARING, PENDING_DB, and QUARANTINED candidates
+     * are removed only after H2 confirms absence and this process is not still
+     * admitting that handle. Safe to call repeatedly: completed cleanup removes the
+     * manifest, so later calls see nothing.
      */
     List<StartupRecovery> reconcileRetainedCleanup(StartupOwnershipPort h2,
             java.util.Set<String> activeJobIds) throws IOException {
@@ -750,6 +789,11 @@ final class ManagedSourcePromotionStore {
             }
             if (!attempt && (listed.state() == State.PREPARING || listed.state() == State.PENDING_DB
                     || listed.state() == State.QUARANTINED)) {
+                if (admissionInFlight(listed.handle())) {
+                    recovered.add(new StartupRecovery(listed.handle(), listed.jobId(), listed.state(),
+                            "Managed-source admission is still in progress; candidate retained"));
+                    continue;
+                }
                 try {
                     DurableOwnershipLookup ownership = h2.lookup(listed);
                     attempt = ownership != null
@@ -791,6 +835,9 @@ final class ManagedSourcePromotionStore {
                 return new StartupRecovery(handle, current.jobId(), current.state(),
                         "H2 ownership is unknown; candidate retained");
             if (current.state() == State.PREPARING || current.state() == State.QUARANTINED) {
+                if (admissionInFlight(handle))
+                    return new StartupRecovery(handle, current.jobId(), current.state(),
+                            "Managed-source admission is still in progress; candidate retained");
                 if (lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED) {
                     cleanupNeverOwnedCandidate(current);
                     return new StartupRecovery(handle, current.jobId(), current.state(),
@@ -845,6 +892,9 @@ final class ManagedSourcePromotionStore {
                         "Managed-source ownership conflicts with the durable Job binding");
             }
             if (current.state() == State.PENDING_DB && lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED) {
+                if (admissionInFlight(handle))
+                    return new StartupRecovery(handle, current.jobId(), State.PENDING_DB,
+                            "Managed-source admission is still in progress; candidate retained");
                 cleanupNeverOwnedCandidate(current);
                 return new StartupRecovery(handle, current.jobId(), State.PENDING_DB,
                         "H2 confirmed no Job owner; never-admitted managed candidate was removed");
