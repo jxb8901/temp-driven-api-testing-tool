@@ -12,11 +12,13 @@ public final class ManagedSourceStartupRecoveryDirectTestProbe {
         test.temp = Path.of(args[0]);
         System.out.println("[restart-probe] direct test start " + args[1]);
         System.out.flush();
-        switch (args[1]) {
-            case "cleanup-retry" ->
-                    test.interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailureBody();
-            case "startup-terminal" -> test.startupInitiatesTerminalReleaseButNeverInfersNonDispatchBody();
-            default -> throw new IllegalArgumentException("Unknown test scenario: " + args[1]);
+        try (RestartProbeThreadDump ignored = RestartProbeThreadDump.after("direct " + args[1])) {
+            switch (args[1]) {
+                case "cleanup-retry" ->
+                        test.interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailureBody();
+                case "startup-terminal" -> test.startupInitiatesTerminalReleaseButNeverInfersNonDispatchBody();
+                default -> throw new IllegalArgumentException("Unknown test scenario: " + args[1]);
+            }
         }
         System.out.println("[restart-probe] direct test complete " + args[1]);
         System.out.flush();

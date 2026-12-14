@@ -16,10 +16,12 @@ public final class JobStoreSourceSnapshotRestartProbe {
         reportPhase("before-config");
         ServerConfig config = ServerConfig.load(Path.of(args[1]));
         reportPhase("after-config");
-        switch (args[0]) {
-            case "write" -> writeAndVerifyInitialState(config);
-            case "verify" -> verifyRestartedState(config);
-            default -> throw new IllegalArgumentException("Unknown probe phase: " + args[0]);
+        try (RestartProbeThreadDump ignored = RestartProbeThreadDump.after("JobStore " + args[0])) {
+            switch (args[0]) {
+                case "write" -> writeAndVerifyInitialState(config);
+                case "verify" -> verifyRestartedState(config);
+                default -> throw new IllegalArgumentException("Unknown probe phase: " + args[0]);
+            }
         }
     }
 

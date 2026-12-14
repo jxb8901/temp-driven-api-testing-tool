@@ -947,7 +947,9 @@ final class ManagedSourcePromotionStore {
                 @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                     if (attrs.isSymbolicLink() || !attrs.isRegularFile() || Files.isSymbolicLink(file))
                         throw new IOException("Never-owned managed-source file is unsafe");
-                    verifyPrivateFile(file);
+                    // Captured source files preserve package modes (including readable
+                    // and executable bits). The exact-private directory chain is the
+                    // access boundary for this tree; only metadata files require 0600.
                     Files.delete(file);
                     return FileVisitResult.CONTINUE;
                 }

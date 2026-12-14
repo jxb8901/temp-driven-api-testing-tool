@@ -229,8 +229,18 @@ class ManagedSourceStartupRecoveryTest {
     }
 
     @Test void quarantinedNeverOwnedCandidateIsRetriedOnlyAfterH2ConfirmsAbsence() throws Exception {
-        assumeLinuxProcessInspection();
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "Managed-source cleanup requires private POSIX permission checks");
         Fixture fixture = fixture(temp.resolve("unowned-recovery"));
+        Files.setPosixFilePermissions(fixture.context.packageRoot().resolve("templates/use.yaml"),
+                Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.GROUP_READ, PosixFilePermission.OTHERS_READ));
+        Files.setPosixFilePermissions(fixture.context.packageRoot().resolve("tools/runner.sh"),
+                Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.OWNER_EXECUTE, PosixFilePermission.GROUP_READ,
+                        PosixFilePermission.GROUP_EXECUTE, PosixFilePermission.OTHERS_READ,
+                        PosixFilePermission.OTHERS_EXECUTE));
         var definition = runDefinition();
         var approval = approval(fixture, definition);
         ServerConfig config = config("unowned-recovery");
@@ -239,6 +249,11 @@ class ManagedSourceStartupRecoveryTest {
         var candidate = promote(fixture, sources, approval);
         Path tree = root.resolve("managed").resolve(candidate.handle());
         Path manifest = root.resolve("metadata").resolve(candidate.handle() + ".json");
+        assertEquals(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+                        PosixFilePermission.GROUP_READ, PosixFilePermission.OTHERS_READ),
+                Files.getPosixFilePermissions(tree.resolve("package/templates/use.yaml")));
+        assertTrue(Files.isExecutable(tree.resolve("package/tools/runner.sh")),
+                "promoted package execute mode must be preserved");
         sources.quarantine(candidate);
 
         var unknown = sources.reconcileRetainedCleanup(ignored ->
@@ -518,15 +533,20 @@ class ManagedSourceStartupRecoveryTest {
         }
     }
 
-    @Test void pendingCandidateWithoutAJobRowIsRetainedAndNotDispatchable() throws Exception {
+    @Test void pendingCandidateWithoutAJobRowIsCleanedAfterH2ConfirmsAbsence() throws Exception {
         Fixture fixture = fixture(temp.resolve("pending"));
         var approval = approval(fixture, runDefinition());
         ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(temp.resolve("pending-store"));
         var candidate = promote(fixture, store, approval);
         ServerConfig config = config("pending");
+        Path managedTree = temp.resolve("pending-store/managed").resolve(candidate.handle());
+        Path manifest = temp.resolve("pending-store/metadata").resolve(candidate.handle() + ".json");
         try (JobStore jobs = new JobStore(config)) {
-            store.reconcileStartup(new ManagedSourceStartupOwnership(jobs));
-            assertEquals(ManagedSourcePromotionStore.State.PENDING_DB, store.inspect(candidate.handle()).state());
+            var recovery = store.reconcileStartup(new ManagedSourceStartupOwnership(jobs));
+            assertEquals(1, recovery.size());
+            assertTrue(recovery.get(0).diagnostic().contains("H2 confirmed no Job owner"));
+            assertFalse(Files.exists(managedTree), "H2-confirmed never-admitted trees are safe to remove");
+            assertFalse(Files.exists(manifest), "remove metadata only after its candidate tree");
             assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
         }
     }

@@ -287,7 +287,8 @@ final class JobStore implements AutoCloseable {
         String after=null;
         while(true) {
             List<String> legacyIds=new ArrayList<>();
-            String nextAfter=after;
+            // An empty page terminates even when a previous page advanced the cursor.
+            String nextAfter=null;
             String query="SELECT job_id,request_summary FROM jobs WHERE managed_source_cleanup_complete=FALSE"
                     +(after==null?"":" AND job_id>?")+" ORDER BY job_id LIMIT 500";
             try(PreparedStatement scan=connection.prepareStatement(query)) {

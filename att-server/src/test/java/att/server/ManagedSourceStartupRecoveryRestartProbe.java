@@ -25,10 +25,12 @@ public final class ManagedSourceStartupRecoveryRestartProbe {
         reportPhase("after-config");
         Path fixtureRoot = Path.of(args[2]);
         Path libs = Path.of(args[3]);
-        switch (args[0]) {
-            case "write" -> writeOwnedQueuedJob(config, fixtureRoot);
-            case "verify" -> verifyServerRecovery(config, libs);
-            default -> throw new IllegalArgumentException("Unknown probe phase: " + args[0]);
+        try (RestartProbeThreadDump ignored = RestartProbeThreadDump.after("ManagedSource " + args[0])) {
+            switch (args[0]) {
+                case "write" -> writeOwnedQueuedJob(config, fixtureRoot);
+                case "verify" -> verifyServerRecovery(config, libs);
+                default -> throw new IllegalArgumentException("Unknown probe phase: " + args[0]);
+            }
         }
     }
 
