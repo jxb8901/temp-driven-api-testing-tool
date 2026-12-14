@@ -67,7 +67,6 @@ describe('Studio read-only routes', () => {
       if (path === 'configuration') return response({ environments: [], sections: [] });
       if (path === 'configuration/files') return response({ items: [{ name: 'global.yaml', path: 'config/global.yaml', kind: 'file' }] });
       if (path === 'configuration/source') return response({ available: true, text: 'password: [REDACTED]', format: 'yaml' });
-      if (path === 'configuration/activation-status' && admin) return response({ state: 'ACTIVE', activeRevision: { revision: 'active-config-revision' } });
       if (path === 'packages' && !admin) return response({ items: [
         ...(registered ? [{ packageId: 'default', name: 'Default', canEditPackageContent: true }] : []),
         { packageId: 'other', name: 'Other' },
@@ -97,9 +96,8 @@ describe('Studio read-only routes', () => {
     sessionStorage.setItem('att.workspace.context', JSON.stringify({ packageId: 'old-workspace', environment: 'UAT' }));
     await render('#/configuration?file=config%2Fglobal.yaml&tab=edit');
     await sees('password: [REDACTED]');
-    await sees('active-config-revision');
     expect(host.textContent).toContain('Current source identityUnknown');
-    expect(host.textContent).toContain('Runtime Config activation status (legacy)');
+    expect(host.textContent).not.toContain('Runtime Config activation status (legacy)');
     expect(host.querySelector('[data-nav="explorer"]')).toBeNull();
     expect(host.querySelector('[aria-label="Workspace Package"]')).toBeNull();
     expect(host.textContent).not.toContain('Validate Shared Config');
@@ -112,13 +110,12 @@ describe('Studio read-only routes', () => {
     expect(host.querySelector('dialog[open]')?.textContent).toContain('Inspect shared runtime configuration');
     expect(paths.filter(path => path === 'packages' || path.startsWith('packages/') || path === 'jobs')).toEqual([]);
 
-    const statusReads = paths.filter(path => path === 'configuration/activation-status').length;
     admin = false;
     await act(async () => inspectionCache.resetSession());
     await sees('Validate Shared Config');
     expect(host.querySelector('[data-nav="explorer"]')).toBeTruthy();
     expect(host.textContent).not.toContain('Runtime Config revision status');
-    expect(paths.filter(path => path === 'configuration/activation-status')).toHaveLength(statusReads);
+    expect(paths.filter(path => path === 'configuration/activation-status')).toEqual([]);
     expectReadOnlyRequests();
   });
 
