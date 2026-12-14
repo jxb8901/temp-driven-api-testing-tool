@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -36,6 +37,11 @@ class ManagedSourceStartupRecoveryTest {
     @AfterEach
     void reportTestEnd(TestInfo testInfo) {
         System.out.println("[ci-test] " + getClass().getSimpleName() + " END " + testInfo.getDisplayName());
+        System.out.flush();
+    }
+
+    private static void reportPhase(String phase) {
+        System.out.println("[ci-test] ManagedSourceStartupRecoveryTest PHASE " + phase);
         System.out.flush();
     }
 
@@ -502,32 +508,21 @@ class ManagedSourceStartupRecoveryTest {
     }
 
     @Test void serverRestartReconcilesOwnershipAndDoesNotRerunTheQueuedJob() throws Exception {
-        Fixture fixture = fixture(temp.resolve("restart-source"));
-        var definition = runDefinition();
-        var approval = approval(fixture, definition);
+        reportPhase("before-config");
         ServerConfig config = config("restart");
-        ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(
-                config.dataDir.resolve("managed-sources"));
-        var candidate = promote(fixture, store, approval);
-        JobSourceSnapshotOwnership.Binding binding = binding(candidate);
-        try (JobStore jobs = new JobStore(config)) {
-            Job job = job(config, definition);
-            String summary = "{\"environment\":\"SIT\"}";
-            ManagedSourceOwnershipPort lost = new ManagedSourceOwnershipPort(store, candidate, approval,
-                    fixture.context, jobs, job, summary, Clock.fixed(NOW, ZoneOffset.UTC), true);
-            JobSourceOwnershipHandoffCoordinator.recordOwnership(lost, jobs, binding, job, summary, Set.of());
-            assertFalse(JobSourceDispatchFence.mayStartWorker(jobs, store, JOB_ID));
-        }
-
+        Path configFile = temp.resolve("restart-server.yaml");
+        Path fixtureRoot = temp.resolve("restart-source");
         Path libs = Files.createDirectories(temp.resolve("restart-libs"));
-        try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
-            assertEquals("ERROR", runtime.store.get(JOB_ID).get("status"));
-            assertEquals(ManagedSourcePromotionStore.State.OWNED,
-                    new ManagedSourcePromotionStore(config.dataDir.resolve("managed-sources"))
-                            .inspect(candidate.handle()).state());
-            assertTrue(runtime.managedSourceOwnershipRecorded(JOB_ID));
-            assertFalse(runtime.managedSourceMayDispatch(JOB_ID));
-        }
+        reportPhase("after-config");
+
+        // Persist ownership in one JVM, let that process exit, and recover it through ServerRuntime
+        // in another JVM. Reopening the same file store inside this test JVM is not a process restart.
+        reportPhase("before-owner-write-process");
+        runRestartProbe("write", configFile, fixtureRoot, libs);
+        reportPhase("owner-write-process-exited");
+        reportPhase("before-server-recovery-process");
+        runRestartProbe("verify", configFile, fixtureRoot, libs);
+        reportPhase("server-recovery-process-exited");
     }
 
     @Test void ownedReceiptDoesNotAuthorizeAWorkerWhenTheTreeIsMissingOrChanged() throws Exception {
@@ -928,6 +923,52 @@ class ManagedSourceStartupRecoveryTest {
                 approval, fixture.context, store.stagingParent(), Clock.fixed(NOW, ZoneOffset.UTC))) {
             return store.promote(JOB_ID, staged, approval, fixture.context, Clock.fixed(NOW, ZoneOffset.UTC));
         }
+    }
+
+    private static void runRestartProbe(String phase, Path configFile, Path fixtureRoot, Path libs)
+            throws Exception {
+        String classPath = restartProbeClassPath();
+        Path javaBinary = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win")
+                        ? "java.exe" : "java");
+        Process probe = new ProcessBuilder(javaBinary.toString(), "-cp", classPath,
+                ManagedSourceStartupRecoveryRestartProbe.class.getName(), phase,
+                configFile.toString(), fixtureRoot.toString(), libs.toString())
+                .redirectErrorStream(true)
+                .start();
+        try {
+            boolean exited = probe.waitFor(30, TimeUnit.SECONDS);
+            if (!exited) {
+                probe.destroyForcibly();
+                probe.waitFor(5, TimeUnit.SECONDS);
+            }
+            String output = new String(probe.getInputStream().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(exited, phase + " startup recovery probe did not exit within 30 seconds: " + output);
+            assertEquals(0, probe.exitValue(), phase + " startup recovery probe failed: " + output);
+        } finally {
+            if (probe.isAlive()) probe.destroyForcibly();
+        }
+    }
+
+    private static String restartProbeClassPath() throws Exception {
+        LinkedHashSet<String> entries = new LinkedHashSet<>();
+        addClassPath(entries, System.getProperty("surefire.test.class.path"));
+        addClassPath(entries, System.getProperty("java.class.path"));
+        addCodeSource(entries, ManagedSourceStartupRecoveryTest.class);
+        addCodeSource(entries, ServerRuntime.class);
+        return String.join(java.io.File.pathSeparator, entries);
+    }
+
+    private static void addClassPath(Set<String> entries, String classPath) {
+        if (classPath == null || classPath.isBlank()) return;
+        for (String entry : classPath.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+            if (!entry.isBlank()) entries.add(entry);
+        }
+    }
+
+    private static void addCodeSource(Set<String> entries, Class<?> type) throws Exception {
+        entries.add(Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
     }
 
     private Fixture fixture(Path root) throws Exception {
