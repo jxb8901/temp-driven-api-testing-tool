@@ -64,7 +64,7 @@ async function main() {
 
     const sourceRow = page.locator('.att-sut-catalog-list li').filter({ hasText: 'prom-main' });
     await sourceRow.getByRole('button', { name: 'View JSON', exact: true }).click();
-    const sourceJson = page.locator('.att-sut-metrics-admin label').filter({ hasText: 'Data Source JSON' }).locator('textarea');
+    const sourceJson = page.locator('.att-sut-metrics-panel label').filter({ hasText: 'Data Source JSON' }).locator('textarea');
     assert.equal(await sourceJson.evaluate(element => element.readOnly), true);
     assert.equal((await sourceJson.inputValue()).includes('never-render-this-secret'), false, 'config-backed source JSON must not reveal credentials');
 
@@ -72,7 +72,7 @@ async function main() {
     await sourceRow.getByRole('button', { name: 'Test', exact: true }).click();
     assert.equal((await connectionResponse).status(), 200, 'the retained connection Test route must succeed');
 
-    const bindingEditor = page.locator('.att-sut-metrics-admin label').filter({ hasText: 'Observability JSON' }).locator('textarea');
+    const bindingEditor = page.locator('.att-sut-metrics-panel label').filter({ hasText: 'Observability JSON' }).locator('textarea');
     assert.equal(await bindingEditor.evaluate(element => element.readOnly), false, 'the operational binding form remains editable');
     await bindingEditor.fill(JSON.stringify(binding, null, 2));
     const previewResponse = page.waitForResponse(response => response.url().endsWith('/admin/sut-metrics/profiles/preview'));
@@ -81,7 +81,7 @@ async function main() {
     await page.locator('[aria-label="Redacted SUT Metrics preview"]').getByText('[REDACTED]', { exact: false }).waitFor();
     assert.deepEqual(requests.find(item => item.path === 'admin/sut-metrics/profiles/preview')?.body, { observability: binding });
 
-    const buttonTexts = await page.locator('.att-sut-metrics-admin button').allTextContents();
+    const buttonTexts = await page.locator('.att-sut-metrics-panel button').allTextContents();
     for (const control of ['Edit JSON', 'Save Data Source', 'Delete', 'Save Metric Source', 'Save Metric Group',
       'Save Metrics Profile', 'Save Business Metrics Profile', 'Save Flat Profile']) {
       assert.equal(buttonTexts.some(text => text.trim() === control), false, `retired source authoring control ${control} is absent`);

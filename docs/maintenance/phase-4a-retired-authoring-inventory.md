@@ -43,7 +43,7 @@ The call graph below was first recorded against `a040`; current-base changes and
 - `ReadOnlyStudio.test.tsx`, `ConfigurationWorkspace.test.tsx`, `PackageManifestWorkspace.test.tsx`, `ExplorerPage.test.tsx`, plus `tools/ui-acceptance/source-authoring.cjs` and `package-manifest.cjs`.
 - Preserve `ServerRuntimePackageManifestTest` operational-origin cases, `SourceAuthorizationPolicyTest`, `ServerRuntimeSourceWorkbookAuthorizationTest` and Job/Schedule/replay regression coverage.
 
-## Current-base review and validation
+## Historical current-base review and validation (base `93ce6aa`)
 
 The `99d3669` policy extraction adds `CentralSourceSnapshotPolicy.java` and its focused test, and changes `ChangeSetPublisher` to delegate the shared constants and path predicates. `SourceRevisionStore.java:699–770` still calls the compatibility methods; this branch leaves `JobSourceClosureStore` and the current-base managed-source ownership/handoff files untouched.
 
@@ -67,10 +67,44 @@ Run on branch `codex/issue-485-retired-authoring-current`, whose merge commit is
 
 No legacy data cleanup, feature reactivation, production deployment, Phase 3 implementation, merge or formal acceptance is part of this inventory.
 
-## 4D follow-up on the current PR candidate
+## Historical 4D follow-up on PR head `73434cff`
 
 At PR #489 head `73434cffd18bbce0cbd41fa9869d5acfd26a0d9a`, commit `ed9df9003cba0d8ba31ccdbeec0c7a1153473bb2` removes the Worker `authoring-source` dispatch and special raw-native-Testcase serializer. The three old private Worker request fields remain deprecated only to decode older private requests; there is no Worker handler for that action. Authenticated public retirement routes in `ApiServlet` remain, including their 410 behavior.
 
 Commit `73434cffd18bbce0cbd41fa9869d5acfd26a0d9a` removes all unused `inspectAuthoring*` methods from the two Engine inspectors and deletes `AuthoringSourceSupport`, the package-private raw source reader. The safe `source`/`source-file` projection remains; only Native Excel `dataColumns` recognition/masking was extracted to `NativeExcelDataColumnsSupport`. `RetiredAuthoringInspectorApiTest` asserts the reader methods remain absent. The local focused Engine selection passed 87 tests with 0 failures/errors/skips. A full Engine run reported 1,345 tests, 0 assertion failures, 15 sandbox-denied local socket errors and 5 skips; the HTTP/SSH classes responsible for those socket errors passed 37/37 when rerun with only disposable localhost fixtures permitted. At this exact head, packaged Linux managed RUN passed CI `49112355267` job `151074927655` (1/1, zero skips); other Server/full distribution and Java 8 module jobs were still in progress when this note was updated.
 
 The earlier disposable Worker rejection test `WorkerMainTest#retiredAuthoringSourceWorkerRequestCannotReturnRawPackageBytes` passed locally (1/1) before this commit; CI at predecessor `ec289c7e` also passed its Windows Java 8 job. The authenticated public 410 route remains. This is partial 4A retirement: Package/Config publication writers, activation services, startup revision stores, and legacy-reader boundaries remain for #474/#485/#486/#487 follow-up. It does not claim full Phase 4 acceptance.
+
+
+## Current 4D integration status on PR #489
+
+This update records the authoring-removal review on the integration branch for verified 4.7.0 base `464204d47e280f434631ac957623be65e0f25e19`. The current follow-up builds on reviewed parent `dfc20564eab14595cb9109644a8916db0ad3f6f0`; its source-transaction deletion and exact-head CI status are recorded below.
+
+### Removed from the live product
+
+- The 4.7.0 integration tree already deletes the online `ChangeSetPublisher`, `ChangeSetCandidateValidator`, `PackageManifestPublisher`, `ConfigImpactAnalyzer`, the package source archive importer, and their writer/review tests. Authenticated retired routes remain as narrow 410 responses.
+- The final service-level SUT Metrics writer found by call-graph review had no caller in `ApiServlet` or `ServerRuntime`: `upsertSource`, `upsertMetricSource`, `upsertGroup`, `upsertProfile`, the four deletes, `saveCatalog`, its write guard, and its retired exception are removed. This closes the old catalog file write path rather than relying on its route being unreachable.
+- The bounded legacy `sut-metrics-catalog.json` reader remains for existing data. Runtime Config source/profile reads, redacted views, connection Test, LOAD binding preview, Job/Schedule evidence and report reads remain available.
+
+### Shared code retained by dependency
+
+- `SourceFileTransaction`, `SourcePublicationLifecycle`, and `SourcePublicationHistory` still support source revision recovery, admission, Job/Schedule ownership and Phase 4B cleanup. They are not the retired browser authoring workflow.
+- `ConfigActivationCoordinator` still supplies the protected read-only activation status for externally managed Runtime Config. `SourceAuthorizationPolicy` remains in the system-settings authorization path.
+- RUN/DEBUG/LOAD execution drafts and editors remain operational execution inputs, not Package source drafts.
+
+### Test review
+
+- The former SUT Metrics edit/save/reload test is replaced with a legacy-profile read test that verifies the catalog bytes are unchanged by reading. The assertion that the now-deleted write API throws a read-only exception is removed.
+- Runtime collection, threshold, Grafana offline-report and restart tests remain. A test-only fixture seeds bounded synthetic legacy catalog input; production code has no corresponding catalog writer.
+- Retired-route tests distinguish missing CSRF, valid CSRF, anonymous, valid USER and wrong-role requests. Settings/browser checks first verify the read-only catalog is present and then verify editor controls and retired requests are absent.
+
+Phase 4A and overall Phase 1–4 acceptance are not marked complete by this inventory update. Exact-head CI and integrated replacement evidence remain the acceptance source; Phase 5 remains separate.
+
+### Source transaction writer and test cleanup on this follow-up
+
+- Removed the unused SourceFileTransaction.withPackageWriterLocks API after retiring the Config publication fence, and removed the now-unreferenced source export wrapper. The old commit/commitWithAudit, candidate mutation and activation-rollback production APIs are removed with their callers. The SourceRevisionStore active-source export remains only because legacy durable transaction recovery uses it to restore an already-recorded revision.
+- Kept read-only pin/refresh, retained revision access and retention, trusted recovery locks, legacy v1 transaction recovery, and revision journal v2–v5 recovery/audit replay. Candidate construction, apply/freeze and central snapshot pruning that served the retired publishers are gone.
+- Removed tests that only exercised the deleted commit, live-publisher race, stale writer hashes and activation rollback APIs. Replaced them with live-source refresh and process-reader consistency coverage, plus synthetic committed v2/v5 journal recovery and retry coverage. SourceRevisionProbe now only observes read-only refresh behavior.
+- The parent exact-head CI 49217437408 passed full distribution, packaged managed-source RUN, Process/Replay, frontend unit/build, Java 8 modules and Windows regressions, and Tomcat redeploy. Browser acceptance failed on the retired .att-sut-metrics-admin selector; the Server unit job was cancelled. This follow-up corrects the selector and awaits exact-head CI. No local Maven tests were run.
+- These deletions do not complete Phase 4 acceptance: managed DEBUG/LOAD/Schedule/Replay, full integrated lifecycle and legacy-writer retirement evidence remain open. Phase 1–4 acceptance stays NOT_RUN; Phase 5 remains separate.
+
