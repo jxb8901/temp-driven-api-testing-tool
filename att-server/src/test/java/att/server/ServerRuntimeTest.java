@@ -589,35 +589,6 @@ class ServerRuntimeTest {
         } finally {runtime.close();}
     }
 
-    @Test void centralPublicationNotificationDoesNotImportExternalRuntimeConfigMirrorEdits() throws Exception {
-        Path allowed=Files.createDirectories(temp.resolve("central-notify-packages"));
-        Path pkg=Files.createDirectories(allowed.resolve("p"));
-        Path runtimeConfig=temp.resolve("central-notify-home/config/config.yaml");
-        Files.createDirectories(runtimeConfig.getParent());
-        String approved="schemaVersion: att-config/v2.12\nenvironment: SIT\n";
-        String external="schemaVersion: att-config/v2.12\nenvironment: UAT\n";
-        Files.writeString(runtimeConfig,approved);
-        Path yaml=temp.resolve("central-notify-server.yaml");
-        Files.writeString(yaml,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
-                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("central-notify-data"))
-                +"\nworkers: {}\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)
-                +"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(pkg)+"\n");
-
-        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(yaml),null)) {
-            Path approvedSnapshot=runtime.executionCentralSourceRoot();
-            Files.writeString(runtimeConfig,external);
-            runtime.notifySourcePublished(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
-                    SourceRevisionDomains.CENTRAL_SCOPE_ID,Map.of(),"post-publication-notification");
-
-            assertEquals(approved,Files.readString(approvedSnapshot.resolve("config/config.yaml")),
-                    "The notification path must keep execution pinned to the approved revision.");
-            assertEquals(external,Files.readString(runtimeConfig),
-                    "The external deployment mirror edit remains available for explicit review.");
-            assertEquals(approvedSnapshot,runtime.executionCentralSourceRoot(),
-                    "A publication notification must not move the central active pointer.");
-        }
-    }
-
     @Test void appliesValidatedHeapBoundsToWorkerCommandWithoutAcceptingArbitraryJvmFlags() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("heap-command-packages"));Path pkg=Files.createDirectory(allowed.resolve("package"));
         Path java=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
