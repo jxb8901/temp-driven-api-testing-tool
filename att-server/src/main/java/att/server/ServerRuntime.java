@@ -3079,7 +3079,7 @@ final class ServerRuntime implements AutoCloseable {
     Map<String,Object> packageRegistryView() { return packageRegistry.snapshot().view(); }
     private Map<String,Object> packageMetadata(String id,String principal,PackageRegistry.Snapshot registry) throws Exception {
         Map<String,Object> item=new LinkedHashMap<>();item.put("packageId",id);item.put("name",registry.packages.get(id).getFileName().toString());
-        item.put("canExecute",isOperationalPrincipal(principal));item.put("canEditPackageContent",false);item.put("registryRevision",registry.revision);
+        item.put("canExecute",isOperationalPrincipal(principal));item.put("registryRevision",registry.revision);
         item.put("state",registry.packageStates.getOrDefault(id,"Registered"));
         return item;
     }
