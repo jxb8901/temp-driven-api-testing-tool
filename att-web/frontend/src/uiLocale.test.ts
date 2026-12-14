@@ -55,55 +55,32 @@ describe('Studio language preference', () => {
     ]);
   });
 
-  it('covers the new source authoring and Package catalog labels in Traditional Chinese', () => {
+  it('translates active read-only Package catalogs and record controls', () => {
     const section = document.createElement('section');
-    section.innerHTML = '<h2>Executable Package resources</h2><button>Import Package ZIP</button>'
-      + '<h3>Candidate file changes</h3><label>Filter changed files<input aria-label="Related file path"></label>'
-      + '<h3>New Testdata descriptor</h3><select aria-label="Testdata record format"><option>Generated sequence</option></select>'
-      + '<button>Prepare atomic candidate</button><h2>Testcase workbook and snapshot</h2><button>Generate snapshot</button>'
-      + '<h3>Source history</h3><button title="Stage this complete historical source snapshot as a new draft">Stage restore as draft</button>'
-      + '<p>Global Runtime Configuration applies across Packages. The source inspector is read-only; authorized ADMINs author changes as a separate reviewed draft.</p>'
-      + '<p>Publish the reviewed draft for packages/payments/config.yaml. This changes the Package source used across Packages.</p>'
-      + '<button>Inspector off</button>';
+    section.innerHTML = '<h2>File catalog</h2><label>Filter files<input type="search" aria-label="Path, resource, or action" placeholder="Path, resource, or action"></label>'
+      + '<p>read-only access</p><h2>Descriptors</h2><p>Read-only Package descriptor and record inspection.</p>'
+      + '<label>Search descriptors<input type="search" aria-label="Search Testdata descriptors"></label>'
+      + '<button type="button" aria-label="Copy Testdata value">Copy</button>'
+      + '<button type="button">Preview first 50 generated records</button>';
     document.body.append(section);
 
     applyUiLocale('zh-Hant');
 
-    expect(section.querySelector('h2')?.textContent).toBe('可執行的 Package 資源');
-    expect(section.querySelector('button')?.textContent).toBe('匯入 Package ZIP');
-    expect(section.querySelector('label')?.textContent).toBe('篩選變更的檔案');
-    expect(section.querySelector('input')?.getAttribute('aria-label')).toBe('相關檔案路徑');
-    expect(section.querySelector('select')?.getAttribute('aria-label')).toBe('Testdata 記錄格式');
-    expect(section.querySelectorAll('button')[1]?.textContent).toBe('準備原子候選變更');
-    expect(section.querySelectorAll('button')[2]?.textContent).toBe('產生快照');
-    expect(section.querySelectorAll('button')[3]?.textContent).toBe('將還原內容建立為草稿');
-    expect(section.querySelectorAll('button')[3]?.getAttribute('title')).toBe('將此完整歷史來源快照建立為新草稿');
-    expect(section.querySelector('p')?.textContent).toBe('全域 Runtime Configuration 適用於所有 Package。來源檢視器為唯讀；具權限的 ADMIN 會另外以草稿編輯並檢閱變更。');
-    expect(section.querySelectorAll('p')[1]?.textContent)
-      .toBe('發布 packages/payments/config.yaml 的已檢閱草稿。此操作會變更 Package 來源（所有 Package 共用）。');
-    expect(section.querySelectorAll('button')[4]?.textContent).toBe('檢視器關閉');
+    const headings = section.querySelectorAll('h2');
+    expect(headings[0]?.textContent).toBe('檔案目錄');
+    expect(headings[1]?.textContent).toBe('描述項');
+    expect(section.querySelector('label')?.textContent).toBe('篩選檔案');
+    const filter = section.querySelector('input');
+    expect(filter?.getAttribute('aria-label')).toBe('路徑、資源或動作');
+    expect(filter?.getAttribute('placeholder')).toBe('路徑、資源或動作');
+    expect(section.querySelectorAll('p')[0]?.textContent).toBe('唯讀存取');
+    expect(section.querySelectorAll('p')[1]?.textContent).toBe('唯讀檢視 Package 描述項與記錄。');
+    expect(section.querySelectorAll('input')[1]?.getAttribute('aria-label')).toBe('搜尋 Testdata 描述項');
+    expect(section.querySelector('button[aria-label="複製 Testdata 值"]')?.textContent).toBe('複製');
+    expect(section.querySelectorAll('button')[1]?.textContent).toBe('預覽前 50 筆產生的記錄');
 
     applyUiLocale('en');
-    expect(section.querySelector('button')?.textContent).toBe('Import Package ZIP');
-    expect(section.querySelector('input')?.getAttribute('aria-label')).toBe('Related file path');
-  });
-
-  it('translates the compact publication state and advanced revision disclosures', () => {
-    const section = document.createElement('section');
-    section.innerHTML = '<div aria-label="Source publication status"><strong>Published and active</strong>'
-      + '<details aria-label="Advanced source revision provenance"><summary>Advanced revision provenance</summary>'
-      + '<dt>Package source revision</dt><dd>package-revision</dd></details></div>'
-      + '<div aria-label="Testcase publication status"><strong>Testcase snapshot published</strong>'
-      + '<details aria-label="Advanced Testcase revision provenance"><summary>Advanced revision provenance</summary></details></div>';
-    document.body.append(section);
-
-    applyUiLocale('zh-Hant');
-
-    expect(section.querySelector('[aria-label="來源發布狀態"] strong')?.textContent).toBe('已發布並啟用');
-    expect(section.querySelector('[aria-label="進階來源 revision provenance"] summary')?.textContent).toBe('進階 revision provenance');
-    expect(section.querySelector('[aria-label="Testcase 發布狀態"] strong')?.textContent).toBe('Testcase snapshot 已發布');
-
-    applyUiLocale('en');
-    expect(section.querySelector('[aria-label="Source publication status"] strong')?.textContent).toBe('Published and active');
+    expect(headings[0]?.textContent).toBe('File catalog');
+    expect(section.querySelector('button[aria-label="Copy Testdata value"]')?.textContent).toBe('Copy');
   });
 });

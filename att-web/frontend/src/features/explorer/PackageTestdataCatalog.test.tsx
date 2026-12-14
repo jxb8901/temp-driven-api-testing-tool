@@ -80,25 +80,19 @@ function Harness({ api, initialEnvironment = '', descriptorId, registered = true
 }
 
 describe('PackageTestdataWorkspace', () => {
-  it('keeps Testdata browsing available while withholding editing from non-editors', async () => {
-    const managedSource = vi.fn(async () => ({
-      available: true, present: true, logicalPath: 'testdata/accounts.yaml', format: 'yaml', text: 'records: []',
-      sourceEtag: 'owner-etag', baseSourceRevision: 'owner-revision',
-    }));
+  it('keeps Package Testdata browsing read-only', async () => {
     const api = {
       getDeclaredConfiguration: vi.fn(async () => ({ environments: [] })),
       getEffectiveConfiguration: vi.fn(async () => ({
         sections: [{ id: 'testdata', entries: [{ id: 'accounts', source: 'testdata/accounts.yaml' }] }],
       })),
       getTestdataRecords: vi.fn(async () => ({ descriptorId: 'accounts', offset: 0, limit: 50, total: 0, records: [] })),
-      getManagedPackageAuthoringSource: managedSource,
     } as unknown as ExplorerApi;
     await act(async () => root.render(<Harness api={api} descriptorId="accounts" />));
     await flush();
     expect(host.textContent).toContain('accounts');
     expect(host.textContent).not.toContain('Create Testdata descriptor');
-    expect(host.querySelector('.att-source-authoring')).toBeNull();
-    expect(managedSource).not.toHaveBeenCalled();
+    expect(host.querySelector('[contenteditable="true"], textarea')).toBeNull();
   });
 
   it('loads the linked Package descriptor and shows safe metadata when record preview is unavailable', async () => {

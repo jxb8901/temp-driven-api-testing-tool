@@ -71,7 +71,7 @@ describe('PackageSafeSourceFileViewer', () => {
     expect(getResourceSourceFile).toHaveBeenCalledWith({ packageId: 'payments', type: 'flow', resourceId: 'checkout' }, referenceId,
       expect.any(AbortSignal), 'templates/payment/flow.yaml');
     expect(host.querySelector('.att-source-path code')?.textContent).toBe('templates/payment/request.xml');
-    expect(host.querySelector('.att-source-authoring')).toBeNull(); // safe view is not an owner editor
+    expect(host.querySelector('[contenteditable="true"], textarea')).toBeNull(); // safe source projection stays read-only
     expect(host.querySelector('pre')?.textContent).toContain('&{./headers.json}');
     expect(host.textContent).toContain('View referenced file');
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'View referenced file')?.click());
