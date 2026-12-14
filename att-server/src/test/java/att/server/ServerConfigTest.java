@@ -38,13 +38,14 @@ class ServerConfigTest {
         }
     }
 
-    @Test void packageSourceEditingAndEnvironmentPolicyRemainParsedAndEnforced() throws Exception {
+    @Test void packageSourceWorkbookAndEnvironmentPoliciesRemainParsedAndEnforced() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("legacy-policy-packages"));
         Path shared=Files.createDirectory(allowed.resolve("shared"));
         Path file=temp.resolve("legacy-policy-server.yaml");
         Files.writeString(file,"server:\n  dataDir: "+yaml(temp.resolve("legacy-policy-data"))+"\n"
                 +"  centralConfigurationEditingEnabled: true\n  packageConfiguration:\n"
-                +"    sourceEditingEnabled: true\n    allowedEnvironments: [SIT, UAT]\n"
+                +"    sourceEditingEnabled: true\n    maxDrafts: 128\n    maxDraftsPerUser: 8\n"
+                +"    draftTtlSeconds: 900\n    maxHistory: 50\n    allowedEnvironments: [SIT, UAT]\n"
                 +"    requireExplicitEnvironments: [UAT]\nworkers: {}\npackages:\n"
                 +"  allowedRoots: ["+yaml(allowed)+"]\n  entries:\n    shared:\n"
                 +"      path: "+yaml(shared)+"\n      editors: [alice]\n");
