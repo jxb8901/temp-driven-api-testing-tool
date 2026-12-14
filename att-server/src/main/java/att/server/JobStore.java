@@ -75,8 +75,14 @@ final class JobStore implements AutoCloseable {
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_release_status VARCHAR(24)");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_release_exit_code INT");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_released_at VARCHAR(40)");
-            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_cleanup_complete BOOLEAN DEFAULT FALSE NOT NULL");
-            s.execute("UPDATE jobs SET managed_source_cleanup_complete=TRUE WHERE COALESCE(request_summary,'') NOT LIKE '%\"sourceSnapshotOwnership\"%'");
+            boolean cleanupMarkerExisted;
+            try(ResultSet columns=c.getMetaData().getColumns(null,null,"JOBS","MANAGED_SOURCE_CLEANUP_COMPLETE")) {
+                cleanupMarkerExisted=columns.next();
+            }
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_cleanup_complete BOOLEAN DEFAULT TRUE NOT NULL");
+            s.execute("ALTER TABLE jobs ALTER COLUMN managed_source_cleanup_complete SET DEFAULT TRUE");
+            if(!cleanupMarkerExisted)s.execute("UPDATE jobs SET managed_source_cleanup_complete=FALSE");
+            backfillLegacyManagedSourceCleanup(c);
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS att_version VARCHAR(32) DEFAULT 'unknown' NOT NULL");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS performance_json CLOB");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS archive_metrics_json CLOB");
@@ -270,6 +276,45 @@ final class JobStore implements AutoCloseable {
         if(job==null)throw new IllegalArgumentException("A Job is required to prepare source ownership");
         normalizeScheduledProvenance(job);
         return JobSourceSnapshotOwnership.prepareAdmissionIntent(job,summary);
+    }
+
+    /**
+     * A cleanup marker is default-closed for rows whose request summary cannot be parsed.
+     * Valid legacy summaries have no managed ownership key and are safe to retain/delete by
+     * the existing history policy. Managed rows keep their durable marker across restarts.
+     */
+    private static void backfillLegacyManagedSourceCleanup(Connection connection) throws Exception {
+        String after=null;
+        while(true) {
+            List<String> legacyIds=new ArrayList<>();
+            String nextAfter=after;
+            String query="SELECT job_id,request_summary FROM jobs WHERE managed_source_cleanup_complete=FALSE"
+                    +(after==null?"":" AND job_id>?")+" ORDER BY job_id LIMIT 500";
+            try(PreparedStatement scan=connection.prepareStatement(query)) {
+                if(after!=null)scan.setString(1,after);
+                try(ResultSet rows=scan.executeQuery()) {
+                    while(rows.next()) {
+                        String id=rows.getString(1);
+                        nextAfter=id;
+                        try {
+                            JsonNode summary=ServerRuntime.JSON.readTree(rows.getString(2));
+                            if(summary!=null&&summary.isObject()&&!summary.has("sourceSnapshotOwnership"))
+                                legacyIds.add(id);
+                        } catch(Exception malformed) {
+                            // Preserve the Job row until its source-ownership status is known.
+                        }
+                    }
+                }
+            }
+            if(nextAfter==null)break;
+            if(!legacyIds.isEmpty())try(PreparedStatement mark=connection.prepareStatement(
+                    "UPDATE jobs SET managed_source_cleanup_complete=TRUE "
+                            +"WHERE job_id=? AND managed_source_cleanup_complete=FALSE")) {
+                for(String id:legacyIds) {mark.setString(1,id);mark.addBatch();}
+                mark.executeBatch();
+            }
+            after=nextAfter;
+        }
     }
 
     private void insertNormalized(Job job,String summary,Set<Map<String,String>> targets) throws Exception {

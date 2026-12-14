@@ -1399,6 +1399,7 @@ final class ServerRuntime implements AutoCloseable {
         sourcePublicationBarrier.readLock().lock();
         JobSourceClosureStore.SourceProvenance sourceProvenance=null;
         JobSourceClosureStore.StagedSourceTrees managedStaged=null;
+        ManagedSourcePromotionStore.CaptureReservation managedCapacityReservation=null;
         boolean managedOwnershipAttempted=false;
         JobSourceSnapshotOwnership.Binding managedOwnershipBinding=null;
         String managedAdmissionIntentDigest=null;
@@ -1713,8 +1714,27 @@ final class ServerRuntime implements AutoCloseable {
                 if(sourceProvenance==null||!validatedCase.plans().equals(CasePlans.from(sourceProvenance.compiledFilePlans)))
                     throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case file plans changed.");
                 try {
+                    var estimate=JobSourceClosureStore.estimateApprovedSource(validatedCase.approval(),
+                            validatedCase.context(),sourceProvenance.compiledFilePlans,clock);
+                    try {
+                        managedCapacityReservation=managedSources.reserveCapture(
+                                estimate.totalBytes(),estimate.fileCount());
+                    } catch(ManagedSourcePromotionStore.ManagedSourceCapacityException full) {
+                        try {reconcileManagedSourceCleanup();}
+                        catch(Exception cleanupFailure) {full.addSuppressed(cleanupFailure);}
+                        try {
+                            managedCapacityReservation=managedSources.reserveCapture(
+                                    estimate.totalBytes(),estimate.fileCount());
+                        } catch(ManagedSourcePromotionStore.ManagedSourceCapacityException stillFull) {
+                            stillFull.addSuppressed(full);
+                            throw stillFull;
+                        }
+                    }
                     managedStaged=JobSourceClosureStore.stageApprovedSourceForVerification(validatedCase.approval(),
-                            validatedCase.context(),managedSources.stagingParent(),sourceProvenance.compiledFilePlans,clock);
+                            validatedCase.context(),managedSources.stagingParent(),
+                            sourceProvenance.compiledFilePlans,clock,estimate.sourceBytes());
+                } catch(ManagedSourcePromotionStore.ManagedSourceCapacityException capacity) {
+                    throw new JobConflictException(capacity.code,capacity.getMessage(),capacity);
                 } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
                     throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case sources changed.",stale);
                 } catch(Exception unavailable) {
@@ -1823,6 +1843,10 @@ final class ServerRuntime implements AutoCloseable {
             if(managedCaseAdmission) {
                 if(managedStaged==null)throw new IllegalStateException("Managed Case capture was not staged");
                 var candidate=managedSources.promote(id,managedStaged,validatedCase.approval(),validatedCase.context(),clock);
+                if(managedCapacityReservation!=null) {
+                    managedCapacityReservation.close();
+                    managedCapacityReservation=null;
+                }
                 if(!validatedCase.plans().sha256().equals(candidate.filePlansSha256())
                         ||validatedCase.plans().size()!=candidate.filePlansSize()) {
                     managedSources.quarantine(candidate);
@@ -1927,6 +1951,7 @@ final class ServerRuntime implements AutoCloseable {
         }
         } finally {
             if(managedStaged!=null)try{managedStaged.close();}catch(Exception ignored){}
+            if(managedCapacityReservation!=null)try{managedCapacityReservation.close();}catch(Exception ignored){}
             if(sourceProvenance!=null)sourceProvenance.close();
             sourcePublicationBarrier.readLock().unlock();admissionLifecycle.readLock().unlock();
         }

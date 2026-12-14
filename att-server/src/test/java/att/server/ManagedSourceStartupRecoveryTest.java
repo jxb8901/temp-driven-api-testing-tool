@@ -204,6 +204,77 @@ class ManagedSourceStartupRecoveryTest {
         }
     }
 
+    @Test void quarantinedNeverOwnedCandidateIsRetriedOnlyAfterH2ConfirmsAbsence() throws Exception {
+        assumeLinuxProcessInspection();
+        Fixture fixture = fixture(temp.resolve("unowned-recovery"));
+        var definition = runDefinition();
+        var approval = approval(fixture, definition);
+        ServerConfig config = config("unowned-recovery");
+        Path root = config.dataDir.resolve("managed-sources");
+        var sources = new ManagedSourcePromotionStore(root);
+        var candidate = promote(fixture, sources, approval);
+        Path tree = root.resolve("managed").resolve(candidate.handle());
+        Path manifest = root.resolve("metadata").resolve(candidate.handle() + ".json");
+        sources.quarantine(candidate);
+
+        var unknown = sources.reconcileRetainedCleanup(ignored ->
+                new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                        ManagedSourcePromotionStore.DurableOwnershipState.UNKNOWN, null), Set.of());
+        assertEquals(1, unknown.size());
+        assertTrue(Files.exists(tree), "unknown H2 evidence must keep a quarantined tree");
+        assertTrue(Files.exists(manifest), "unknown H2 evidence must keep its recovery record");
+
+        try (JobStore jobs = new JobStore(config)) {
+            var actual = new ManagedSourceStartupOwnership(jobs).lookup(sources.inspect(candidate.handle()));
+            assertEquals(ManagedSourcePromotionStore.DurableOwnershipState.ABSENT_CONFIRMED, actual.state());
+            var retried = sources.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
+            assertEquals(1, retried.size());
+            assertEquals(ManagedSourcePromotionStore.State.QUARANTINED, retried.get(0).state());
+            assertTrue(retried.get(0).diagnostic().contains("never-admitted managed candidate was removed"));
+            assertFalse(Files.exists(tree), "only the exact H2 absence proof permits candidate removal");
+            assertFalse(Files.exists(manifest), "the recovery record is removed after the tree");
+        }
+    }
+
+    @Test void aggregateManagedSourceCapacityRejectsBeforeCopyAndSerializesReservations() throws Exception {
+        assumeLinuxProcessInspection();
+        Path root = temp.resolve("capacity");
+        var limited = new ManagedSourcePromotionStore(root, ignored -> { },
+                2L * 1024L * 1024L, 10L);
+        Path staged = Files.createTempDirectory(limited.stagingParent(), ".att-live-source-");
+        Path existing = Files.createFile(staged.resolve("existing.bin"));
+        Files.write(existing, new byte[1536 * 1024]);
+        Files.setPosixFilePermissions(staged, Set.of(PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE));
+        Files.setPosixFilePermissions(existing, Set.of(PosixFilePermission.OWNER_READ,
+                PosixFilePermission.OWNER_WRITE));
+        var capacity = org.junit.jupiter.api.Assertions.assertThrows(
+                ManagedSourcePromotionStore.ManagedSourceCapacityException.class,
+                () -> limited.reserveCapture(0, 0));
+        assertEquals("ATT-SOURCE-STORE-CAPACITY", capacity.code);
+        assertTrue(capacity.getMessage().contains("no Job was admitted"));
+        assertTrue(Files.exists(existing), "capacity rejection must preserve existing source files");
+        try (var entries = Files.list(limited.stagingParent())) {
+            assertEquals(1, entries.count(),
+                    "capacity rejection must happen before starting another copy");
+        }
+
+        var storeA = new ManagedSourcePromotionStore(temp.resolve("reservation-lock"));
+        var storeB = new ManagedSourcePromotionStore(temp.resolve("reservation-lock"));
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var second = new java.util.concurrent.FutureTask<Boolean>(() -> {
+            entered.countDown();
+            try (var reservation = storeB.reserveCapture(0, 0)) { return true; }
+        });
+        Thread waiter = new Thread(second, "managed-source-capacity-test");
+        waiter.start();
+        try (var first = storeA.reserveCapture(0, 0)) {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertFalse(second.isDone(), "a second capture must wait for the aggregate capacity reservation");
+        }
+        assertTrue(second.get(5, java.util.concurrent.TimeUnit.SECONDS));
+    }
+
     @Test void interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailure() throws Exception {
         assumeLinuxProcessInspection();
         Fixture fixture = fixture(temp.resolve("release-retry"));

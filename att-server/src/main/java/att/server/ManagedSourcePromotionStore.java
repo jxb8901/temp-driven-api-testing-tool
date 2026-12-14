@@ -61,11 +61,48 @@ final class ManagedSourcePromotionStore {
     private static final Set<PosixFilePermission> PRIVATE_FILE = EnumSet.of(
             PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
     private static final ConcurrentHashMap<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Path, ReentrantLock> CAPACITY_JVM_LOCKS = new ConcurrentHashMap<>();
 
     /** Narrow deterministic fault point for testing an interrupted manifest deletion. */
     @FunctionalInterface
     interface ReleaseCleanupObserver {
         void beforeManifestDelete(Path manifestFile) throws IOException;
+    }
+
+    static final long DEFAULT_MAX_STORE_BYTES = 32L * 1024L * 1024L * 1024L;
+    static final long DEFAULT_MAX_STORE_FILES = 250_000L;
+    private static final String CAPACITY_ERROR_CODE = "ATT-SOURCE-STORE-CAPACITY";
+
+    static final class ManagedSourceCapacityException extends IOException {
+        final String code = CAPACITY_ERROR_CODE;
+        ManagedSourceCapacityException(String message) { super(message); }
+        ManagedSourceCapacityException(String message, Throwable cause) { super(message,cause); }
+    }
+
+    private record StoreUsage(long bytes,long files) { }
+
+    static final class CaptureReservation implements AutoCloseable {
+        private final ReentrantLock capacityJvmLock;
+        private final FileChannel channel;
+        private final FileLock fileLock;
+        private final Thread owner;
+        private boolean closed;
+        private CaptureReservation(ReentrantLock capacityJvmLock,FileChannel channel,FileLock fileLock) {
+            this.capacityJvmLock=capacityJvmLock;this.channel=channel;this.fileLock=fileLock;this.owner=Thread.currentThread();
+        }
+        @Override public void close() throws IOException {
+            if(closed)return;
+            if(Thread.currentThread()!=owner)
+                throw new IllegalStateException("Managed-source capacity reservation must close on its owner thread");
+            closed=true;
+            IOException failure=null;
+            try {if(fileLock.isValid())fileLock.release();}
+            catch(IOException releaseFailure){failure=releaseFailure;}
+            try {channel.close();}
+            catch(IOException closeFailure){if(failure==null)failure=closeFailure;else failure.addSuppressed(closeFailure);}
+            finally {capacityJvmLock.unlock();}
+            if(failure!=null)throw failure;
+        }
     }
 
     enum State { PREPARING, PENDING_DB, OWNED, RELEASING, RELEASED, QUARANTINED }
@@ -194,8 +231,12 @@ final class ManagedSourcePromotionStore {
     private final Path managedDirectory;
     private final Path metadataDirectory;
     private final Path lockPath;
+    private final Path capacityLockPath;
     private final ReentrantLock jvmLock;
+    private final ReentrantLock capacityJvmLock;
     private final ReleaseCleanupObserver releaseCleanupObserver;
+    private final long maximumStoreBytes;
+    private final long maximumStoreFiles;
 
     /** Managed execution requires POSIX private modes and directory synchronization. */
     static boolean storageSupported(Path parent) {
@@ -212,11 +253,21 @@ final class ManagedSourcePromotionStore {
     }
 
     ManagedSourcePromotionStore(Path requestedRoot) throws IOException {
-        this(requestedRoot, ignored -> { });
+        this(requestedRoot, ignored -> { }, DEFAULT_MAX_STORE_BYTES, DEFAULT_MAX_STORE_FILES);
     }
 
     ManagedSourcePromotionStore(Path requestedRoot, ReleaseCleanupObserver releaseCleanupObserver)
             throws IOException {
+        this(requestedRoot,releaseCleanupObserver,DEFAULT_MAX_STORE_BYTES,DEFAULT_MAX_STORE_FILES);
+    }
+
+    ManagedSourcePromotionStore(Path requestedRoot, ReleaseCleanupObserver releaseCleanupObserver,
+                                long maximumStoreBytes,long maximumStoreFiles) throws IOException {
+        if(maximumStoreBytes<SourceSnapshotLimits.MAX_METADATA_BYTES
+                ||maximumStoreFiles<1)
+            throw new IllegalArgumentException("Managed-source aggregate limits are too small");
+        this.maximumStoreBytes=maximumStoreBytes;
+        this.maximumStoreFiles=maximumStoreFiles;
         Objects.requireNonNull(requestedRoot, "managed-source store root");
         this.releaseCleanupObserver=Objects.requireNonNull(releaseCleanupObserver,"release cleanup observer");
         Path requested = requestedRoot.toAbsolutePath().normalize();
@@ -243,12 +294,103 @@ final class ManagedSourcePromotionStore {
         managedDirectory = root.resolve("managed");
         metadataDirectory = root.resolve("metadata");
         lockPath = root.resolve(".promotion.lock");
+        capacityLockPath = root.resolve(".capture-capacity.lock");
         createPrivateDirectory(stagingDirectory);
         createPrivateDirectory(managedDirectory);
         createPrivateDirectory(metadataDirectory);
         forceDirectoryStrict(root);
         forceDirectoryStrict(parent);
         jvmLock = JVM_LOCKS.computeIfAbsent(root, ignored -> new ReentrantLock());
+        capacityJvmLock = CAPACITY_JVM_LOCKS.computeIfAbsent(root, ignored -> new ReentrantLock());
+    }
+
+    /**
+     * Serializes aggregate-capacity admission across this process and other Server processes
+     * using the same store. The caller holds the reservation through staging and atomic promotion;
+     * existing owned, quarantined, and orphaned files are measured before new bytes are copied.
+     */
+    CaptureReservation reserveCapture(long expectedBytes,long expectedFiles) throws IOException {
+        if(expectedBytes<0||expectedFiles<0)
+            throw new IllegalArgumentException("Managed-source capture estimate is invalid");
+        capacityJvmLock.lock();
+        FileChannel channel=null;
+        FileLock fileLock=null;
+        try {
+            ensureCapacityLockFile();
+            channel=FileChannel.open(capacityLockPath,StandardOpenOption.READ,StandardOpenOption.WRITE);
+            fileLock=channel.lock();
+            StoreUsage usage=measureStoreUsage();
+            long reserveBytes;
+            long reserveFiles;
+            try {
+                reserveBytes=Math.addExact(expectedBytes,SourceSnapshotLimits.MAX_METADATA_BYTES);
+                reserveFiles=Math.addExact(expectedFiles,1L);
+            } catch(ArithmeticException overflow) {
+                throw new ManagedSourceCapacityException("Managed-source capture exceeds the configured aggregate capacity",overflow);
+            }
+            if(reserveBytes>maximumStoreBytes||reserveFiles>maximumStoreFiles
+                    ||usage.bytes()>maximumStoreBytes-reserveBytes
+                    ||usage.files()>maximumStoreFiles-reserveFiles)
+                throw new ManagedSourceCapacityException("Managed source storage is at capacity; no Job was admitted. "
+                        +"Let active Jobs finish or have an administrator reconcile retained candidates, then retry.");
+            return new CaptureReservation(capacityJvmLock,channel,fileLock);
+        } catch(IOException|RuntimeException failure) {
+            if(fileLock!=null)try{fileLock.release();}catch(IOException releaseFailure){failure.addSuppressed(releaseFailure);}
+            if(channel!=null)try{channel.close();}catch(IOException closeFailure){failure.addSuppressed(closeFailure);}
+            capacityJvmLock.unlock();
+            throw failure;
+        }
+    }
+
+    private void ensureCapacityLockFile() throws IOException {
+        if(!Files.exists(capacityLockPath,LinkOption.NOFOLLOW_LINKS)) {
+            try {Files.createFile(capacityLockPath,privateFileAttribute());}
+            catch(java.nio.file.FileAlreadyExistsException raced) {verifyPrivateFile(capacityLockPath);}
+            forceDirectoryStrict(root);
+        } else verifyPrivateFile(capacityLockPath);
+    }
+
+    private StoreUsage measureStoreUsage() throws IOException {
+        long[] usage={0L,0L};
+        try {
+            for(Path directory:List.of(stagingDirectory,managedDirectory,metadataDirectory)) {
+                if(Files.isSymbolicLink(directory)||!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS))
+                    throw new ManagedSourceCapacityException("Managed-source storage could not be safely measured");
+                verifyPrivateDirectory(directory);
+                Files.walkFileTree(directory,new SimpleFileVisitor<>() {
+                    @Override public FileVisitResult preVisitDirectory(Path path,BasicFileAttributes attrs)
+                            throws IOException {
+                        if(attrs.isSymbolicLink()||!attrs.isDirectory()||Files.isSymbolicLink(path))
+                            throw new ManagedSourceCapacityException("Managed-source storage contains an unsafe directory");
+                        return FileVisitResult.CONTINUE;
+                    }
+                    @Override public FileVisitResult visitFile(Path path,BasicFileAttributes attrs) throws IOException {
+                        if(attrs.isSymbolicLink()||!attrs.isRegularFile()||Files.isSymbolicLink(path))
+                            throw new ManagedSourceCapacityException("Managed-source storage contains an unsafe entry");
+                        try {
+                            usage[0]=Math.addExact(usage[0],attrs.size());
+                            usage[1]=Math.addExact(usage[1],1L);
+                        } catch(ArithmeticException overflow) {
+                            throw new ManagedSourceCapacityException("Managed-source usage cannot be measured safely",overflow);
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+            }
+        } catch(ManagedSourceCapacityException bounded) { throw bounded; }
+        catch(IOException|SecurityException unavailable) {
+            throw new ManagedSourceCapacityException(
+                    "Managed-source capacity could not be verified; no Job was admitted.",unavailable);
+        }
+        return new StoreUsage(usage[0],usage[1]);
+    }
+
+    private void ensurePromotionCapacity() throws IOException {
+        StoreUsage usage=measureStoreUsage();
+        if(usage.bytes()>maximumStoreBytes-SourceSnapshotLimits.MAX_METADATA_BYTES
+                ||usage.files()>=maximumStoreFiles)
+            throw new ManagedSourceCapacityException("Managed source storage is at capacity; no Job was admitted. "
+                    +"Let active Jobs finish or have an administrator reconcile retained candidates, then retry.");
     }
 
     /** Only the private store's staging directory is accepted by the promotion operation. */
@@ -332,6 +474,7 @@ final class ManagedSourcePromotionStore {
         LiveSourceIdentity.requireNotExpired(approval, clock.instant());
         LiveSourceIdentity.verifyCaptured(approval, staged.packageRoot, staged.configRoot, clock.instant());
         FilePlansIdentity filePlans = captureFilePlansIdentity(candidate);
+        ensurePromotionCapacity();
         forceStagedDirectories(candidate);
 
         FileStore stagedFileStore = Files.getFileStore(candidate);
@@ -605,6 +748,14 @@ final class ManagedSourcePromotionStore {
                 try { attempt = h2.terminalReleaseCandidate(listed); }
                 catch (Exception unavailable) { attempt = false; }
             }
+            if (!attempt && (listed.state() == State.PREPARING || listed.state() == State.PENDING_DB
+                    || listed.state() == State.QUARANTINED)) {
+                try {
+                    DurableOwnershipLookup ownership = h2.lookup(listed);
+                    attempt = ownership != null
+                            && ownership.state() == DurableOwnershipState.ABSENT_CONFIRMED;
+                } catch (Exception unavailable) { attempt = false; }
+            }
             if (!attempt) {
                 if (listed.state() == State.QUARANTINED)
                     recovered.add(new StartupRecovery(listed.handle(), listed.jobId(),
@@ -630,9 +781,6 @@ final class ManagedSourcePromotionStore {
             boolean periodicRetry) throws IOException {
         return withLock(() -> {
             ManifestSnapshot current = readManifestUnlocked(handle);
-            if (current.state() == State.PREPARING || current.state() == State.QUARANTINED)
-                return new StartupRecovery(handle, current.jobId(), current.state(),
-                        "Managed-source candidate retained without dispatch");
             DurableOwnershipLookup lookup;
             try { lookup = h2.lookup(current); }
             catch (Exception unavailable) {
@@ -642,6 +790,15 @@ final class ManagedSourcePromotionStore {
             if (lookup == null || lookup.state() == DurableOwnershipState.UNKNOWN)
                 return new StartupRecovery(handle, current.jobId(), current.state(),
                         "H2 ownership is unknown; candidate retained");
+            if (current.state() == State.PREPARING || current.state() == State.QUARANTINED) {
+                if (lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED) {
+                    cleanupNeverOwnedCandidate(current);
+                    return new StartupRecovery(handle, current.jobId(), current.state(),
+                            "H2 confirmed no Job owner; never-admitted managed candidate was removed");
+                }
+                return new StartupRecovery(handle, current.jobId(), current.state(),
+                        "Managed-source candidate retained because durable ownership is not proven absent");
+            }
             if (lookup.state() == DurableOwnershipState.RELEASED) {
                 if (current.state() != State.OWNED && current.state() != State.RELEASING
                         && current.state() != State.RELEASED) {
@@ -687,9 +844,11 @@ final class ManagedSourcePromotionStore {
                 return new StartupRecovery(handle, current.jobId(), State.QUARANTINED,
                         "Managed-source ownership conflicts with the durable Job binding");
             }
-            if (current.state() == State.PENDING_DB && lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED)
+            if (current.state() == State.PENDING_DB && lookup.state() == DurableOwnershipState.ABSENT_CONFIRMED) {
+                cleanupNeverOwnedCandidate(current);
                 return new StartupRecovery(handle, current.jobId(), State.PENDING_DB,
-                        "Pending candidate has no committed Job and was not queued");
+                        "H2 confirmed no Job owner; never-admitted managed candidate was removed");
+            }
             try {
                 OwnershipIntent intent = intentFrom(current, lookup.proof());
                 requireDurableProof(intent, lookup.proof());
@@ -757,6 +916,62 @@ final class ManagedSourcePromotionStore {
      * Idempotently finishes an H2-authorized deletion. The exact Job/binding/intent is checked
      * before this method; no content digest is required because partial deletion is expected.
      */
+    /**
+     * Removes a pre-admission candidate only after the authoritative H2 lookup confirmed
+     * that no Job row owns its handle. The manifest remains until the tree is fully removed,
+     * so an interrupted cleanup can be retried from the same proof on the next pass.
+     */
+    private void cleanupNeverOwnedCandidate(ManifestSnapshot manifest) throws IOException {
+        if (manifest.state() != State.PREPARING && manifest.state() != State.PENDING_DB
+                && manifest.state() != State.QUARANTINED)
+            throw new IOException("Managed-source candidate is not in a never-admitted state");
+        if (Files.isSymbolicLink(managedDirectory) || !managedDirectory.toRealPath().equals(managedDirectory)
+                || Files.isSymbolicLink(metadataDirectory) || !metadataDirectory.toRealPath().equals(metadataDirectory))
+            throw new IOException("Managed-source cleanup root changed or is unsafe");
+        verifyPrivateDirectory(managedDirectory);
+        verifyPrivateDirectory(metadataDirectory);
+        Path tree = managedDirectory.resolve(manifest.handle()).normalize();
+        if (!managedDirectory.equals(tree.getParent()))
+            throw new IOException("Managed-source cleanup path is not a direct candidate child");
+        if (Files.exists(tree, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(tree) || !Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Never-owned managed-source candidate is unsafe");
+            Files.walkFileTree(tree, new SimpleFileVisitor<>() {
+                @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attrs)
+                        throws IOException {
+                    if (attrs.isSymbolicLink() || !attrs.isDirectory() || Files.isSymbolicLink(directory))
+                        throw new IOException("Never-owned managed-source directory is unsafe");
+                    verifyPrivateDirectory(directory);
+                    return FileVisitResult.CONTINUE;
+                }
+                @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    if (attrs.isSymbolicLink() || !attrs.isRegularFile() || Files.isSymbolicLink(file))
+                        throw new IOException("Never-owned managed-source file is unsafe");
+                    verifyPrivateFile(file);
+                    Files.delete(file);
+                    return FileVisitResult.CONTINUE;
+                }
+                @Override public FileVisitResult postVisitDirectory(Path directory, IOException failure)
+                        throws IOException {
+                    if (failure != null) throw failure;
+                    forceDirectoryStrict(directory);
+                    Files.delete(directory);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        }
+        forceDirectoryStrict(managedDirectory);
+        Path manifestFile = manifestPath(manifest.handle());
+        if (Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(manifestFile)
+                    || !Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Never-owned managed-source metadata is unsafe");
+            verifyPrivateFile(manifestFile);
+            Files.delete(manifestFile);
+        }
+        forceDirectoryStrict(metadataDirectory);
+    }
+
     private void cleanupReleasedCandidate(ManifestSnapshot manifest) throws IOException {
         if (manifest.state() != State.RELEASING && manifest.state() != State.RELEASED)
             throw new IOException("Managed-source cleanup has no durable release phase");

@@ -298,7 +298,7 @@ class ServerRuntimeUnifiedRunTest {
                 }
             }
             return ArtifactArchive.build(output,archive,validator);
-        }:null;
+        }:(output,archive,validator)->ArtifactArchive.build(output,archive,validator);
         ServerRuntime opened=processLauncher==null
                 ?new ServerRuntime(ServerConfig.load(server),libs.toString())
                 :new ServerRuntime(ServerConfig.load(server),libs.toString(),processLauncher,

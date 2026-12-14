@@ -68,6 +68,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
         SnapshotSizeLimitException(String code, String message) { super(message); this.code = code; }
     }
 
+    record SourceCaptureEstimate(long sourceBytes, long totalBytes, int fileCount) { }
+
     static final class SourceProvenance implements AutoCloseable {
         final RevisionSet revisions;
         final String validationFingerprint;
@@ -535,6 +537,49 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
      * can be controlled by deterministic tests. This is intentionally not called by admission
      * or dispatch.
      */
+    /**
+     * Measures the exact approved file set before staging so the managed-store reservation can
+     * cover the whole capture. The staged copy still rechecks the approval and enforces this
+     * byte ceiling, so a concurrent source growth cannot consume unreserved disk.
+     */
+    static SourceCaptureEstimate estimateApprovedSource(
+            LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
+            byte[] compiledFilePlans, Clock clock) throws IOException {
+        Objects.requireNonNull(approval,"validated approval");
+        Objects.requireNonNull(context,"trusted live context");
+        Objects.requireNonNull(clock,"trusted clock");
+        LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+        LiveSourceIdentity.verifyContextBinding(approval,context);
+        List<String> packagePaths=LiveSourceIdentity.validateLogicalPaths(approval.packageLogicalPaths(),false);
+        List<String> configPaths=LiveSourceIdentity.validateLogicalPaths(approval.configLogicalPaths(),false);
+        if(packagePaths.size()+configPaths.size()>LiveSourceIdentity.MAX_FILES)
+            throw new IOException("Selected source closure exceeds its file limit");
+        Path packageRoot=LiveSourceIdentity.canonicalDirectory(context.packageRoot(),"Registered Package root");
+        Path configRoot=LiveSourceIdentity.canonicalDirectory(context.globalConfigRoot(),"Configured Global Config root");
+        long total=0;
+        for(var item:List.of(java.util.Map.entry(packageRoot,packagePaths),
+                java.util.Map.entry(configRoot,configPaths))) {
+            for(String relative:item.getValue()) {
+                Path file=LiveSourceIdentity.resolveSelectedFile(item.getKey(),relative);
+                long size=Files.size(file);
+                if(size<0||size>LiveSourceIdentity.MAX_FILE_BYTES)
+                    throw new IOException("Selected source file exceeds its size limit");
+                try { total=Math.addExact(total,size); }
+                catch(ArithmeticException overflow) { throw new IOException("Selected source closure size is unavailable",overflow); }
+                if(total>LiveSourceIdentity.MAX_TOTAL_BYTES)
+                    throw new SnapshotSizeLimitException("ATT-SOURCE-SNAPSHOT-TOTAL-LIMIT",
+                            "The approved source closure exceeds its aggregate size limit");
+            }
+        }
+        long plans=compiledFilePlans==null?0:compiledFilePlans.length;
+        if(plans>128L*1024L*1024L)
+            throw new IOException("The approved File-expression plans exceed their size limit");
+        long combined;
+        try {combined=Math.addExact(total,plans);}
+        catch(ArithmeticException overflow) {throw new IOException("Approved source reservation size is unavailable",overflow);}
+        return new SourceCaptureEstimate(total,combined,packagePaths.size()+configPaths.size()+(plans>0?1:0));
+    }
+
     static StagedSourceTrees stageApprovedSourceForVerification(
             LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
             Path stagingParent, Clock clock) throws IOException {
@@ -549,7 +594,16 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     static StagedSourceTrees stageApprovedSourceForVerification(
             LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
             Path stagingParent, byte[] compiledFilePlans, Clock clock) throws IOException {
+        return stageApprovedSourceForVerification(approval,context,stagingParent,compiledFilePlans,clock,
+                LiveSourceIdentity.MAX_TOTAL_BYTES);
+    }
+
+    static StagedSourceTrees stageApprovedSourceForVerification(
+            LiveSourceIdentity.ValidatedExecutionIdentity approval, ResolvedLiveSourceContext context,
+            Path stagingParent, byte[] compiledFilePlans, Clock clock, long maxSourceBytes) throws IOException {
         Objects.requireNonNull(clock,"clock");
+        if(maxSourceBytes<0||maxSourceBytes>LiveSourceIdentity.MAX_TOTAL_BYTES)
+            throw new IllegalArgumentException("The source staging reservation is invalid");
         if (compiledFilePlans != null && (compiledFilePlans.length == 0
                 || compiledFilePlans.length > 128L * 1024L * 1024L))
             throw new IOException("The approved File-expression plans are unavailable or oversized");
@@ -570,8 +624,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             createPrivateStagingDirectory(packageRoot);
             createPrivateStagingDirectory(configRoot);
             long[] totalBytes={0L};
-            copySelectedFilesToStaging(packageSource,packageRoot,packagePaths,totalBytes);
-            copySelectedFilesToStaging(configSource,configRoot,configPaths,totalBytes);
+            copySelectedFilesToStaging(packageSource,packageRoot,packagePaths,totalBytes,maxSourceBytes);
+            copySelectedFilesToStaging(configSource,configRoot,configPaths,totalBytes,maxSourceBytes);
             LiveSourceIdentity.verifyCaptured(approval,packageRoot,configRoot,clock.instant());
             LiveSourceIdentity.requireNotExpired(approval,clock.instant());
             if (compiledFilePlans != null) {
@@ -1161,7 +1215,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     }
 
     private static void copySelectedFilesToStaging(Path sourceRoot,Path destinationRoot,List<String> paths,
-                                                   long[] totalBytes) throws IOException {
+                                                   long[] totalBytes,long maxTotalBytes) throws IOException {
         for(String relative:paths) {
             Path source=LiveSourceIdentity.resolveSelectedFile(sourceRoot,relative);
             Path target=destinationRoot.resolve(relative).normalize();
@@ -1171,7 +1225,7 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
             CapturedFileRead read;
             try(FileChannel output=FileChannel.open(target,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)) {
                 read=streamSelectedFile(source,Channels.newOutputStream(output),totalBytes,
-                        LiveSourceIdentity.MAX_FILE_BYTES,LiveSourceIdentity.MAX_TOTAL_BYTES,true);
+                        LiveSourceIdentity.MAX_FILE_BYTES,maxTotalBytes,true);
                 output.force(true);
                 LiveSourceIdentity.copyMode(source,target,read.modeFingerprint);
                 output.force(true);
