@@ -16,15 +16,13 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); sa
 function Harness() {
   const { confirm, dialog } = useAccessibleConfirmation();
   const [result, setResult] = useState('pending');
-  return <><button type="button" onClick={() => void confirm({ title: 'Publish source?', message: 'This changes Package source.', confirmLabel: 'Publish' })
+  return <><button type="button" onClick={() => void confirm({ title: 'Confirm Run', message: 'Run payments.C1 now?', confirmLabel: 'Run' })
     .then(value => setResult(value ? 'confirmed' : 'cancelled'))}>Open confirmation</button>{dialog}<output>{result}</output></>;
 }
 
 function LocalizedHarness() {
   const { confirm, dialog } = useAccessibleConfirmation();
-  return <><button type="button" onClick={() => void confirm({ title: 'Publish reviewed source?',
-    message: 'Publish the reviewed draft for packages/payments/config.yaml. This changes the Package source used across Packages.',
-    confirmLabel: 'Publish source' })}>Open confirmation</button>{dialog}</>;
+  return <><button type="button" onClick={() => void confirm({ title: 'Confirm Run', message: 'Run Test Case payments.C1 now?', confirmLabel: 'Run' })}>Open confirmation</button>{dialog}</>;
 }
 
 describe('useAccessibleConfirmation', () => {
@@ -33,7 +31,7 @@ describe('useAccessibleConfirmation', () => {
     await act(async () => host.querySelector('button')!.click());
     const dialog = host.querySelector<HTMLElement>('[role="alertdialog"]');
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
-    expect(dialog?.textContent).toContain('This changes Package source.');
+    expect(dialog?.textContent).toContain('Run payments.C1 now?');
     await act(async () => host.querySelector<HTMLButtonElement>('.att-confirm-actions button:first-child')!.click());
     expect(host.querySelector('output')?.textContent).toBe('cancelled');
     expect(host.querySelector('[role="alertdialog"]')).toBeNull();
@@ -50,9 +48,9 @@ describe('useAccessibleConfirmation', () => {
     saveUiLocalePreference('zh-Hant');
     await act(async () => root.render(<LocalizedHarness />));
     await act(async () => host.querySelector('button')!.click());
-    expect(host.querySelector('[role="alertdialog"] h2')?.textContent).toBe('要發布已檢閱的來源嗎？');
+    expect(host.querySelector('[role="alertdialog"] h2')?.textContent).toBe('確認執行');
     expect(host.querySelector('[role="alertdialog"] p')?.textContent)
-      .toBe('發布 packages/payments/config.yaml 的已檢閱草稿。此操作會變更 Package 來源（所有 Package 共用）。');
-    expect(host.querySelector('.att-confirm-actions button:last-child')?.textContent).toBe('發布來源');
+      .toBe('現在要執行測試案例 payments.C1 嗎？');
+    expect(host.querySelector('.att-confirm-actions button:last-child')?.textContent).toBe('執行');
   });
 });

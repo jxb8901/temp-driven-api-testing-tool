@@ -46,6 +46,8 @@ import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.DosFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -127,8 +129,6 @@ public final class PackageResourceInspector implements AutoCloseable {
     private static final int MAX_CONFIG_TREE_ENTRIES = 5000;
     private static final long MAX_CONFIG_TREE_BYTES = 256L * 1024L * 1024L;
     private static final Set<String> BUILTIN_CALLS = new att.template.DefaultBuiltInProvider().names();
-    private static final Set<String> AUTHORING_ACTION_REFERENCE_FIELDS = new HashSet<String>(Arrays.asList(
-            "assert", "actual", "call", "expected", "expression", "message", "payload", "query", "sql", "update", "value"));
     private static final Pattern TOOL_CALL = Pattern.compile("#\\{\\s*([A-Za-z_][A-Za-z0-9_.-]*)\\s*\\(");
     private static final Pattern KEY_VALUE_SECRET = Pattern.compile(
             "(?i)([\"']?(?:password|passwd|passphrase|token|secret|authorization|credential|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|refresh[_-]?token)[\"']?\\s*(?::|=|\\bis\\b)\\s*[\"']?)([^\\s,'\";}<>]+)");
@@ -314,144 +314,6 @@ public final class PackageResourceInspector implements AutoCloseable {
         }
     }
 
-    /** Returns complete Template or Flow YAML for the separately authorized owner source route. */
-    public Map<String,Object> inspectAuthoringResourceSource(String type,String resourceId) throws Exception {
-        if(!"template".equals(type)&&!"flow".equals(type))throw new ResourceNotFoundException();
-        if(resourceId==null||resourceId.length()>512)throw new ResourceNotFoundException();
-        Index index=refreshedIndexForVerification();
-        Resource resource=index.byId.get(resourceId);
-        if(resource==null||!type.equals(resource.type)||!"ready".equals(resource.state)||resource.yamlSource==null||!sourceAllowed(resource))
-            throw new ResourceNotFoundException();
-        Path authored=resource.yamlSourceAuthoredPath==null?resource.yamlSource:resource.yamlSourceAuthoredPath;
-        PackageResourceResolver.PackageResource resolved=resources.fromInternalPath(authored,PackageResourceResolver.Kind.FILE);
-        String logical=resolved.logicalName();
-        if(!authoringYamlPath(logical)||!logical.equals(resources.fromInternalPath(resource.yamlSource,PackageResourceResolver.Kind.FILE).logicalName()))
-            throw new ResourceNotFoundException();
-        Map<String,Object> result=AuthoringSourceSupport.read(packageRoot,authored,logical,maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-        result.put("resourceId",resource.resourceId);result.put("revisionDigest",index.revisionDigest);
-        return result;
-    }
-
-    /** Returns the YAML sidecar of a ready indexed Case; callers cannot choose a package path. */
-    public Map<String,Object> inspectAuthoringTestcaseSource(String resourceId,String selector) throws Exception {
-        if(!"sidecar".equals(selector)||resourceId==null||resourceId.length()>512)
-            throw new ResourceNotFoundException();
-        Index index=refreshedIndexForVerification();
-        Resource resource=index.byId.get(resourceId);
-        if(resource==null||!"case".equals(resource.type)||!"ready".equals(resource.state)||resource.workbookSource==null)
-            throw new ResourceNotFoundException();
-        PackageResourceResolver.PackageResource workbook=resources.fromInternalPath(resource.workbookSource,PackageResourceResolver.Kind.FILE);
-        String workbookLogical=workbook.logicalName();
-        if(!workbookLogical.toLowerCase(Locale.ROOT).endsWith(".xlsx")
-                ||!workbook.canonicalPath().equals(resource.workbookSource))throw new ResourceNotFoundException();
-        Path authored=sidecar(workbook.canonicalPath());
-        PackageResourceResolver.PackageResource resolved=resources.fromInternalPath(authored,PackageResourceResolver.Kind.FILE);
-        String logical=resolved.logicalName();
-        if(!authoringYamlPath(logical)||!authoringTextPath(logical))throw new ResourceNotFoundException();
-        Map<String,Object> result=AuthoringSourceSupport.read(packageRoot,authored,logical,maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-        result.put("resourceId",resource.resourceId);result.put("sourceType","testcase-sidecar");
-        result.put("revisionDigest",index.revisionDigest);
-        return result;
-    }
-
-    /** Returns the exact grammar-validated native Excel dataColumns scalar for narrow transport redaction. */
-    public static String nativeExcelDataColumnsMappingSource(String logicalPath,String sourceText) {
-        return AuthoringSourceSupport.nativeExcelDataColumnsSource(logicalPath,sourceText);
-    }
-
-    /** Replaces only a grammar-validated native Excel dataColumns scalar before generic text sanitization. */
-    public static String replaceNativeExcelDataColumnsMappingSource(String logicalPath,String sourceText,String replacement) {
-        return AuthoringSourceSupport.replaceNativeExcelDataColumns(logicalPath,sourceText,replacement);
-    }
-
-    /** Reads one bounded Package-relative native Definition for its owner-authorized Studio editor. */
-    public Map<String,Object> inspectAuthoringNativeTestcaseSource(String relativePath) throws Exception {
-        if(relativePath==null||relativePath.length()>1024||!relativePath.equals(relativePath.trim())
-                ||relativePath.startsWith("/")||relativePath.indexOf('\\')>=0||relativePath.contains("//")
-                ||relativePath.matches("^[A-Za-z]:.*")||!relativePath.endsWith("/testcase.yaml"))
-            throw new ResourceNotFoundException();
-        for(String segment:relativePath.split("/",-1))
-            if(segment.isEmpty()||".".equals(segment)||"..".equals(segment))throw new ResourceNotFoundException();
-        FrameworkConfig effective=frameworkConfig();
-        Path configured=effective.testcasesRoot().isAbsolute()?effective.testcasesRoot():packageRoot.resolve(effective.testcasesRoot());
-        Path safeRoot=resources.internalCandidate(configured);
-        Path candidate=resources.internalCandidate(packageRoot.resolve(relativePath));
-        if(candidate.equals(safeRoot)||!candidate.startsWith(safeRoot)||!"testcase.yaml".equals(candidate.getFileName().toString()))
-            throw new ResourceNotFoundException();
-        String logical=resources.packageRoot().relativize(candidate).toString().replace('\\','/');
-        if(!logical.equals(relativePath))throw new ResourceNotFoundException();
-        if(!Files.exists(candidate,LinkOption.NOFOLLOW_LINKS))return AuthoringSourceSupport.absent(logical);
-        PackageResourceResolver.PackageResource selected=resources.fromInternalPath(candidate,PackageResourceResolver.Kind.FILE);
-        return AuthoringSourceSupport.read(packageRoot,selected.canonicalPath(),selected.logicalName(),maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-    }
-
-    /** Returns a complete allowed UTF-8 file only when it is statically referenced by the selected Template/Flow. */
-    public Map<String,Object> inspectAuthoringSourceFile(String type,String resourceId,String referenceId,
-                                                          String sourceOriginPath) throws Exception {
-        if(!"template".equals(type)&&!"flow".equals(type))throw new ResourceNotFoundException();
-        if(referenceId==null||!referenceId.matches("[0-9a-f]{64}")||resourceId==null||resourceId.length()>512
-                ||sourceOriginPath!=null&&(sourceOriginPath.length()>1024||containsControl(sourceOriginPath)))
-            throw new ResourceNotFoundException();
-        Index index=refreshedIndexForVerification();Resource resource=index.byId.get(resourceId);
-        if(resource==null||!type.equals(resource.type)||!"ready".equals(resource.state)||resource.yamlSource==null||!sourceAllowed(resource))
-            throw new ResourceNotFoundException();
-        try {
-            Path originPath=resource.yamlSource;String originLogical=resources.fromInternalPath(originPath,PackageResourceResolver.Kind.FILE).logicalName();
-            if(sourceOriginPath!=null&&!sourceOriginPath.trim().isEmpty()&&!originLogical.equals(sourceOriginPath))
-                throw new ResourceNotFoundException();
-            Map<String,SourceFileReference> references=resolveAuthoringActionFileReferences(resource,originPath);
-            SourceFileReference selected=null;
-            for(SourceFileReference candidate:references.values())if(referenceId.equals(candidate.id)){selected=candidate;break;}
-            if(selected==null||!authoringTextPath(selected.logicalPath))throw new ResourceNotFoundException();
-            Path target=selected.authoredPath==null?selected.path:selected.authoredPath;
-            Map<String,Object> result=AuthoringSourceSupport.read(packageRoot,target,selected.logicalPath,maxSourceBytes,
-                    sensitivePaths,sensitiveFieldPatterns);
-            result.put("resourceId",resource.resourceId);result.put("revisionDigest",index.revisionDigest);
-            return result;
-        } catch(ResourceNotFoundException|ResponseTooLargeException failure) {throw failure;}
-          catch(Exception unavailable) {throw new ResourceNotFoundException();}
-    }
-
-    /** LOAD YAML is selected by catalog path and remains separate from resource/file-reference browsing. */
-    public Map<String,Object> inspectAuthoringLoadSource(String relativePath) throws Exception {
-        if(relativePath==null||relativePath.length()>1024||relativePath.indexOf('\\')>=0||relativePath.startsWith("/")
-                ||relativePath.contains("//")||!relativePath.equals(relativePath.trim()))throw new ResourceNotFoundException();
-        Path authored=packageRoot.resolve(relativePath).normalize();
-        if(!authored.startsWith(packageRoot)||!relativePath.startsWith("load/")
-                ||relativePath.startsWith("load/bindings/")||!authoringYamlPath(relativePath))throw new ResourceNotFoundException();
-        PackageResourceResolver.PackageResource resolved=resources.resolvePackageRelative(relativePath,PackageResourceResolver.Kind.FILE);
-        if(!resolved.logicalName().equals(relativePath)||!loadSourceAllowed(resolved.canonicalPath(),resolved.logicalName()))throw new ResourceNotFoundException();
-        return AuthoringSourceSupport.read(packageRoot,authored,resolved.logicalName(),maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-    }
-
-    /** Fixed package Manifest source; an absent file is represented by its exact empty byte sequence. */
-    public Map<String,Object> inspectAuthoringManifestSource() throws Exception {
-        Path authored=packageRoot.resolve("package.yaml");
-        if(!Files.exists(authored,LinkOption.NOFOLLOW_LINKS))return AuthoringSourceSupport.absent("package.yaml");
-        PackageResourceResolver.PackageResource resolved=resources.resolvePackageRelative("package.yaml",PackageResourceResolver.Kind.FILE);
-        Map<String,Object> result=AuthoringSourceSupport.read(packageRoot,authored,resolved.logicalName(),maxSourceBytes,
-                sensitivePaths,sensitiveFieldPatterns);
-        return result;
-    }
-
-    private static boolean authoringYamlPath(String logical) {
-        String lower=logical.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".yaml")||lower.endsWith(".yml");
-    }
-
-    private boolean authoringTextPath(String logical) {
-        String lower=logical.toLowerCase(Locale.ROOT);
-        if(sensitiveSourcePath(logical)||deniedSourcePath(logical)||sourceGlobDenied(logical)||!packageSourceAllowed(logical,packageRoot.resolve(logical)))return false;
-        return authoringYamlPath(logical)||lower.endsWith(".json")||lower.endsWith(".xml")||lower.endsWith(".sql")
-                ||lower.endsWith(".txt")||lower.endsWith(".csv")||lower.endsWith(".properties")
-                ||lower.endsWith(".xsd")||lower.endsWith(".wsdl")||lower.endsWith(".html")
-                ||lower.endsWith(".graphql")||lower.endsWith(".gql");
-    }
-
     private boolean directlyReferenced(Path sourcePath,Path targetPath) {
         try {
             String source=decodeUtf8(readBounded(sourcePath,maxSourceBytes));
@@ -508,7 +370,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (!java.util.Arrays.asList("name", "type", "logicalId", "state").contains(sort)) throw new IllegalArgumentException("Unsupported resource sort field");
         if (!"asc".equals(direction) && !"desc".equals(direction)) throw new IllegalArgumentException("Resource sort direction must be asc or desc");
         Index index = index();
-        if (expectedRevisionDigest != null && !expectedRevisionDigest.equals(index.revisionDigest))
+        if (expectedRevisionDigest != null && !expectedRevisionDigest.equals(index.cursorDigest))
             throw new StaleResourceCursorException();
         if ("list".equals(action)) return page(index, type, query, offset, limit, sort, direction);
         if ("file-index".equals(action)) return fileIndex(index, query, offset, limit);
@@ -622,9 +484,9 @@ public final class PackageResourceInspector implements AutoCloseable {
         result.put("items", new ArrayList<Map<String, Object>>(matches.subList(start, end)));
         result.put("total", Integer.valueOf(matches.size()));
         result.put("nextOffset", end < matches.size() ? Integer.valueOf(end) : null);
-        result.put("packageRevision", index.revisionDigest);
+        result.put("packageRevision", index.cursorDigest);
         result.put("coverage", new LinkedHashMap<String, Object>(snapshot.coverage));
-        result.put("revisionDigest", index.revisionDigest);
+        result.put("revisionDigest", index.cursorDigest);
         return result;
     }
 
@@ -853,7 +715,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         result.put("total", matches.size());
         result.put("nextOffset", end < matches.size() ? Integer.valueOf(end) : null);
         result.put("diagnostics", index.diagnostics);
-        result.put("revisionDigest", index.revisionDigest);
+        result.put("revisionDigest", index.cursorDigest);
         return bounded(result);
     }
 
@@ -889,7 +751,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         List<String> actionOrder = explicitActionOrder(resource.definition);
         if (actionOrder != null) result.put("actionOrder", actionOrder);
         result.put("diagnostics", resource.diagnostics);
-        result.put("revisionDigest", index.revisionDigest);
+        result.put("revisionDigest", index.cursorDigest);
         return bounded(result);
     }
 
@@ -923,7 +785,7 @@ public final class PackageResourceInspector implements AutoCloseable {
     private Map<String, Object> source(Index index, Resource resource) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("resource", summary(resource, index));
-        result.put("revisionDigest", index.revisionDigest);
+        result.put("revisionDigest", index.cursorDigest);
         if (resource.yamlSource != null) {
             if (!sourceAllowed(resource)) {
                 result.put("available", Boolean.FALSE);
@@ -1061,7 +923,7 @@ public final class PackageResourceInspector implements AutoCloseable {
             result.put("fileReferences", nested.items);
             result.put("fileReferencesTruncated", Boolean.valueOf(nested.truncated));
             result.put("fileReferencesUnavailable", Boolean.valueOf(nested.unavailable));
-            result.put("revisionDigest", index.revisionDigest);
+            result.put("revisionDigest", index.cursorDigest);
             return bounded(result);
         } catch (ResourceNotFoundException missing) {
             throw missing;
@@ -1070,14 +932,14 @@ public final class PackageResourceInspector implements AutoCloseable {
             result.put("resource", summary(resource, index));
             result.put("available", Boolean.FALSE);
             result.put("reason", "size-limit");
-            result.put("revisionDigest", index.revisionDigest);
+            result.put("revisionDigest", index.cursorDigest);
             return bounded(result);
         } catch (CharacterCodingException binary) {
             Map<String, Object> result = new LinkedHashMap<String, Object>();
             result.put("resource", summary(resource, index));
             result.put("available", Boolean.FALSE);
             result.put("reason", "binary");
-            result.put("revisionDigest", index.revisionDigest);
+            result.put("revisionDigest", index.cursorDigest);
             return bounded(result);
         } catch (Exception unavailable) {
             throw new ResourceNotFoundException();
@@ -1308,58 +1170,6 @@ public final class PackageResourceInspector implements AutoCloseable {
 
     private Map<String, SourceFileReference> resolveSourceFileReferences(Resource parent, Object projectedYaml) {
         return discoverSourceFileReferences(parent, projectedYaml).references;
-    }
-
-    /** Authoring source grants only executable Action values and evidence collector calls. */
-    private Map<String,SourceFileReference> resolveAuthoringActionFileReferences(Resource parent,Path descriptorPath) throws Exception {
-        if(parent==null||descriptorPath==null||!sourceAllowed(parent))return Collections.emptyMap();
-        Map<?,?> descriptor=yamlMapping(loadYaml(descriptorPath,maxSourceBytes));
-        Object rawActions=descriptor.get("actions");
-        if(!(rawActions instanceof Map<?,?>))return Collections.emptyMap();
-        SourceReferenceDiscovery discovery=new SourceReferenceDiscovery();
-        FileExpressionResolver resolver=new FileExpressionResolver(packageRoot);
-        for(Object actionValue:((Map<?,?>)rawActions).values()) {
-            if(!(actionValue instanceof Map<?,?>))continue;
-            for(Map.Entry<?,?> field:((Map<?,?>)actionValue).entrySet()) {
-                Object key=field.getKey();Object fieldValue=field.getValue();
-                if(!(key instanceof String))continue;
-                String fieldName=((String)key).toLowerCase(Locale.ROOT);
-                if("value".equals(fieldName)) {
-                    collectAuthoringTypedValueReferences(parent,fieldValue,descriptorPath.getParent(),resolver,discovery,0);
-                } else if(AUTHORING_ACTION_REFERENCE_FIELDS.contains(fieldName)&&fieldValue instanceof String) {
-                    collectSourceFileReferences(parent,(String)fieldValue,descriptorPath.getParent(),resolver,discovery);
-                } else if("evidence".equals(fieldName)&&fieldValue instanceof Map<?,?>) {
-                    collectAuthoringEvidenceCalls(parent,(Map<?,?>)fieldValue,descriptorPath.getParent(),resolver,discovery);
-                }
-            }
-        }
-        return discovery.references;
-    }
-
-    private void collectAuthoringTypedValueReferences(Resource parent,Object value,Path originDirectory,
-                                                     FileExpressionResolver resolver,SourceReferenceDiscovery discovery,int depth) {
-        if(depth>MAX_NESTED_SOURCE_DEPTH){discovery.unavailable=true;return;}
-        if(value instanceof Map<?,?>) {
-            for(Object child:((Map<?,?>)value).values())
-                collectAuthoringTypedValueReferences(parent,child,originDirectory,resolver,discovery,depth+1);
-        } else if(value instanceof Iterable<?>) {
-            for(Object child:(Iterable<?>)value)
-                collectAuthoringTypedValueReferences(parent,child,originDirectory,resolver,discovery,depth+1);
-        } else if(value instanceof String) {
-            collectSourceFileReferences(parent,(String)value,originDirectory,resolver,discovery);
-        }
-    }
-
-    private void collectAuthoringEvidenceCalls(Resource parent,Map<?,?> evidence,Path originDirectory,
-                                               FileExpressionResolver resolver,SourceReferenceDiscovery discovery) {
-        for(Map.Entry<?,?> entry:evidence.entrySet()) {
-            if(entry.getKey() instanceof String&&((String)entry.getKey()).startsWith("x-"))continue;
-            Object collectorValue=entry.getValue();
-            if(!(collectorValue instanceof Map<?,?>))continue;
-            Object call=((Map<?,?>)collectorValue).get("call");
-            if(call instanceof String)
-                collectSourceFileReferences(parent,(String)call,originDirectory,resolver,discovery);
-        }
     }
 
     private SourceReferenceDiscovery discoverSourceFileReferences(Resource parent, Object projectedYaml) {
@@ -1638,7 +1448,7 @@ public final class PackageResourceInspector implements AutoCloseable {
             index.packageManifestDigest=manifest.digest();
             Map<Path,FileStamp> sharedConfigStamps=sharedConfigFileStamps(index.sharedConfigFiles);
             Map<Path,FileStamp> sourceStampsBefore = cacheEnabled ? indexedFileStamps(index, manifest) : Collections.<Path,FileStamp>emptyMap();
-            index.revisionDigest = digestFiles(index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
+            index.revisionDigest = digestFiles(index, index.files, index.debugSidecars, index.quickLoadPolicies,manifest);
             Map<Path,FileStamp> sourceStampsAfter = cacheEnabled ? indexedFileStamps(index, manifest) : Collections.<Path,FileStamp>emptyMap();
             boolean manifestStable = !cacheEnabled || manifest.digest().equals(att.config.PackageConfig.load(packageRoot).digest());
             index.cacheSnapshotSupported = !cacheEnabled || sourceStampsBefore != null && sourceStampsAfter != null;
@@ -1711,7 +1521,8 @@ public final class PackageResourceInspector implements AutoCloseable {
     /** Returns a safe, fixed-target Debug form projection and its private package revision. */
     public Map<String, Object> inspectDebugForm(String type, String resourceId, String expectedRevisionDigest) throws Exception {
         Index index = index();
-        requireExpectedRevision(index, expectedRevisionDigest);
+        // A form can be opened from an Explorer cursor or a pinned execution.
+        if (!index.cursorDigest.equals(expectedRevisionDigest)) requireExpectedRevision(index, expectedRevisionDigest);
         Resource resource = index.byId.get(resourceId);
         if (resource == null || !debuggable(resource.type) || !resource.type.equals(type) || !"ready".equals(resource.state))
             throw new ResourceNotFoundException();
@@ -1731,7 +1542,8 @@ public final class PackageResourceInspector implements AutoCloseable {
     public Map<String, Object> inspectQuickLoadForm(String type, String resourceId, String model,
                                                     String expectedRevisionDigest) throws Exception {
         Index index = index();
-        requireExpectedRevision(index, expectedRevisionDigest);
+        // A form can be opened from an Explorer cursor or a pinned execution.
+        if (!index.cursorDigest.equals(expectedRevisionDigest)) requireExpectedRevision(index, expectedRevisionDigest);
         Resource resource = index.byId.get(resourceId);
         if (resource == null || !debuggable(resource.type) || !resource.type.equals(type) || !"ready".equals(resource.state))
             throw new ResourceNotFoundException();
@@ -2415,7 +2227,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (Files.isSymbolicLink(directory)) throw new IllegalArgumentException("Watched directory is a symbolic link");
         BasicFileAttributes attributes = Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!attributes.isDirectory()) throw new IllegalArgumentException("Watched path is not a directory");
-        return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey());
+        return new FileStamp(attributes.size(), attributes.lastModifiedTime(), attributes.fileKey(), modeFingerprint(directory));
     }
 
     private FileStamp validationConfigStamp() throws Exception {
@@ -2427,7 +2239,23 @@ public final class PackageResourceInspector implements AutoCloseable {
         if(Files.isSymbolicLink(file))throw new IllegalArgumentException("Validation source is a symbolic link");
         BasicFileAttributes attributes=Files.readAttributes(file,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
         if(!attributes.isRegularFile())throw new IllegalArgumentException("Validation source is not a regular file");
-        return new FileStamp(attributes.size(),attributes.lastModifiedTime(),attributes.fileKey());
+        return new FileStamp(attributes.size(),attributes.lastModifiedTime(),attributes.fileKey(),modeFingerprint(file));
+    }
+
+    private static long modeFingerprint(Path path) throws java.io.IOException {
+        try {
+            return att.exec.ManagedSourceDigest.posixMode(path);
+        } catch (UnsupportedOperationException unsupportedPosix) {
+            DosFileAttributeView view = Files.getFileAttributeView(path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view == null) throw new java.io.IOException("Reliable resource mode metadata is unavailable", unsupportedPosix);
+            DosFileAttributes attributes = view.readAttributes();
+            long bits = 0x200L;
+            if (attributes.isReadOnly()) bits |= 1L;
+            if (attributes.isHidden()) bits |= 1L << 1;
+            if (attributes.isSystem()) bits |= 1L << 2;
+            if (attributes.isArchive()) bits |= 1L << 3;
+            return bits;
+        }
     }
 
     /** Revision of the indexed content rooted in this Package, without Engine or shared configuration identity. */
@@ -3639,11 +3467,11 @@ public final class PackageResourceInspector implements AutoCloseable {
 
     private String scrubSourceText(String value, String logicalPath) {
         if (value == null) return null;
-        String nativeExcelColumns=AuthoringSourceSupport.nativeExcelDataColumnsSource(logicalPath,value);
+        String nativeExcelColumns=NativeExcelDataColumnsSupport.source(logicalPath,value);
         String marker="ATT_NATIVE_EXCEL_DATA_COLUMNS_REDACTION_MARKER";
         while(value.contains(marker))marker+="_";
         String redactionInput=nativeExcelColumns==null?value
-                :AuthoringSourceSupport.replaceNativeExcelDataColumns(logicalPath,value,marker);
+                :NativeExcelDataColumnsSupport.replace(logicalPath,value,marker);
         String result = sourcePathSafe(scrubSensitiveValues(redactionInput), safeFileExpressionTokens(value, logicalPath));
         if (redactionEnabled) result = SOURCE_PII_VALUE.matcher(result).replaceAll("$1[REDACTED]");
         if (redactionEnabled) result = XML_PII.matcher(result).replaceAll("$1[REDACTED]$3");
@@ -3785,9 +3613,13 @@ public final class PackageResourceInspector implements AutoCloseable {
         return workbook.resolveSibling(name);
     }
 
-    private String digestFiles(Set<Path> files, Map<String, Path> debugSidecars,
+    private String digestFiles(Index index, Set<Path> files, Map<String, Path> debugSidecars,
                                Map<String, Path> quickLoadPolicies,att.config.PackageConfig manifest) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        // Keep the existing execution encoding across live and read-only revision copies.
+        // Explorer cursors additionally bind the modes observed during this same read.
+        MessageDigest cursor = MessageDigest.getInstance("SHA-256");
+        cursor.update(utf8("ATT_RESOURCE_CURSOR_V1"));
         digest.update(utf8("ATT_ENGINE=" + att.Version.PRODUCT + ":" + att.Version.GIT_COMMIT));
         digest.update((byte) 0);
         digest.update(utf8("ATT_SCHEMA_REGISTRY=" + att.validation.SchemaFiles.registryDigest()));
@@ -3808,6 +3640,11 @@ public final class PackageResourceInspector implements AutoCloseable {
             byte[] name = utf8(resource.logicalName());
             digest.update(name);
             digest.update((byte) 0);
+            FileStamp before = fileStamp(resource.canonicalPath());
+            cursor.update(name);
+            cursor.update((byte) 0);
+            cursor.update(utf8(Long.toString(before.modeFingerprint)));
+            cursor.update((byte) 0);
             try (InputStream input = Files.newInputStream(resource.canonicalPath())) {
                 int read;
                 while ((read = input.read(buffer)) >= 0) {
@@ -3817,6 +3654,8 @@ public final class PackageResourceInspector implements AutoCloseable {
                     digest.update(buffer, 0, read);
                 }
             }
+            if (!before.equals(fileStamp(resource.canonicalPath())))
+                throw new java.io.IOException("Resource changed while computing its revision digest");
             digest.update((byte) 0xff);
         }
         for (Map.Entry<String, Path> sidecar : debugSidecars.entrySet()) {
@@ -3835,7 +3674,9 @@ public final class PackageResourceInspector implements AutoCloseable {
             digest.update((byte) (policy.getValue() == null ? 0 : 1));
             digest.update((byte) 0xff);
         }
-        return hex(digest.digest());
+        byte[] execution = digest.digest();
+        index.cursorDigest = hex(cursor.digest(execution));
+        return hex(execution);
     }
 
     private String validationSourceRevision(Index index,att.config.PackageConfig manifest) {
@@ -4242,7 +4083,7 @@ public final class PackageResourceInspector implements AutoCloseable {
         Map<Path,FileStamp> validationSourceStamps=Collections.emptyMap();
         final Map<String, Path> debugSidecars = new TreeMap<String, Path>();
         final Map<String, Path> quickLoadPolicies = new TreeMap<String, Path>();
-        String revisionDigest,validationSourceRevisionDigest,packageManifestDigest;
+        String revisionDigest,cursorDigest,validationSourceRevisionDigest,packageManifestDigest;
         FileStamp configStamp;
         Map<Path,FileStamp> sourceFileStamps = Collections.emptyMap();
         Map<Path,FileStamp> watchedDirectoryStamps = Collections.emptyMap();
@@ -4270,13 +4111,17 @@ public final class PackageResourceInspector implements AutoCloseable {
         final long size;
         final FileTime modified;
         final Object fileKey;
-        FileStamp(long size,FileTime modified,Object fileKey) { this.size=size;this.modified=modified;this.fileKey=fileKey; }
+        final long modeFingerprint;
+        FileStamp(long size,FileTime modified,Object fileKey,long modeFingerprint) {
+            this.size=size;this.modified=modified;this.fileKey=fileKey;this.modeFingerprint=modeFingerprint;
+        }
         @Override public boolean equals(Object value) {
             if(!(value instanceof FileStamp))return false;
             FileStamp other=(FileStamp)value;
-            return size==other.size&&modified.equals(other.modified)&&java.util.Objects.equals(fileKey,other.fileKey);
+            return size==other.size&&modified.equals(other.modified)&&java.util.Objects.equals(fileKey,other.fileKey)
+                    &&modeFingerprint==other.modeFingerprint;
         }
-        @Override public int hashCode() { return java.util.Objects.hash(size,modified,fileKey); }
+        @Override public int hashCode() { return java.util.Objects.hash(size,modified,fileKey,modeFingerprint); }
     }
 
     private static final class Resource {

@@ -70,6 +70,19 @@ final class JobStore implements AutoCloseable {
             databaseAnchor=connect();
             s.execute("CREATE TABLE IF NOT EXISTS jobs (job_id VARCHAR(80) PRIMARY KEY, command VARCHAR(16) NOT NULL, package_id VARCHAR(64) NOT NULL, principal VARCHAR(256) NOT NULL, status VARCHAR(24) NOT NULL, created_at VARCHAR(40) NOT NULL, started_at VARCHAR(40), finished_at VARCHAR(40), worker_pid BIGINT, worker_start_time VARCHAR(40), att_version VARCHAR(32) NOT NULL, exit_code INT, result_json CLOB, diagnostic_json CLOB, performance_json CLOB, request_summary CLOB NOT NULL)");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS worker_start_time VARCHAR(40)");
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_released BOOLEAN DEFAULT FALSE NOT NULL");
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_release_reason VARCHAR(32)");
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_release_status VARCHAR(24)");
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_release_exit_code INT");
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_released_at VARCHAR(40)");
+            boolean cleanupMarkerExisted;
+            try(ResultSet columns=c.getMetaData().getColumns(null,null,"JOBS","MANAGED_SOURCE_CLEANUP_COMPLETE")) {
+                cleanupMarkerExisted=columns.next();
+            }
+            s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS managed_source_cleanup_complete BOOLEAN DEFAULT TRUE NOT NULL");
+            s.execute("ALTER TABLE jobs ALTER COLUMN managed_source_cleanup_complete SET DEFAULT TRUE");
+            if(!cleanupMarkerExisted)s.execute("UPDATE jobs SET managed_source_cleanup_complete=FALSE");
+            backfillLegacyManagedSourceCleanup(c);
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS att_version VARCHAR(32) DEFAULT 'unknown' NOT NULL");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS performance_json CLOB");
             s.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS archive_metrics_json CLOB");
@@ -265,17 +278,57 @@ final class JobStore implements AutoCloseable {
         return JobSourceSnapshotOwnership.prepareAdmissionIntent(job,summary);
     }
 
+    /**
+     * A cleanup marker is default-closed for rows whose request summary cannot be parsed.
+     * Valid legacy summaries have no managed ownership key and are safe to retain/delete by
+     * the existing history policy. Managed rows keep their durable marker across restarts.
+     */
+    private static void backfillLegacyManagedSourceCleanup(Connection connection) throws Exception {
+        String after=null;
+        while(true) {
+            List<String> legacyIds=new ArrayList<>();
+            // An empty page terminates even when a previous page advanced the cursor.
+            String nextAfter=null;
+            String query="SELECT job_id,request_summary FROM jobs WHERE managed_source_cleanup_complete=FALSE"
+                    +(after==null?"":" AND job_id>?")+" ORDER BY job_id LIMIT 500";
+            try(PreparedStatement scan=connection.prepareStatement(query)) {
+                if(after!=null)scan.setString(1,after);
+                try(ResultSet rows=scan.executeQuery()) {
+                    while(rows.next()) {
+                        String id=rows.getString(1);
+                        nextAfter=id;
+                        try {
+                            JsonNode summary=ServerRuntime.JSON.readTree(rows.getString(2));
+                            if(summary!=null&&summary.isObject()&&!summary.has("sourceSnapshotOwnership"))
+                                legacyIds.add(id);
+                        } catch(Exception malformed) {
+                            // Preserve the Job row until its source-ownership status is known.
+                        }
+                    }
+                }
+            }
+            if(nextAfter==null)break;
+            if(!legacyIds.isEmpty())try(PreparedStatement mark=connection.prepareStatement(
+                    "UPDATE jobs SET managed_source_cleanup_complete=TRUE "
+                            +"WHERE job_id=? AND managed_source_cleanup_complete=FALSE")) {
+                for(String id:legacyIds) {mark.setString(1,id);mark.addBatch();}
+                mark.executeBatch();
+            }
+            after=nextAfter;
+        }
+    }
+
     private void insertNormalized(Job job,String summary,Set<Map<String,String>> targets) throws Exception {
         try(Connection c=connect()) {
             c.setAutoCommit(false);
             try {
-                try(PreparedStatement p=c.prepareStatement("INSERT INTO jobs(job_id,command,package_id,principal,status,created_at,att_version,request_summary,schedule_occurrence_id,execution_spec,replay_unavailable,rerun_of_job_id,replay_intent,replay_owner,originating_schedule_id,target_identity,target_sort,target_group,environment,submission_source,schedule_owner,execution_principal,submitted_by,triggered_by,load_report_recovery,load_report_publication_pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                try(PreparedStatement p=c.prepareStatement("INSERT INTO jobs(job_id,command,package_id,principal,status,created_at,att_version,request_summary,schedule_occurrence_id,execution_spec,replay_unavailable,rerun_of_job_id,replay_intent,replay_owner,originating_schedule_id,target_identity,target_sort,target_group,environment,submission_source,schedule_owner,execution_principal,submitted_by,triggered_by,load_report_recovery,load_report_publication_pending,managed_source_cleanup_complete) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                     p.setString(1,job.id);p.setString(2,job.command);p.setString(3,job.packageId);p.setString(4,job.principal);p.setString(5,job.status);p.setString(6,job.createdAt.toString());p.setString(7,ServerBuildInfo.PRODUCT);p.setString(8,summary);p.setString(9,job.scheduleOccurrenceId);p.setString(10,job.executionSpec);p.setString(11,job.replayUnavailable);p.setString(12,job.rerunOfJobId);p.setString(13,job.replayIntent);p.setString(14,job.replayOwner);p.setString(15,job.originatingScheduleId);
                     var metadata=ServerRuntime.JSON.readTree(summary);var identity=metadata.path("targetIdentity");
                     p.setString(16,identity.isObject()?identity.toString():null);
                     p.setString(17,identity.hasNonNull("type")?identity.path("type").asText()+" · "+identity.path("id").asText():"Unknown target");
                     p.setString(18,identity.path("signature").asText("legacy"));p.setString(19,metadata.path("environment").asText(""));
-                    p.setString(20,job.submissionSource);p.setString(21,job.scheduleOwner);p.setString(22,job.executionPrincipal);p.setString(23,job.submittedBy);p.setString(24,job.triggeredBy);p.setBoolean(25,false);p.setBoolean(26,false);p.executeUpdate();
+                    p.setString(20,job.submissionSource);p.setString(21,job.scheduleOwner);p.setString(22,job.executionPrincipal);p.setString(23,job.submittedBy);p.setString(24,job.triggeredBy);p.setBoolean(25,false);p.setBoolean(26,false);p.setBoolean(27,!metadata.has("sourceSnapshotOwnership"));p.executeUpdate();
                 }
                 writeSearchTargets(c,job.id,targets);
                 if(job.replayIntent!=null)try(PreparedStatement p=c.prepareStatement("INSERT INTO job_replay_intents(principal,intent_id,source_job_id,job_id,expires_at) VALUES(?,?,?,?,?)")) {
@@ -337,10 +390,12 @@ final class JobStore implements AutoCloseable {
 
     private JobSourceSnapshotOwnership.Lookup readSourceOwnership(String jobId,
             String expectedAdmissionIntentDigest) throws Exception {
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT request_summary FROM jobs WHERE job_id=?")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT request_summary,managed_source_released FROM jobs WHERE job_id=?")) {
             p.setString(1,jobId);
             try(ResultSet r=p.executeQuery()) {
                 if(!r.next()) return JobSourceSnapshotOwnership.absentJob();
+                if(r.getBoolean(2)) return new JobSourceSnapshotOwnership.Lookup(
+                        JobSourceSnapshotOwnership.LookupState.RELEASED, null);
                 String summary=r.getString(1);
                 JobSourceSnapshotOwnership.Lookup lookup = expectedAdmissionIntentDigest == null
                         ? JobSourceSnapshotOwnership.fromRequestSummary(summary)
@@ -351,6 +406,114 @@ final class JobStore implements AutoCloseable {
                             JobSourceSnapshotOwnership.LookupState.INVALID_METADATA, null);
                 return lookup;
             }
+        }
+    }
+
+    /** Why a terminal managed RUN may release its owned source tree. */
+    enum TerminalReleaseReason { WORKER_RESULT, WORKER_TERMINATED, NEVER_DISPATCHED }
+
+    /** Terminal evidence snapshot matched exactly against the durable Job row. */
+    record TerminalReleaseEvidence(TerminalReleaseReason reason, String status, Integer exitCode,
+                                   Long workerPid, Instant workerStartTime) { }
+
+    /**
+     * Returns the immutable H2 cleanup authorization written only after a terminal managed
+     * RUN with verified process quiescence (or proven non-dispatch). The original source
+     * binding and admission digest remain in request_summary after the Job becomes RELEASED;
+     * callers must still match them against the OWNED manifest and must re-check process
+     * quiescence before removing any managed files. Receipts written before the reason
+     * columns existed are accepted only under the original PASS criteria.
+     */
+    synchronized TerminalReleaseReceipt terminalRunReleaseReceipt(String jobId) throws Exception {
+        try (Connection c=connect(); PreparedStatement p=c.prepareStatement(
+                "SELECT request_summary,managed_source_released,command,status,finished_at,exit_code,result_json,worker_pid,worker_start_time,worker_quarantined,artifact_recovery,managed_source_release_reason,managed_source_release_status,managed_source_release_exit_code FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);
+            try (ResultSet r=p.executeQuery()) {
+                if (!r.next() || !r.getBoolean(2)) return null;
+                String status=r.getString(4);
+                int exitValue=r.getInt(6); Integer exitCode=r.wasNull()?null:exitValue;
+                long pidValue=r.getLong(8); Long workerPid=r.wasNull()?null:pidValue;
+                Instant workerStartTime=null;
+                if (r.getString(9)!=null) {
+                    try { workerStartTime=Instant.parse(r.getString(9)); }
+                    catch (RuntimeException invalid) { return null; }
+                }
+                if (!"run".equals(r.getString(3)) || r.getString(5)==null
+                        || r.getBoolean(10) || r.getBoolean(11)) return null;
+                String reasonText=r.getString(12);
+                TerminalReleaseReason reason;
+                if (reasonText==null) {
+                    // Legacy PASS receipt: exactly the original criteria, nothing wider.
+                    if (!"PASS".equals(status) || !Integer.valueOf(0).equals(exitCode)
+                            || r.getString(7)==null || workerPid==null || workerPid<=0
+                            || workerStartTime==null) return null;
+                    reason=TerminalReleaseReason.WORKER_RESULT;
+                } else {
+                    try { reason=TerminalReleaseReason.valueOf(reasonText); }
+                    catch (IllegalArgumentException unknown) { return null; }
+                    int recordedExit=r.getInt(14); Integer recordedExitCode=r.wasNull()?null:recordedExit;
+                    // The recorded terminal identity must still match the row; a mutated
+                    // status/exit invalidates the receipt instead of laundering the reason.
+                    if (!status.equals(r.getString(13))
+                            || !java.util.Objects.equals(exitCode,recordedExitCode)) return null;
+                    if (!validTerminalEvidence(reason,status,exitCode,r.getString(7)!=null,
+                            workerPid,workerStartTime)) return null;
+                }
+                String summary=r.getString(1);
+                JobSourceSnapshotOwnership.Lookup persisted=JobSourceSnapshotOwnership.fromRequestSummary(summary);
+                String admissionIntentDigest=JobSourceSnapshotOwnership.admissionIntentDigest(summary);
+                if (persisted.state()!=JobSourceSnapshotOwnership.LookupState.BOUND
+                        || !jobId.equals(persisted.binding().jobId()) || admissionIntentDigest==null)
+                    return null;
+                return new TerminalReleaseReceipt(persisted.binding(),admissionIntentDigest,status,reason,exitCode);
+            }
+        }
+    }
+
+    /** Shared evidence matrix for the release writer and the receipt reader. */
+    static boolean validTerminalEvidence(TerminalReleaseReason reason, String status, Integer exitCode,
+                                         boolean resultPresent, Long workerPid, Instant workerStartTime) {
+        if (reason==null || status==null) return false;
+        boolean dispatched = workerPid!=null && workerPid>0 && workerStartTime!=null;
+        switch (reason) {
+            case WORKER_RESULT:
+                return ("PASS".equals(status) || "FAIL".equals(status) || "INVALID".equals(status))
+                        && exitCode!=null && (!"PASS".equals(status) || exitCode==0)
+                        && resultPresent && dispatched;
+            case WORKER_TERMINATED:
+                return ("ERROR".equals(status) || "CANCELLED".equals(status)) && dispatched;
+            case NEVER_DISPATCHED:
+                return ("ERROR".equals(status) || "CANCELLED".equals(status))
+                        && exitCode!=null && !resultPresent
+                        && workerPid==null && workerStartTime==null;
+            default:
+                return false;
+        }
+    }
+
+    synchronized SuccessfulRunReleaseReceipt successfulRunReleaseReceipt(String jobId) throws Exception {
+        TerminalReleaseReceipt receipt=terminalRunReleaseReceipt(jobId);
+        return receipt==null ? null
+                : new SuccessfulRunReleaseReceipt(receipt.binding(),receipt.admissionIntentDigest());
+    }
+
+    record TerminalReleaseReceipt(JobSourceSnapshotOwnership.Binding binding,
+                                  String admissionIntentDigest, String status,
+                                  TerminalReleaseReason reason, Integer exitCode) {
+        TerminalReleaseReceipt {
+            java.util.Objects.requireNonNull(binding,"released source binding");
+            java.util.Objects.requireNonNull(reason,"released terminal reason");
+            if (admissionIntentDigest==null || !admissionIntentDigest.matches("[a-f0-9]{64}"))
+                throw new IllegalArgumentException("Released admission intent digest is invalid");
+        }
+    }
+
+    record SuccessfulRunReleaseReceipt(JobSourceSnapshotOwnership.Binding binding,
+                                       String admissionIntentDigest) {
+        SuccessfulRunReleaseReceipt {
+            java.util.Objects.requireNonNull(binding,"released source binding");
+            if (admissionIntentDigest==null || !admissionIntentDigest.matches("[a-f0-9]{64}"))
+                throw new IllegalArgumentException("Released admission intent digest is invalid");
         }
     }
 
@@ -969,7 +1132,7 @@ final class JobStore implements AutoCloseable {
                 if(!shouldWriteAudit)throw new java.sql.SQLException("Source publication audit outcome is inconsistent");
                 try(PreparedStatement p=c.prepareStatement("INSERT INTO audit(principal,action,job_id,package_id,created_at,outcome,detail) VALUES(?,?,NULL,?,?,?,?)")) {
                     p.setString(1,bounded(record.actor,256));p.setString(2,record.action);
-                    p.setString(3,ChangeSetPublisher.PACKAGE_SOURCE.equals(record.domain)?record.scopeId:null);
+                    p.setString(3,SourceRevisionDomains.PACKAGE_SOURCE.equals(record.domain)?record.scopeId:null);
                     p.setString(4,Instant.now().toString());p.setString(5,record.outcome);p.setString(6,detail);p.executeUpdate();
                 }
                 c.commit();
@@ -1000,10 +1163,10 @@ final class JobStore implements AutoCloseable {
             }
         }
     }
-    synchronized ChangeSetPublisher.HistoryBatch sourcePublicationHistory(String domain,String scopeId,
+    synchronized SourcePublicationHistory.Batch sourcePublicationHistory(String domain,String scopeId,
                                                                           int offset,int limit) throws Exception {
-        if(!Set.of(ChangeSetPublisher.PACKAGE_SOURCE,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG).contains(domain)
-                ||scopeId==null||scopeId.length()>128||offset<0||limit<1||limit>ChangeSetPublisher.MAX_HISTORY_PAGE_SIZE)
+        if(!Set.of(SourceRevisionDomains.PACKAGE_SOURCE,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG).contains(domain)
+                ||scopeId==null||scopeId.length()>128||offset<0||limit<1||limit>SourcePublicationHistory.MAX_PAGE_SIZE)
             throw new IllegalArgumentException("Source history query is invalid");
         long total;
         try(Connection c=connect();PreparedStatement p=c.prepareStatement(
@@ -1027,11 +1190,11 @@ final class JobStore implements AutoCloseable {
                         r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getString(11),r.getString(16)));
             }}
         }
-        return new ChangeSetPublisher.HistoryBatch(records,total);
+        return new SourcePublicationHistory.Batch(records,total);
     }
     synchronized Set<String> pruneSourcePublicationHistory(String domain,String scopeId,int maxRecords) throws Exception {
-        if(!Set.of(ChangeSetPublisher.PACKAGE_SOURCE,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG).contains(domain)
-                ||scopeId==null||scopeId.length()>128||maxRecords<1||maxRecords>ChangeSetPublisher.MAX_HISTORY_RECORDS)
+        if(!Set.of(SourceRevisionDomains.PACKAGE_SOURCE,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG).contains(domain)
+                ||scopeId==null||scopeId.length()>128||maxRecords<1||maxRecords>SourcePublicationHistory.MAX_RECORDS)
             throw new IllegalArgumentException("Source history retention query is invalid");
         Set<String> retainedSnapshots=new java.util.LinkedHashSet<>();
         try(Connection c=connect()) {
@@ -1553,7 +1716,7 @@ final class JobStore implements AutoCloseable {
     }
     synchronized List<String> expiredJobIds(Instant before) throws Exception {
         List<String> ids=new ArrayList<>();
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT job_id FROM jobs WHERE pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND (retention_state IS NULL OR retention_state='') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND finished_at < ? ORDER BY finished_at LIMIT 500")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT job_id FROM jobs WHERE pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND (retention_state IS NULL OR retention_state='') AND managed_source_cleanup_complete=TRUE AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND finished_at < ? ORDER BY finished_at LIMIT 500")) {
             p.setString(1,before.toString());try(ResultSet r=p.executeQuery()){while(r.next())ids.add(r.getString(1));}
         }
         return ids;
@@ -1638,7 +1801,7 @@ final class JobStore implements AutoCloseable {
         return markDeleting(id, finishedAtOrBefore, null);
     }
     synchronized boolean markDeleting(String id, Instant finishedAtOrBefore, Long bytes) throws Exception {
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING', retention_bytes=? WHERE job_id=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND finished_at<=? AND (retention_state IS NULL OR retention_state='')")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING', retention_bytes=? WHERE job_id=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND finished_at<=? AND managed_source_cleanup_complete=TRUE AND (retention_state IS NULL OR retention_state='')")) {
             if(bytes==null||bytes<0)p.setNull(1,java.sql.Types.BIGINT);else p.setLong(1,bytes);
             p.setString(2,id);p.setString(3,finishedAtOrBefore.toString());return p.executeUpdate()==1;
         }
@@ -1666,7 +1829,7 @@ final class JobStore implements AutoCloseable {
         }
     }
     synchronized boolean markManualDeleting(String id,String actor) throws Exception {
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING',retention_actor=? WHERE job_id=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND (retention_state IS NULL OR retention_state='')")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING',retention_actor=? WHERE job_id=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND managed_source_cleanup_complete=TRUE AND (retention_state IS NULL OR retention_state='')")) {
             p.setString(1,bounded(actor,256));p.setString(2,id);return p.executeUpdate()==1;
         }
     }
@@ -1705,7 +1868,7 @@ final class JobStore implements AutoCloseable {
     }
     synchronized List<String> requestedDeletionIds(long before) throws Exception {
         List<String> ids=new ArrayList<>();
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT job_id FROM jobs WHERE retention_state='DELETE_REQUESTED' AND delete_requested_at<=? ORDER BY delete_requested_at,job_id LIMIT 100")) {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT job_id FROM jobs WHERE retention_state='DELETE_REQUESTED' AND managed_source_cleanup_complete=TRUE AND delete_requested_at<=? ORDER BY delete_requested_at,job_id LIMIT 100")) {
             p.setLong(1,before);try(ResultSet r=p.executeQuery()){while(r.next())ids.add(r.getString(1));}
         }return ids;
     }
@@ -1713,7 +1876,7 @@ final class JobStore implements AutoCloseable {
         try(Connection c=connect()) {
             c.setAutoCommit(false);
             try {
-                try(PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING' WHERE job_id=? AND retention_state='DELETE_REQUESTED' AND delete_requested_at<=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL")) {
+                try(PreparedStatement p=c.prepareStatement("UPDATE jobs SET retention_state='DELETING' WHERE job_id=? AND retention_state='DELETE_REQUESTED' AND delete_requested_at<=? AND pinned=FALSE AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load') AND status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND managed_source_cleanup_complete=TRUE")) {
                     p.setString(1,id);p.setLong(2,before);if(p.executeUpdate()!=1){c.rollback();return false;}
                 }
                 try(PreparedStatement p=c.prepareStatement("INSERT INTO audit(principal,action,job_id,created_at,outcome) SELECT COALESCE(retention_actor,'system:job-retention'),'JOB_DELETE_CLAIM',job_id,?,'CLAIMED' FROM jobs WHERE job_id=?")) {
@@ -1745,7 +1908,7 @@ final class JobStore implements AutoCloseable {
     }
     synchronized List<String> deletingJobIds() throws Exception {
         List<String> ids=new ArrayList<>();
-        try(Connection c=connect();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT job_id FROM jobs WHERE retention_state='DELETING' ORDER BY job_id LIMIT 200")) {
+        try(Connection c=connect();Statement s=c.createStatement();ResultSet r=s.executeQuery("SELECT job_id FROM jobs WHERE retention_state='DELETING' AND managed_source_cleanup_complete=TRUE ORDER BY job_id LIMIT 200")) {
             while(r.next()) ids.add(r.getString(1));
         }
         return ids;
@@ -1757,7 +1920,7 @@ final class JobStore implements AutoCloseable {
     synchronized List<Map<String,Object>> storageCandidates(String afterFinishedAt, String afterJobId) throws Exception {
         List<Map<String,Object>> rows=new ArrayList<>();
         boolean page=afterFinishedAt!=null&&afterJobId!=null;
-        String sql="SELECT job_id,finished_at,command,status,artifact_recovery,worker_quarantined,pinned FROM jobs WHERE status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND (retention_state IS NULL OR retention_state='') AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND (load_report_publication_pending=FALSE OR command<>'load')"
+        String sql="SELECT job_id,finished_at,command,status,artifact_recovery,worker_quarantined,pinned FROM jobs WHERE status IN ('PASS','FAIL','ERROR','INVALID','CANCELLED') AND finished_at IS NOT NULL AND (retention_state IS NULL OR retention_state='') AND worker_quarantined=FALSE AND artifact_recovery=FALSE AND managed_source_cleanup_complete=TRUE AND (load_report_publication_pending=FALSE OR command<>'load')"
                 +(page?" AND (finished_at>? OR (finished_at=? AND job_id>?))":"")
                 +" ORDER BY finished_at ASC, job_id ASC LIMIT "+storageCandidatePage;
         try(Connection c=connect();PreparedStatement p=c.prepareStatement(sql)) {
@@ -1773,6 +1936,38 @@ final class JobStore implements AutoCloseable {
         }
         return rows;
     }
+    synchronized boolean managedSourceCleanupComplete(String jobId) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "SELECT managed_source_cleanup_complete FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);try(ResultSet r=p.executeQuery()){return r.next()&&r.getBoolean(1);}
+        }
+    }
+    synchronized List<String> managedSourceCleanupPendingIds() throws Exception {
+        List<String> ids=new ArrayList<>();
+        try(Connection c=connect();Statement s=c.createStatement();ResultSet r=s.executeQuery(
+                "SELECT job_id FROM jobs WHERE managed_source_cleanup_complete=FALSE AND managed_source_released=TRUE "
+                        +"ORDER BY managed_source_released_at,job_id")) {
+            while(r.next())ids.add(r.getString(1));
+        }
+        return ids;
+    }
+    /** Marks cleanup complete only after the source store confirms file removal and H2 still has the exact receipt. */
+    synchronized boolean markManagedSourceCleanupComplete(String jobId,TerminalReleaseReceipt expected) throws Exception {
+        if(jobId==null||expected==null||!jobId.equals(expected.binding().jobId())
+                ||sourceOwnership(jobId).state()!=JobSourceSnapshotOwnership.LookupState.RELEASED
+                ||!expected.equals(terminalRunReleaseReceipt(jobId)))return false;
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "UPDATE jobs SET managed_source_cleanup_complete=TRUE WHERE job_id=? AND managed_source_released=TRUE "
+                        +"AND managed_source_cleanup_complete=FALSE")) {
+            p.setString(1,jobId);
+            if(p.executeUpdate()==1)return true;
+        }
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "SELECT managed_source_cleanup_complete FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);try(ResultSet r=p.executeQuery()){return r.next()&&r.getBoolean(1);}
+        }
+    }
+
     synchronized boolean jobRowExists(String id) throws Exception {
         try(Connection c=connect();PreparedStatement p=c.prepareStatement("SELECT 1 FROM jobs WHERE job_id=?")) {
             p.setString(1,id);try(ResultSet r=p.executeQuery()){return r.next();}
@@ -1786,11 +1981,15 @@ final class JobStore implements AutoCloseable {
         return ids;
     }
     synchronized void deleteJob(String id) throws Exception {
-        try(Connection c=connect();PreparedStatement p=c.prepareStatement("DELETE FROM jobs WHERE job_id=?")){p.setString(1,id);p.executeUpdate();}
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement("DELETE FROM jobs WHERE job_id=? AND managed_source_cleanup_complete=TRUE")) {
+            p.setString(1,id);
+            if(p.executeUpdate()==0&&jobRowExists(id))
+                throw new IllegalStateException("Managed-source cleanup is incomplete; Job history is retained");
+        }
     }
     synchronized void deleteJobWithAudit(String id,String principal,String action,String outcome) throws Exception {
         try(Connection c=connect()){c.setAutoCommit(false);try{
-            try(PreparedStatement p=c.prepareStatement("DELETE FROM jobs WHERE job_id=?")){p.setString(1,id);if(p.executeUpdate()!=1)throw new IllegalStateException("Job row was not deleted");}
+            try(PreparedStatement p=c.prepareStatement("DELETE FROM jobs WHERE job_id=? AND managed_source_cleanup_complete=TRUE")){p.setString(1,id);if(p.executeUpdate()!=1)throw new IllegalStateException("Job row is unavailable or managed-source cleanup is incomplete");}
             boolean alreadyAudited=false;
             if("JOB_STORAGE_EVICT".equals(action)&&outcome.startsWith("DELETED"))try(PreparedStatement p=c.prepareStatement("SELECT 1 FROM audit WHERE action='JOB_STORAGE_EVICT' AND job_id=? AND outcome LIKE 'DELETED%'")){
                 p.setString(1,id);try(ResultSet r=p.executeQuery()){alreadyAudited=r.next();}
@@ -1814,6 +2013,119 @@ final class JobStore implements AutoCloseable {
                 p.executeBatch();c.commit();
             } catch(Exception failure){rollbackPreservingFailure(c,failure);throw failure;}
         }
+    }
+
+    /** Called under the managed store lock after the OWNED tree and admission proof agree.
+     * Preserve the original summary for history. RELEASED can never become a legacy dispatch.
+     * The reason/status/exit recorded here are re-validated by every receipt read.
+     */
+    synchronized boolean releaseTerminalRunSource(Job job, String summary,
+                                                  TerminalReleaseEvidence evidence) throws Exception {
+        if (job==null || evidence==null || !job.terminal()
+                || !evidence.status().equals(job.status)
+                || !java.util.Objects.equals(evidence.exitCode(),job.exitCode)
+                || !java.util.Objects.equals(evidence.workerPid(),job.workerPid)
+                || !java.util.Objects.equals(evidence.workerStartTime(),job.workerStartTime)
+                || !validTerminalEvidence(evidence.reason(),job.status,job.exitCode,
+                        job.resultJson!=null,job.workerPid,job.workerStartTime))
+            return false;
+        if (evidence.reason()==TerminalReleaseReason.WORKER_RESULT && !job.resultReceived)
+            return false;
+        if (evidence.workerPid()!=null) {
+            WorkerProcessFence fence = job.processFence;
+            if (fence==null || !fence.confirmedStopped(job.workerPid,job.workerStartTime))
+                return false;
+        } else if (job.process!=null || job.processFence!=null
+                || evidence.reason()==TerminalReleaseReason.NEVER_DISPATCHED
+                && job.workerSpawnStartedNanos!=0) {
+            // Never-dispatched evidence is only sound when no Worker was ever spawned
+            // in this process; durable pid absence alone never proves it at restart.
+            return false;
+        }
+        if (workerMayBeAlive(job.id)
+                || sourceOwnership(job.id).state() != JobSourceSnapshotOwnership.LookupState.BOUND)
+            return false;
+        return writeTerminalRelease(job.id, summary, evidence);
+    }
+
+    /**
+     * Startup initiation from durable evidence alone, for a terminal BOUND Job whose
+     * release receipt was never written (crash before release, interrupted stale Job).
+     * Only dispatched evidence qualifies: a persisted worker identity plus current
+     * quiescence. Never-dispatched release is never inferred from pid absence here.
+     */
+    synchronized boolean releaseTerminalRunSourceFromRow(String jobId, String summary) throws Exception {
+        try (Connection c=connect(); PreparedStatement p=c.prepareStatement(
+                "SELECT command,status,finished_at,exit_code,result_json,worker_pid,worker_start_time,worker_quarantined,artifact_recovery FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);
+            try (ResultSet r=p.executeQuery()) {
+                if (!r.next() || !"run".equals(r.getString(1)) || r.getString(3)==null
+                        || r.getBoolean(8) || r.getBoolean(9)) return false;
+                String status=r.getString(2);
+                int exitValue=r.getInt(4); Integer exitCode=r.wasNull()?null:exitValue;
+                long pidValue=r.getLong(6); Long workerPid=r.wasNull()?null:pidValue;
+                Instant workerStartTime=null;
+                if (r.getString(7)!=null) {
+                    try { workerStartTime=Instant.parse(r.getString(7)); }
+                    catch (RuntimeException invalid) { return false; }
+                }
+                TerminalReleaseReason reason = ("PASS".equals(status) || "FAIL".equals(status)
+                        || "INVALID".equals(status))
+                        ? TerminalReleaseReason.WORKER_RESULT
+                        : TerminalReleaseReason.WORKER_TERMINATED;
+                var evidence=new TerminalReleaseEvidence(reason,status,exitCode,workerPid,workerStartTime);
+                if (!validTerminalEvidence(reason,status,exitCode,r.getString(5)!=null,
+                        workerPid,workerStartTime)) return false;
+                if (workerMayBeAlive(jobId)
+                        || sourceOwnership(jobId).state() != JobSourceSnapshotOwnership.LookupState.BOUND)
+                    return false;
+                return writeTerminalRelease(jobId, summary, evidence);
+            }
+        }
+    }
+
+    private boolean writeTerminalRelease(String jobId, String summary,
+                                         TerminalReleaseEvidence evidence) throws Exception {
+        StringBuilder sql = new StringBuilder(
+                "UPDATE jobs SET managed_source_released=TRUE,managed_source_release_reason=?,"
+                + "managed_source_release_status=?,managed_source_release_exit_code=?,"
+                + "managed_source_released_at=? WHERE job_id=? AND request_summary=?"
+                + " AND command='run' AND status=? AND finished_at IS NOT NULL"
+                + " AND worker_quarantined=FALSE AND artifact_recovery=FALSE"
+                + " AND managed_source_released=FALSE"
+                + " AND (retention_state IS NULL OR retention_state='')");
+        if (evidence.exitCode()==null) sql.append(" AND exit_code IS NULL");
+        else sql.append(" AND exit_code=?");
+        if (evidence.reason()==TerminalReleaseReason.WORKER_RESULT)
+            sql.append(" AND result_json IS NOT NULL");
+        if (evidence.workerPid()==null)
+            sql.append(" AND worker_pid IS NULL AND worker_start_time IS NULL"
+                    + " AND NOT EXISTS (SELECT 1 FROM job_worker_processes WHERE job_id=?)");
+        else sql.append(" AND worker_pid=? AND worker_start_time=?");
+        try (Connection c=connect(); PreparedStatement p=c.prepareStatement(sql.toString())) {
+            int i=1;
+            p.setString(i++,evidence.reason().name());
+            p.setString(i++,evidence.status());
+            if (evidence.exitCode()==null) p.setNull(i++,java.sql.Types.INTEGER);
+            else p.setInt(i++,evidence.exitCode());
+            p.setString(i++,Instant.now().toString());
+            p.setString(i++,jobId);
+            p.setString(i++,summary);
+            p.setString(i++,evidence.status());
+            if (evidence.exitCode()!=null) p.setInt(i++,evidence.exitCode());
+            if (evidence.workerPid()==null) p.setString(i++,jobId);
+            else { p.setLong(i++,evidence.workerPid()); p.setString(i++,text(evidence.workerStartTime())); }
+            if (p.executeUpdate()!=1) return false;
+            try (Statement checkpoint=c.createStatement()) { checkpoint.execute("CHECKPOINT SYNC"); }
+            return sourceOwnership(jobId).state()==JobSourceSnapshotOwnership.LookupState.RELEASED;
+        }
+    }
+
+    synchronized boolean releaseSuccessfulRunSource(Job job, String summary) throws Exception {
+        if (job==null || !"PASS".equals(job.status)) return false;
+        return releaseTerminalRunSource(job, summary, new TerminalReleaseEvidence(
+                TerminalReleaseReason.WORKER_RESULT, job.status, job.exitCode,
+                job.workerPid, job.workerStartTime));
     }
 
     /** Terminal delivery/parent exit do not prove observed descendants have exited. */

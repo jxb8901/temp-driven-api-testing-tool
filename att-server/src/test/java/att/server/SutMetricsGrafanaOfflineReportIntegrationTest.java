@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static att.server.SutMetricsServiceTestFixtures.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SutMetricsGrafanaOfflineReportIntegrationTest {
@@ -39,8 +40,8 @@ class SutMetricsGrafanaOfflineReportIntegrationTest {
                  assertEquals("GRAFANA_TOKEN", reference);
                  return TOKEN;
              })) {
-            service.upsertSource(source(fixture.url()));
-            service.upsertProfile(profile("sum(rate(http_requests_total[1m]))"));
+            installSource(service, source(fixture.url()));
+            installProfile(service, profile("sum(rate(http_requests_total[1m]))"));
 
             Map<String, Object> deniedBinding = binding("7");
             assertThrows(IllegalArgumentException.class, () -> service.resolveScenario(
@@ -85,7 +86,7 @@ class SutMetricsGrafanaOfflineReportIntegrationTest {
     @Test void grafanaVersionMismatchIsRejectedBeforeQueryingTheDatasource() throws Exception {
         try (GrafanaFixture fixture = new GrafanaFixture("14.0.0");
              SutMetricsService service = new SutMetricsService(temp, Set.of(), reference -> TOKEN)) {
-            service.upsertSource(source(fixture.url()));
+            installSource(service, source(fixture.url()));
 
             assertThrows(IllegalArgumentException.class, () -> service.testSource("grafana"));
             assertEquals(1, fixture.healthRequests.get());
@@ -96,8 +97,8 @@ class SutMetricsGrafanaOfflineReportIntegrationTest {
     @Test void offlineReportAddsVerifiedPartialSutEvidenceWithoutChangingTheSealedArchive() throws Exception {
         try (GrafanaFixture fixture = new GrafanaFixture("11.2.0");
              SutMetricsService service = new SutMetricsService(temp, Set.of(), reference -> TOKEN)) {
-            service.upsertSource(source(fixture.url()));
-            service.upsertProfile(profile("up", "absent_metric"));
+            installSource(service, source(fixture.url()));
+            installProfile(service, profile("up", "absent_metric"));
             Map<String, Object> snapshot = service.resolveScenario(scenario(List.of(binding(null))), "alice", false);
             service.writeSnapshot(JOB_ID, snapshot);
 
@@ -219,8 +220,8 @@ class SutMetricsGrafanaOfflineReportIntegrationTest {
     @Test void publishedOfflineReportRedactsGroupSelectorsForAnAuthorizedNonAdminReader() throws Exception {
         try (GrafanaFixture fixture = new GrafanaFixture("11.2.0");
              SutMetricsService service = new SutMetricsService(temp.resolve("group-redaction-metrics"), Set.of(), reference -> TOKEN)) {
-            Map<String, Object> registeredSource = service.upsertSource(source(fixture.url()));
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "prom-metrics",
+            Map<String, Object> registeredSource = installSource(service, source(fixture.url()));
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "prom-metrics",
                     "name", "Prometheus metrics", "connection", map("kind", "DATA_SOURCE", "id", "grafana",
                             "revision", registeredSource.get("revision")),
                     "fetch", map("id", "prom-fetch", "mode", "prometheus-range", "query", "up",
@@ -228,13 +229,13 @@ class SutMetricsGrafanaOfflineReportIntegrationTest {
                     "mapping", map("labels", map("retain", List.of("instance")), "outputs", List.of(
                             map("id", "requests", "title", "Requests", "unit", "count", "kind", "gauge", "metricName", "up"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 1000, "maxArtifactBytes", 1048576)));
-            service.upsertGroup(map("schemaVersion", "att-sut-metrics-group/v1", "id", "private-group",
+            installGroup(service, map("schemaVersion", "att-sut-metrics-group/v1", "id", "private-group",
                     "title", "Private Group", "order", 10,
                     "match", map("metricIds", List.of("sentinel_private_metric"),
                             "sourceIds", List.of("sentinel_private_source"),
                             "labels", map("tenant", "sentinel_private_group_label")),
                     "groupBy", List.of("instance"), "display", "table"));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "flat-profile",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "flat-profile",
                     "name", "Flat profile", "metricSourceIds", List.of("prom-metrics"),
                     "groupIds", List.of("private-group"),
                     "allowedBindings", map("environments", List.of(),
@@ -305,7 +306,7 @@ class SutMetricsGrafanaOfflineReportIntegrationTest {
                                     "unit", "transactions", "kind", "counter"),
                             map("id", "failure", "title", "Failed transactions", "column", "FAILURE",
                                     "unit", "transactions", "kind", "counter")));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "offline-business",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "offline-business",
                     "name", "Offline business", "kind", "base", "category", "app", "metrics", List.of(group)));
             Map<String, Object> snapshot = service.resolveScenario(
                     scenario(List.of(map("profile", "offline-business"))), "alice", false);

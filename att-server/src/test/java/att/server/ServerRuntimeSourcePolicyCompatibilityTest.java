@@ -8,117 +8,31 @@ import java.util.List;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
-class ServerRuntimePackageManifestTest {
+class ServerRuntimeSourcePolicyCompatibilityTest {
     @TempDir Path temp;
     private Path pkg;
-    private ServerRuntime runtime(String policy) throws Exception {
+    private ServerRuntime runtimeWithPackagePolicy(String policy) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("packages"));pkg=Files.createDirectories(allowed.resolve("owner"));
         Path config=Files.createDirectories(temp.resolve("central/config")).resolve("config.yaml");
         Files.writeString(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\nenvironments: {SIT: {}, UAT: {}}\n");
         Path template=Files.createDirectories(pkg.resolve("templates/FORM")).resolve("template.yaml");
-        Files.writeString(template,"schemaVersion: att-template/v3.6\nname: FORM\ndescription: Manifest integration\nactions:\n  log:\n    type: log\n    message: hello\n");
+        Files.writeString(template,"schemaVersion: att-template/v3.6\nname: FORM\ndescription: Accepted source compatibility\nactions:\n  log:\n    type: log\n    message: hello\n");
         Files.createDirectories(pkg.resolve("testcase"));
         Path server=temp.resolve("server.yaml");
         Files.writeString(server,"server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("data"))+"\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(config)+"\n  auth: {mode: local}\n"
-                +"  packageConfiguration:\n    sourceEditingEnabled: true\n"+policy
+                + (policy.isEmpty()?"":"  packageConfiguration:\n"+policy)
                 +"  inlineLoad: {enabled: true}\n  scheduling: {enabled: true}\nworkers: {}\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {owner: "+ServerRuntimeTestSupport.yaml(pkg)+"}\n");
         Path libs=Files.createDirectories(temp.resolve("libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
         ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString());
         if(runtime.store.authUser("owner")==null)
-            runtime.auth.createUser("owner","Owner","manifest test owner password","USER");
+            runtime.auth.createUser("owner","Owner","source compatibility test owner password","USER");
         return runtime;
     }
-    @Test void stagesPrivateWorkerCandidateAndPublishesOnlyForRegisteredOwner() throws Exception {
-        try(var runtime=runtime("")) {
-            String source="schemaVersion: att-package/v1\ndefaultEnvironment: UAT\n";
-            String before=PackageManifestPublisher.digest(new byte[0]);
-            assertThrows(PackageManifestPublisher.Denied.class,()->runtime.manifestPublisher.stage("owner","alice",source,before));
-            assertThrows(PackageManifestPublisher.Missing.class,()->runtime.manifestPublisher.stage("unknown","unknown",source,before));
-            String id=(String)runtime.manifestPublisher.stage("owner","owner",source,before).get("draftId");
-            assertFalse(Files.exists(pkg.resolve("package.yaml")));
-            Map<String,Object> validated=runtime.manifestPublisher.validate("owner","owner",id);
-            assertFalse(Files.exists(pkg.resolve("package.yaml")));
-            assertEquals("validated",validated.get("state"));
-            runtime.manifestPublisher.review("owner","owner",id);runtime.manifestPublisher.publish("owner","owner",id);
-            assertEquals(source,Files.readString(pkg.resolve("package.yaml")));
-            assertEquals("UAT",runtime.inspectPackageConfiguration("owner","effective",null,"alice").get("environment"));
-            assertEquals(false,runtime.inspectPackageConfiguration("owner","declared",null,"alice").get("canEdit"));
-            assertEquals(false,runtime.inspectPackageConfiguration("owner","declared",null,"owner").get("canEdit"));
-        }
-    }
-
-    @Test void legacyContainerPackageAuthorizationStillRequiresTrustedUserCheck() throws Exception {
-        Path allowed=Files.createDirectories(temp.resolve("container-packages"));
-        Path shared=Files.createDirectories(allowed.resolve("fpp-common"));
-        Path admin=Files.createDirectories(allowed.resolve("admin"));
-        Path runtimeConfig=Files.createDirectories(temp.resolve("container-runtime/config")).resolve("config.yaml");
-        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.15\nenvironment: SIT\nenvironments: {SIT: {}}\n");
-        Path serverConfig=temp.resolve("container-server.yaml");
-        Files.writeString(serverConfig,"server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("container-data"))+"\n"
-                +"  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n"
-                +"  authenticationRequired: true\n  auth: {mode: container}\n"
-                +"  packageConfiguration: {sourceEditingEnabled: true}\nworkers: {}\npackages:\n"
-                +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries:\n"
-                +"    fpp-common:\n      path: "+ServerRuntimeTestSupport.yaml(shared)+"\n      editors: [alice]\n"
-                +"    admin:\n      path: "+ServerRuntimeTestSupport.yaml(admin)+"\n      editors: [admin]\n");
-        Path libs=Files.createDirectories(temp.resolve("container-libs"));
-        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
-            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
-        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
-        try(var runtime=new ServerRuntime(ServerConfig.load(serverConfig),libs.toString())) {
-            assertFalse(runtime.canEditPackageContent("fpp-common","alice"),
-                    "Container identities cannot receive USER capability from isOperationalPrincipal alone");
-            assertFalse(runtime.canEditPackageContent("admin","admin"),
-                    "An ADMIN-only identity matching a Package ID is not an active USER");
-            assertTrue(runtime.withPackageSourceAuthority("alice",login->true,
-                    ()->runtime.canEditPackageContent("fpp-common","alice")));
-            assertFalse(runtime.withPackageSourceAuthority("alice",login->false,
-                    ()->runtime.canEditPackageContent("fpp-common","alice")));
-
-        }
-    }
-    @Test void publishesSmallManifestInLargePackageAndStillFencesDeclaredDependencyChanges() throws Exception {
-        try(var runtime=runtime("")) {
-            Path archive=Files.createDirectories(pkg.resolve("archive"));
-            // Sparse file crosses the previous 256 MiB whole-tree cap without allocating that much disk.
-            try(var file=new java.io.RandomAccessFile(archive.resolve("business-input.bin").toFile(),"rw")) {
-                file.setLength(268435457L);
-            }
-            for(int i=0;i<10001;i++)Files.createFile(archive.resolve("fixture-"+i));
-            Path descriptor=Files.createDirectories(pkg.resolve("testdata")).resolve("base.yaml");
-            Files.writeString(descriptor,"schemaVersion: att-testdata/v1.0\nid: accounts\nrecords: [{id: first}]\n");
-            String source="schemaVersion: att-package/v1\ndefaultEnvironment: UAT\ntestdata: {descriptors: [testdata/base.yaml]}\n";
-            String before=PackageManifestPublisher.digest(new byte[0]);
-            String id=(String)runtime.manifestPublisher.stage("owner","owner",source,before).get("draftId");
-            runtime.manifestPublisher.validate("owner","owner",id);runtime.manifestPublisher.review("owner","owner",id);
-            Files.writeString(archive.resolve("unrelated.yaml"),"changed after review");
-            assertEquals(true,runtime.manifestPublisher.publish("owner","owner",id).get("published"));
-            assertEquals(source,Files.readString(pkg.resolve("package.yaml")));
-            String updated=source+"metadata: {name: Revised}\n";
-            String next=(String)runtime.manifestPublisher.stage("owner","owner",updated,PackageManifestPublisher.digest(source.getBytes(java.nio.charset.StandardCharsets.UTF_8))).get("draftId");
-            runtime.manifestPublisher.validate("owner","owner",next);runtime.manifestPublisher.review("owner","owner",next);
-            Files.writeString(descriptor,"schemaVersion: att-testdata/v1.0\nid: accounts\nrecords: [{id: second}]\n");
-            assertThrows(PackageManifestPublisher.Conflict.class,()->runtime.manifestPublisher.publish("owner","owner",next));
-            assertEquals(source,Files.readString(pkg.resolve("package.yaml")));
-        }
-    }
-    @Test void candidateDescriptorFailureIncludesRegisteredPackageAndSafeDeclaration() throws Exception {
-        try(var runtime=runtime("")) {
-            String source="schemaVersion: att-package/v1\ntestdata: {descriptors: [testdata/missing.yaml]}\n";
-            String id=(String)runtime.manifestPublisher.stage("owner","owner",source,PackageManifestPublisher.digest(new byte[0])).get("draftId");
-            ServerRuntime.DraftValidationException failure=assertThrows(ServerRuntime.DraftValidationException.class,()->runtime.manifestPublisher.validate("owner","owner",id));
-            assertEquals("owner",failure.diagnostics.get(0).get("packageId"));
-            String diagnostics=failure.diagnostics.toString();assertTrue(diagnostics.contains("testdata/missing.yaml"),diagnostics);
-            assertTrue(diagnostics.contains("missing"),diagnostics);assertTrue(diagnostics.contains("Manifest/env"),diagnostics);
-            assertFalse(diagnostics.contains(temp.toString()),diagnostics);assertFalse(Files.exists(pkg.resolve("package.yaml")));
-        }
-    }
-
     @Test void retainsApprovedOriginThroughJobsSchedulesArtifactsReplayAndRestart() throws Exception {
         String jobId,scheduleId;Map<String,Object> approved;
-        try(var runtime=runtime("")) {
+        try(var runtime=runtimeWithPackagePolicy("")) {
             Files.writeString(pkg.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: UAT\n");
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","owner");body.put("model","virtualUsers");
             body.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));
@@ -128,7 +42,7 @@ class ServerRuntimePackageManifestTest {
             assertEquals("package",approved.get("environmentOrigin"));assertEquals("UAT",approved.get("environment"));
             assertEquals("owner",approved.get("packageId"));assertNotNull(approved.get("packageRevision"));
             assertFalse(approved.toString().contains(temp.toString()));
-            var scheduleRequest=ServerRuntime.JSON.valueToTree(Map.of("name","Pinned Manifest","packageId","owner","draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false));
+            var scheduleRequest=ServerRuntime.JSON.valueToTree(Map.of("name","Pinned source","packageId","owner","draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false));
             LoadSchedule schedule=runtime.createLoadSchedule(scheduleRequest,"owner");scheduleId=schedule.id;
             assertEquals(approved,schedule.configuration);
             var submitted=runtime.submitQuickLoadDraft(ServerRuntime.JSON.valueToTree(Map.of("packageId","owner","draftId",draft.get("draftId"))),"owner");
@@ -153,7 +67,7 @@ class ServerRuntimePackageManifestTest {
             var forged=ServerRuntime.JSON.createObjectNode();forged.put("packageId","owner");forged.set("configurationProvenance",ServerRuntime.JSON.valueToTree(approved));
             assertThrows(IllegalArgumentException.class,()->runtime.submit("debug",forged,"owner"));
         }
-        try(var reopened=runtime("")) {
+        try(var reopened=runtimeWithPackagePolicy("")) {
             assertEquals(approved,reopened.jobRecord(jobId).get("configuration"));
             assertEquals(approved,reopened.loadSchedule(scheduleId).configuration);
             assertEquals(approved,reopened.jobReplay(jobId,"owner").get("configuration"));
@@ -186,7 +100,7 @@ class ServerRuntimePackageManifestTest {
     }
 
     @Test void pinsResolvedEnvironmentAndRejectsImplicitRestrictedDefaultsBeforeTargetValidation() throws Exception {
-        try(var runtime=runtime("    allowedEnvironments: [SIT, UAT]\n    requireExplicitEnvironments: [UAT]\n")) {
+        try(var runtime=runtimeWithPackagePolicy("    allowedEnvironments: [SIT, UAT]\n    requireExplicitEnvironments: [UAT]\n")) {
             Files.writeString(pkg.resolve("package.yaml"),"schemaVersion: att-package/v1\ndefaultEnvironment: SIT\n");
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","owner");body.put("model","virtualUsers");
             body.set("target",ServerRuntime.JSON.valueToTree(Map.of("type","template","id","FORM")));

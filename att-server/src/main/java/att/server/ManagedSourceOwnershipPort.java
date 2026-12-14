@@ -1,5 +1,7 @@
 package att.server;
 
+import att.exec.SourceSnapshotIsolation;
+import att.server.api.WorkerRequest;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.Objects;
@@ -19,13 +21,15 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
     private final String requestSummary;
     private final Clock clock;
     private final boolean loseAcknowledgementAfterH2;
+    @FunctionalInterface interface AfterH2CommitProbe { void reached() throws Exception; }
+    private final AfterH2CommitProbe afterH2CommitProbe;
 
     ManagedSourceOwnershipPort(ManagedSourcePromotionStore store,
                                ManagedSourcePromotionStore.FinalizedCandidate candidate,
                                LiveSourceIdentity.ValidatedExecutionIdentity approval,
                                ResolvedLiveSourceContext context, JobStore jobs, Job job,
                                String requestSummary, Clock clock) {
-        this(store, candidate, approval, context, jobs, job, requestSummary, clock, false);
+        this(store, candidate, approval, context, jobs, job, requestSummary, clock, false, () -> { });
     }
 
     ManagedSourceOwnershipPort(ManagedSourcePromotionStore store,
@@ -33,6 +37,16 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
                                LiveSourceIdentity.ValidatedExecutionIdentity approval,
                                ResolvedLiveSourceContext context, JobStore jobs, Job job,
                                String requestSummary, Clock clock, boolean loseAcknowledgementAfterH2) {
+        this(store, candidate, approval, context, jobs, job, requestSummary, clock,
+                loseAcknowledgementAfterH2, () -> { });
+    }
+
+    ManagedSourceOwnershipPort(ManagedSourcePromotionStore store,
+                               ManagedSourcePromotionStore.FinalizedCandidate candidate,
+                               LiveSourceIdentity.ValidatedExecutionIdentity approval,
+                               ResolvedLiveSourceContext context, JobStore jobs, Job job,
+                               String requestSummary, Clock clock, boolean loseAcknowledgementAfterH2,
+                               AfterH2CommitProbe afterH2CommitProbe) {
         this.store = Objects.requireNonNull(store, "managed source store");
         this.candidate = Objects.requireNonNull(candidate, "finalized candidate");
         this.approval = Objects.requireNonNull(approval, "validated approval");
@@ -42,6 +56,7 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         this.requestSummary = Objects.requireNonNull(requestSummary, "request summary");
         this.clock = Objects.requireNonNull(clock, "trusted clock");
         this.loseAcknowledgementAfterH2 = loseAcknowledgementAfterH2;
+        this.afterH2CommitProbe = Objects.requireNonNull(afterH2CommitProbe, "post-commit probe");
     }
 
     Runnable beforeH2Commit;
@@ -55,11 +70,15 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
                 || !candidate.jobId().equals(exactBinding.jobId())
                 || !candidate.handle().equals(exactBinding.source().handle())
                 || !candidate.sourceDigest().equals(exactBinding.source().sourceDigest())
+                || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                        candidate.filePlansSha256(), candidate.filePlansSize(),
+                        exactBinding.source().filePlansSha256(), exactBinding.source().filePlansSize())
                 || !intent.jobId().equals(candidate.jobId()))
             return quarantined("Managed source candidate does not match the ownership binding.");
         try {
             store.acknowledgeOwnership(candidate, approval, context, intent.digest(), clock,
                     new CoordinatorOwnership(exactBinding, commitAndRead, intent));
+            afterH2CommitProbe.reached();
             if (loseAcknowledgementAfterH2)
                 throw new IOException("Managed-source acknowledgement was lost after the H2 commit");
             return new JobSourceOwnershipHandoffCoordinator.SourceAcknowledgement(
@@ -71,6 +90,58 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         }
     }
 
+    /** Construct an isolated manual Case RUN envelope only after durable readback.
+     * The original admission request stays unchanged for recovery and intent verification.
+     * This method does not grant dispatch permission.
+     */
+    WorkerRequest ownedCaseRunRequest() throws Exception {
+        if (!"run".equals(job.command) || !"manual".equals(job.submissionSource)
+                || job.scheduleOccurrenceId != null || job.rerunOfJobId != null
+                || !"QUEUED".equals(job.status) || !job.id.equals(candidate.jobId()))
+            throw new IOException("A queued manual RUN is required");
+        var intent = JobStore.prepareSourceOwnershipAdmission(job, requestSummary);
+        var lookup = jobs.sourceOwnershipForAdmissionIntent(job.id, intent.digest());
+        if (lookup.state() != JobSourceSnapshotOwnership.LookupState.BOUND || !readyForQueue(lookup.binding()))
+            throw new IOException("RUN source ownership is not acknowledged");
+        var source = lookup.binding().source();
+        var handoff = new ManagedWorkerSourceHandoff(job.id, source.handle(), source.sourceDigest(),
+                source.filePlansSha256(), source.filePlansSize());
+        var owned = ManagedWorkerSourceResolver.resolve(store, handoff, approval, intent.digest(),
+                new ManagedSourceJobOwnershipAdapter(jobs, job, requestSummary, approval));
+        var spec = JobExecutionSpec.parse(job.executionSpec);
+        var input = RunDefinition.parseRetained(spec.definition()).workerInput.deepCopy();
+        if (!input.path("caseIds").isArray() || input.path("caseIds").isEmpty()
+                || input.path("all").asBoolean() || input.path("rerunFailed").asBoolean()
+                || input.has("tags") || input.has("excludeTags") || input.path("diagnosticMode").asBoolean()
+                || !approval.packageId().equals(input.path("packageId").asText())
+                || owned.filePlansPath() == null || !spec.revision().matches("[a-f0-9]{64}")
+                || approval.workerSchemaRegistryDigest() == null
+                || !approval.workerSchemaRegistryDigest().matches("[a-f0-9]{64}"))
+            throw new IOException("Managed Case RUN requires a frozen selection and trusted identities");
+        input.remove("packageId");
+        WorkerRequest wire = ServerRuntime.JSON.treeToValue(input, WorkerRequest.class);
+        wire.protocolVersion = WorkerRequest.MANAGED_SOURCE_PROTOCOL;
+        wire.command = "run";
+        wire.jobId = job.id;
+        wire.registeredPackageId = approval.packageId();
+        wire.environment = approval.environment();
+        wire.packageRoot = SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT + "/package";
+        wire.config = SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT + "/config/" + approval.globalConfigPath();
+        wire.outputDirectory = SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT;
+        wire.managedSourceHandle = source.handle();
+        wire.managedSourceDigest = source.sourceDigest();
+        wire.managedFilePlansSha256 = owned.filePlansSha256();
+        wire.expectedSchemaRegistryDigest = approval.workerSchemaRegistryDigest();
+        // v3 Workers verify the selected mounted closure digest. The legacy Package index
+        // revision can include unrelated resources that were intentionally not captured.
+        wire.setExpectedExecutionRevisionDigest(source.sourceDigest());
+        if (!"QUEUED".equals(jobs.get(job.id).get("status"))
+                || !intent.equals(JobStore.prepareSourceOwnershipAdmission(job, requestSummary))
+                || !readyForQueue(lookup.binding()))
+            throw new IOException("RUN changed during managed request preparation");
+        return wire;
+    }
+
     /** Queue exposure stays closed unless the manifest is OWNED and the H2 binding still matches. */
     boolean readyForQueue(JobSourceSnapshotOwnership.Binding exactBinding) {
         try {
@@ -78,7 +149,14 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
             if (manifest.state() != ManagedSourcePromotionStore.State.OWNED
                     || !candidate.jobId().equals(manifest.jobId())
                     || !candidate.handle().equals(exactBinding.source().handle())
-                    || !candidate.sourceDigest().equals(manifest.sourceDigest()))
+                    || !candidate.sourceDigest().equals(manifest.sourceDigest())
+                    || !manifest.filePlansIdentityRecorded()
+                    || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                            candidate.filePlansSha256(), candidate.filePlansSize(),
+                            manifest.filePlansSha256(), manifest.filePlansSize())
+                    || !ManagedSourcePromotionStore.sameFilePlansIdentity(
+                            candidate.filePlansSha256(), candidate.filePlansSize(),
+                            exactBinding.source().filePlansSha256(), exactBinding.source().filePlansSize()))
                 return false;
             String intentDigest = manifest.admissionIntentDigest();
             if (intentDigest == null) return false;
@@ -158,11 +236,16 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
             if (definition == null || !definition.equals(approval.definitionDigest())
                     || !definition.equals(intent.definitionDigest()))
                 return conflict();
+            if (!ManagedSourcePromotionStore.sameFilePlansIdentity(
+                    intent.filePlansSha256(), intent.filePlansSize(),
+                    binding.source().filePlansSha256(), binding.source().filePlansSize()))
+                return conflict();
             return new ManagedSourcePromotionStore.DurableOwnershipLookup(
                     ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                     new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(), intent.handle(),
                             intent.sourceDigest(), intent.admissionIntentDigest(),
-                            approval.executionFingerprint(), definition));
+                            approval.executionFingerprint(), definition,
+                            binding.source().filePlansSha256(), binding.source().filePlansSize()));
         }
     }
 

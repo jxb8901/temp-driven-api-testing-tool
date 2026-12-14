@@ -6,6 +6,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -17,7 +18,26 @@ import java.util.regex.Pattern;
 /** Builds an OS-enforced read-only boundary for a Worker using an accepted source snapshot. */
 public final class SourceSnapshotIsolation {
     public static final String WORKER_PROPERTY = "att.worker.source-snapshot.isolated";
+    public static final String MANAGED_WORKER_PROPERTY = "att.worker.managed-source.isolated";
+    public static final String MANAGED_SOURCE_ROOT_PROPERTY = "att.worker.managed-source.root";
+    public static final String MANAGED_SOURCE_MOUNT = "/att-managed-source";
+    public static final String MANAGED_OUTPUT_MOUNT = "/att-output";
     private static final String PROPERTY_VALUE = "os-read-only-v1";
+    private static final String[] MANAGED_ETC_ENTRIES = {"resolv.conf", "hosts", "host.conf",
+            "nsswitch.conf", "passwd", "group", "localtime", "timezone", "os-release",
+            "ld.so.cache", "services", "protocols", "krb5.conf", "alternatives", "ssl",
+            "ca-certificates", "pki", "crypto-policies", "fonts"};
+
+    private static final class ManagedSystemMount {
+        final Path source;
+        final Path destination;
+        final String symlinkTarget;
+        final boolean etcEntry;
+
+        ManagedSystemMount(Path source, Path destination, String symlinkTarget, boolean etcEntry) {
+            this.source=source;this.destination=destination;this.symlinkTarget=symlinkTarget;this.etcEntry=etcEntry;
+        }
+    }
 
     private SourceSnapshotIsolation() { }
 
@@ -106,19 +126,71 @@ public final class SourceSnapshotIsolation {
         return command;
     }
 
-    /**
-     * Refuses direct managed-source planning until trusted ownership and store/output isolation
-     * are integrated. This method does not authorize, start, or verify a process.
-     */
-    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
-                                           Path outputDirectory) throws IOException {
-        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
-                System.getProperty("os.name", ""));
+    /** Required host roots supplied by trusted Server configuration only. */
+    public static final class ProtectedRoots {
+        final Path data, config, home;
+        final List<Path> packages;
+
+        public ProtectedRoots(Path data, List<Path> packages, Path config, Path home) {
+            this.data=data;
+            this.packages=packages==null ? Collections.<Path>emptyList() : new ArrayList<Path>(packages);
+            this.config=config;
+            this.home=home;
+        }
+
+        List<Path> masks(Path source, Path output) throws IOException {
+            if (packages.isEmpty()) throw new IOException("Missing registered Package roots");
+            List<Path> all=new ArrayList<Path>(packages);
+            Collections.addAll(all,data,config,home);
+            List<Path> result=minimalProtectedRoots(all);
+            Path storage=data.toRealPath();
+            if (!source.startsWith(storage) || !output.startsWith(storage))
+                throw new IOException("Managed source and output must be inside protected storage");
+            return result;
+        }
     }
 
-    /** Package-private policy seam; it never produces a Worker launch command. */
+    /**
+     * Wraps one cold Worker command so it sees only the durably owned managed source tree
+     * read-only at {@link #MANAGED_SOURCE_MOUNT} and its own output directory at
+     * {@link #MANAGED_OUTPUT_MOUNT}. Linux only; every other platform fails closed until an
+     * equivalent confidential boundary exists there. A protected root overlapping a managed
+     * system mount (or its merged-usr alias) also fails closed, so the minimal system
+     * runtime can never expose protected host paths. The caller must have verified durable
+     * ownership of {@code managedSourceDirectory} before calling this: the sandbox enforces
+     * confidentiality and read-only source, it does not authenticate which tree was mounted.
+     */
+    public static List<String> wrapManaged(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, ProtectedRoots protectedRoots)
+            throws IOException {
+        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
+                protectedRoots, System.getProperty("os.name", ""));
+    }
+
+    /** Resolves the configured Linux sandbox executable before returning a launch command. */
     static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
-                                           Path outputDirectory, String operatingSystem) throws IOException {
+                                           Path outputDirectory, ProtectedRoots protectedRoots,
+                                           String operatingSystem) throws IOException {
+        String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
+        String bubblewrap = os.contains("linux")
+                ? executableOnPath("bwrap", "Linux Worker source sandbox (bubblewrap)").toString() : null;
+        return managedCommandPlan(workerCommand, managedSourceDirectory, outputDirectory,
+                protectedRoots, operatingSystem, bubblewrap);
+    }
+
+    /** Package-private command-plan seam; the supplied sandbox executable is never executed here. */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, ProtectedRoots protectedRoots,
+                                           String operatingSystem, String bubblewrapExecutable) throws IOException {
+        return managedCommandPlan(workerCommand,managedSourceDirectory,outputDirectory,protectedRoots,
+                operatingSystem,bubblewrapExecutable,Paths.get("/"));
+    }
+
+    /** Test seam for filesystem layouts. Production always plans from the host root. */
+    static List<String> managedCommandPlan(List<String> workerCommand, Path managedSourceDirectory,
+                                           Path outputDirectory, ProtectedRoots protectedRoots,
+                                           String operatingSystem, String bubblewrapExecutable,
+                                           Path systemRoot) throws IOException {
         if (workerCommand == null || workerCommand.isEmpty())
             throw new IllegalArgumentException("A Worker command is required");
         Path source = requiredDirectory(managedSourceDirectory, "managed source");
@@ -132,14 +204,302 @@ public final class SourceSnapshotIsolation {
 
         String os = operatingSystem == null ? "" : operatingSystem.toLowerCase(Locale.ROOT);
         if (os.contains("mac"))
-            throw new IOException("Direct managed-source isolation is unsupported on macOS until the managed-store and Job-output protection boundary is proven");
-        if (os.contains("linux"))
-            throw new IOException("Direct managed-source isolation is unavailable until trusted Job ownership, full managed-store confidentiality, and per-Job output boundaries are enforced");
-        throw new IOException("Managed source command planning requires a supported OS sandbox and a verified Job ownership boundary");
+            throw new IOException("Direct managed-source isolation is unavailable on macOS until a confidential managed-store and per-Job output boundary is enforced");
+        if (!os.contains("linux"))
+            throw new IOException("Managed source command planning requires a supported OS sandbox and a verified Job ownership boundary");
+        if (bubblewrapExecutable == null || bubblewrapExecutable.trim().isEmpty())
+            throw new IOException("Linux Worker source sandbox (bubblewrap) is unavailable");
+
+        if (protectedRoots == null) throw new IOException("Missing protected Worker roots");
+        // Validates that source and output live inside protected storage and returns the minimal
+        // protected roots. They are not masked with tmpfs overlays any more: the managed layout
+        // below starts from an empty tmpfs root, so protected host paths are simply absent unless
+        // an explicit runtime mount would expose them, which appendManagedRuntimeMounts rejects.
+        List<Path> protectedPaths = protectedRoots.masks(source,output);
+        List<ManagedSystemMount> systemMounts=managedSystemMounts(systemRoot);
+        rejectProtectedSystemMountOverlaps(protectedPaths,systemMounts,systemRoot);
+        Path mountedOutput = Paths.get(MANAGED_OUTPUT_MOUNT);
+        Path mountedSource = Paths.get(MANAGED_SOURCE_MOUNT);
+        if (overlaps(mountedSource, mountedOutput))
+            throw new IOException("Managed source and Worker output mounts overlap");
+
+        List<String> effectiveWorkerCommand = new ArrayList<String>(workerCommand);
+        boolean tempConfigured = false;
+        for (int index = 1; index < effectiveWorkerCommand.size(); index++) {
+            if (effectiveWorkerCommand.get(index).startsWith("-Djava.io.tmpdir=")) {
+                effectiveWorkerCommand.set(index, "-Djava.io.tmpdir=/tmp");
+                tempConfigured = true;
+                break;
+            }
+        }
+        if (!tempConfigured) effectiveWorkerCommand.add(1, "-Djava.io.tmpdir=/tmp");
+
+        List<String> command = new ArrayList<String>();
+        command.add(bubblewrapExecutable);
+        command.add("--die-with-parent");
+        command.add("--new-session");
+        command.add("--unshare-user");
+        command.add("--unshare-pid");
+        command.add("--disable-userns");
+        command.add("--cap-drop");
+        command.add("ALL");
+        command.add("--clearenv");
+        command.add("--unshare-ipc");
+        command.add("--unshare-uts");
+        // Isolated filesystem layout. Bubblewrap applies filesystem operations in order, and
+        // mount destinations such as /att-managed-source do not exist on the host, so they
+        // cannot be created after a read-only bind of the host root. Start instead from an
+        // empty tmpfs root (mode 0555, so the Worker cannot write to / itself; bubblewrap's
+        // privileged setup can still create the mount destinations inside it) and bind only
+        // the explicit runtime paths the Worker needs. The host root, protected roots, live
+        // sources and sibling Job outputs are therefore absent, not merely masked.
+        command.add("--perms"); command.add("0555");
+        command.add("--tmpfs"); command.add("/");
+        appendManagedSystemMounts(command,systemMounts);
+        command.add("--dev"); command.add("/dev");
+        command.add("--chmod"); command.add("0555"); command.add("/dev");
+        command.add("--proc"); command.add("/proc");
+        command.add("--perms"); command.add("1777");
+        command.add("--tmpfs"); command.add("/tmp");
+        appendManagedRuntimeMounts(command, effectiveWorkerCommand, source, output, protectedPaths);
+        command.add("--dir"); command.add(MANAGED_SOURCE_MOUNT);
+        command.add("--ro-bind"); command.add(source.toString()); command.add(MANAGED_SOURCE_MOUNT);
+        command.add("--dir"); command.add(MANAGED_OUTPUT_MOUNT);
+        command.add("--bind"); command.add(output.toString()); command.add(MANAGED_OUTPUT_MOUNT);
+        command.add("--chdir"); command.add(MANAGED_SOURCE_MOUNT + "/package");
+        command.add("--");
+        int workerIndex = command.size();
+        appendWorkerCommand(command, effectiveWorkerCommand);
+        command.add(workerIndex + 1, "-D" + WORKER_PROPERTY + "=" + PROPERTY_VALUE);
+        command.add(workerIndex + 2, "-D" + MANAGED_WORKER_PROPERTY + "=" + PROPERTY_VALUE);
+        command.add(workerIndex + 3, "-D" + MANAGED_SOURCE_ROOT_PROPERTY + "=" + MANAGED_SOURCE_MOUNT);
+        return command;
+    }
+
+    /**
+     * Binds the minimal host system runtime into the empty managed root: /usr plus the
+     * merged-usr symlinks (or real directories on non-merged layouts) and a selected set of
+     * /etc entries the JVM and its descendants need for DNS, TLS trust, time zone, fonts and
+     * user/group lookup. Everything else on the host, including the rest of /etc, stays absent.
+     */
+    private static List<ManagedSystemMount> managedSystemMounts(Path systemRoot) throws IOException {
+        if(systemRoot==null||!Files.isDirectory(systemRoot))throw new IOException("Managed system root is unavailable");
+        Path root=systemRoot.toRealPath();
+        List<ManagedSystemMount> mounts=new ArrayList<ManagedSystemMount>();
+        Path usr=systemRootPath(root,"/usr");
+        if(Files.isDirectory(usr))mounts.add(new ManagedSystemMount(usr.toRealPath(),Paths.get("/usr"),null,false));
+        for(String name:new String[]{"bin","sbin","lib","lib64","lib32","libx32"}) {
+            Path entry=systemRootPath(root,"/"+name);
+            if(Files.isSymbolicLink(entry)) {
+                // Recreate merged-usr aliases in the empty root, then check their resolved host path.
+                mounts.add(new ManagedSystemMount(null,Paths.get("/"+name),
+                        Files.readSymbolicLink(entry).toString(),false));
+            } else if(Files.isDirectory(entry)) {
+                mounts.add(new ManagedSystemMount(entry.toRealPath(),Paths.get("/"+name),null,false));
+            }
+        }
+        for(String name:MANAGED_ETC_ENTRIES) {
+            Path entry=systemRootPath(root,"/etc/"+name);
+            if(Files.exists(entry))mounts.add(new ManagedSystemMount(entry.toRealPath(),
+                    Paths.get("/etc",name),null,true));
+        }
+        return mounts;
+    }
+
+    private static Path systemRootPath(Path root,String absolutePath) {
+        return root.resolve(absolutePath.substring(1)).normalize();
+    }
+
+    private static void rejectProtectedSystemMountOverlaps(List<Path> protectedPaths,
+            List<ManagedSystemMount> mounts,Path systemRoot) throws IOException {
+        Path root=systemRoot.toRealPath();
+        for(ManagedSystemMount mount:mounts) {
+            List<Path> visiblePaths=new ArrayList<Path>();
+            if(mount.source!=null)visiblePaths.add(mount.source);
+            Path destination=systemRootPath(root,mount.destination.toString());
+            visiblePaths.add(destination);
+            if(Files.exists(destination))visiblePaths.add(destination.toRealPath());
+            for(Path visible:visiblePaths)for(Path protectedPath:protectedPaths)
+                if(overlaps(visible,protectedPath))
+                    throw new IOException("A protected Worker root overlaps a managed system mount");
+        }
+    }
+
+    private static void appendManagedSystemMounts(List<String> command,List<ManagedSystemMount> mounts) {
+        for(ManagedSystemMount mount:mounts)if(!mount.etcEntry)appendSystemMount(command,mount);
+        command.add("--perms"); command.add("0555");
+        command.add("--dir"); command.add("/etc");
+        for(ManagedSystemMount mount:mounts)if(mount.etcEntry)appendSystemMount(command,mount);
+    }
+
+    private static void appendSystemMount(List<String> command,ManagedSystemMount mount) {
+        if(mount.symlinkTarget!=null) {
+            command.add("--symlink");command.add(mount.symlinkTarget);command.add(mount.destination.toString());
+        } else {
+            command.add("--ro-bind");command.add(mount.source.toString());command.add(mount.destination.toString());
+        }
+    }
+
+    /**
+     * Binds exactly the Worker runtime the command names, read-only at its host paths: the
+     * Java home containing the executable (the JVM locates its libraries relative to the
+     * executable, so binding the binary alone is not enough) and each existing classpath
+     * entry, expanding wildcards to individual JARs so sibling files stay hidden. Paths
+     * already covered by the system mounts need no bind. A runtime mount that would expose
+     * a protected root, the managed source or the output fails closed instead.
+     */
+    private static void appendManagedRuntimeMounts(List<String> command, List<String> workerCommand,
+                                                   Path source, Path output,
+                                                   List<Path> protectedPaths) throws IOException {
+        Map<Path, Path> mounts = new LinkedHashMap<Path, Path>();
+        Map<Path, Path> aliases = new LinkedHashMap<Path, Path>();
+
+        Path executable = Paths.get(workerCommand.get(0));
+        if (executable.isAbsolute() && Files.exists(executable)) {
+            Path realExecutable = executable.toRealPath();
+            Path runtimeRoot = realExecutable;
+            Path bin = realExecutable.getParent();
+            if (bin != null && "bin".equals(String.valueOf(bin.getFileName()))
+                    && bin.getParent() != null
+                    && Files.isDirectory(bin.getParent().resolve("lib"))) {
+                runtimeRoot = bin.getParent();
+            }
+            addManagedRuntimeMount(mounts, runtimeRoot, runtimeRoot, source, output, protectedPaths);
+            Path given = executable.toAbsolutePath().normalize();
+            if (!given.equals(realExecutable) && !coveredBySystemMounts(given))
+                aliases.put(given, realExecutable);
+        }
+
+        String classpath = workerClasspathArgument(workerCommand);
+        if (classpath != null) {
+            for (String entry : classpath.split(Pattern.quote(java.io.File.pathSeparator), -1)) {
+                if (entry.isEmpty()) continue;
+                Path classpathPath = Paths.get(entry);
+                if (!classpathPath.isAbsolute())
+                    throw new IOException("Managed Worker classpath entries must be absolute; "
+                            + "relative entries cannot be bound into the isolated filesystem");
+                classpathPath = classpathPath.toAbsolutePath().normalize();
+                if ("*".equals(String.valueOf(classpathPath.getFileName()))) {
+                    Path directory = classpathPath.getParent();
+                    if (directory == null || !Files.isDirectory(directory)) continue;
+                    try (java.util.stream.Stream<Path> children = Files.list(directory)) {
+                        Path[] jars = children.filter(Files::isRegularFile)
+                                .filter(path -> path.getFileName().toString()
+                                        .toLowerCase(Locale.ROOT).endsWith(".jar"))
+                                .sorted().toArray(Path[]::new);
+                        for (Path jar : jars)
+                            addManagedRuntimeMount(mounts, jar, jar.toRealPath(),
+                                    source, output, protectedPaths);
+                    }
+                } else if (Files.exists(classpathPath)) {
+                    addManagedRuntimeMount(mounts, classpathPath, classpathPath.toRealPath(),
+                            source, output, protectedPaths);
+                }
+                // Missing classpath entries are ignored by Java and need no mount.
+            }
+        }
+
+        List<Path> destinations = new ArrayList<Path>(mounts.keySet());
+        destinations.sort(java.util.Comparator.comparingInt(Path::getNameCount));
+        List<Path> mounted = new ArrayList<Path>();
+        List<Path> createdParents = new ArrayList<Path>();
+        for (Path destination : destinations) {
+            boolean covered = false;
+            for (Path prior : mounted) if (destination.startsWith(prior)) { covered = true; break; }
+            if (covered) continue;
+            command.add("--ro-bind");
+            command.add(mounts.get(destination).toString());
+            command.add(destination.toString());
+            mounted.add(destination);
+            for (Path parent = destination.getParent(); parent != null
+                    && parent.getParent() != null; parent = parent.getParent()) {
+                if (!createdParents.contains(parent)) createdParents.add(parent);
+            }
+        }
+        for (Map.Entry<Path, Path> alias : aliases.entrySet()) {
+            boolean covered = false;
+            for (Path prior : mounted) if (alias.getKey().startsWith(prior)) { covered = true; break; }
+            if (covered) continue;
+            command.add("--symlink");
+            command.add(alias.getValue().toString());
+            command.add(alias.getKey().toString());
+            for (Path parent = alias.getKey().getParent(); parent != null
+                    && parent.getParent() != null; parent = parent.getParent()) {
+                if (!createdParents.contains(parent)) createdParents.add(parent);
+            }
+        }
+        // Parent directories bubblewrap created in the tmpfs root are mode 0755 and owned by
+        // the Worker's in-namespace root, so tighten them. Never chmod a mount destination
+        // or anything under one: that would change permissions on the host filesystem.
+        for (Path parent : createdParents) {
+            if (parent.equals(Paths.get("/tmp")) || coveredBySystemMounts(parent)) continue;
+            boolean underMount = false;
+            for (Path prior : mounted) if (parent.startsWith(prior)) { underMount = true; break; }
+            if (underMount) continue;
+            command.add("--chmod"); command.add("0555"); command.add(parent.toString());
+        }
+    }
+
+    private static void addManagedRuntimeMount(Map<Path, Path> mounts, Path destination, Path sourcePath,
+                                               Path source, Path output,
+                                               List<Path> protectedPaths) throws IOException {
+        if (coveredBySystemMounts(destination)) return;
+        if (destination.startsWith(Paths.get(MANAGED_SOURCE_MOUNT))
+                || destination.startsWith(Paths.get(MANAGED_OUTPUT_MOUNT))
+                || overlaps(sourcePath, source) || overlaps(sourcePath, output))
+            throw new IOException("Managed Worker runtime path overlaps the managed source or output");
+        for (Path protectedPath : protectedPaths) {
+            // Binding an exact runtime file or directory that happens to live inside a
+            // protected root is the intended dependency delivery and hides its siblings;
+            // binding a protected root itself, or an ancestor of one, would expose the tree.
+            if (protectedPath.startsWith(sourcePath))
+                throw new IOException("Managed Worker runtime path would expose a protected root");
+        }
+        Path previous = mounts.put(destination, sourcePath);
+        if (previous != null && !previous.equals(sourcePath))
+            throw new IOException("Worker runtime paths resolve to conflicting paths in the source sandbox");
+    }
+
+    /** True for host paths the managed system mounts already provide inside the sandbox. */
+    private static boolean coveredBySystemMounts(Path path) {
+        if (path.startsWith(Paths.get("/usr")) || path.startsWith(Paths.get("/bin"))
+                || path.startsWith(Paths.get("/sbin")) || path.startsWith(Paths.get("/lib"))
+                || path.startsWith(Paths.get("/lib64")) || path.startsWith(Paths.get("/lib32"))
+                || path.startsWith(Paths.get("/libx32")) || path.startsWith(Paths.get("/dev"))
+                || path.startsWith(Paths.get("/proc")))
+            return true;
+        for (String name : MANAGED_ETC_ENTRIES)
+            if (path.startsWith(Paths.get("/etc", name))) return true;
+        return false;
+    }
+
+    private static List<Path> minimalProtectedRoots(List<Path> requested) throws IOException {
+        List<Path> canonical = new ArrayList<Path>();
+        if (requested != null) for (Path root : requested) {
+            if (root == null || Files.isSymbolicLink(root))
+                throw new IOException("A protected Worker source root is unavailable");
+            Path real = root.toAbsolutePath().normalize().toRealPath();
+            if (!Files.isDirectory(real, LinkOption.NOFOLLOW_LINKS) || real.getParent() == null)
+                throw new IOException("A protected Worker source root is unavailable");
+            if (!canonical.contains(real)) canonical.add(real);
+        }
+        canonical.sort(java.util.Comparator.comparingInt(Path::getNameCount));
+        List<Path> minimal = new ArrayList<Path>();
+        for (Path root : canonical) {
+            boolean covered = false;
+            for (Path prior : minimal) if (root.startsWith(prior)) { covered = true; break; }
+            if (!covered) minimal.add(root);
+        }
+        return minimal;
     }
 
     public static boolean workerBoundaryDeclared() {
         return PROPERTY_VALUE.equals(System.getProperty(WORKER_PROPERTY));
+    }
+
+    /** True only when a direct managed tree and per-Job output were mounted by the Server. */
+    public static boolean managedWorkerBoundaryDeclared() {
+        return PROPERTY_VALUE.equals(System.getProperty(MANAGED_WORKER_PROPERTY));
     }
 
     /** Executes a bounded sandbox probe before the Server accepts a source-pinned Job. */

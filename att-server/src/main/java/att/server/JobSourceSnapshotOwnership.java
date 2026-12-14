@@ -24,7 +24,8 @@ import java.util.regex.Pattern;
  */
 final class JobSourceSnapshotOwnership {
     private static final String SUMMARY_FIELD = "sourceSnapshotOwnership";
-    private static final String METADATA_VERSION = "att-job-source-snapshot/v2";
+    private static final String METADATA_VERSION = "att-job-source-snapshot/v3";
+    private static final String LEGACY_METADATA_VERSION = "att-job-source-snapshot/v2";
     private static final String ADMISSION_INTENT_VERSION = "att-job-source-intent/v1";
     private static final Pattern JOB_ID = Pattern.compile("J[A-F0-9]{16}");
     private static final Pattern HANDLE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
@@ -46,13 +47,33 @@ final class JobSourceSnapshotOwnership {
      * An opaque #473-managed handle paired with the exact #449 approval logical sourceDigest;
      * this digest is not a new tree checksum. The handle itself is never a path.
      */
-    record FinalizedManagedSource(String handle, String sourceDigest) {
+    /**
+     * Finalized source plus its approved compiled file-plan identity. A null
+     * {@code filePlansSha256} with size {@code -1} records that no plans were approved;
+     * size {@code -2} is a legacy binding that predates plan identity and must fail
+     * closed for managed use rather than being read as absent plans.
+     */
+    record FinalizedManagedSource(String handle, String sourceDigest,
+                                  String filePlansSha256, long filePlansSize) {
         FinalizedManagedSource {
             if (handle == null || !HANDLE.matcher(handle).matches())
                 throw new IllegalArgumentException("Managed source handle is invalid");
             if (sourceDigest == null || !SOURCE_DIGEST.matcher(sourceDigest).matches())
                 throw new IllegalArgumentException("Approval logical source digest is invalid");
+            boolean absent = filePlansSha256 == null && filePlansSize == -1L;
+            boolean unknown = filePlansSha256 == null && filePlansSize == -2L;
+            boolean present = filePlansSha256 != null && SOURCE_DIGEST.matcher(filePlansSha256).matches()
+                    && filePlansSize >= 1 && filePlansSize <= 128L * 1024L * 1024L;
+            if (!absent && !unknown && !present)
+                throw new IllegalArgumentException("Managed source file-plan identity is invalid");
         }
+
+        /** No compiled plans were approved for this source. */
+        FinalizedManagedSource(String handle, String sourceDigest) {
+            this(handle, sourceDigest, null, -1L);
+        }
+
+        boolean filePlansIdentityKnown() { return filePlansSize != -2L; }
     }
 
     /** Immutable one-to-one binding. Replays may repeat this pair but may not retarget it. */
@@ -74,7 +95,7 @@ final class JobSourceSnapshotOwnership {
         }
     }
 
-    enum LookupState { JOB_ABSENT_CONFIRMED, LEGACY_NO_BINDING, INVALID_METADATA, BOUND }
+    enum LookupState { JOB_ABSENT_CONFIRMED, LEGACY_NO_BINDING, INVALID_METADATA, BOUND, RELEASED }
 
     /** A failed database read is thrown by the adapter and must be mapped to UNKNOWN, never to absence. */
     record Lookup(LookupState state, Binding binding) {
@@ -117,6 +138,9 @@ final class JobSourceSnapshotOwnership {
         value.put("jobId", binding.jobId());
         value.put("handle", binding.source().handle());
         value.put("sourceDigest", binding.source().sourceDigest());
+        if (binding.source().filePlansSha256() == null) value.putNull("filePlansSha256");
+        else value.put("filePlansSha256", binding.source().filePlansSha256());
+        value.put("filePlansSize", binding.source().filePlansSize());
         value.put("admissionIntentDigest", admissionIntentDigest);
         return ServerRuntime.JSON.writeValueAsString(enriched);
     }
@@ -245,14 +269,31 @@ final class JobSourceSnapshotOwnership {
     private record PersistedOwnership(Binding binding, String admissionIntentDigest) { }
 
     private static PersistedOwnership decodeOwnership(JsonNode metadata) {
-        if (metadata == null || !metadata.isObject() || metadata.size() != 5
-                || !METADATA_VERSION.equals(metadata.path("schemaVersion").asText(null)))
+        if (metadata == null || !metadata.isObject())
+            throw new IllegalArgumentException("Source ownership metadata is invalid");
+        String version = metadata.path("schemaVersion").asText(null);
+        boolean legacy = LEGACY_METADATA_VERSION.equals(version);
+        if (!legacy && !METADATA_VERSION.equals(version))
+            throw new IllegalArgumentException("Source ownership metadata is invalid");
+        if (metadata.size() != (legacy ? 5 : 7))
             throw new IllegalArgumentException("Source ownership metadata is invalid");
         for (String field : Set.of("schemaVersion", "jobId", "handle", "sourceDigest", "admissionIntentDigest"))
             if (!metadata.path(field).isTextual())
                 throw new IllegalArgumentException("Source ownership metadata is incomplete");
+        String filePlansSha256 = null;
+        long filePlansSize = -2L;
+        if (!legacy) {
+            JsonNode plansDigest = metadata.get("filePlansSha256");
+            JsonNode plansSize = metadata.get("filePlansSize");
+            if (plansDigest == null || plansSize == null || !plansSize.canConvertToLong()
+                    || (!plansDigest.isNull() && !plansDigest.isTextual()))
+                throw new IllegalArgumentException("Source ownership metadata is incomplete");
+            filePlansSha256 = plansDigest.isNull() ? null : plansDigest.asText();
+            filePlansSize = plansSize.asLong();
+        }
         FinalizedManagedSource source = new FinalizedManagedSource(
-                metadata.path("handle").asText(), metadata.path("sourceDigest").asText());
+                metadata.path("handle").asText(), metadata.path("sourceDigest").asText(),
+                filePlansSha256, filePlansSize);
         Binding binding = new Binding(metadata.path("jobId").asText(), source);
         String admissionIntentDigest = metadata.path("admissionIntentDigest").asText();
         requireDigest(admissionIntentDigest, "Admission intent digest is invalid");

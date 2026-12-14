@@ -2,17 +2,41 @@ package att.server;
 
 import att.server.api.WorkerRequest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Uses only a temporary JobStore database; no ServerRuntime queue or Worker is created. */
+@Timeout(value = 90, unit = TimeUnit.SECONDS)
 class JobStoreSourceSnapshotOwnershipTest {
+    @BeforeEach
+    void reportTestStart(TestInfo testInfo) {
+        System.out.println("[ci-test] " + getClass().getSimpleName() + " START " + testInfo.getDisplayName());
+        System.out.flush();
+    }
+
+    @AfterEach
+    void reportTestEnd(TestInfo testInfo) {
+        System.out.println("[ci-test] " + getClass().getSimpleName() + " END " + testInfo.getDisplayName());
+        System.out.flush();
+    }
+
+    private static void reportPhase(String phase) {
+        System.out.println("[ci-test] JobStoreSourceSnapshotOwnershipTest PHASE " + phase);
+        System.out.flush();
+    }
+
     private static final String JOB_ID = "J0123456789ABCDEF";
     private static final String OTHER_JOB_ID = "J0000000000000003";
     private static final JobSourceSnapshotOwnership.FinalizedManagedSource SOURCE =
@@ -21,25 +45,47 @@ class JobStoreSourceSnapshotOwnershipTest {
     @TempDir Path temp;
 
     @Test void queuedJobAndExactSourceBindingCommitTogetherAndSurviveRestart() throws Exception {
+        reportPhase("before-config");
         ServerConfig config = config("handoff");
-        JobSourceSnapshotOwnership.Binding expected = new JobSourceSnapshotOwnership.Binding(JOB_ID, SOURCE);
+        Path configFile = temp.resolve("handoff-server.yaml");
+        reportPhase("after-config");
 
-        try (JobStore store = new JobStore(config)) {
-            store.insertWithSourceOwnership(job(config, JOB_ID), "{\"command\":\"run\"}", Set.of(), expected);
-            assertEquals("QUEUED", store.get(JOB_ID).get("status"));
-            assertEquals(new JobSourceSnapshotOwnership.Lookup(
-                            JobSourceSnapshotOwnership.LookupState.BOUND, expected),
-                    store.sourceOwnership(JOB_ID));
-            // Private ownership metadata is not added to the public Job view.
-            assertFalse(store.get(JOB_ID).containsKey("sourceSnapshotOwnership"));
-        }
+        // Each phase is a distinct JVM. The writer process must exit before the reader opens
+        // the file database so H2 releases its process lock just as it would on a server restart.
+        reportPhase("before-initial-store-process");
+        runRestartProbe("write", configFile);
+        reportPhase("initial-store-process-complete");
+        reportPhase("before-restart-read-process");
+        runRestartProbe("verify", configFile);
+        reportPhase("restart-read-process-complete");
+    }
 
-        // Reopening the H2 database models process restart before any queue dispatch.
-        try (JobStore restored = new JobStore(config)) {
-            assertEquals("QUEUED", restored.get(JOB_ID).get("status"));
-            assertEquals(new JobSourceSnapshotOwnership.Lookup(
-                            JobSourceSnapshotOwnership.LookupState.BOUND, expected),
-                    restored.sourceOwnership(JOB_ID));
+    private static void runRestartProbe(String phase, Path configFile) throws Exception {
+        String classPath = restartProbeClassPath();
+        Path javaBinary = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win")
+                        ? "java.exe" : "java");
+        Path logFile = configFile.resolveSibling(configFile.getFileName() + "." + phase + ".probe.log");
+        Process probe = new ProcessBuilder(javaBinary.toString(), "-cp", classPath,
+                JobStoreSourceSnapshotRestartProbe.class.getName(), phase, configFile.toString())
+                .redirectErrorStream(true)
+                .redirectOutput(logFile.toFile())
+                .start();
+        try {
+            boolean exited = probe.waitFor(30, TimeUnit.SECONDS);
+            if (!exited) {
+                probe.destroyForcibly();
+                probe.waitFor(5, TimeUnit.SECONDS);
+            }
+            String output = Files.exists(logFile) ? Files.readString(logFile) : "";
+            if (!output.isBlank()) {
+                System.out.println("[ci-child-output] " + phase + "\n" + output);
+                System.out.flush();
+            }
+            assertTrue(exited, phase + " store probe did not exit within 30 seconds");
+            assertEquals(0, probe.exitValue(), phase + " store probe failed");
+        } finally {
+            if (probe.isAlive()) probe.destroyForcibly();
         }
     }
 
@@ -160,6 +206,26 @@ class JobStoreSourceSnapshotOwnershipTest {
     private Job job(ServerConfig config, String id) throws Exception {
         return new Job(id, "run", "p", "alice", new WorkerRequest(),
                 new JobEvents(config.dataDir.resolve("jobs").resolve(id).resolve("events.jsonl"), 100));
+    }
+
+    private static String restartProbeClassPath() throws Exception {
+        LinkedHashSet<String> entries = new LinkedHashSet<>();
+        addClassPath(entries, System.getProperty("surefire.test.class.path"));
+        addClassPath(entries, System.getProperty("java.class.path"));
+        addCodeSource(entries, JobStoreSourceSnapshotOwnershipTest.class);
+        addCodeSource(entries, JobStore.class);
+        return String.join(java.io.File.pathSeparator, entries);
+    }
+
+    private static void addClassPath(Set<String> entries, String classPath) {
+        if (classPath == null || classPath.isBlank()) return;
+        for (String entry : classPath.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+            if (!entry.isBlank()) entries.add(entry);
+        }
+    }
+
+    private static void addCodeSource(Set<String> entries, Class<?> type) throws Exception {
+        entries.add(Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
     }
 
     private static void assertNoPrivateHandle(Object projection) {

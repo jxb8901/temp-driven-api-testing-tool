@@ -4,7 +4,7 @@ import { api } from './api';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-describe('api.getJobSutMetricSeries', () => {
+describe('SUT Metrics supported read and validation API', () => {
   it('uses the query-aware archived series route and forwards the selected query identity', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ state: 'READY', items: [] }), {
       status: 200, headers: { 'Content-Type': 'application/json' },
@@ -23,21 +23,6 @@ describe('api.getJobSutMetricSeries', () => {
     });
   });
 
-  it('uses the versioned Metric Source and Group catalog routes', async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ items: [] }), {
-      status: 200, headers: { 'Content-Type': 'application/json' },
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    await api.listSutMetricAcquisitions();
-    await api.listSutMetricGroups();
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const urls = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
-    expect(urls[0]?.endsWith('/sut-metrics/metric-sources')).toBe(true);
-    expect(urls[1]?.endsWith('/sut-metrics/groups')).toBe(true);
-  });
-
   it('loads SUT Metrics from the selected Package and Environment', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       schemaVersion: 'att-package-sut-metrics-catalog/v1', packageId: 'payments', environment: 'UAT',
@@ -52,22 +37,6 @@ describe('api.getJobSutMetricSeries', () => {
     const url = new URL(String(input));
     expect(url.pathname.endsWith('/packages/payments/sut-metrics/catalog')).toBe(true);
     expect(url.searchParams.get('environment')).toBe('UAT');
-  });
-
-  it('saves Metric Source and Group definitions through admin-only routes', async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ id: 'saved' }), {
-      status: 200, headers: { 'Content-Type': 'application/json' },
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    await api.saveSutMetricAcquisition({ id: 'host-metrics' });
-    await api.saveSutMetricGroup({ id: 'host-servers' });
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const routes = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
-    expect(routes[0]?.endsWith('/admin/sut-metrics/metric-sources')).toBe(true);
-    expect(routes[1]?.endsWith('/admin/sut-metrics/groups')).toBe(true);
-    expect(fetchMock.mock.calls.every(([, init]) => init?.method === 'POST')).toBe(true);
   });
 
   it('keeps the config-backed connection Test and redacted binding preview routes', async () => {

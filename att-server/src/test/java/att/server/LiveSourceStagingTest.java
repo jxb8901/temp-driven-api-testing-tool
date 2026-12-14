@@ -74,6 +74,33 @@ class LiveSourceStagingTest {
         assertFalse(Files.exists(stagedDirectory),"Closing the disposable capture removes its staging tree");
     }
 
+    @Test void stagesApprovedFileExpressionPlansAsPrivateSiblingMetadata() throws Exception {
+        Fixture fixture=fixture(temp.resolve("plans"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(fixture.packageRoot)
+                .encodeApprovedReferences();
+        Path stagingParent=Files.createDirectories(temp.resolve("staging-plans"));
+        Path stagedDirectory;
+
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,stagingParent,plans,fixedClock())) {
+            stagedDirectory=staged.directory;
+            Path metadata=staged.directory.resolve("file-plans.bin");
+            assertArrayEquals(plans,Files.readAllBytes(metadata));
+            assertEquals(Set.of(PosixFilePermission.OWNER_READ,PosixFilePermission.OWNER_WRITE),
+                    Files.getPosixFilePermissions(metadata),"Compiled plan metadata must be owner-private");
+            assertDoesNotThrow(()->att.template.FileExpressionResolver.FileExpressionSnapshot.open(
+                    staged.packageRoot,Files.readAllBytes(metadata)));
+            Path config=staged.configRoot.resolve(approval.globalConfigPath());
+            att.exec.ManagedSourceDigest.verify(approval.packageId(),staged.packageRoot,staged.configRoot,
+                    config,approval.sourceDigest());
+            Files.writeString(staged.packageRoot.resolve("templates/use.yaml"),"name: changed\n");
+            assertThrows(IOException.class,()->att.exec.ManagedSourceDigest.verify(approval.packageId(),
+                    staged.packageRoot,staged.configRoot,config,approval.sourceDigest()));
+        }
+        assertFalse(Files.exists(stagedDirectory),"Closing the disposable capture removes its staged plan metadata");
+    }
+
     @Test void rejectsApprovalThatExpiresDuringCopyAndRemovesFreshStagingTree() throws Exception {
         Fixture fixture=fixture(temp.resolve("expires-during-copy"));
         Instant expiresAt=NOW.plusSeconds(2);
@@ -277,6 +304,37 @@ class LiveSourceStagingTest {
                 "Owned verification still enforces captured bytes and modes");
     }
 
+    @Test void ownedVerificationDoesNotHoldSourceLockAcrossH2Readback() throws Exception {
+        Fixture fixture=fixture(temp.resolve("owned-verification-lock-order"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        ManagedSourcePromotionStore store=new ManagedSourcePromotionStore(temp.resolve("owned-verification-lock-store"));
+        ManagedSourcePromotionStore.FinalizedCandidate candidate=promoteFixture(
+                fixture,store,"J0123456789ABCDEF",approval);
+        String intentDigest="e".repeat(64);
+        AtomicInteger reads=new AtomicInteger();
+        ManagedSourcePromotionStore.DurableOwnershipPort h2=new ManagedSourcePromotionStore.DurableOwnershipPort() {
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup lookup(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) throws Exception {
+                if(reads.incrementAndGet()==1)
+                    return new ManagedSourcePromotionStore.DurableOwnershipLookup(
+                            ManagedSourcePromotionStore.DurableOwnershipState.ABSENT_CONFIRMED,null);
+                // Mirrors the runtime adapter: check the H2 row against the durable source
+                // identity. This must happen outside the source store's OS file lock.
+                assertEquals(ManagedSourcePromotionStore.State.OWNED,
+                        store.inspect(intent.handle()).state());
+                return boundLookup(intent);
+            }
+            @Override public ManagedSourcePromotionStore.DurableOwnershipLookup commitIfAbsentAndReadBound(
+                    ManagedSourcePromotionStore.OwnershipIntent intent) {
+                return boundLookup(intent);
+            }
+        };
+
+        store.acknowledgeOwnership(candidate,approval,fixture.context,intentDigest,fixedClock(),h2);
+        assertDoesNotThrow(()->store.verifyOwnedCapture(candidate,approval,intentDigest,h2));
+        assertEquals(2,reads.get());
+    }
+
     @Test void expiredPendingCandidateCannotReachH2OwnershipCommit() throws Exception {
         Fixture fixture=fixture(temp.resolve("expired-pending-candidate"));
         LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
@@ -327,7 +385,7 @@ class LiveSourceStagingTest {
                         ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                         new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(),intent.handle(),
                                 intent.sourceDigest(),intent.admissionIntentDigest(),intent.executionFingerprint(),
-                                wrongDefinition));
+                                wrongDefinition,intent.filePlansSha256(),intent.filePlansSize()));
             }
         };
 
@@ -527,7 +585,7 @@ class LiveSourceStagingTest {
             assertEquals(ManagedSourcePromotionStore.DurableOwnershipState.UNKNOWN,
                     h2.lookup(new ManagedSourcePromotionStore.OwnershipIntent(candidate.jobId(),candidate.handle(),
                             candidate.sourceDigest(),intentDigest,approval.executionFingerprint(),
-                            approval.definitionDigest())).state());
+                            approval.definitionDigest(),candidate.filePlansSha256(),candidate.filePlansSize())).state());
         }
     }
 
@@ -591,7 +649,7 @@ class LiveSourceStagingTest {
             assertEquals(ManagedSourcePromotionStore.DurableOwnershipState.CONFLICT,
                     changedAdapter.lookup(new ManagedSourcePromotionStore.OwnershipIntent(
                             candidate.jobId(),candidate.handle(),candidate.sourceDigest(),intentDigest,
-                            approval.executionFingerprint(),approval.definitionDigest())).state());
+                            approval.executionFingerprint(),approval.definitionDigest(),candidate.filePlansSha256(),candidate.filePlansSize())).state());
         }
     }
 
@@ -670,7 +728,7 @@ class LiveSourceStagingTest {
                 ManagedSourcePromotionStore.DurableOwnershipState.BOUND,
                 new ManagedSourcePromotionStore.DurableOwnershipProof(intent.jobId(),intent.handle(),
                         intent.sourceDigest(),intent.admissionIntentDigest(),intent.executionFingerprint(),
-                        intent.definitionDigest()));
+                        intent.definitionDigest(),intent.filePlansSha256(),intent.filePlansSize()));
     }
 
     private static char firstHex(String value) { return value.charAt(0); }

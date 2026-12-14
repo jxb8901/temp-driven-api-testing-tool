@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
+import static att.server.SutMetricsServiceTestFixtures.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SutMetricsServiceTest {
@@ -39,9 +40,9 @@ class SutMetricsServiceTest {
 
     @Test void directBaseBindingUsesScenarioOverridesAndSourceScopedStableIds() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(1); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom-a", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertSource(source("prom-b", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, true));
+            installSource(service, source("prom-a", fixture.url(), List.of("alice"), Map.of()));
+            installSource(service, source("prom-b", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, true));
 
             Map<String, Object> snapshot = service.resolveScenario(scenario(List.of(
                     binding("prom-a", "scenario-override"), binding("prom-b", "scenario-override")), "1m", "1m", "15s"), "alice", false);
@@ -59,9 +60,9 @@ class SutMetricsServiceTest {
 
     @Test void thresholdRulesRequireAnExactAliasForRepeatedBaseProfileBindings() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(1); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom-a", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertSource(source("prom-b", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom-a", fixture.url(), List.of("alice"), Map.of()));
+            installSource(service, source("prom-b", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> configured = scenario(List.of(
                     map("id", "primary", "profile", "base", "source", "prom-a", "targets", List.of(map("id", "sut-a", "type", "app"))),
                     map("id", "replica", "profile", "base", "source", "prom-b", "targets", List.of(map("id", "sut-b", "type", "app")))),
@@ -83,15 +84,15 @@ class SutMetricsServiceTest {
 
     @Test void oneLevelCompositeBindsBaseProfilesAndOnlyDeclaredScenarioParameterOverridesAreAccepted() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(1); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
             Map<String, Object> base = map("schemaVersion", "att-sut-metrics-profile/v1", "id", "base", "name", "Base",
                     "kind", "base", "category", "app", "params", Map.of("service", Map.of("type", "promLabelValue", "default", "base")),
                     "parameters", Map.of("service", "base-default"),
                     "overridableParams", List.of("service"),
                     "metrics", List.of(map("id", "requests", "title", "Requests", "unit", "count", "kind", "gauge",
                             "query", "up{service=\"{{service}}\"}")));
-            service.upsertProfile(base);
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "preset", "name", "Preset",
+            installProfile(service, base);
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "preset", "name", "Preset",
                     "kind", "composite", "includes", List.of(map("profile", "base", "source", "prom",
                             "targets", List.of(map("id", "sut-1", "type", "app")), "parameters", Map.of("service", "preset-value")))));
 
@@ -109,9 +110,9 @@ class SutMetricsServiceTest {
 
     @Test void duplicateMetricIdsAreRejectedAcrossProfilesForTheSameResolvedTarget() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(1); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base-a", 1, false));
-            service.upsertProfile(baseProfile("base-b", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base-a", 1, false));
+            installProfile(service, baseProfile("base-b", 1, false));
             List<Map<String, Object>> bindings = List.of(
                     map("profile", "base-a", "source", "prom", "targets", List.of(map("id", "sut-1", "type", "app"))),
                     map("profile", "base-b", "source", "prom", "targets", List.of(map("id", "sut-1", "type", "app"))));
@@ -123,29 +124,29 @@ class SutMetricsServiceTest {
 
     @Test void derivedExtendsNestedCompositesAndAmbiguousAliasesAreRejected() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", "http://127.0.0.1:9090", List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
-            assertThrows(IllegalArgumentException.class, () -> service.upsertProfile(map(
+            installSource(service, source("prom", "http://127.0.0.1:9090", List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
+            assertThrows(IllegalArgumentException.class, () -> installProfile(service, map(
                     "schemaVersion", "att-sut-metrics-profile/v1", "id", "bound-base", "kind", "base",
                     "source", "prom", "targets", List.of(map("id", "sut-1")),
                     "metrics", List.of(map("id", "m", "title", "Metric", "unit", "count", "query", "up")))));
-            assertThrows(IllegalArgumentException.class, () -> service.upsertProfile(map(
+            assertThrows(IllegalArgumentException.class, () -> installProfile(service, map(
                     "schemaVersion", "att-sut-metrics-profile/v1", "id", "derived", "kind", "derived", "extends", "base")));
-            assertThrows(IllegalArgumentException.class, () -> service.upsertProfile(map(
+            assertThrows(IllegalArgumentException.class, () -> installProfile(service, map(
                     "schemaVersion", "att-sut-metrics-profile/v1", "id", "extends", "kind", "base", "extends", "base",
                     "metrics", List.of(map("id", "m", "title", "Metric", "unit", "count", "query", "up")))));
             Map<String,Object> validPreset=map("schemaVersion","att-sut-metrics-profile/v1","id","preset","kind","composite",
                     "includes",List.of(map("profile","base","source","prom","targets",List.of(map("id","sut-1")))));
-            service.upsertProfile(validPreset);
-            assertThrows(IllegalArgumentException.class, () -> service.upsertProfile(map("schemaVersion","att-sut-metrics-profile/v1",
+            installProfile(service, validPreset);
+            assertThrows(IllegalArgumentException.class, () -> installProfile(service, map("schemaVersion","att-sut-metrics-profile/v1",
                     "id","unbound","kind","composite","includes",List.of(map("profile","base")))));
-            assertThrows(IllegalArgumentException.class,()->service.upsertProfile(map("schemaVersion","att-sut-metrics-profile/v1",
+            assertThrows(IllegalArgumentException.class,()->installProfile(service, map("schemaVersion","att-sut-metrics-profile/v1",
                     "id","nested","kind","composite","includes",List.of(map("profile","preset")))));
-            assertThrows(IllegalArgumentException.class,()->service.upsertProfile(map("schemaVersion","att-sut-metrics-profile/v1",
+            assertThrows(IllegalArgumentException.class,()->installProfile(service, map("schemaVersion","att-sut-metrics-profile/v1",
                     "id","ambiguous","kind","composite","includes",List.of(map("profile","base","source","prom",
                             "targets",List.of(map("id","sut-1"))),map("profile","base","source","prom",
                             "targets",List.of(map("id","sut-2")))))));
-            service.upsertProfile(map("schemaVersion","att-sut-metrics-profile/v1","id","aliased","kind","composite",
+            installProfile(service, map("schemaVersion","att-sut-metrics-profile/v1","id","aliased","kind","composite",
                     "includes",List.of(map("profile","base","alias","first","source","prom","targets",List.of(map("id","sut-1"))),
                             map("profile","base","alias","second","source","prom","targets",List.of(map("id","sut-2"))))));
             Map<String,Object> resolved=service.resolveScenario(scenario(List.of(map("profile","aliased")),"1m","1m","15s"),"alice");
@@ -156,18 +157,18 @@ class SutMetricsServiceTest {
     @Test void exactHttpsEgressAllowlistIsRequiredForRegisteredExternalHosts() throws Exception {
         Map<String, Object> external = source("prom", "https://metrics.example.test", List.of("*"), Map.of());
         try (SutMetricsService blocked = new SutMetricsService(temp.resolve("blocked"), Set.of())) {
-            assertThrows(IllegalArgumentException.class, () -> blocked.upsertSource(external));
+            assertThrows(IllegalArgumentException.class, () -> installSource(blocked, external));
         }
         try (SutMetricsService allowed = new SutMetricsService(temp.resolve("allowed"), Set.of("metrics.example.test"))) {
-            assertEquals("prom", allowed.upsertSource(external).get("id"));
+            assertEquals("prom", installSource(allowed, external).get("id"));
         }
     }
 
     @Test void livePreviewReturnsNoDataForValidFiltersWithNoMatchingCombination() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(1); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
-            service.upsertProfile(baseProfile("base-b", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
+            installProfile(service, baseProfile("base-b", 1, false));
             Map<String, Object> configured = scenario(List.of(
                     map("profile", "base", "source", "prom", "targets", List.of(map("id", "sut-1", "type", "app"))),
                     map("profile", "base-b", "source", "prom", "targets", List.of(map("id", "sut-2", "type", "app")))), "1m", "1m", "15s");
@@ -186,8 +187,8 @@ class SutMetricsServiceTest {
 
     @Test void livePreviewReturnsNoDataWhenPrometheusSuccessfullyReturnsEmptyResults() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(0); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(profileWithQueries("up"));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, profileWithQueries("up"));
             Map<String, Object> configured = scenario(List.of(binding("prom", null)), "1m", "1m", "15s");
             configured.put("livePreview", Map.of("enabled", true));
             service.writeSnapshot(JOB_ID, service.resolveScenario(configured, "alice", false));
@@ -204,8 +205,8 @@ class SutMetricsServiceTest {
     @Test void livePreviewMarksMixedPopulatedAndEmptyPrometheusQueriesPartial() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(1, Map.of("up", 1, "down", 0));
              SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(profileWithQueries("up", "down"));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, profileWithQueries("up", "down"));
             Map<String, Object> configured = scenario(List.of(binding("prom", null)), "1m", "1m", "15s");
             configured.put("livePreview", Map.of("enabled", true));
             service.writeSnapshot(JOB_ID, service.resolveScenario(configured, "alice", false));
@@ -227,8 +228,8 @@ class SutMetricsServiceTest {
              })) {
             Map<String, Object> configuredSource = source("prom", fixture.url(), List.of("alice"), Map.of());
             configuredSource.put("auth", map("mode", "BEARER", "secretRef", "PROM_TOKEN"));
-            service.upsertSource(configuredSource);
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, configuredSource);
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> configured = scenario(List.of(binding("prom", null)), "1m", "1m", "15s");
             configured.put("livePreview", Map.of("enabled", true));
             service.writeSnapshot(JOB_ID, service.resolveScenario(configured, "alice", false));
@@ -247,8 +248,8 @@ class SutMetricsServiceTest {
     @Test void staggeredLiveViewersShareOnePrometheusRequestForTheSameWindowBucket() throws Exception {
         try(PrometheusFixture fixture=new PrometheusFixture(1,200,600,0,Map.of());
             SutMetricsService service=new SutMetricsService(temp)) {
-            service.upsertSource(source("prom",fixture.url(),List.of("alice"),Map.of()));
-            service.upsertProfile(baseProfile("base",1,false));
+            installSource(service, source("prom",fixture.url(),List.of("alice"),Map.of()));
+            installProfile(service, baseProfile("base",1,false));
             Map<String,Object> configured=scenario(List.of(binding("prom",null)),"1m","1m","15s");
             configured.put("livePreview",Map.of("enabled",true));
             service.writeSnapshot(JOB_ID,service.resolveScenario(configured,"alice",false));
@@ -268,8 +269,8 @@ class SutMetricsServiceTest {
 
     @Test void livePreviewRoundsFractionalStartUpWithoutQueryingBeforeLoadExecution() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(1); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(profileWithQueries("up"));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, profileWithQueries("up"));
             Map<String, Object> configured = scenario(List.of(binding("prom", null)), "1m", "1m", "15s");
             configured.put("livePreview", Map.of("enabled", true));
             service.writeSnapshot(JOB_ID, service.resolveScenario(configured, "alice", false));
@@ -292,8 +293,8 @@ class SutMetricsServiceTest {
                          + "{\"metric\":{\"instance\":\"a\"},\"values\":[[" + newer + ",\"3.0\"]]},"
                          + "{\"metric\":{\"instance\":\"z\"},\"values\":[[" + older + ",\"1.0\"]]}]}}";
              }); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(profileWithQueries("up"));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, profileWithQueries("up"));
             Map<String, Object> configured = scenario(List.of(binding("prom", null)), "1m", "1m", "15s");
             configured.put("livePreview", Map.of("enabled", true));
             service.writeSnapshot(JOB_ID, service.resolveScenario(configured, "alice", false));
@@ -312,8 +313,8 @@ class SutMetricsServiceTest {
 
     @Test void postRunCollectionSegmentsTwentyFiveHoursAndPreservesLoadWindowAndSealedArtifacts() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::atWindowEndResponse); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> snapshot = service.resolveScenario(scenario(List.of(binding("prom", null)), "1h", "1h", "300s"), "alice", false);
             service.writeSnapshot(JOB_ID, snapshot);
 
@@ -357,8 +358,8 @@ class SutMetricsServiceTest {
     @Test void postRunCollectionCapturesFourHourPrometheusWindowInOneBoundedRequest() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::atWindowEndResponse);
              SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> snapshot = service.resolveScenario(
                     scenario(List.of(binding("prom", null)), "1h", "1h", "300s"), "alice", false);
             service.writeSnapshot(JOB_ID, snapshot);
@@ -383,8 +384,8 @@ class SutMetricsServiceTest {
         String completedJob = "J0000000000000081";
         String interruptedJob = "J0000000000000082";
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::atWindowEndResponse); SutMetricsService service = new SutMetricsService(data)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             snapshot = service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1m", "15s"), "alice");
             service.writeSnapshot(completedJob, snapshot);
             // The configured 1m after-buffer plus one 15s step must already be eligible
@@ -428,8 +429,8 @@ class SutMetricsServiceTest {
                  if (Instant.now().isBefore(visibleAt)) return "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\",\"result\":[]}}";
                  return atWindowEndResponse(raw);
              }); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> snapshot = service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1s", "15s"), "alice");
             service.writeSnapshot(JOB_ID, snapshot);
             Instant startedAt = finishedAt.minusSeconds(30);
@@ -454,8 +455,8 @@ class SutMetricsServiceTest {
         Instant finishedAt = Instant.now().minusSeconds(120), startedAt = finishedAt.minusSeconds(60);
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::atWindowEndResponse);
              SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> snapshot = service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1m", "15s"), "alice");
             service.writeSnapshot(JOB_ID, snapshot);
             List<Map<String, Object>> phases = List.of(
@@ -500,8 +501,8 @@ class SutMetricsServiceTest {
                 "max", 90.0, "unit", "count", "minimumCoverage", 0.95)));
         try (PrometheusFixture fixture = new PrometheusFixture(raw -> thresholdResponse(raw, 90.0));
              SutMetricsService service = new SutMetricsService(data)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> snapshot = service.resolveScenario(configured, "alice");
             assertEquals(1, maps(snapshot.get("thresholds")).size());
             assertEquals("platform", maps(snapshot.get("queries")).get(0).get("bindingId"));
@@ -546,8 +547,8 @@ class SutMetricsServiceTest {
                      Files.writeString(manifestPath.getParent().resolve(String.valueOf(secondTarget.get("path"))), "{}");
                  } catch (Exception failure) { throw new IllegalStateException(failure); }
              })) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> snapshot = service.resolveScenario(configured, "alice");
             service.writeSnapshot(jobId, snapshot);
             service.jobFinished(jobId, startedAt, finishedAt,
@@ -582,8 +583,8 @@ class SutMetricsServiceTest {
                              throw new SutThresholdEvaluator.EvaluationTimeoutException();
                          }
                      })) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> snapshot = service.resolveScenario(configured, "alice");
             service.writeSnapshot(jobId, snapshot);
             service.jobFinished(jobId, startedAt, finishedAt,
@@ -612,8 +613,8 @@ class SutMetricsServiceTest {
         try (PrometheusFixture fixture = new PrometheusFixture(raw ->
                 thresholdResponse(raw, "up".equals(queryParameter(raw, "query")) ? 90.1 : 90.0));
              SutMetricsService service = new SutMetricsService(data)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(profileWithQueries("up", "process_cpu_seconds_total"));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, profileWithQueries("up", "process_cpu_seconds_total"));
             Map<String, Object> snapshot = service.resolveScenario(configured, "alice");
             assertEquals(List.of("prom/base/sut-1/metric-1", "prom/base/sut-1/metric-2"),
                     maps(snapshot.get("queries")).stream().map(query -> query.get("id")).toList());
@@ -636,8 +637,8 @@ class SutMetricsServiceTest {
         String jobId = "J0000000000000093";
         Path schema = Path.of("schemas/att-sut-threshold-evaluation-v1.schema.json");
         try (PrometheusFixture fixture = new PrometheusFixture(1); SutMetricsService service = new SutMetricsService(data)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> configured = scenario(List.of(map("id", "platform", "profile", "base", "source", "prom",
                     "targets", List.of(map("id", "sut-1", "type", "app")))), "1m", "1m", "15s");
             configured.put("thresholds", List.of(map("id", "cpu-max", "profile", "platform", "metric", "metric-1", "max", 90.0)));
@@ -661,8 +662,8 @@ class SutMetricsServiceTest {
     @Test void collectionManifestRejectsIdentityAndStateOrFileListTampering() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::atWindowEndResponse);
              SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             service.writeSnapshot(JOB_ID, service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1m", "15s"), "alice"));
             Instant finishedAt = Instant.now().minusSeconds(120);
             service.jobFinished(JOB_ID, finishedAt.minusSeconds(30), finishedAt);
@@ -712,8 +713,8 @@ class SutMetricsServiceTest {
                         && interruptAfterNextPublication.compareAndSet(true, false))
                     throw new IllegalStateException("simulated process stop after atomic manifest rename");
             })) {
-                service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-                service.upsertProfile(baseProfile("base", 1, false));
+                installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+                installProfile(service, baseProfile("base", 1, false));
                 service.writeSnapshot(JOB_ID, service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1m", "15s"), "alice"));
                 Map<String, Object> collecting = service.collectionStatus(JOB_ID);
                 collecting.put("state", "COLLECTING");
@@ -751,8 +752,8 @@ class SutMetricsServiceTest {
                      throw new IllegalStateException("test publication gate was interrupted", interrupted);
                  }
              })) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             Map<String, Object> snapshot = service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1m", "15s"), "alice");
             service.writeSnapshot(firstJob, snapshot);
             service.writeSnapshot(secondJob, snapshot);
@@ -786,8 +787,8 @@ class SutMetricsServiceTest {
 
     @Test void sampledSeriesWithoutAnAfterBufferSampleIsPartialNotReady() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(2); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             service.writeSnapshot(JOB_ID, service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1m", "15s"), "alice"));
             Instant finishedAt = Instant.now().minusSeconds(120);
             service.jobFinished(JOB_ID, finishedAt.minusSeconds(30), finishedAt);
@@ -803,8 +804,8 @@ class SutMetricsServiceTest {
     @Test void earlyPostFinishSampleWithMissingAfterBufferTailIsPartial() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(raw -> sampleAtWindowEndOffsetResponse(raw, 300));
              SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
             service.writeSnapshot(JOB_ID, service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1h", "15s"), "alice"));
             Instant finishedAt = Instant.now().minusSeconds(7200);
             service.jobFinished(JOB_ID, finishedAt.minusSeconds(30), finishedAt);
@@ -823,8 +824,8 @@ class SutMetricsServiceTest {
 
     @Test void postRunStopsAfterThePerSourceSampleBudgetAndMarksUnissuedQueries() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(2); SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of("maxSamplesPerJob", 1)));
-            service.upsertProfile(baseProfile("base", 2, false));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of("maxSamplesPerJob", 1)));
+            installProfile(service, baseProfile("base", 2, false));
             Map<String, Object> snapshot = service.resolveScenario(scenario(List.of(binding("prom", null)), "1m", "1m", "15s"), "alice", false);
             service.writeSnapshot(JOB_ID, snapshot);
 
@@ -842,8 +843,8 @@ class SutMetricsServiceTest {
 
     @Test void postRunCollectionRecordsUnavailablePartialSourceFailureTimeoutAndResponseLimitStates() throws Exception {
         try(SutMetricsService service=new SutMetricsService(temp.resolve("unavailable"))) {
-            service.upsertSource(source("prom","http://127.0.0.1:9090",List.of("alice"),Map.of()));
-            service.upsertProfile(baseProfile("base",1,false));
+            installSource(service, source("prom","http://127.0.0.1:9090",List.of("alice"),Map.of()));
+            installProfile(service, baseProfile("base",1,false));
             service.writeSnapshot(JOB_ID,service.resolveScenario(scenario(List.of(binding("prom",null)),"1m","1m","15s"),"alice"));
 
             service.jobFinished(JOB_ID,null,null);
@@ -855,8 +856,8 @@ class SutMetricsServiceTest {
 
         try(PrometheusFixture fixture=new PrometheusFixture(1,Map.of("up",1,"down",0));
             SutMetricsService service=new SutMetricsService(temp.resolve("partial"))) {
-            service.upsertSource(source("prom",fixture.url(),List.of("alice"),Map.of()));
-            service.upsertProfile(profileWithQueries("up","down"));
+            installSource(service, source("prom",fixture.url(),List.of("alice"),Map.of()));
+            installProfile(service, profileWithQueries("up","down"));
             service.writeSnapshot(JOB_ID,service.resolveScenario(scenario(List.of(binding("prom",null)),"1m","1m","15s"),"alice"));
 
             Instant finished=Instant.now().minusSeconds(120);service.jobFinished(JOB_ID,finished.minusSeconds(30),finished);
@@ -872,8 +873,8 @@ class SutMetricsServiceTest {
 
         try(PrometheusFixture fixture=new PrometheusFixture(1,Map.of("up",2,"down",2));
             SutMetricsService service=new SutMetricsService(temp.resolve("budget"))) {
-            service.upsertSource(source("prom",fixture.url(),List.of("alice"),Map.of("maxSamplesPerJob",3)));
-            service.upsertProfile(profileWithQueries("up","down"));
+            installSource(service, source("prom",fixture.url(),List.of("alice"),Map.of("maxSamplesPerJob",3)));
+            installProfile(service, profileWithQueries("up","down"));
             service.writeSnapshot(JOB_ID,service.resolveScenario(scenario(List.of(binding("prom",null)),"1m","1m","15s"),"alice"));
 
             Instant finished=Instant.now().minusSeconds(120);service.jobFinished(JOB_ID,finished.minusSeconds(30),finished);
@@ -887,8 +888,8 @@ class SutMetricsServiceTest {
 
         try(PrometheusFixture fixture=new PrometheusFixture(1,500,0,0,Map.of());
             SutMetricsService service=new SutMetricsService(temp.resolve("http-failure"))) {
-            service.upsertSource(source("prom",fixture.url(),List.of("alice"),Map.of()));
-            service.upsertProfile(baseProfile("base",1,false));
+            installSource(service, source("prom",fixture.url(),List.of("alice"),Map.of()));
+            installProfile(service, baseProfile("base",1,false));
             service.writeSnapshot(JOB_ID,service.resolveScenario(scenario(List.of(binding("prom",null)),"1m","1m","15s"),"alice"));
             Instant finished=Instant.now().minusSeconds(120);service.jobFinished(JOB_ID,finished.minusSeconds(30),finished);
 
@@ -902,8 +903,8 @@ class SutMetricsServiceTest {
 
         try(PrometheusFixture fixture=new PrometheusFixture(1,200,700,0,Map.of());
             SutMetricsService service=new SutMetricsService(temp.resolve("timeout"))) {
-            service.upsertSource(source("prom",fixture.url(),List.of("alice"),Map.of("requestTimeoutMs",250)));
-            service.upsertProfile(baseProfile("base",1,false));
+            installSource(service, source("prom",fixture.url(),List.of("alice"),Map.of("requestTimeoutMs",250)));
+            installProfile(service, baseProfile("base",1,false));
             service.writeSnapshot(JOB_ID,service.resolveScenario(scenario(List.of(binding("prom",null)),"1m","1m","15s"),"alice"));
             Instant finished=Instant.now().minusSeconds(120);service.jobFinished(JOB_ID,finished.minusSeconds(30),finished);
 
@@ -914,8 +915,8 @@ class SutMetricsServiceTest {
 
         try(PrometheusFixture fixture=new PrometheusFixture(1,200,0,2048,Map.of());
             SutMetricsService service=new SutMetricsService(temp.resolve("response-limit"))) {
-            service.upsertSource(source("prom",fixture.url(),List.of("alice"),Map.of("maxResponseBytes",1024)));
-            service.upsertProfile(baseProfile("base",1,false));
+            installSource(service, source("prom",fixture.url(),List.of("alice"),Map.of("maxResponseBytes",1024)));
+            installProfile(service, baseProfile("base",1,false));
             service.writeSnapshot(JOB_ID,service.resolveScenario(scenario(List.of(binding("prom",null)),"1m","1m","15s"),"alice"));
             Instant finished=Instant.now().minusSeconds(120);service.jobFinished(JOB_ID,finished.minusSeconds(30),finished);
 
@@ -1203,7 +1204,7 @@ class SutMetricsServiceTest {
             for (int index = 1; index <= SutMetricsService.MAX_BUSINESS_CALLS_PER_JOB + 1; index++)
                 metrics.add(map("id", "count-" + index, "title", "Count " + index, "unit", "count", "kind", "gauge",
                         "call", "#{db.orders.scalar(sql='select " + index + "')}"));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "over-budget",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "over-budget",
                     "name", "Over budget", "kind", "base", "category", "db", "metrics", metrics));
             IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                     () -> service.resolveScenario(scenario(List.of(map("profile", "over-budget")), "1m", "1m", "15s"), "alice"));
@@ -1244,9 +1245,9 @@ class SutMetricsServiceTest {
     @Test void mixedPrometheusAndBusinessCallsMarkLateAfterDrainSnapshotsStale() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(1);
              SutMetricsService service = new SutMetricsService(temp.resolve("mixed-late-business"))) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
-            service.upsertProfile(businessProfile("business", "#{db.orders.scalar(sql='select count(*)')}"));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
+            installProfile(service, businessProfile("business", "#{db.orders.scalar(sql='select count(*)')}"));
             Map<String, Object> configured = scenario(List.of(binding("prom", null), map("profile", "business")),
                     "1m", "1h", "5m");
             configured.put("thresholds", List.of(map("id", "count-max", "profile", "business", "metric", "count", "max", 10.0)));
@@ -1290,9 +1291,9 @@ class SutMetricsServiceTest {
     @Test void defaultMixedPrometheusBufferKeepsAfterDrainBusinessSnapshotFreshAndEvaluable() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::atWindowEndResponse);
              SutMetricsService service = new SutMetricsService(temp.resolve("mixed-default-business-freshness"))) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
-            service.upsertProfile(businessProfile("business", "#{db.orders.scalar(sql='select count(*)')}"));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
+            installProfile(service, businessProfile("business", "#{db.orders.scalar(sql='select count(*)')}"));
             Map<String, Object> configured = scenario(List.of(binding("prom", null), map("profile", "business")),
                     "1m", "1s", "15s");
             configured.put("thresholds", List.of(map("id", "count-max", "profile", "business", "metric", "count", "max", 10.0)));
@@ -1328,9 +1329,9 @@ class SutMetricsServiceTest {
     @Test void hourLongPrometheusBufferDoesNotDelayAfterDrainBusinessSnapshot() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::atWindowEndResponse);
              SutMetricsService service = new SutMetricsService(temp.resolve("mixed-hour-business-buffer"))) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(baseProfile("base", 1, false));
-            service.upsertProfile(businessProfile("business", "#{db.orders.scalar(sql='select count(*)')}"));
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, baseProfile("base", 1, false));
+            installProfile(service, businessProfile("business", "#{db.orders.scalar(sql='select count(*)')}"));
             Map<String, Object> configured = scenario(List.of(binding("prom", null), map("profile", "business")),
                     "1m", "1h", "5m");
             configured.put("thresholds", List.of(map("id", "count-max", "profile", "business", "metric", "count", "max", 10.0)));
@@ -1384,9 +1385,9 @@ class SutMetricsServiceTest {
             Instant finishedAt = Instant.now().minusSeconds(5), startedAt = finishedAt.minusSeconds(30);
             Map<String, Object> businessFileBeforeRestart;
             SutMetricsService first = new SutMetricsService(data);
-            first.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            first.upsertProfile(baseProfile("base", 1, false));
-            first.upsertProfile(businessProfile("business", "#{db.orders.scalar(sql='select count(*)')}"));
+            installSource(first, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(first, baseProfile("base", 1, false));
+            installProfile(first, businessProfile("business", "#{db.orders.scalar(sql='select count(*)')}"));
             Map<String, Object> configured = scenario(List.of(binding("prom", null), map("profile", "business")),
                     "1m", "1s", "15s");
             configured.put("thresholds", List.of(map("id", "count-max", "profile", "business", "metric", "count", "max", 10.0)));
@@ -1459,7 +1460,7 @@ class SutMetricsServiceTest {
         AtomicInteger businessInvocations = new AtomicInteger();
         SutMetricsService original = new SutMetricsService(data);
         try {
-            original.upsertProfile(businessProfile("business", "#{db.orders.scalar(sql='update account set seen = 1')}"));
+            installProfile(original, businessProfile("business", "#{db.orders.scalar(sql='update account set seen = 1')}"));
             original.writeSnapshot(JOB_ID, original.resolveScenario(scenario(List.of(map("profile", "business")),
                     "1m", "1m", "15s"), "alice"));
             original.setBusinessCallExecutor((jobId, executionSnapshot) -> new SutMetricsService.BusinessCallSession() {
@@ -1505,7 +1506,7 @@ class SutMetricsServiceTest {
 
     @Test void businessCallThresholdsPersistMetNotMetAndNotEvaluatedResults() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp.resolve("business-thresholds"))) {
-            service.upsertProfile(businessProfile("business", "#{db.orders.scalar(sql='select count(*) from orders')}"));
+            installProfile(service, businessProfile("business", "#{db.orders.scalar(sql='select count(*) from orders')}"));
             Map<String, Object> configured = scenario(List.of(map("profile", "business")), "1m", "1m", "15s");
             configured.put("thresholds", List.of(map("id", "count-max", "profile", "business", "metric", "count", "max", 10.0)));
             Map<String, Object> snapshot = service.resolveScenario(configured, "alice");
@@ -1546,7 +1547,7 @@ class SutMetricsServiceTest {
                             "outputs", List.of(
                                     map("id", "success", "title", "Success", "column", "success", "unit", "transactions", "kind", "counter"),
                                     map("id", "failure", "title", "Failure", "column", "failure", "unit", "transactions", "kind", "counter")))));
-            service.upsertProfile(profile);
+            installProfile(service, profile);
             Map<String, Object> snapshot = service.resolveScenario(scenario(List.of(map("profile", "lowercase-columns")),
                     "1m", "1s", "15s"), "alice", false,
                     multiOutputBusinessContext(multiMixSubjects("checkout")));
@@ -1592,7 +1593,7 @@ class SutMetricsServiceTest {
                                 "call", "#{db.orders.query(sql='select instance, cpu_pct from metric_summary')}",
                                 "sampling", "afterDrain", "mapping", mapping,
                                 "outputs", List.of(map("id", "cpu", "title", "CPU", "column", "CPU_PCT", "unit", "percent")))));
-                assertThrows(IllegalArgumentException.class, () -> service.upsertProfile(profile));
+                assertThrows(IllegalArgumentException.class, () -> installProfile(service, profile));
             }
         }
     }
@@ -1610,7 +1611,7 @@ class SutMetricsServiceTest {
                                     map("id", "cpu", "title", "CPU percent", "column", "CPU_PCT", "unit", "percent", "kind", "gauge"),
                                     map("id", "memory", "title", "Memory MB", "column", "MEMORY_MB", "unit", "custom", "kind", "gauge"),
                                     map("id", "sessions", "title", "Sessions", "column", "SESSIONS", "unit", "count", "kind", "gauge")))));
-            service.upsertProfile(profile);
+            installProfile(service, profile);
             AtomicInteger invocations = new AtomicInteger();
             service.setBusinessCallExecutor((jobId, executionSnapshot) -> new SutMetricsService.BusinessCallSession() {
                 @Override public Object execute(Map<String, Object> query, Instant executionStartedAt,
@@ -1660,8 +1661,8 @@ class SutMetricsServiceTest {
     @Test void onePrometheusRangeFetchRoutesMultipleLabelledOutputsWithoutRelyingOnName() throws Exception {
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::multiMetricResponse);
              SutMetricsService service = new SutMetricsService(temp.resolve("prometheus-multi-output"))) {
-            service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "multi-prom",
+            installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "multi-prom",
                     "name", "Multi-series Prometheus", "kind", "base", "category", "app", "metrics", List.of(
                             map("id", "cpu", "title", "CPU", "unit", "percent", "query", "sum by(instance) (up or process_cpu_seconds_total)",
                                     "metricName", "host_cpu_seconds_total"),
@@ -1707,8 +1708,8 @@ class SutMetricsServiceTest {
         Path data = temp.resolve("prometheus-label-allowlist");
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::unapprovedMetricLabelResponse);
              SutMetricsService service = new SutMetricsService(data)) {
-            Map<String, Object> sourceView = service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "host-metrics",
+            Map<String, Object> sourceView = installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "host-metrics",
                     "name", "Host metrics", "connection", map("kind", "DATA_SOURCE", "id", "prom",
                             "revision", sourceView.get("revision")),
                     "fetch", map("id", "host-series", "mode", "prometheus-range", "query", "allowed_metric",
@@ -1717,7 +1718,7 @@ class SutMetricsServiceTest {
                             map("id", "cpu", "title", "CPU", "unit", "percent", "kind", "gauge",
                                     "metricName", "allowed_metric"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 1000, "maxArtifactBytes", 1048576)));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "flat-host",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "flat-host",
                     "name", "Flat host profile", "metricSourceIds", List.of("host-metrics"), "groupIds", List.of(),
                     "allowedBindings", map("environments", List.of("TEST"),
                             "targets", List.of(map("type", "target", "id", "sut-1")),
@@ -1769,8 +1770,8 @@ class SutMetricsServiceTest {
         Path data = temp.resolve("prometheus-label-retention-collision");
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::prometheusLabelCollisionResponse);
              SutMetricsService service = new SutMetricsService(data)) {
-            Map<String, Object> sourceView = service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "host-metrics",
+            Map<String, Object> sourceView = installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "host-metrics",
                     "name", "Host metrics", "connection", map("kind", "DATA_SOURCE", "id", "prom",
                             "revision", sourceView.get("revision")),
                     "fetch", map("id", "host-series", "mode", "prometheus-range", "query", "allowed_metric",
@@ -1779,7 +1780,7 @@ class SutMetricsServiceTest {
                             map("id", "cpu", "title", "CPU", "unit", "percent", "kind", "gauge",
                                     "metricName", "allowed_metric"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 1000, "maxArtifactBytes", 1048576)));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "flat-host",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "flat-host",
                     "name", "Flat host profile", "metricSourceIds", List.of("host-metrics"), "groupIds", List.of(),
                     "allowedBindings", map("environments", List.of("TEST"),
                             "targets", List.of(map("type", "target", "id", "sut-1")),
@@ -1802,8 +1803,8 @@ class SutMetricsServiceTest {
         Path data = temp.resolve("flat-profile-v2");
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::multiMetricResponse);
              SutMetricsService service = new SutMetricsService(data)) {
-            Map<String, Object> sourceView = service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "host-metrics",
+            Map<String, Object> sourceView = installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "host-metrics",
                     "name", "Host metrics", "connection", map("kind", "DATA_SOURCE", "id", "prom",
                             "revision", sourceView.get("revision")),
                     "fetch", map("id", "host-series", "mode", "prometheus-range",
@@ -1815,7 +1816,7 @@ class SutMetricsServiceTest {
                             map("id", "memory", "title", "Memory", "unit", "bytes", "kind", "gauge",
                                     "metricName", "host_memory_bytes"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 1000, "maxArtifactBytes", 1048576)));
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "db-metrics",
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "db-metrics",
                     "name", "Database metrics", "connection", map("kind", "DBHELPER", "id", "orders",
                             "revision", "a".repeat(64)),
                     "fetch", map("id", "db-summary", "mode", "dbhelper-query",
@@ -1825,15 +1826,15 @@ class SutMetricsServiceTest {
                             "outputs", List.of(map("id", "sessions", "title", "Sessions", "unit", "count",
                                     "kind", "gauge", "column", "SESSIONS"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 1, "maxArtifactBytes", 1048576)));
-            service.upsertGroup(map("schemaVersion", "att-sut-metrics-group/v1", "id", "runtime",
+            installGroup(service, map("schemaVersion", "att-sut-metrics-group/v1", "id", "runtime",
                     "title", "Runtime", "order", 10,
                     "match", map("metricIds", List.of("cpu", "memory")),
                     "groupBy", List.of("instance"), "display", "table"));
-            assertThrows(IllegalArgumentException.class, () -> service.upsertGroup(map(
+            assertThrows(IllegalArgumentException.class, () -> installGroup(service, map(
                     "schemaVersion", "att-sut-metrics-group/v1", "id", "credential-label",
                     "title", "Credential label", "order", 15,
                     "match", map("labels", map("api_key", "private")), "groupBy", List.of(), "display", "summary")));
-            service.upsertGroup(map("schemaVersion", "att-sut-metrics-group/v1", "id", "host-source",
+            installGroup(service, map("schemaVersion", "att-sut-metrics-group/v1", "id", "host-source",
                     "title", "Host source", "order", 20,
                     "match", map("sourceIds", List.of("host-metrics")),
                     "groupBy", List.of(), "display", "summary"));
@@ -1843,12 +1844,12 @@ class SutMetricsServiceTest {
                             "targets", List.of(map("type", "target", "id", "sut-1")),
                             "tenants", List.of(), "parameters", Map.of()),
                     "budgets", map("maxFetches", 4, "maxObservations", 64, "maxArtifactBytes", 1048576));
-            service.upsertProfile(profile);
+            installProfile(service, profile);
             Map<String, Object> oneFetchMultiOutputProfile = new LinkedHashMap<>(profile);
             oneFetchMultiOutputProfile.put("id", "flat-host-one-fetch");
             oneFetchMultiOutputProfile.put("metricSourceIds", List.of("host-metrics"));
             oneFetchMultiOutputProfile.put("budgets", map("maxFetches", 1, "maxObservations", 64, "maxArtifactBytes", 1048576));
-            service.upsertProfile(oneFetchMultiOutputProfile);
+            installProfile(service, oneFetchMultiOutputProfile);
             Map<String, Object> oneFetchSnapshot = service.resolveScenario(
                     scenario(List.of(map("profile", "flat-host-one-fetch")), "1m", "1s", "15s"),
                     "alice", false, multiOutputBusinessContext(List.of()));
@@ -1858,14 +1859,14 @@ class SutMetricsServiceTest {
             Map<String, Object> lowFetchProfile = new LinkedHashMap<>(profile);
             lowFetchProfile.put("id", "flat-host-low-fetch");
             lowFetchProfile.put("budgets", map("maxFetches", 1, "maxObservations", 64, "maxArtifactBytes", 1048576));
-            service.upsertProfile(lowFetchProfile);
+            installProfile(service, lowFetchProfile);
             assertThrows(IllegalArgumentException.class, () -> service.resolveScenario(
                     scenario(List.of(map("profile", "flat-host-low-fetch")), "1m", "1s", "15s"),
                     "alice", false, multiOutputBusinessContext(List.of())));
             Map<String, Object> overlappingProfile = new LinkedHashMap<>(profile);
             overlappingProfile.put("id", "flat-host-overlap");
             overlappingProfile.put("groupIds", List.of("runtime", "host-source"));
-            assertThrows(IllegalArgumentException.class, () -> service.upsertProfile(overlappingProfile),
+            assertThrows(IllegalArgumentException.class, () -> installProfile(service, overlappingProfile),
                     "Flat Profile validation rejects statically overlapping group match rules.");
             AtomicInteger invocations = new AtomicInteger();
             service.setBusinessCallExecutor((jobId, executionSnapshot) -> new SutMetricsService.BusinessCallSession() {
@@ -1945,7 +1946,7 @@ class SutMetricsServiceTest {
     @Test void flatProfileWideRowsRouteIntoApplicationAndDatabaseGroupsWithoutAnotherFetch() throws Exception {
         String jobId = "J0000000000000410";
         try (SutMetricsService service = new SutMetricsService(temp.resolve("flat-role-groups"))) {
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "role-wide-row",
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "role-wide-row",
                     "name", "Role wide row", "connection", map("kind", "DBHELPER", "id", "orders", "revision", "a".repeat(64)),
                     "fetch", map("id", "role-summary", "mode", "dbhelper-query",
                             "call", "#{db.orders.query(sql='select instance, role, cpu_pct, memory_mb, sessions, private_token from metric_summary')}",
@@ -1956,15 +1957,15 @@ class SutMetricsServiceTest {
                                     map("id", "memory", "title", "Memory", "unit", "bytes", "kind", "gauge", "column", "MEMORY_MB"),
                                     map("id", "sessions", "title", "Sessions", "unit", "count", "kind", "gauge", "column", "SESSIONS"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 64, "maxArtifactBytes", 1048576)));
-            service.upsertGroup(map("schemaVersion", "att-sut-metrics-group/v1", "id", "app-servers",
+            installGroup(service, map("schemaVersion", "att-sut-metrics-group/v1", "id", "app-servers",
                     "title", "App Servers", "order", 10,
                     "match", map("metricIds", List.of("cpu", "memory", "sessions"), "labels", map("role", "app")),
                     "groupBy", List.of("instance"), "display", "table"));
-            service.upsertGroup(map("schemaVersion", "att-sut-metrics-group/v1", "id", "db-servers",
+            installGroup(service, map("schemaVersion", "att-sut-metrics-group/v1", "id", "db-servers",
                     "title", "DB Servers", "order", 20,
                     "match", map("metricIds", List.of("cpu", "memory", "sessions"), "labels", map("role", "db")),
                     "groupBy", List.of("instance"), "display", "table"));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "role-profile",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "role-profile",
                     "name", "Role groups", "metricSourceIds", List.of("role-wide-row"),
                     "groupIds", List.of("app-servers", "db-servers"),
                     "allowedBindings", map("environments", List.of("TEST"), "targets", List.of(),
@@ -2057,7 +2058,7 @@ class SutMetricsServiceTest {
     @Test void invalidWideRowValueOnlyMarksItsOwnLabelledOutputRowPartial() throws Exception {
         String jobId = "J0000000000000416";
         try (SutMetricsService service = new SutMetricsService(temp.resolve("wide-row-invalid-value"))) {
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "wide-row",
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "wide-row",
                     "name", "Wide row", "connection", map("kind", "DBHELPER", "id", "orders", "revision", "a".repeat(64)),
                     "fetch", map("id", "summary", "mode", "dbhelper-query",
                             "call", "#{db.orders.query(sql='select instance, cpu, sessions from summary')}",
@@ -2066,7 +2067,7 @@ class SutMetricsServiceTest {
                             map("id", "cpu", "title", "CPU", "unit", "percent", "kind", "gauge", "column", "CPU"),
                             map("id", "sessions", "title", "Sessions", "unit", "count", "kind", "gauge", "column", "SESSIONS"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 64, "maxArtifactBytes", 1048576)));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "wide-row-profile",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "wide-row-profile",
                     "name", "Wide row", "metricSourceIds", List.of("wide-row"), "groupIds", List.of(),
                     "allowedBindings", map("environments", List.of("TEST"), "targets", List.of(),
                             "tenants", List.of(), "parameters", Map.of()),
@@ -2134,7 +2135,7 @@ class SutMetricsServiceTest {
     @Test void flatProfileWorkloadAllowlistRejectsUnlistedWorkloads() throws Exception {
         String jobId = "J0000000000000415";
         try (SutMetricsService service = new SutMetricsService(temp.resolve("flat-workload-allowlist"))) {
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "workload-summary",
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "workload-summary",
                     "name", "Workload summary", "connection", map("kind", "DBHELPER", "id", "orders", "revision", "a".repeat(64)),
                     "fetch", map("id", "workload-cpu", "mode", "dbhelper-query",
                             "call", "#{db.orders.query(sql='select cpu_pct from metric_summary')}",
@@ -2142,7 +2143,7 @@ class SutMetricsServiceTest {
                     "mapping", map("allowedLabels", List.of(), "outputs", List.of(
                             map("id", "cpu", "title", "CPU", "unit", "percent", "kind", "gauge", "column", "CPU_PCT"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 64, "maxArtifactBytes", 1048576)));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "workload-limited",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "workload-limited",
                     "name", "One workload only", "metricSourceIds", List.of("workload-summary"), "groupIds", List.of(),
                     "allowedBindings", map("environments", List.of("TEST"),
                             "targets", List.of(map("type", "workload", "id", "app-1")),
@@ -2190,7 +2191,7 @@ class SutMetricsServiceTest {
                 map("jobId", "J0000000000000413", "limit", "maxSamples", "value", 11, "diagnostic", "QUERY_BUDGET_EXCEEDED"),
                 map("jobId", "J0000000000000414", "limit", "maxArtifactBytes", "value", 1024, "diagnostic", "QUERY_BUDGET_EXCEEDED"));
         try (SutMetricsService service = new SutMetricsService(data)) {
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "budget-wide-row",
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "budget-wide-row",
                     "name", "Budget wide row", "connection", map("kind", "DBHELPER", "id", "orders", "revision", "a".repeat(64)),
                     "fetch", map("id", "budget-summary", "mode", "dbhelper-query",
                             "call", "#{db.orders.query(sql='select instance, role, cpu_pct, memory_mb, sessions from metric_summary')}",
@@ -2202,7 +2203,7 @@ class SutMetricsServiceTest {
                                     map("id", "memory", "title", "Memory", "unit", "bytes", "kind", "gauge", "column", "MEMORY_MB"),
                                     map("id", "sessions", "title", "Sessions", "unit", "count", "kind", "gauge", "column", "SESSIONS"))),
                     "limits", map("maxRows", 64, "maxSeries", 16, "maxSamples", 64, "maxArtifactBytes", 1048576)));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "source-budget-profile",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "source-budget-profile",
                     "name", "Metric Source budgets", "metricSourceIds", List.of("budget-wide-row"), "groupIds", List.of(),
                     "allowedBindings", map("environments", List.of("TEST"), "targets", List.of(),
                             "tenants", List.of(), "parameters", Map.of()),
@@ -2224,7 +2225,7 @@ class SutMetricsServiceTest {
             for (Map<String, Object> budgetCase : cases) {
                 Map<String, Object> limits = map("maxRows", 64, "maxSeries", 16, "maxSamples", 64, "maxArtifactBytes", 1048576);
                 limits.put(String.valueOf(budgetCase.get("limit")), budgetCase.get("value"));
-                service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "budget-wide-row",
+                installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "budget-wide-row",
                         "name", "Budget wide row", "connection", map("kind", "DBHELPER", "id", "orders", "revision", "a".repeat(64)),
                         "fetch", map("id", "budget-summary", "mode", "dbhelper-query",
                                 "call", "#{db.orders.query(sql='select instance, role, cpu_pct, memory_mb, sessions from metric_summary')}",
@@ -2265,8 +2266,8 @@ class SutMetricsServiceTest {
         String artifactBudgetJob = "J0000000000000402";
         try (PrometheusFixture fixture = new PrometheusFixture(SutMetricsServiceTest::twoInstanceResponse);
              SutMetricsService service = new SutMetricsService(data)) {
-            Map<String, Object> sourceView = service.upsertSource(source("prom", fixture.url(), List.of("alice"), Map.of()));
-            service.upsertMetricSource(map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "host-metrics",
+            Map<String, Object> sourceView = installSource(service, source("prom", fixture.url(), List.of("alice"), Map.of()));
+            installMetricSource(service, map("schemaVersion", "att-sut-metrics-metric-source/v1", "id", "host-metrics",
                     "name", "Host metrics", "connection", map("kind", "DATA_SOURCE", "id", "prom",
                             "revision", sourceView.get("revision")),
                     "fetch", map("id", "host-up", "mode", "prometheus-range", "query", "up",
@@ -2277,11 +2278,11 @@ class SutMetricsServiceTest {
             Map<String, Object> allowedBindings = map("environments", List.of(),
                     "targets", List.of(map("type", "target", "id", "sut-1")),
                     "tenants", List.of(), "parameters", Map.of());
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "observation-cap",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "observation-cap",
                     "name", "Observation cap", "metricSourceIds", List.of("host-metrics"), "groupIds", List.of(),
                     "allowedBindings", allowedBindings,
                     "budgets", map("maxFetches", 1, "maxObservations", 1, "maxArtifactBytes", 1048576)));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v2", "id", "artifact-cap",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v2", "id", "artifact-cap",
                     "name", "Artifact cap", "metricSourceIds", List.of("host-metrics"), "groupIds", List.of(),
                     "allowedBindings", allowedBindings,
                     "budgets", map("maxFetches", 1, "maxObservations", 64, "maxArtifactBytes", 1024)));
@@ -2306,7 +2307,7 @@ class SutMetricsServiceTest {
     @Test void failedWideRowCallIsSharedAndLeavesEveryOutputUnavailable() throws Exception {
         Path data = temp.resolve("failed-wide-row");
         try (SutMetricsService service = new SutMetricsService(data)) {
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "failed-wide",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "failed-wide",
                     "name", "Failed wide row", "kind", "base", "category", "app", "metrics", List.of(map(
                             "id", "instance-summary",
                             "call", "#{db.orders.query(sql='select instance, role, cpu_pct from metric_summary')}",
@@ -2349,7 +2350,7 @@ class SutMetricsServiceTest {
 
     @Test void oneMultiOutputCallMapsEachColumnToItsExactMixAndThresholdSelection() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp.resolve("business-multi-output"))) {
-            service.upsertProfile(multiOutputBusinessProfile("business"));
+            installProfile(service, multiOutputBusinessProfile("business"));
             List<SutMetricsService.WorkloadSubject> subjects = multiMixSubjects("checkout");
             Map<String, Object> configured = scenario(List.of(map("profile", "business")), "1m", "1s", "15s");
             configured.put("thresholds", List.of(map("id", "mobile-success-max", "profile", "business",
@@ -2420,33 +2421,29 @@ class SutMetricsServiceTest {
         }
     }
 
-    @Test void normalizedMultiOutputProfilesSurviveReloadEditAndSave() throws Exception {
-        Path catalogRoot = temp.resolve("business-multi-output-catalog-roundtrip");
+    @Test void normalizedMultiOutputLegacyProfilesRemainReadableWithoutRewrite() throws Exception {
+        Path catalogRoot = temp.resolve("business-multi-output-catalog-readonly");
         Map<String, Object> submitted = multiOutputBusinessProfile("catalog-roundtrip");
-        Map<String, Object> saved;
+        Map<String, Object> accepted;
         try (SutMetricsService service = new SutMetricsService(catalogRoot)) {
-            saved = service.upsertProfile(submitted);
-            att.validation.JsonSchemaVerifier.verifyJson(Path.of("schemas/att-sut-metrics-profile-v1.schema.json"),
-                    ServerRuntime.JSON.writeValueAsString(saved));
-            Map<String, Object> firstMetric = maps(saved.get("metrics")).get(0);
-            assertEquals("transaction-query", firstMetric.get("callGroupId"));
-            assertEquals("SUCCESS", firstMetric.get("column"));
-            assertEquals(Boolean.TRUE, firstMetric.get("multiOutput"));
+            accepted = installProfile(service, submitted);
         }
+        att.validation.JsonSchemaVerifier.verifyJson(Path.of("schemas/att-sut-metrics-profile-v1.schema.json"),
+                ServerRuntime.JSON.writeValueAsString(accepted));
+        Map<String, Object> firstMetric = maps(accepted.get("metrics")).get(0);
+        assertEquals("transaction-query", firstMetric.get("callGroupId"));
+        assertEquals("SUCCESS", firstMetric.get("column"));
+        assertEquals(Boolean.TRUE, firstMetric.get("multiOutput"));
 
+        Path catalogPath = catalogRoot.resolve("sut-metrics-catalog.json");
+        byte[] beforeRead = Files.readAllBytes(catalogPath);
         try (SutMetricsService service = new SutMetricsService(catalogRoot)) {
             Map<String, Object> loaded = maps(service.listProfiles("alice", true).get("items")).get(0);
-            assertEquals(saved.get("metrics"), loaded.get("metrics"));
-            loaded.put("name", "Edited after restart");
-            saved = service.upsertProfile(loaded);
-            assertEquals("Edited after restart", saved.get("name"));
+            assertEquals(accepted.get("metrics"), loaded.get("metrics"));
+            assertEquals(accepted.get("name"), loaded.get("name"));
         }
-
-        try (SutMetricsService service = new SutMetricsService(catalogRoot)) {
-            Map<String, Object> loadedAgain = maps(service.listProfiles("alice", true).get("items")).get(0);
-            assertEquals("Edited after restart", loadedAgain.get("name"));
-            assertEquals(saved.get("metrics"), loadedAgain.get("metrics"));
-        }
+        assertArrayEquals(beforeRead, Files.readAllBytes(catalogPath),
+                "Reading a retained legacy Metrics Profile must not rewrite its catalog.");
     }
 
     @Test void multiOutputSteadyWindowRetainsWindowQualityForThresholdEvaluation() throws Exception {
@@ -2456,7 +2453,7 @@ class SutMetricsServiceTest {
             group.put("sampling", "windowQuery");
             group.put("window", "steady");
             profile.put("metrics", List.of(group));
-            service.upsertProfile(profile);
+            installProfile(service, profile);
             Map<String, Object> configured = scenario(List.of(map("profile", "window-quality")), "1m", "1s", "15s");
             configured.put("thresholds", List.of(map("id", "success-max", "profile", "window-quality",
                     "metric", "success", "max", 10.0)));
@@ -2502,7 +2499,7 @@ class SutMetricsServiceTest {
 
     @Test void unmatchedRowsDoNotHideAProvenMultiOutputThresholdViolation() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp.resolve("business-multi-output-partial-violation"))) {
-            service.upsertProfile(multiOutputBusinessProfile("partial-violation"));
+            installProfile(service, multiOutputBusinessProfile("partial-violation"));
             Map<String, Object> configured = scenario(List.of(map("profile", "partial-violation")), "1m", "1s", "15s");
             configured.put("thresholds", List.of(map("id", "success-max", "profile", "partial-violation",
                     "metric", "success", "max", 10.0)));
@@ -2545,7 +2542,7 @@ class SutMetricsServiceTest {
 
     @Test void missingMixIdentityDoesNotInvalidateIndependentlyMappedSlots() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp.resolve("business-multi-output-missing-mix-identity"))) {
-            service.upsertProfile(multiOutputBusinessProfile("missing-mix-identity"));
+            installProfile(service, multiOutputBusinessProfile("missing-mix-identity"));
             Map<String, Object> configured = scenario(List.of(map("profile", "missing-mix-identity")), "1m", "1s", "15s");
             configured.put("thresholds", List.of(map("id", "web-success-max", "profile", "missing-mix-identity",
                     "metric", "success", "max", 10.0, "subjects", List.of(map("scope", "mix",
@@ -2589,7 +2586,7 @@ class SutMetricsServiceTest {
 
     @Test void mixedWorkloadAggregateMapsAtWorkloadScopeWithoutMixAttribution() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp.resolve("business-multi-output-workload-aggregate"))) {
-            service.upsertProfile(multiOutputBusinessProfile("workload-aggregate", false));
+            installProfile(service, multiOutputBusinessProfile("workload-aggregate", false));
             Map<String, Object> configured = scenario(List.of(map("profile", "workload-aggregate")), "1m", "1s", "15s");
             configured.put("thresholds", List.of(map("id", "workload-success-max", "profile", "workload-aggregate",
                     "metric", "success", "max", 10.0, "subjects", List.of(map("scope", "workload",
@@ -2643,7 +2640,7 @@ class SutMetricsServiceTest {
                     "outputs", List.of(
                             map("id", "success", "title", "Successful transactions", "column", "SUCCESS", "unit", "transactions", "kind", "counter"),
                             map("id", "failure", "title", "Failed transactions", "column", "FAILED", "unit", "transactions", "kind", "counter")));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "tool-map",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "tool-map",
                     "name", "Tool Map", "kind", "base", "category", "app", "metrics", List.of(group)));
             Map<String, Object> snapshot = service.resolveScenario(
                     scenario(List.of(map("profile", "tool-map")), "1m", "1s", "15s"), "alice");
@@ -2682,7 +2679,7 @@ class SutMetricsServiceTest {
                             map("id", "success", "title", "Successful transactions", "column", "SUCCESS_TXNS", "unit", "transactions", "kind", "counter"),
                             map("id", "failure", "title", "Failed transactions", "column", "FAILED_TXNS", "unit", "transactions", "kind", "counter"),
                             map("id", "pending", "title", "Pending transactions", "column", "PENDING_TXNS", "unit", "transactions", "kind", "gauge")));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "business-row",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "business-row",
                     "name", "Business row", "kind", "base", "category", "db", "metrics", List.of(group)));
             Map<String, Object> snapshot = service.resolveScenario(
                     scenario(List.of(map("profile", "business-row")), "1m", "1s", "15s"), "alice", false,
@@ -2732,7 +2729,7 @@ class SutMetricsServiceTest {
                     "mapping", map("rows", "rows", "workloadColumn", "WORKLOAD_ID"),
                     "outputs", List.of(map("id", "success", "title", "Successful transactions",
                             "column", "SUCCESS", "unit", "transactions", "kind", "counter")));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "business-fixed-workloads",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "business-fixed-workloads",
                     "name", "Business fixed Workloads", "kind", "base", "category", "db", "metrics", List.of(group)));
             List<SutMetricsService.WorkloadSubject> subjects = List.of(
                     new SutMetricsService.WorkloadSubject("outbound", null, "template", "shared-target", false),
@@ -2783,7 +2780,7 @@ class SutMetricsServiceTest {
 
     @Test void missingExpectedMixRemainsUnevaluatedUnlessAnotherSelectedMixProvesViolation() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp.resolve("business-multi-output-missing-mix"))) {
-            service.upsertProfile(multiOutputBusinessProfile("business"));
+            installProfile(service, multiOutputBusinessProfile("business"));
             Map<String, Object> configured = scenario(List.of(map("profile", "business")), "1m", "1s", "15s");
             configured.put("thresholds", List.of(map("id", "success-max", "profile", "business",
                     "metric", "success", "max", 30.0)));
@@ -2840,7 +2837,7 @@ class SutMetricsServiceTest {
                     "mapping", map("rows", "rows", "workloadColumn", "WORKLOAD_ID", "mixColumn", "MIX_ID"),
                     "outputs", List.of(map("id", "success", "title", "Successful transactions",
                             "column", "SUCCESS", "unit", "transactions", "kind", "counter")));
-            service.upsertProfile(map("schemaVersion", "att-sut-metrics-profile/v1", "id", "business-row-bound",
+            installProfile(service, map("schemaVersion", "att-sut-metrics-profile/v1", "id", "business-row-bound",
                     "name", "Business row bound", "kind", "base", "category", "db", "metrics", List.of(group)));
             Map<String, Object> snapshot = service.resolveScenario(
                     scenario(List.of(map("profile", "business-row-bound")), "1m", "1s", "15s"), "alice", false,
@@ -2885,7 +2882,7 @@ class SutMetricsServiceTest {
 
     @Test void invalidOutputColumnDoesNotInvalidateSiblingsAndFailedCallInvalidatesEveryOutput() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp.resolve("business-multi-output-failures"))) {
-            service.upsertProfile(multiOutputBusinessProfile("business"));
+            installProfile(service, multiOutputBusinessProfile("business"));
             Map<String, Object> configured = scenario(List.of(map("profile", "business")), "1m", "1s", "15s");
             Map<String, Object> snapshot = service.resolveScenario(configured, "alice", false,
                     multiOutputBusinessContext(multiMixSubjects("checkout")));
@@ -2940,7 +2937,7 @@ class SutMetricsServiceTest {
 
     @Test void duplicateAndUnknownBusinessRowsKeepExpectedSubjectsAndDiagnostics() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp.resolve("business-multi-output-row-errors"))) {
-            service.upsertProfile(multiOutputBusinessProfile("business"));
+            installProfile(service, multiOutputBusinessProfile("business"));
             Map<String, Object> snapshot = service.resolveScenario(
                     scenario(List.of(map("profile", "business")), "1m", "1s", "15s"), "alice", false,
                     multiOutputBusinessContext(multiMixSubjects("checkout")));
@@ -2976,8 +2973,8 @@ class SutMetricsServiceTest {
 
     @Test void businessCallContextAdmissionOnlyLooksAtSelectedProfiles() throws Exception {
         try (SutMetricsService service = new SutMetricsService(temp)) {
-            service.upsertProfile(baseProfile("prom", 1, false));
-            service.upsertProfile(businessProfile("business", "#{db.orders.scalar(sql='select 1')}"));
+            installProfile(service, baseProfile("prom", 1, false));
+            installProfile(service, businessProfile("business", "#{db.orders.scalar(sql='select 1')}"));
             assertFalse(service.scenarioRequiresBusinessCallContext(scenario(List.of(binding("missing-source", null)), "1m", "1m", "15s")));
             assertTrue(service.scenarioRequiresBusinessCallContext(scenario(List.of(map("profile", "business")), "1m", "1m", "15s")));
         }

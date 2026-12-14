@@ -43,9 +43,8 @@ class ServerRuntimeJobReplayTest {
                     ServerRuntimeTestSupport.resolvingConfiguration(ProcessBuilder::start,errorFile));
         }
     }
-    private Fixture fixture() throws Exception { return fixture(null,true); }
-    private Fixture fixture(Integer maxConcurrentLoad) throws Exception { return fixture(maxConcurrentLoad,true); }
-    private Fixture fixture(Integer maxConcurrentLoad,boolean sourceEditingEnabled) throws Exception {
+    private Fixture fixture() throws Exception { return fixture(null); }
+    private Fixture fixture(Integer maxConcurrentLoad) throws Exception {
         Path root=Files.createDirectories(temp.resolve("unified-package")).toRealPath();
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));Files.createDirectories(root.resolve("templates/SNAPSHOT"));
@@ -79,7 +78,7 @@ class ServerRuntimeJobReplayTest {
         new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",List.of(workbook),null,java.util.Set.of(),false));
         Path server=temp.resolve("unified-server.yaml");
         Path ownerRoot=temp.resolve("owner-package");
-        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  centralConfigurationEditingEnabled: true\n  packageConfiguration: {sourceEditingEnabled: "+sourceEditingEnabled+"}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n"
+        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n"
                 +(maxConcurrentLoad==null?"":"  maxConcurrentLoad: "+maxConcurrentLoad+"\n")
                 +"  queuedLimit: 2\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(root)+", "+ServerRuntimeTestSupport.yaml(ownerRoot)+"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(root)+"\n    owner: "+ServerRuntimeTestSupport.yaml(ownerRoot)+"\n");
         Path libs=Files.createDirectory(temp.resolve("unified-libs"));
@@ -123,34 +122,6 @@ class ServerRuntimeJobReplayTest {
         Files.writeString(config,text.toString());
         return config;
     }
-    private static void activateCentralConfig(ServerRuntime runtime,String candidate) throws Exception {
-        String actor="admin";
-        Path activeConfig=activeCentralConfig(runtime);
-        if(candidate.equals(Files.readString(activeConfig)))return;
-        String requestId="job-replay-central-config-"+UUID.randomUUID();
-        Map<String,String> current=runtime.changeSetPublisher.currentRevisions(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,actor,true);
-        Map<String,Object> staged=runtime.changeSetPublisher.stage(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,actor,true,current.get("baseSourceRevision"),null,
-                List.of(ChangeSetPublisher.OperationInput.replace("config/config.yaml",candidate.getBytes(StandardCharsets.UTF_8))),requestId);
-        String changeSetId=String.valueOf(staged.get("changeSetId"));
-        runtime.changeSetPublisher.validate(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,actor,true,changeSetId,requestId);
-        runtime.changeSetPublisher.review(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,actor,true,changeSetId,requestId);
-        var impact=runtime.configurationImpactReport(actor,changeSetId,null);
-        if(impact.providerState!=att.server.api.source.SourceManagementContracts.ProviderState.AVAILABLE) {
-            runtime.publishConfigurationChangeSet(actor,changeSetId,requestId,null);
-            throw new AssertionError("Central Config candidate published without an available impact report");
-        }
-        String freshness=ConfigImpactAnalyzer.freshnessFingerprint(impact.freshness);
-        var acknowledgement=new att.server.api.source.SourceManagementContracts.ImpactAcknowledgement(
-                freshness,actor,ConfigImpactAnalyzer.acknowledgementDigest(freshness,actor));
-        runtime.publishConfigurationChangeSet(actor,changeSetId,requestId,acknowledgement);
-    }
-    private static Path activeCentralConfig(ServerRuntime runtime) throws Exception {
-        return runtime.centralSourceRoot().resolve("config/config.yaml");
-    }
     private static Map<String,Object> simplePrometheusSource() {
         return Map.of("schemaVersion","att-sut-metrics-source/v1","id","prom","name","Local Prometheus",
                 "provider","PROMETHEUS","url","http://127.0.0.1:1","readers",List.of("alice"),"readRoles",List.of());
@@ -190,19 +161,15 @@ class ServerRuntimeJobReplayTest {
         Map<String,Object> fetch=ServerRuntime.JSON.convertValue(changed.get("fetch"),Map.class);
         fetch.put("query",query);changed.put("fetch",fetch);return changed;
     }
-    private static String publishPackageMetricSource(ServerRuntime runtime,Map<String,Object> source) throws Exception {
-        String actor="owner",sourceId=String.valueOf(source.get("id")),requestId="job-replay-package-metrics-"+UUID.randomUUID();
+    private static void refreshPackageMetricSource(ServerRuntime runtime,Map<String,Object> source) throws Exception {
+        String sourceId=String.valueOf(source.get("id"));
         String path="load/sut-metrics/sources/"+sourceId+".yaml";
-        Map<String,String> current=runtime.changeSetPublisher.currentRevisions(ChangeSetPublisher.PACKAGE_SOURCE,"owner",actor,false);
-        Map<String,Object> staged=runtime.changeSetPublisher.stage(ChangeSetPublisher.PACKAGE_SOURCE,"owner",actor,false,
-                current.get("baseSourceRevision"),current.get("registryRevision"),List.of(ChangeSetPublisher.OperationInput.replace(
-                        path,(ServerRuntime.JSON.writeValueAsString(source)+"\n").getBytes(StandardCharsets.UTF_8))),requestId);
-        String changeSetId=String.valueOf(staged.get("changeSetId"));
-        runtime.changeSetPublisher.validate(ChangeSetPublisher.PACKAGE_SOURCE,"owner",actor,false,changeSetId,requestId);
-        runtime.changeSetPublisher.review(ChangeSetPublisher.PACKAGE_SOURCE,"owner",actor,false,changeSetId,requestId);
-        Map<String,Object> publication=runtime.changeSetPublisher.publish(ChangeSetPublisher.PACKAGE_SOURCE,"owner",actor,false,changeSetId,requestId);
-        runtime.notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,"owner",publication,requestId);
-        return String.valueOf(publication.get("revision"));
+        Path configuredRoot=runtime.packageRegistry.snapshot().packages.get("owner");
+        if(configuredRoot==null)throw new AssertionError("The fixture Package must remain registered.");
+        Path configuredFile=configuredRoot.resolve(path);
+        Files.createDirectories(configuredFile.getParent());
+        Files.writeString(configuredFile,ServerRuntime.JSON.writeValueAsString(source)+"\n");
+        runtime.packageRoot("owner");
     }
     private static SutMetricsService.BusinessCallContext packageCallContext(ServerRuntime runtime,String packageId,
                                                                             Path packageRoot,String environment) throws Exception {
@@ -979,11 +946,9 @@ class ServerRuntimeJobReplayTest {
         return Map.of();
     }
 
-    @Test void acceptedRunningAndQueuedJobsKeepPackageAndConfigAWhileNewJobUsesB() throws Exception {
+    @Test void acceptedRunningAndQueuedJobsKeepPackagePinnedAcrossSourceRefresh() throws Exception {
         Fixture fixture=fixture();String runningId,queuedId,newId;Path packageA,configA,packageB,configB;
-        Path runtimeConfig=temp.resolve("unified-runtime/config/config.yaml");
         Path template=fixture.root.resolve("templates/SNAPSHOT/template.yaml");
-        String configSourceA=Files.readString(runtimeConfig);
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
             JsonNode loadScenario=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion","att-load/v1.6","workloads",List.of(
@@ -1009,30 +974,23 @@ class ServerRuntimeJobReplayTest {
             assertAcceptedFileClosure(runtime.jobRecord(queuedId));
 
             Path retainedFile=packageA.resolve("files/value.txt");
-            Path retainedConfig= configA;
             Files.setPosixFilePermissions(retainedFile,java.util.EnumSet.of(
                     java.nio.file.attribute.PosixFilePermission.OWNER_READ,
                     java.nio.file.attribute.PosixFilePermission.OWNER_WRITE));
-            Files.setPosixFilePermissions(retainedConfig,java.util.EnumSet.of(
-                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
-                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE));
             Files.writeString(retainedFile,"&{owner-mutated-after-acceptance}");
-            Files.writeString(retainedConfig,"owner-mutated-after-acceptance");
 
             Files.writeString(template,"schemaVersion: att-template/v3.6\nname: SNAPSHOT\ndescription: Package B assertion fixture\nactions:\n  show: {type: log, message: '&{../../files/value.txt}'}\n");
             Files.writeString(fixture.root.resolve("files/value.txt"),"new-B");
-            activateCentralConfig(runtime,configSourceA+"\n# central Config B\n");
+            runtime.packageRoot("p");
             Map<String,Object> newDraft=runtime.createRunDraft(runDefinition,"alice");
             newId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(newDraft.get("draftId"))),"alice","alice").get("jobId"));
             Job newJob=runtime.jobs.get(newId);assertNotNull(newJob);
             packageB=Path.of(newJob.request.packageRoot);configB=Path.of(newJob.request.config);
-            assertNotEquals(packageA,packageB);assertNotEquals(configA,configB);
+            assertNotEquals(packageA,packageB);assertEquals(configA,configB);
             assertTrue(Files.readString(packageA.resolve("templates/SNAPSHOT/template.yaml")).contains("files/value.txt"));
             assertEquals("&{owner-mutated-after-acceptance}",Files.readString(packageA.resolve("files/value.txt")));
-            assertTrue(Files.readString(configA).contains("owner-mutated-after-acceptance"));
             assertTrue(Files.readString(packageB.resolve("templates/SNAPSHOT/template.yaml")).contains("type: log"));
             assertEquals("new-B",Files.readString(packageB.resolve("files/value.txt")));
-            assertTrue(Files.readString(configB).contains("central Config B"));
 
             await(runtime,runningId);await(runtime,queuedId);await(runtime,newId);
             assertEquals("PASS",runtime.jobRecord(runningId).get("status"),runtime.resultRecord(runningId).toString());
@@ -1050,7 +1008,7 @@ class ServerRuntimeJobReplayTest {
             assertEquals(sourceRevision(runtime,runningId,"businessSource"),sourceRevision(runtime,queuedId,"businessSource"));
             assertEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,queuedId,"configSource"));
             assertNotEquals(sourceRevision(runtime,runningId,"businessSource"),sourceRevision(runtime,newId,"businessSource"));
-            assertNotEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,newId,"configSource"));
+            assertEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,newId,"configSource"));
         }
         try(ServerRuntime restarted=fixture.open()) {
             assertEquals(true,restarted.jobRecord(runningId).get("sourceSnapshotAvailable"));
@@ -1070,18 +1028,15 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
-    @Test void sharedEditorPublishLeavesAcceptedJobsAndSchedulesPinnedWithoutElevatingRights() throws Exception {
+    @Test void acceptedJobsAndSchedulesStayPinnedAcrossPackageSourceRefresh() throws Exception {
         assumeSourceSnapshotIsolationAvailable();
         Fixture fixture=fixture();
-        grantTrustedEditors(fixture,"p",List.of("alice","bob","admin"));
-        // Release gate must stay outside /tmp: Linux Workers overlay /tmp with a private tmpfs, but
-        // host paths elsewhere remain readable through the sandbox's read-only root bind. The ready
-        // marker is written under ATT_CASE_OUTPUT_DIR (the only writable bind for Tool descendants).
-        Path holdDirectory=Files.createDirectories(Path.of("target/shared-editor-hold-"+UUID.randomUUID())).toAbsolutePath().normalize();
+        Path holdDirectory=Files.createDirectories(Path.of("target/shared-refresh-hold-"+UUID.randomUUID())
+                .toAbsolutePath().normalize());
         Path releaseGate=holdDirectory.resolve("release.go");
         Path holdScript=holdDirectory.resolve("hold.sh");
         Files.writeString(holdScript,"#!/bin/bash\nset -eu\nrelease=\"$1\"\n"
-                +"touch \"$ATT_CASE_OUTPUT_DIR/shared-editor-ready\"\ndeadline=$((SECONDS+120))\n"
+                +"touch \"$ATT_CASE_OUTPUT_DIR/shared-refresh-ready\"\ndeadline=$((SECONDS+120))\n"
                 +"while [ ! -f \"$release\" ]; do\n"
                 +"  if [ \"$SECONDS\" -ge \"$deadline\" ]; then echo \"hold fence timed out\" >&2; exit 1; fi\n"
                 +"  sleep 0.05\ndone\necho released\n");
@@ -1091,10 +1046,9 @@ class ServerRuntimeJobReplayTest {
                         +"command: ["+ServerRuntimeTestSupport.yaml(holdScript)+", "
                         +ServerRuntimeTestSupport.yaml(releaseGate)+"]\n"
                         +"stdoutFormat: text\ntimeoutMs: 130000\narguments: {}\n");
-        // Hold first, then log the accepted Package file so RUNNING evidence proves pre-publish bytes.
         Files.writeString(Files.createDirectories(fixture.root.resolve("templates/HOLD_THEN_LOG")).resolve("template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: HOLD_THEN_LOG\n"
-                        +"description: Hold across publish then log the pinned files/value.txt\nactions:\n"
+                        +"description: Hold across Package refresh then log the pinned files/value.txt\nactions:\n"
                         +"  hold:\n    type: tool\n    call: '#{hold()}'\n    timeoutMs: 130000\n"
                         +"  show: {type: log, message: '&{../../files/value.txt}'}\n");
         String runningId,queuedId,newId,scheduleId,pinnedScheduleRevision;
@@ -1102,103 +1056,82 @@ class ServerRuntimeJobReplayTest {
         try(ServerRuntime runtime=fixture.open()) {
             try {
                 users(runtime);
-                runtime.store.createAuthUser("carol","Carol","unused","USER","csrf");
-                runtime.store.createAuthUser("admin","Admin","unused","ADMIN","csrf");
+                var runDefinition=ServerRuntime.JSON.createObjectNode();
+                runDefinition.put("schemaVersion",RunDefinition.VERSION);
+                runDefinition.put("executionType","run");
+                runDefinition.put("packageId","p");
+                runDefinition.put("environment","SIT");
+                runDefinition.putObject("options").put("debug",true);
+                runDefinition.putObject("target").put("type","template").put("id","SNAPSHOT");
+                runDefinition.putObject("input");
 
-                assertTrue(runtime.canEditPackageContent("p","alice"),
-                        "A trusted editor assignment grants Package source authoring to an active USER");
-                assertTrue(runtime.canEditPackageContent("p","bob"));
-                assertFalse(runtime.canEditPackageContent("p","carol"),
-                        "An active USER without a Package assignment remains non-editor");
-                assertFalse(runtime.canEditPackageContent("p","admin"),
-                        "Listing an ADMIN login under editors does not grant Package USER authoring");
-                assertTrue(runtime.isActiveUserOperator("alice"));
-                assertTrue(runtime.isActiveUserOperator("carol"));
-                assertFalse(runtime.isActiveUserOperator("admin"),
-                        "Package editor grants do not convert ADMIN into an operational USER");
-
-                var runDefinition=ServerRuntime.JSON.createObjectNode();runDefinition.put("schemaVersion",RunDefinition.VERSION);runDefinition.put("executionType","run");runDefinition.put("packageId","p");runDefinition.put("environment","SIT");
-                runDefinition.putObject("options").put("debug",true);runDefinition.putObject("target").put("type","template").put("id","SNAPSHOT");runDefinition.putObject("input");
                 Map<String,Object> scheduleDraft=runtime.createRunDraft(runDefinition,"alice");
                 LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
-                        "name","Shared editor schedule","executionType","run","packageId","p","environment","SIT",
+                        "name","Package refresh schedule","executionType","run","packageId","p","environment","SIT",
                         "draftId",scheduleDraft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",true)),"alice");
-                scheduleId=schedule.id;pinnedScheduleRevision=schedule.expectedRevisionDigest;
+                scheduleId=schedule.id;
+                pinnedScheduleRevision=schedule.expectedRevisionDigest;
                 assertNotNull(pinnedScheduleRevision);
 
-                Map<String,String> current=runtime.changeSetPublisher.currentRevisions(ChangeSetPublisher.PACKAGE_SOURCE,"p","bob",false);
-                Map<String,Object> staged=runtime.changeSetPublisher.stage(ChangeSetPublisher.PACKAGE_SOURCE,"p","bob",false,
-                        current.get("baseSourceRevision"),current.get("registryRevision"),
-                        List.of(ChangeSetPublisher.OperationInput.replace("files/value.txt","shared-editor-B\n".getBytes(StandardCharsets.UTF_8))),
-                        "shared-editor-publish");
-                String changeSetId=String.valueOf(staged.get("changeSetId"));
-                runtime.changeSetPublisher.validate(ChangeSetPublisher.PACKAGE_SOURCE,"p","bob",false,changeSetId,"shared-editor-publish");
-                runtime.changeSetPublisher.review(ChangeSetPublisher.PACKAGE_SOURCE,"p","bob",false,changeSetId,"shared-editor-publish");
-
-                // Duration only bounds new admissions. The in-flight hold Action keeps the Job
-                // RUNNING until the test writes the release gate; the log Action then reads the pin.
                 JsonNode loadScenario=ServerRuntime.JSON.valueToTree(Map.of(
                         "schemaVersion","att-load/v1.6",
                         "evidence",Map.of("mode","all"),
-                        "workloads",List.of(
-                        Map.of("id","hold-shared","target",Map.of("type","template","id","HOLD_THEN_LOG"),
+                        "workloads",List.of(Map.of("id","hold-shared","target",Map.of("type","template","id","HOLD_THEN_LOG"),
                                 "load",Map.of("users",1,"duration","1s")))));
-                var loadInput=ServerRuntime.JSON.createObjectNode();loadInput.put("packageId","p");loadInput.put("environment","SIT");loadInput.set("scenario",loadScenario);
+                var loadInput=ServerRuntime.JSON.createObjectNode();
+                loadInput.put("packageId","p");
+                loadInput.put("environment","SIT");
+                loadInput.set("scenario",loadScenario);
                 Map<String,Object> loadDraft=runtime.createAdvancedLoadDraft(loadInput,"alice");
-                runningId=String.valueOf(runtime.submitAdvancedLoadDraft(submit(String.valueOf(loadDraft.get("draftId"))),"alice").get("jobId"));
+                runningId=String.valueOf(runtime.submitAdvancedLoadDraft(
+                        submit(String.valueOf(loadDraft.get("draftId"))),"alice").get("jobId"));
                 awaitRunning(runtime,runningId);
-                awaitOutputMarker(runtime.outputDirectoryForJob(runningId),"shared-editor-ready",
-                        "Hold Tool did not enter the fence before publish");
-                Job running=runtime.jobs.get(runningId);assertNotNull(running);
-                packageA=Path.of(running.request.packageRoot);configA=Path.of(running.request.config);
+                awaitOutputMarker(runtime.outputDirectoryForJob(runningId),"shared-refresh-ready",
+                        "Hold Tool did not enter the fence before Package refresh");
+
+                Job running=runtime.jobs.get(runningId);
+                assertNotNull(running);
+                packageA=Path.of(running.request.packageRoot);
+                configA=Path.of(running.request.config);
                 String runningPackageRevision=sourceRevision(runtime,runningId,"packageSourceRevision");
                 String runningBusinessRevision=sourceRevision(runtime,runningId,"businessSource");
-                String runningExecutionRevision=sourceRevision(runtime,runningId,"executionRevisionDigest");
+                String runningConfigRevision=sourceRevision(runtime,runningId,"configSource");
 
                 Map<String,Object> queuedDraft=runtime.createRunDraft(runDefinition,"alice");
-                queuedId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(queuedDraft.get("draftId"))),"alice","alice").get("jobId"));
+                queuedId=String.valueOf(runtime.submitRunDraft(
+                        submit(String.valueOf(queuedDraft.get("draftId"))),"alice","alice").get("jobId"));
                 assertEquals("QUEUED",runtime.jobs.get(queuedId).status);
                 assertEquals(packageA,Path.of(runtime.jobs.get(queuedId).request.packageRoot));
                 assertEquals(configA,Path.of(runtime.jobs.get(queuedId).request.config));
                 assertEquals(runningPackageRevision,sourceRevision(runtime,queuedId,"packageSourceRevision"));
 
+                Files.writeString(fixture.root.resolve("files/value.txt"),"package-refresh-B\n");
+                runtime.packageRoot("p");
+                assertEquals("package-refresh-B\n",Files.readString(fixture.root.resolve("files/value.txt")));
                 assertEquals("RUNNING",runtime.jobs.get(runningId).status,
-                        "The hold Tool must keep the LOAD running until the test publishes");
+                        "Refreshing the registered Package must not wait for the held LOAD.");
                 assertEquals("QUEUED",runtime.jobs.get(queuedId).status,
-                        "The hold Tool must keep the RUN queued until the test publishes");
-                Map<String,Object> publication=runtime.changeSetPublisher.publish(ChangeSetPublisher.PACKAGE_SOURCE,"p","bob",false,changeSetId,"shared-editor-publish");
-                runtime.notifySourcePublished(ChangeSetPublisher.PACKAGE_SOURCE,"p",publication,"shared-editor-publish");
-                assertEquals("shared-editor-B\n",Files.readString(fixture.root.resolve("files/value.txt")));
-                assertEquals("RUNNING",runtime.jobs.get(runningId).status,
-                        "Shared-editor publish must not wait for the held LOAD to finish");
-                assertEquals("QUEUED",runtime.jobs.get(queuedId).status,
-                        "Shared-editor publish must not admit the queued RUN early");
+                        "Refreshing the Package must not admit the queued RUN early.");
 
-                assertEquals(packageA,Path.of(runtime.jobs.get(runningId).request.packageRoot),
-                        "An accepted running Job keeps its pinned Package root after a shared-editor publish");
+                assertEquals(packageA,Path.of(runtime.jobs.get(runningId).request.packageRoot));
                 assertEquals(configA,Path.of(runtime.jobs.get(runningId).request.config));
-                assertEquals(packageA,Path.of(runtime.jobs.get(queuedId).request.packageRoot),
-                        "An accepted queued Job keeps its pinned Package root after a shared-editor publish");
+                assertEquals(packageA,Path.of(runtime.jobs.get(queuedId).request.packageRoot));
+                assertEquals(configA,Path.of(runtime.jobs.get(queuedId).request.config));
                 assertEquals(runningPackageRevision,sourceRevision(runtime,runningId,"packageSourceRevision"));
                 assertEquals(runningBusinessRevision,sourceRevision(runtime,runningId,"businessSource"));
-                assertEquals(runningExecutionRevision,sourceRevision(runtime,runningId,"executionRevisionDigest"));
+                assertEquals(runningConfigRevision,sourceRevision(runtime,runningId,"configSource"));
                 assertEquals(runningPackageRevision,sourceRevision(runtime,queuedId,"packageSourceRevision"));
-                LoadSchedule afterPublish=runtime.loadSchedule(scheduleId);
-                assertEquals(pinnedScheduleRevision,afterPublish.expectedRevisionDigest,
-                        "Shared-editor publication must not rewrite a Schedule's pinned expected revision");
-                assertEquals("package-revision-changed",afterPublish.sourceStatus);
+
+                LoadSchedule afterRefresh=runtime.loadSchedule(scheduleId);
+                assertEquals(pinnedScheduleRevision,afterRefresh.expectedRevisionDigest,
+                        "A Package refresh must not rewrite a Schedule's pinned expected revision.");
+                assertEquals("package-revision-changed",afterRefresh.sourceStatus);
                 Map<String,Object> blockedSchedule=runtime.triggerLoadSchedule(scheduleId,"alice");
                 assertEquals("package-revision-changed",blockedSchedule.get("reason"));
                 assertNull(blockedSchedule.get("jobId"));
                 assertEquals(pinnedScheduleRevision,runtime.loadSchedule(scheduleId).expectedRevisionDigest);
-
-                assertThrows(ChangeSetPublisher.Denied.class,()->runtime.changeSetPublisher.currentRevisions(
-                        ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,"bob",false),
-                        "A Package editor grant does not imply CENTRAL_RUNTIME_CONFIG or SYSTEM_SETTINGS_WRITE");
-
                 assertEquals("once",Files.readString(packageA.resolve("files/value.txt")).trim(),
-                        "Pinned accepted Job trees must not observe the shared-editor publication bytes");
-                assertTrue(Files.readString(packageA.resolve("templates/HOLD_THEN_LOG/template.yaml")).contains("files/value.txt"));
+                        "Accepted Jobs retain their original Package bytes.");
 
                 Files.writeString(releaseGate,"go");
                 await(runtime,runningId);
@@ -1206,34 +1139,32 @@ class ServerRuntimeJobReplayTest {
                 JsonNode runningResult=(JsonNode)runtime.resultRecord(runningId).get("result");
                 assertTrue(runningResult.path("summary").path("metrics").path("completed").asLong()>0,
                         "The held LOAD must complete at least one iteration after release: "+runningResult);
-                // Capture LOAD case.log before archive cleanup; progress events omit Action log text.
                 String runningCaseLogText=awaitCaseLogText(runtime,runningId);
-                assertTrue(runningCaseLogText.contains("once"),
-                        "The running LOAD must log the pre-publish Package file after the hold releases: "+runningCaseLogText);
-                assertFalse(runningCaseLogText.contains("shared-editor-B"),
-                        "The running LOAD must keep its pre-publish Package bytes: "+runningCaseLogText);
+                assertTrue(runningCaseLogText.contains("once"),runningCaseLogText);
+                assertFalse(runningCaseLogText.contains("package-refresh-B"),runningCaseLogText);
 
                 await(runtime,queuedId);
                 assertEquals("PASS",runtime.jobRecord(queuedId).get("status"),runtime.resultRecord(queuedId).toString());
                 Path jobsDirectory=ServerConfig.load(fixture.server).dataDir.resolve("jobs");
                 String queuedEvents=Files.readString(jobsDirectory.resolve(queuedId).resolve("events.jsonl"));
                 assertTrue(queuedEvents.contains("once"),queuedEvents);
-                assertFalse(queuedEvents.contains("shared-editor-B"),"The queued RUN must keep its pre-publish Package bytes");
+                assertFalse(queuedEvents.contains("package-refresh-B"),queuedEvents);
 
-                Map<String,Object> newDraft=runtime.createRunDraft(runDefinition,"carol");
-                newId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(newDraft.get("draftId"))),"carol","carol").get("jobId"));
-                Job newJob=runtime.jobs.get(newId);assertNotNull(newJob);
+                Map<String,Object> newDraft=runtime.createRunDraft(runDefinition,"alice");
+                newId=String.valueOf(runtime.submitRunDraft(
+                        submit(String.valueOf(newDraft.get("draftId"))),"alice","alice").get("jobId"));
+                Job newJob=runtime.jobs.get(newId);
+                assertNotNull(newJob);
                 packageB=Path.of(newJob.request.packageRoot);
-                assertNotEquals(packageA,packageB,"A Job admitted after shared-editor publish uses the new Package revision");
-                assertEquals("shared-editor-B\n",Files.readString(packageB.resolve("files/value.txt")));
+                assertNotEquals(packageA,packageB,"A Job admitted after refresh must use the current Package revision.");
+                assertEquals(configA,Path.of(newJob.request.config),"The Package refresh must not silently replace Central Config.");
+                assertEquals("package-refresh-B\n",Files.readString(packageB.resolve("files/value.txt")));
                 await(runtime,newId);
                 assertEquals("PASS",runtime.jobRecord(newId).get("status"),runtime.resultRecord(newId).toString());
                 String newEvents=Files.readString(jobsDirectory.resolve(newId).resolve("events.jsonl"));
-                assertTrue(newEvents.contains("shared-editor-B"),newEvents);
+                assertTrue(newEvents.contains("package-refresh-B"),newEvents);
                 assertEquals(pinnedScheduleRevision,runtime.loadSchedule(scheduleId).expectedRevisionDigest);
             } finally {
-                // Release before ServerRuntime.close() so a failed assertion does not leave the Worker
-                // blocked on the fence during shutdown.
                 Files.writeString(releaseGate,"go");
             }
         }
@@ -1284,20 +1215,6 @@ class ServerRuntimeJobReplayTest {
             return paths.filter(path->"case.log".equals(path.getFileName().toString())&&Files.isRegularFile(path))
                     .findFirst().orElse(null);
         }
-    }
-
-    private static void grantTrustedEditors(Fixture fixture,String packageId,List<String> editors) throws Exception {
-        if(!"p".equals(packageId)&&!"owner".equals(packageId))
-            fail("This fixture helper only rewrites the known Package entries");
-        Path root="owner".equals(packageId)?fixture.ownerRoot:fixture.root;
-        String configured=Files.readString(fixture.server);
-        String pathLiteral=ServerRuntimeTestSupport.yaml(root);
-        String old="    "+packageId+": "+pathLiteral+"\n";
-        assertTrue(configured.contains(old),"Missing Package entry to rewrite as an editors object:\n"+configured);
-        String rewritten=configured.replace(old,"    "+packageId+":\n      path: "+pathLiteral+"\n      editors: ["
-                +String.join(", ",editors)+"]\n");
-        assertNotEquals(configured,rewritten);
-        Files.writeString(fixture.server,rewritten);
     }
 
     @Test void acceptedLoadSurvivesPackageRepointRemovalAndSelectedScenarioTestdataDeletion() throws Exception {
@@ -1527,6 +1444,36 @@ class ServerRuntimeJobReplayTest {
         assertEquals(executionRevision,job.request.configurationProvenance.get("executionRevisionDigest"));
         assertEquals(executionRevision,job.request.configurationProvenance.get("packageRevision"),
                 "The legacy configuration alias remains consistent with the execution identity");
+    }
+
+    @Test void managedCutoverKeepsExistingScheduleAndJobSourcesReadable() throws Exception {
+        Fixture fixture=fixture();
+        String scheduleId,jobId;
+        Path original;
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            original=runtime.packageRoot("p");
+            LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
+                    "name","Existing schedule","executionType","load","packageId","p","environment","SIT",
+                    "scenario","load/smoke.yaml","timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
+            scheduleId=schedule.id;
+            Map<String,Object> occurrence=runtime.triggerLoadSchedule(scheduleId,"alice");
+            assertEquals("submitted",occurrence.get("status"),occurrence.toString());
+            jobId=String.valueOf(occurrence.get("jobId"));
+            await(runtime,jobId);
+            assertEquals("PASS",runtime.jobRecord(jobId).get("status"));
+            Files.writeString(fixture.root.resolve("load/smoke.yaml"),"# later edit\n",java.nio.file.StandardOpenOption.APPEND);
+            assertNotEquals(original,runtime.packageRoot("p"));
+        }
+        Files.writeString(fixture.server,Files.readString(fixture.server).replace("server:\n",
+                "server:\n  managedSourceDispatch: {enabled: true, packageIds: [p]}\n"));
+        try(ServerRuntime restarted=fixture.open()) {
+            assertTrue(restarted.config.managedSourceDispatch.allows("p"));
+            assertTrue(Files.isRegularFile(original.resolve("load/smoke.yaml")));
+            assertEquals(true,restarted.loadScheduleView(restarted.loadSchedule(scheduleId),"alice").get("sourceSnapshotAvailable"));
+            assertEquals(true,restarted.jobRecord(jobId).get("sourceSnapshotAvailable"));
+            assertEquals("PASS",restarted.jobRecord(jobId).get("status"));
+        }
     }
 
     @Test void schedulePoliciesPreserveSourceAndAllowStaleMetadataEditsAcrossRestart() throws Exception {
@@ -1957,73 +1904,6 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
-    @Test void historicalJobReplayRemainsOperationalWhenLegacySourceEditingFlagIsTrue() throws Exception {
-        Fixture fixture=fixture();
-        Files.writeString(fixture.root.resolve("load/smoke.yaml"),replayScenarioYaml());
-        try(ServerRuntime runtime=fixture.open()) {
-            users(runtime);
-            runtime.store.createAuthUser("admin","Admin","unused","ADMIN","csrf");
-            String original=seedHistoricalReplayJob(runtime,"J0000000000000794");
-            assertTrue(runtime.config.packageConfiguration.sourceEditingEnabled);
-            assertFalse(runtime.canEditPackageContent("p","alice"),"Job replay access does not grant Package source editing");
-            assertHistoricalReplayOperatorRoutes(runtime,original);
-        }
-    }
-
-    @Test void historicalJobReplayRemainsOperationalWhenLegacySourceEditingFlagIsFalse() throws Exception {
-        Fixture fixture=fixture(null,false);
-        Files.writeString(fixture.root.resolve("load/smoke.yaml"),replayScenarioYaml());
-        try(ServerRuntime runtime=fixture.open()) {
-            users(runtime);
-            runtime.store.createAuthUser("admin","Admin","unused","ADMIN","csrf");
-            String original=seedHistoricalReplayJob(runtime,"J0000000000000795");
-            assertFalse(runtime.config.packageConfiguration.sourceEditingEnabled);
-            assertFalse(runtime.canEditPackageContent("p","alice"));
-            assertHistoricalReplayOperatorRoutes(runtime,original);
-        }
-    }
-
-    private String seedHistoricalReplayJob(ServerRuntime runtime,String id) throws Exception {
-        var definition=ServerRuntime.JSON.createObjectNode();definition.put("executionType","load");
-        definition.put("packageId","p");definition.put("environment","SIT");
-        definition.set("scenario",ServerRuntime.JSON.readTree(replayScenarioJson()));
-        Job job=new Job(id,"load","p","alice",new WorkerRequest(),new JobEvents(temp.resolve(id+".jsonl"),100));
-        job.executionSpec=new JobExecutionSpec(definition,"a".repeat(64),"load/smoke.yaml").json();
-        job.submittedBy="alice";job.executionPrincipal="alice";job.status="PASS";job.finishedAt=Instant.now();
-        job.resultJson=ServerRuntime.JSON.writeValueAsString(Map.of("status","PASS","exitCode",0));
-        runtime.store.insert(job,"{}");runtime.store.update(job);
-        return id;
-    }
-
-    private static void assertHistoricalReplayOperatorRoutes(ServerRuntime runtime,String original) throws Exception {
-        Map<String,Object> ownerReplay=apiRequest(runtime,"GET","/jobs/"+original+"/replay","alice",Map.of());
-        assertEquals(200,ownerReplay.get("status"));
-        assertTrue(ServerRuntime.JSON.valueToTree(ownerReplay.get("body")).path("available").asBoolean());
-        Map<String,Object> otherOperatorReplay=apiRequest(runtime,"GET","/jobs/"+original+"/replay","bob",Map.of());
-        assertEquals(200,otherOperatorReplay.get("status"),"Any active operational USER can use retained Job replay");
-        assertTrue(ServerRuntime.JSON.valueToTree(otherOperatorReplay.get("body")).path("available").asBoolean());
-        assertApiError(apiRequest(runtime,"GET","/jobs/"+original+"/replay","admin",Map.of()),403,"ATT-SERVER-OPERATIONS-REQUIRED");
-        Map<String,Object> ownerDraft=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","current"));
-        assertEquals(201,ownerDraft.get("status"),ownerDraft.toString());
-        assertEquals(original,ServerRuntime.JSON.valueToTree(ownerDraft.get("body")).path("sourceJobId").asText());
-        String draftRef=ServerRuntime.JSON.valueToTree(ownerDraft.get("body")).path("draftRef").asText();
-        assertEquals(200,apiRequest(runtime,"GET","/jobs/"+original+"/replay-draft/"+draftRef,"alice",Map.of()).get("status"));
-        assertApiError(apiRequest(runtime,"GET","/jobs/"+original+"/replay-draft/"+draftRef,"bob",Map.of()),404,"ATT-SERVER-NOT-FOUND");
-        assertApiError(apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","admin",Map.of("sourcePolicy","current")),403,"ATT-SERVER-OPERATIONS-REQUIRED");
-    }
-
-    private static String replayScenarioYaml() {
-        return "schemaVersion: att-load/v1.9\nload: {warmup: 0ms, rampUp: 0ms, duration: 1s, rampDown: 0ms}\n"
-                +"workloads:\n  - id: smoke-a\n    target: {type: template, id: SIMPLE}\n    load: {users: 1}\n"
-                +"thresholds: {minThroughput: '>= 0/s'}\nevidence: {mode: metrics, maxSamples: 10}\n";
-    }
-
-    private static String replayScenarioJson() throws Exception {
-        return "{\"schemaVersion\":\"att-load/v1.9\",\"load\":{\"warmup\":\"0ms\",\"rampUp\":\"0ms\",\"duration\":\"1s\",\"rampDown\":\"0ms\"},"
-                +"\"workloads\":[{\"id\":\"smoke-a\",\"target\":{\"type\":\"template\",\"id\":\"SIMPLE\"},\"load\":{\"users\":1}}],"
-                +"\"thresholds\":{\"minThroughput\":\">= 0/s\"},\"evidence\":{\"mode\":\"metrics\",\"maxSamples\":10}}";
-    }
-
     @Test void packageBackedReplayEnforcesScheduledLimits() throws Exception {
         Fixture fixture=fixture();
         Files.writeString(fixture.root.resolve("load/replay-limits.yaml"),"schemaVersion: att-load/v1.9\n"
@@ -2122,31 +2002,6 @@ class ServerRuntimeJobReplayTest {
             }
             assertThrows(ServerRuntime.DraftCapacityException.class,()->runtime.createJobReplayDraft(original,"alice",ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","current"))));
             assertApiError(apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","current")),429,"ATT-SERVER-DRAFT-CAPACITY");
-        }
-    }
-
-    @Test void packageDefaultEnvironmentStaysActiveWhenBreakingCentralConfigChangeIsRejected() throws Exception {
-        Fixture fixture=fixture();String original;
-        Path packageYaml=fixture.root.resolve("package.yaml");Files.writeString(packageYaml,"schemaVersion: att-package/v1\ndefaultEnvironment: UAT\n");
-        Path runtimeConfig=fixture.server.getParent().resolve("unified-runtime/config/config.yaml");
-        try(ServerRuntime runtime=fixture.open()) {
-            users(runtime);var definition=ServerRuntime.JSON.createObjectNode();definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");definition.put("packageId","p");
-            definition.putObject("target").put("type","template").put("id","SIMPLE");definition.putObject("input");definition.putObject("options").put("debug",false);
-            Map<String,Object> validated=runtime.createRunDraft(definition,"alice");
-            original=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(validated.get("draftId"))),"alice","alice").get("jobId"));await(runtime,original);
-            Map<String,String> stored=runtime.store.executionSpec(original);JobExecutionSpec spec=JobExecutionSpec.parse(stored.get("spec"));
-            assertEquals("package",spec.configuration().get("environmentOrigin"));assertEquals("UAT",spec.configuration().get("environment"));
-            assertEquals("UAT",runtime.jobRecord(original).get("environment"));
-            assertEquals("UAT",runtime.store.get(original).get("environment"));
-            assertEquals(1L,runtime.store.queryJobs(JobQuery.parse(Map.of("packageId","p","environment","UAT"),"alice")).get("total"));
-            assertEquals(0L,runtime.store.queryJobs(JobQuery.parse(Map.of("environment","SIT"),"alice")).get("total"));
-            String config=Files.readString(runtimeConfig);
-            ChangeSetPublisher.Conflict rejected=assertThrows(ChangeSetPublisher.Conflict.class,
-                    ()->activateCentralConfig(runtime,config.replace("environments: {SIT: {}, UAT: {}}","environments: {SIT: {}}")));
-            assertEquals("ATT-CONFIG-IMPACT-STALE",rejected.code);
-            assertTrue(Files.readString(activeCentralConfig(runtime)).contains("UAT"),
-                    "A rejected central Config candidate must leave the active Environment available to the pinned Package");
-            assertEquals("UAT",runtime.jobRecord(original).get("environment"));
         }
     }
 
@@ -2391,7 +2246,7 @@ class ServerRuntimeJobReplayTest {
             assertEquals("up",ServerRuntime.JSON.valueToTree(runtime.sutMetrics.snapshotForExecution(rerunId)).path("queries").get(0).path("query").asText());
 
             Map<String,Object> changed=withQuery(metricSource,"down");
-            publishPackageMetricSource(runtime,changed);
+            refreshPackageMetricSource(runtime,changed);
             String current=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
                     "packageId","owner","scenario","load/smoke.yaml")),"alice").get("jobId"));
             await(runtime,current);
@@ -2403,39 +2258,32 @@ class ServerRuntimeJobReplayTest {
                     "Editing the Package Metric Source must not rewrite the rerun's pinned Job evidence.");
         }
     }
-    @Test void businessMetricCallsFailClosedWhenPinnedPackageOrRuntimeConfigChangesAfterAdmission() throws Exception {
+    @Test void businessMetricCallsFailClosedWhenPinnedPackageChangesAfterAdmission() throws Exception {
         Fixture fixture=fixture();
         String scenario="schemaVersion: att-load/v1.9\nworkloads:\n  - id: smoke\n    target: {type: template, id: SIMPLE}\n    load: {users: 1, duration: 5s}\n"
                 +"observability:\n  schemaVersion: att-load-observability/v1\n  collections:\n    - profile: business-tool\n      scope: job\n  collection: {mode: post-run, before: 1m, after: 1s, step: 15s}\n  livePreview: {enabled: false}\n";
         Files.writeString(fixture.ownerRoot.resolve("load/smoke.yaml"),scenario);
+        writeSutMetricsConfig(fixture,false,packageToolMetricSource(),packageToolProfile());
         Path changedPackageFile=fixture.ownerRoot.resolve("templates/BAD/template.yaml");
-        Path runtimeConfig=writeSutMetricsConfig(fixture,false,packageToolMetricSource(),packageToolProfile());
         String originalTemplate=Files.readString(changedPackageFile);
-        String originalConfig=Files.readString(runtimeConfig);
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
-            for(String revisionChange:List.of("runtime-config","package")) {
-                activateCentralConfig(runtime,originalConfig);
-                Files.writeString(changedPackageFile,originalTemplate);
-                String id=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
-                        "packageId","owner","scenario","load/smoke.yaml")),"alice").get("jobId"));
-                awaitRunning(runtime,id);
-                if("runtime-config".equals(revisionChange)) {
-                    activateCentralConfig(runtime,originalConfig+"# changed after LOAD admission\n");
-                } else Files.writeString(changedPackageFile,originalTemplate+"# changed after LOAD admission\n");
-                await(runtime,id);
-                Map<String,Object> manifest=awaitSutMetrics(runtime,id);
-                String expectedCode="runtime-config".equals(revisionChange)?"BUSINESS_CALL_CONFIG_CHANGED":"BUSINESS_CALL_PACKAGE_CHANGED";
-                assertTrue(((List<?>)manifest.get("diagnostics")).stream().anyMatch(item->expectedCode.equals(((Map<?,?>)item).get("code"))),
-                        revisionChange+": "+manifest.toString());
-                Map<?,?> file=(Map<?,?>)((List<?>)manifest.get("files")).get(0);
-                Map<?,?> sidecar=ServerRuntime.JSON.readValue(Files.readAllBytes(runtime.config.dataDir.resolve("jobs").resolve(id)
-                        .resolve("sut-metrics").resolve(String.valueOf(file.get("path")))),Map.class);
-                assertEquals("NOT_EVALUATED",sidecar.get("queryStatus"),"Changed admitted revisions must not substitute current source silently.");
-                assertEquals(0,sidecar.get("callCount"));
-            }
+            String id=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","owner","scenario","load/smoke.yaml")),"alice").get("jobId"));
+            awaitRunning(runtime,id);
+            Files.writeString(changedPackageFile,originalTemplate+"# changed after LOAD admission\n");
+            runtime.packageRoot("owner");
+            await(runtime,id);
+            Map<String,Object> manifest=awaitSutMetrics(runtime,id);
+            assertTrue(((List<?>)manifest.get("diagnostics")).stream()
+                    .anyMatch(item->"BUSINESS_CALL_PACKAGE_CHANGED".equals(((Map<?,?>)item).get("code"))),manifest.toString());
+            Map<?,?> file=(Map<?,?>)((List<?>)manifest.get("files")).get(0);
+            Map<?,?> sidecar=ServerRuntime.JSON.readValue(Files.readAllBytes(runtime.config.dataDir.resolve("jobs").resolve(id)
+                    .resolve("sut-metrics").resolve(String.valueOf(file.get("path")))),Map.class);
+            assertEquals("NOT_EVALUATED",sidecar.get("queryStatus"),
+                    "A changed admitted Package revision must not substitute current source silently.");
+            assertEquals(0,sidecar.get("callCount"));
         } finally {
-            Files.writeString(runtimeConfig,originalConfig);
             Files.writeString(changedPackageFile,originalTemplate);
         }
     }
@@ -2460,7 +2308,7 @@ class ServerRuntimeJobReplayTest {
             await(runtime,firstJob);
             assertEquals("up",ServerRuntime.JSON.valueToTree(runtime.sutMetrics.snapshotForExecution(firstJob)).path("queries").get(0).path("query").asText());
 
-            publishPackageMetricSource(runtime,withQuery(metricSource,"down"));
+            refreshPackageMetricSource(runtime,withQuery(metricSource,"down"));
             clock.advance(Duration.ofMinutes(runtime.config.scheduling.minimumIntervalMinutes+1L));
             Path registeredRoot=runtime.packageRegistry.snapshot().packages.get("owner");
             assertNotNull(registeredRoot,"The Schedule's Package must remain registered after a Package Metric Source publication");
@@ -2534,9 +2382,12 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void liveSourceProvenanceSurvivesRestartAndRejectsStrictMismatchWithoutFallback() throws Exception {
-        if(!liveReplayIdentityReady())return;
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
+                "Requires a known build identity and the supported Linux Worker isolation boundary");
         Fixture fixture=fixture();
         String original;
+        Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
+        byte[] approvedBytes=Files.readAllBytes(changed);
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
             original=submitSimpleRun(runtime,"alice");
@@ -2549,24 +2400,45 @@ class ServerRuntimeJobReplayTest {
             assertFalse(provenance.view().containsKey("packageRegistryGeneration"));
             Map<String,Object> stable=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
             assertEquals(201,stable.get("status"),stable.toString());
+            JobSourceClosureStore.SourceSnapshot accepted=runtime.sourceSnapshotForOwner(
+                    JobSourceClosureStore.JOB_OWNER_PREFIX+original);
+            String acceptedDigest=LiveSourceIdentity.sourceDigest("p",accepted.packageRoot,accepted.configRoot,
+                    accepted.workerConfigPath,accepted.packageLogicalPaths,accepted.configLogicalPaths);
+            assertEquals(acceptedDigest,provenance.sourceDigest,"Replay provenance must identify the accepted Worker bytes");
+            Files.writeString(changed,Files.readString(changed)+"# post-acceptance live edit\n");
+            Path runtimeConfig=fixture.server.getParent().resolve("unified-runtime/config/config.yaml");
+            String changedLiveDigest=LiveSourceIdentity.sourceDigest("p",fixture.root,
+                    ServerConfig.runtimeConfigRoot(runtimeConfig),runtimeConfig,accepted.packageLogicalPaths,
+                    accepted.configLogicalPaths);
+            assertNotEquals(acceptedDigest,changedLiveDigest,"Fixture must differ from its accepted source");
+            Map<String,Object> rechecked=runtime.captureAcceptedSourceProvenance("p","SIT",spec.definition(),
+                    accepted.packageLogicalPaths,accepted.configLogicalPaths,"alice",runtime.packageRegistry.snapshot(),accepted);
+            assertNotNull(rechecked);
+            assertEquals(acceptedDigest,rechecked.get("sourceDigest"),"Post-capture live edits must not retarget provenance");
+            assertNotEquals(changedLiveDigest,rechecked.get("sourceDigest"));
+            Files.write(changed,approvedBytes);
         }
         try(ServerRuntime runtime=fixture.open()) {
             Map<String,Object> restarted=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of());
             assertEquals(201,restarted.get("status"),restarted.toString());
             long jobsBefore=jobCount(runtime,"alice");
-            Path changed=fixture.root.resolve("templates/SIMPLE/template.yaml");
             Files.writeString(changed,Files.readString(changed)+"# live source changed\n");
             Map<String,Object> strict=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","strict"));
             assertApiError(strict,409,"ATT-SERVER-REPLAY-REVISION-CONFLICT");
             assertEquals(jobsBefore,jobCount(runtime,"alice"));
             Map<String,Object> current=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",Map.of("sourcePolicy","current"));
             assertEquals(201,current.get("status"),current.toString());
+            Files.write(changed,approvedBytes);
+            Map<String,Object> restored=apiRequest(runtime,"POST","/jobs/"+original+"/replay-draft","alice",
+                    Map.of("sourcePolicy","strict"));
+            assertEquals(201,restored.get("status"),restored.toString());
             assertEquals(jobsBefore,jobCount(runtime,"alice"));
         }
     }
 
     @Test void strictReplayKeepsRegistrationBindingAcrossUnrelatedRegistryChangeRestoreAndRepoint() throws Exception {
-        if(!liveReplayIdentityReady())return;
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
+                "Requires a known build identity and the supported Linux Worker isolation boundary");
         Fixture fixture=fixture();
         String original;
         try(ServerRuntime runtime=fixture.open()) {
@@ -2622,7 +2494,8 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void scheduleOccurrenceUsesRecordedLiveSourceAndMetadataEditKeepsIt() throws Exception {
-        if(!liveReplayIdentityReady())return;
+        org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
+                "Requires a known build identity and the supported Linux Worker isolation boundary");
         Fixture fixture=fixture();
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
@@ -2633,6 +2506,12 @@ class ServerRuntimeJobReplayTest {
                     "draftId",review.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false,"packageChangePolicy","strict")),"alice");
             LoadSchedule stored=runtime.store.schedule(schedule.id);
             assertNotNull(stored.liveSourceProvenance);
+            JobSourceClosureStore.SourceSnapshot accepted=runtime.sourceSnapshotForOwner(
+                    JobSourceClosureStore.SCHEDULE_OWNER_PREFIX+stored.id+":"+stored.snapshotVersion);
+            String acceptedDigest=LiveSourceIdentity.sourceDigest("p",accepted.packageRoot,accepted.configRoot,
+                    accepted.workerConfigPath,accepted.packageLogicalPaths,accepted.configLogicalPaths);
+            assertEquals(acceptedDigest,stored.liveSourceProvenance.get("sourceDigest"),
+                    "Schedule replay provenance must identify the captured Schedule source bytes");
             Map<String,Object> publicView=runtime.loadScheduleView(stored);
             assertFalse(publicView.containsKey("liveSourceProvenance"));
             assertFalse(publicView.containsKey("packageRootIdentity"));
@@ -2648,7 +2527,8 @@ class ServerRuntimeJobReplayTest {
     }
 
     private static boolean liveReplayIdentityReady() {
-        return ServerBuildInfo.GIT_COMMIT!=null&&!"unknown".equalsIgnoreCase(ServerBuildInfo.GIT_COMMIT);
+        return System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux")
+                &&ServerBuildInfo.GIT_COMMIT!=null&&!"unknown".equalsIgnoreCase(ServerBuildInfo.GIT_COMMIT);
     }
 
     private static String submitSimpleRun(ServerRuntime runtime,String principal) throws Exception {
@@ -2660,25 +2540,6 @@ class ServerRuntimeJobReplayTest {
         String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),principal,principal).get("jobId"));
         await(runtime,id);
         return id;
-    }
-
-    private static void awaitPackageRoot(ServerRuntime runtime,String packageId,Path expected) throws Exception {
-        long deadline=System.nanoTime()+Duration.ofSeconds(8).toNanos();
-        while(System.nanoTime()<deadline) {
-            Path root=runtime.packageRoot(packageId);
-            if(root!=null&&root.toRealPath().equals(expected.toRealPath()))return;
-            Thread.sleep(100);
-        }
-        fail("Package "+packageId+" did not resolve to the rewritten registration");
-    }
-
-    private static void awaitPackageMissing(ServerRuntime runtime,String packageId) throws Exception {
-        long deadline=System.nanoTime()+Duration.ofSeconds(8).toNanos();
-        while(System.nanoTime()<deadline) {
-            if(runtime.packageRoot(packageId)==null)return;
-            Thread.sleep(100);
-        }
-        fail("Package "+packageId+" remained registered after revocation");
     }
 
     private static void assertApiError(Map<String,Object> response,int status,String code) {

@@ -37,8 +37,8 @@ class JobSourceClosureStoreTest {
             Files.writeString(packageRoot.resolve("unrelated-report:baseline.txt"),"unrelated");
         RevisionSet revisions=revisions(packageRoot,configRoot);
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml"),List.of("templates/use.yaml"),"job:J0000000000000007"),configRoot.resolve("config.yaml"),List.of(),
                 att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences());
@@ -63,8 +63,8 @@ class JobSourceClosureStoreTest {
         Path configRoot=sourceTree("R25000000000000000000000000000002","Selected Config",false);
         RevisionSet revisions=revisions(packageRoot,configRoot);
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var request=new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/missing.yaml"),List.of(),"job:J0000000000000009");
 
@@ -86,8 +86,8 @@ class JobSourceClosureStoreTest {
         Path configRoot=sourceTree("R21000000000000000000000000000002","Limited Config",false);
         RevisionSet revisions=revisions(packageRoot,configRoot);
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var request=new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml"),"job:J0000000000000008");
         byte[] plans=att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences();
@@ -147,8 +147,8 @@ class JobSourceClosureStoreTest {
         Path configRoot=sourceTree("R22000000000000000000000000000002","Rollback Config",false);
         RevisionSet revisions=revisions(packageRoot,configRoot);
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml"),"job:J0000000000000009"));
         Path archive=data.resolve("job-source-closures/snapshots").resolve(lease.leaseId()+".zip");
@@ -176,8 +176,8 @@ class JobSourceClosureStoreTest {
         Path configB=sourceTree("R00000000000000000000000000000004","Config B",false);
         RevisionSet revisions=revisions(packageA,configA);
         JobSourceClosureStore first=new JobSourceClosureStore(data);
-        first.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageA);
-        first.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configA);
+        first.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageA);
+        first.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configA);
         var request = new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID, "SIT", revisions,
                 List.of("templates/use.yaml", "testdata/cases.yaml", "files/query.sql"), "job:J0000000000000001");
         Path approvedConfig = configA.resolve("config.yaml");
@@ -225,8 +225,8 @@ class JobSourceClosureStoreTest {
         Path configRoot=sourceTree("R10000000000000000000000000000002","Pinned Config",false);
         RevisionSet revisions=revisions(packageRoot,configRoot);
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,List.of("templates/use.yaml","config.yaml"),"schedule:S00000000000000000000000000000001:1"));
         store.bindWorkerConfiguration(lease.leaseId(),configRoot.resolve("config.yaml"));
 
@@ -246,8 +246,8 @@ class JobSourceClosureStoreTest {
         Path configRoot=sourceTree("R11000000000000000000000000000002","Pinned Config",false);
         RevisionSet revisions=revisions(packageRoot,configRoot);
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.packageSourceRevision,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.packageSourceRevision,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var job=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml","config.yaml"),"job:J0000000000000006"));
         var schedule=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
@@ -255,14 +255,14 @@ class JobSourceClosureStoreTest {
 
         JobSourceClosureStore restarted=new JobSourceClosureStore(data);
         assertEquals(Set.of(packageRoot.getFileName().toString()),restarted.retainedSourceRevisionIds(
-                ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID),"A durable Job lease pins its Package source revision");
+                SourceRevisionDomains.PACKAGE_SOURCE,PACKAGE_ID),"A durable Job lease pins its Package source revision");
         assertEquals(Set.of(configRoot.getFileName().toString()),restarted.retainedSourceRevisionIds(
-                ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,CONFIG_SCOPE),"A durable Schedule lease pins its Central Config revision");
+                SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,CONFIG_SCOPE),"A durable Schedule lease pins its Central Config revision");
 
         Files.write(data.resolve("job-source-closures/leases").resolve(job.leaseId()+".json"),"{invalid".getBytes(StandardCharsets.UTF_8));
         JobSourceClosureStore incomplete=new JobSourceClosureStore(data);
         assertThrows(java.io.IOException.class,()->incomplete.retainedSourceRevisionIds(
-                ChangeSetPublisher.PACKAGE_SOURCE,PACKAGE_ID),"An incomplete durable lease index must stop destructive retention");
+                SourceRevisionDomains.PACKAGE_SOURCE,PACKAGE_ID),"An incomplete durable lease index must stop destructive retention");
         assertNotNull(schedule.leaseId());
     }
 
@@ -272,8 +272,8 @@ class JobSourceClosureStoreTest {
         Path configRoot=sourceTree("R20000000000000000000000000000002","Pinned Config",false);
         RevisionSet revisions=revisions(packageRoot,configRoot);
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml"),"job:J0000000000000003"));
 
@@ -287,8 +287,8 @@ class JobSourceClosureStoreTest {
         Path configRoot=sourceTree("R30000000000000000000000000000002","Accepted Config",false);
         RevisionSet revisions=revisions(packageRoot,configRoot);String owner="job:J0000000000000004";
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml","testdata/cases.yaml","files/query.sql","config.yaml"),owner));
         store.bindWorkerConfiguration(lease.leaseId(),configRoot.resolve("config.yaml"));
@@ -321,8 +321,8 @@ class JobSourceClosureStoreTest {
                 java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
         RevisionSet revisions=revisions(packageRoot,configRoot);String owner="job:J0000000000000005";
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml","tools/local-tool.sh","config.yaml"),owner));
         store.bindWorkerConfiguration(lease.leaseId(),configRoot.resolve("config.yaml"));
@@ -350,8 +350,8 @@ class JobSourceClosureStoreTest {
         RevisionSet revisions=revisions(packageRoot,configRoot);
         String owner="job:J0000000000000008";
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 packagePaths,List.of(),owner),configRoot.resolve("config.yaml"),List.of(),
                 att.template.FileExpressionResolver.FileExpressionSnapshot.empty(packageRoot).encodeApprovedReferences());
@@ -424,8 +424,8 @@ class JobSourceClosureStoreTest {
         Path configRoot=sourceTree("R40000000000000000000000000000002","Retained Config",false);
         RevisionSet revisions=revisions(packageRoot,configRoot);String owner="schedule:S00000000000000000000000000000004:1";
         JobSourceClosureStore store=new JobSourceClosureStore(data);
-        store.registerSnapshot(revisions.businessSource,ChangeSetPublisher.PACKAGE_SOURCE,packageRoot);
-        store.registerSnapshot(revisions.configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configRoot);
+        store.registerSnapshot(revisions.businessSource,SourceRevisionDomains.PACKAGE_SOURCE,packageRoot);
+        store.registerSnapshot(revisions.configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configRoot);
         var lease=store.acquire(new SourceManagementContracts.SourceLeaseRequest(PACKAGE_ID,"SIT",revisions,
                 List.of("templates/use.yaml","config.yaml"),owner));
         store.bindWorkerConfiguration(lease.leaseId(),configRoot.resolve("config.yaml"));
@@ -475,13 +475,11 @@ class JobSourceClosureStoreTest {
         assertEquals("Retained Package",Files.readString(recovered.snapshotForOwner(owner).packageRoot.resolve("templates/use.yaml")));
     }
 
-    @Test void publicationRefreshesOnlyItsPackageAndConfigActivationWaitsForTheCoordinator() {
+    @Test void sourceInvalidationGenerationIsScopedToPackageAndEnvironment() {
         java.util.List<SourceManagementContracts.InvalidationScope> invalidated=new java.util.ArrayList<>();
         SourcePublicationLifecycle lifecycle=new SourcePublicationLifecycle(invalidated::add);
-        RevisionIdentity packageRevision=RevisionIdentity.of(RevisionKind.BUSINESS_SOURCE,"p","R00000000000000000000000000000001");
-        RevisionSet before=new RevisionSet(null,packageRevision,null,null,null,null,null,null,null);
-        RevisionSet after=new RevisionSet(null,RevisionIdentity.of(RevisionKind.BUSINESS_SOURCE,"p","R00000000000000000000000000000002"),null,null,null,null,null,null,null);
-        lifecycle.committed(new SourceManagementContracts.PublicationEvent(SourceManagementContracts.Domain.PACKAGE_SOURCE,"p","request-1",before,after,List.of("files/query.sql")));
+        lifecycle.invalidate(new SourceManagementContracts.InvalidationScope("p",null,List.of(
+                "PACKAGE_RESOURCE","RESOURCE_INDEX","LOAD_CATALOG","VALIDATION","SCHEDULE_REVIEW")));
         assertEquals(1,lifecycle.generation("p",null));
         assertEquals(0,lifecycle.generation("q",null));
         assertEquals("p",invalidated.get(0).packageId);
@@ -490,17 +488,9 @@ class JobSourceClosureStoreTest {
         lifecycle.invalidate(new SourceManagementContracts.InvalidationScope("p","SIT",List.of("EFFECTIVE_CONFIGURATION")));
         assertEquals(2,lifecycle.generation("p","SIT"));
         assertEquals(1,lifecycle.generation("p","UAT"));
-
-        RevisionIdentity configRevision=RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,CONFIG_SCOPE,"R00000000000000000000000000000003");
-        RevisionSet configAfter=new RevisionSet(null,null,null,null,configRevision,null,null,null,null);
-        int scopesBefore=lifecycleGenerationCount(invalidated);
-        lifecycle.committed(new SourceManagementContracts.PublicationEvent(SourceManagementContracts.Domain.CENTRAL_RUNTIME_CONFIG,
-                CONFIG_SCOPE,"request-2",RevisionSet.empty(),configAfter,List.of("config.yaml")));
-        assertEquals(scopesBefore,lifecycleGenerationCount(invalidated),"Central Config publication leaves impact analysis to the activation coordinator");
-        assertEquals(SourceManagementContracts.ActivationState.UNAVAILABLE,lifecycle.activationStatus(CONFIG_SCOPE).state);
+        assertEquals(2,invalidated.size());
     }
 
-    private static int lifecycleGenerationCount(List<?> values) { return values.size(); }
 
     private Path sourceTree(String revision,String value,boolean packageTree) throws Exception {
         Path root=Files.createDirectories(temp.resolve(revision));

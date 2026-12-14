@@ -41,61 +41,38 @@ class WorkerMainTest {
     @TempDir Path temp;
     private final ObjectMapper mapper=new ObjectMapper();
 
-    @Test void authoringSourceWorkerDispatchesOnlyTheTypedTestcaseSidecarSelector() throws Exception {
-        Path root=temp.resolve("authoring-testcase-worker");
+    @Test void retiredAuthoringSourceWorkerRequestCannotReturnRawPackageBytes() throws Exception {
+        String sourceCanary="retired-authoring-source-canary";
+        Path root=temp.resolve("retired-authoring-worker");
         Files.createDirectories(root.resolve("config"));Files.createDirectories(root.resolve("templates/TARGET"));
-        Path testcaseRoot=Files.createDirectories(root.resolve("testcase"));
         copyTree(Paths.get("schemas"),root.resolve("schemas"));
-        Files.write(root.resolve("config/config.yaml"),("schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments:\n  SIT: {}\n"
-                +"testcase: {root: testcase}\ntemplates: {root: templates}\n").getBytes(StandardCharsets.UTF_8));
+        Path config=root.resolve("config/config.yaml");
+        Files.write(config,("schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n").getBytes(StandardCharsets.UTF_8));
         Files.write(root.resolve("templates/TARGET/template.yaml"),("schemaVersion: att-template/v3.6\nname: TARGET\n"
-                +"description: worker sidecar fixture\nactions: {note: {type: log, message: safe}}\n").getBytes(StandardCharsets.UTF_8));
-        String sidecar="schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n  sheet: Cases\n  caseId: Case ID\n  tags: Tags\n  dataColumns: payload=Payload\n"
-                +"stages:\n  - key: invoke\n    template: Template\n    dataColumns: request=Request\n";
-        Files.write(testcaseRoot.resolve("cases.yaml"),sidecar.getBytes(StandardCharsets.UTF_8));
-        try(Workbook workbook=new XSSFWorkbook();java.io.OutputStream output=Files.newOutputStream(testcaseRoot.resolve("cases.xlsx"))) {
-            Sheet sheet=workbook.createSheet("Cases");Row header=sheet.createRow(0);
-            String[] columns={"Case ID","Tags","Payload","Template","Request"};
-            for(int index=0;index<columns.length;index++)header.createCell(index).setCellValue(columns[index]);
-            Row row=sheet.createRow(1);row.createCell(0).setCellValue("T_1");row.createCell(1).setCellValue("smoke");
-            row.createCell(2).setCellValue("safe");row.createCell(3).setCellValue("TARGET");row.createCell(4).setCellValue("safe");
-            workbook.write(output);
-        }
+                +"description: "+sourceCanary+"\nactions: {note: {type: log, message: safe}}\n").getBytes(StandardCharsets.UTF_8));
         String resourceId;
-        try(PackageResourceInspector inspector=new PackageResourceInspector(root,root.resolve("config/config.yaml"),"SIT",
+        try(PackageResourceInspector inspector=new PackageResourceInspector(root,config,"SIT",
                 Collections.<String>emptyList(),Collections.<String>emptyList(),Collections.<String>emptyList(),
                 65536,262144,false,true,"safe-package-files",Collections.<String>emptyList(),false,
                 Collections.<String>emptyList(),Collections.<String>emptyList())) {
-            JsonNode page=mapper.valueToTree(inspector.inspect("list","case",null,null,0,100));
-            resourceId=null;
-            for(JsonNode item:page.path("items"))if("ready".equals(item.path("state").asText())) {
-                resourceId=item.path("resourceId").asText();break;
-            }
-            assertNotNull(resourceId,page.toString());
+            JsonNode page=mapper.valueToTree(inspector.inspect("list","template",null,null,0,100));
+            resourceId=page.path("items").get(0).path("resourceId").asText();
+            assertTrue(resourceId!=null&&!resourceId.trim().isEmpty(),page.toString());
         }
-        Map<String,Object> request=fields("protocolVersion","att-worker/v1","jobId","testcase-sidecar-job",
-                "command","inspect","packageRoot",root.toString(),"config",root.resolve("config/config.yaml").toString(),
-                "environment","SIT","inspectionAction","authoring-source","authoringSourceKind","testcase",
-                "inspectionResourceId",resourceId,"authoringSourceSelector","sidecar","maxSourceBytes",65536,
-                "maxResponseBytes",262144,"sourceBrowsingEnabled",true,"sourceBrowsingPolicy","safe-package-files",
+        Map<String,Object> request=fields("protocolVersion","att-worker/v1","jobId","retired-authoring-job",
+                "command","inspect","packageRoot",root.toString(),"config",config.toString(),"environment","SIT",
+                "inspectionAction","authoring-source","authoringSourceKind","resource","authoringResourceType","template",
+                "inspectionResourceId",resourceId,"maxSourceBytes",65536,"maxResponseBytes",262144,
+                "sourceBrowsingEnabled",true,"sourceBrowsingPolicy","safe-package-files",
                 "sourceDenyGlobs",Collections.emptyList(),"sensitivePaths",Collections.emptyList(),
                 "sensitiveFieldPatterns",Collections.emptyList(),"redactionEnabled",false);
         String java=Paths.get(System.getProperty("java.home"),"bin",isWindows()?"java.exe":"java").toString();
-        Path errorFile=temp.resolve("authoring-testcase-worker.stderr");
-        Process process=new ProcessBuilder(java,"-cp",System.getProperty("java.class.path"),WorkerMain.class.getName())
-                .redirectError(errorFile.toFile()).start();
+        Process process=new ProcessBuilder(java,"-cp",System.getProperty("java.class.path"),WorkerMain.class.getName()).start();
         process.getOutputStream().write(mapper.writeValueAsBytes(request));process.getOutputStream().close();
-        String output=read(process.getInputStream());String error=Files.exists(errorFile)
-                ?new String(Files.readAllBytes(errorFile),StandardCharsets.UTF_8):"";
-        assertEquals(0,process.waitFor(),error+"\n"+output);
-        JsonNode terminal=null;
-        for(String line:output.trim().split("\\R")) {
-            JsonNode event=mapper.readTree(line);
-            if("RESULT".equals(event.path("type").asText()))terminal=event;
-        }
-        assertNotNull(terminal,output);
-        assertEquals("testcase/cases.yaml",terminal.path("result").path("summary").path("inspection").path("logicalPath").asText());
-        assertEquals(sidecar,terminal.path("result").path("summary").path("inspection").path("text").asText());
+        String output=read(process.getInputStream()),error=read(process.getErrorStream());
+        assertNotEquals(0,process.waitFor(),error+"\n"+output);
+        assertFalse(output.contains(sourceCanary),output);
     }
 
     @Test void nativeSuiteInputHonorsConfiguredCustomFlowRootWithoutDefaultFlows() throws Exception {
@@ -512,10 +489,10 @@ class WorkerMainTest {
     @Test void sourceSnapshotProtocolRequiresSnapshotAndRejectsV1Downgrade() throws Exception {
         Map<String,String> requests=new LinkedHashMap<String,String>();
         requests.put("att-worker/v2 without snapshot","{\"protocolVersion\":\"att-worker/v2\",\"jobId\":\"J-snapshot-v2\",\"command\":\"run\",\"packageRoot\":\".\"}");
-        // A tree path and digest are not the managed-handle contract. Until #473/#450
-        // publish the shared resolver/owner binding, a partial v2 envelope must fail closed.
+        // A managed handle cannot downgrade into the archive-backed v2 protocol.
         requests.put("att-worker/v2 partial snapshot","{\"protocolVersion\":\"att-worker/v2\",\"jobId\":\"J-snapshot-partial\",\"command\":\"run\",\"packageRoot\":\".\",\"sourceSnapshotDirectory\":\"/unresolved-managed-source\",\"sourceSnapshotArchiveSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceSnapshotConfigPath\":\"config/config.yaml\"}");
         requests.put("managed handle envelope","{\"protocolVersion\":\"att-worker/v2\",\"jobId\":\"J-managed-handle\",\"command\":\"run\",\"packageRoot\":\".\",\"managedSourceHandle\":\"M0123456789abcdef0123456789abcdef\",\"managedSourceDigest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}");
+        requests.put("att-worker/v3 without managed boundary","{\"protocolVersion\":\"att-worker/v3\",\"jobId\":\"J-managed-v3\",\"command\":\"run\",\"packageRoot\":\".\",\"managedSourceHandle\":\"M0123456789abcdef0123456789abcdef\",\"managedSourceDigest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"managedFilePlansSha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}");
         requests.put("v1 snapshot downgrade","{\"protocolVersion\":\"att-worker/v1\",\"jobId\":\"J-snapshot-v1\",\"command\":\"run\",\"packageRoot\":\".\",\"sourceSnapshotArchivePath\":\"unused.zip\"}");
         for(Map.Entry<String,String> entry:requests.entrySet()) {
             Process process=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
@@ -528,7 +505,8 @@ class WorkerMainTest {
             assertEquals("DIAGNOSTIC",diagnostic.path("type").asText(),entry.getKey());
             assertEquals(mapper.readTree(entry.getValue()).path("jobId").asText(),diagnostic.path("jobId").asText(),entry.getKey());
             String expected=entry.getKey().startsWith("v1")?"WORKER_SOURCE_SNAPSHOT_PROTOCOL_REQUIRED"
-                    :entry.getKey().startsWith("managed")?"WORKER_MANAGED_SOURCE_UNAVAILABLE"
+                    :entry.getKey().equals("managed handle envelope")?"WORKER_MANAGED_SOURCE_PROTOCOL_REQUIRED"
+                    :entry.getKey().startsWith("att-worker/v3")?"WORKER_MANAGED_SOURCE_UNAVAILABLE"
                     :"WORKER_SOURCE_SNAPSHOT_INVALID";
             assertEquals(expected,diagnostic.path("code").asText(),entry.getKey()+"\n"+stdout);
             assertFalse(stdout.contains("\"status\":\"PASS\""),entry.getKey()+" must not fall back to packageRoot");

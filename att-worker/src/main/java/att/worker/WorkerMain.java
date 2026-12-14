@@ -30,6 +30,7 @@ import java.util.Map;
 public final class WorkerMain {
     private static final String PROTOCOL=WorkerRequest.PROTOCOL_V1;
     private static final String SOURCE_SNAPSHOT_PROTOCOL=WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL;
+    private static final String MANAGED_SOURCE_PROTOCOL=WorkerRequest.MANAGED_SOURCE_PROTOCOL;
     private final ObjectMapper mapper=new ObjectMapper();
     private final WorkerResourceTelemetry resourceTelemetry=new WorkerResourceTelemetry();
     private final PrintStream protocol;
@@ -155,11 +156,19 @@ public final class WorkerMain {
         catch(Exception error) { return fail("WORKER_REQUEST_INVALID","Unable to decode Worker request"); }
         boolean snapshotFields=request.sourceSnapshotArchivePath!=null||request.sourceSnapshotArchiveSha256!=null
                 ||request.sourceSnapshotConfigPath!=null||request.sourceSnapshotDirectory!=null;
-        boolean managedFields=request.managedSourceHandle!=null||request.managedSourceDigest!=null;
-        if(managedFields)
-            return fail("WORKER_MANAGED_SOURCE_UNAVAILABLE","Managed source handoff is unavailable until trusted ownership and isolation are proven");
-        if(!PROTOCOL.equals(request.protocolVersion)&&!SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion))
-            return fail("WORKER_PROTOCOL_UNSUPPORTED","Unsupported protocolVersion; expected "+PROTOCOL+" or "+SOURCE_SNAPSHOT_PROTOCOL);
+        boolean managedFields=request.managedSourceHandle!=null||request.managedSourceDigest!=null
+                ||request.managedFilePlansSha256!=null;
+        if(managedFields&&snapshotFields)
+            return fail("WORKER_MANAGED_SOURCE_INVALID","Managed source requests cannot also contain legacy archive fields");
+        if(!PROTOCOL.equals(request.protocolVersion)&&!SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion)
+                &&!MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion))
+            return fail("WORKER_PROTOCOL_UNSUPPORTED","Unsupported protocolVersion; expected "+PROTOCOL+", "+SOURCE_SNAPSHOT_PROTOCOL+" or "+MANAGED_SOURCE_PROTOCOL);
+        if(MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)&&!managedFields)
+            return fail("WORKER_MANAGED_SOURCE_INVALID",MANAGED_SOURCE_PROTOCOL+" requires a complete managed source request");
+        if(managedFields&&!MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion))
+            return fail("WORKER_MANAGED_SOURCE_PROTOCOL_REQUIRED","Managed source requests require protocolVersion "+MANAGED_SOURCE_PROTOCOL);
+        if(MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)&&!att.exec.SourceSnapshotIsolation.managedWorkerBoundaryDeclared())
+            return fail("WORKER_MANAGED_SOURCE_UNAVAILABLE","Managed source execution requires a Server-mounted OS isolation boundary");
         if(SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion)&&!snapshotFields)
             return fail("WORKER_SOURCE_SNAPSHOT_INVALID",SOURCE_SNAPSHOT_PROTOCOL+" requires a complete accepted source snapshot request");
         if(PROTOCOL.equals(request.protocolVersion)&&snapshotFields)
@@ -537,47 +546,6 @@ public final class WorkerMain {
             if("source-operation".equals(r.inspectionAction)) return executeSourceOperation(r,root,config);
             if("cli-validation".equals(r.inspectionAction)) return validateVNext(r,root,config);
             if("native-case-preview".equals(r.inspectionAction)) return previewNativeTestCase(r,root,config);
-            if("authoring-source".equals(r.inspectionAction)) {
-                int maxSourceBytes=r.maxSourceBytes==null?65536:r.maxSourceBytes;
-                int maxResponseBytes=r.maxResponseBytes==null?262144:r.maxResponseBytes;
-                Map<String,Object> source;
-                switch(String.valueOf(r.authoringSourceKind)) {
-                    case "resource":
-                        source=resourceInspector(root,config,r).inspectAuthoringResourceSource(r.authoringResourceType,r.inspectionResourceId);
-                        break;
-                    case "file":
-                        source=resourceInspector(root,config,r).inspectAuthoringSourceFile(
-                                r.authoringResourceType,r.inspectionResourceId,r.inspectionReferenceId,r.inspectionOrigin);
-                        break;
-                    case "load":
-                        source=resourceInspector(root,config,r).inspectAuthoringLoadSource(r.inspectionPath);
-                        break;
-                    case "manifest":
-                        source=resourceInspector(root,config,r).inspectAuthoringManifestSource();
-                        break;
-                    case "testdata":
-                        source=new PackageConfigurationInspector(root,config,maxResponseBytes,
-                                !Boolean.FALSE.equals(r.redactionEnabled),r.sensitivePaths,r.sensitiveFieldPatterns)
-                                .forPackageTestdata().inspectAuthoringTestdataSource(r.inspectionResourceId,r.inspectionEnvironment,maxSourceBytes);
-                        break;
-                    case "testcase":
-                        source=resourceInspector(root,config,r).inspectAuthoringTestcaseSource(
-                                r.inspectionResourceId,r.authoringSourceSelector);
-                        break;
-                    case "native-testcase":
-                        source=resourceInspector(root,config,r).inspectAuthoringNativeTestcaseSource(r.inspectionPath);
-                        break;
-                    case "central":
-                        source=new PackageConfigurationInspector(root,config,maxResponseBytes,
-                                !Boolean.FALSE.equals(r.redactionEnabled),r.sensitivePaths,r.sensitiveFieldPatterns)
-                                .forSharedRuntime().inspectAuthoringSharedSource(r.inspectionPath,maxSourceBytes);
-                        break;
-                    default:
-                        throw new PackageResourceInspector.ResourceNotFoundException();
-                }
-                return new OperationResult(null,"PASS",0,0,Collections.<att.validation.Diagnostic>emptyList(),
-                        Collections.<String,String>emptyMap(),Collections.<String,Object>singletonMap("inspection",source));
-            }
             if ("package-configuration".equals(r.inspectionType)) {
                 att.resource.PackageManifestInspector manifest = new att.resource.PackageManifestInspector(root, config, !Boolean.FALSE.equals(r.redactionEnabled), r.sensitivePaths, r.sensitiveFieldPatterns);
                 Map<String,Object> inspected = "validate".equals(r.inspectionAction)
@@ -1552,12 +1520,9 @@ public final class WorkerMain {
     }
     private synchronized void emit(WorkerEvent.Type type,Map<String,Object> data) throws Exception {
         resourceTelemetry.sample();
-        PreservedNativeTestCaseSource preservedSource=inspectionDaemon&&type==WorkerEvent.Type.RESULT
-                ?withoutValidatedNativeTestCaseSourceText(data):null;
-        Map<String,Object> sanitizeInput=preservedSource==null?data:preservedSource.data;
         Map<String,Object> safe;
-        if(inspectionDaemon&&type==WorkerEvent.Type.RESULT&&sanitizeInput.containsKey("inspectionMetrics")) {
-            Map<String,Object> content=new LinkedHashMap<String,Object>(sanitizeInput);
+        if(inspectionDaemon&&type==WorkerEvent.Type.RESULT&&data.containsKey("inspectionMetrics")) {
+            Map<String,Object> content=new LinkedHashMap<String,Object>(data);
             Object metrics=content.remove("inspectionMetrics");
             safe=DiagnosticSanitizer.sanitize(content);
             // These locally constructed metrics contain only fixed counters, numeric JMX
@@ -1566,11 +1531,10 @@ public final class WorkerMain {
             // Authored results, diagnostics and Worker telemetry still pass the sanitizer.
             safe.put("inspectionMetrics",metrics);
         } else if(type==WorkerEvent.Type.PROTECTED_DIAGNOSTIC) {
-            safe=new LinkedHashMap<String,Object>(sanitizeInput);
+            safe=new LinkedHashMap<String,Object>(data);
             Object details=safe.get("details");
             if(details instanceof String)safe.put("details",att.security.SecretProtection.text((String)details));
-        } else safe=DiagnosticSanitizer.sanitize(sanitizeInput);
-        if(preservedSource!=null)restoreValidatedNativeTestCaseMapping(safe,preservedSource.marker,preservedSource.mapping);
+        } else safe=DiagnosticSanitizer.sanitize(data);
         if(!inspectionDaemon&&!inspectionRequest) {
             attachConsole(type,safe);
             WorkerProtocol.Frame frame;
@@ -1606,44 +1570,6 @@ public final class WorkerMain {
         }
         protocol.println(line);protocol.flush();
         if(inspectionDaemon)inspectionResponseBytes+=bytes;
-    }
-    private PreservedNativeTestCaseSource withoutValidatedNativeTestCaseSourceText(Map<String,Object> data) {
-        WorkerRequest request=currentWorkerRequest;
-        if(request==null||!"inspect".equals(request.command)||!"authoring-source".equals(request.inspectionAction)
-                ||!"native-testcase".equals(request.authoringSourceKind)||request.inspectionPath==null
-                ||!request.inspectionPath.endsWith("/testcase.yaml"))return null;
-        Object rawResult=data.get("result");if(!(rawResult instanceof Map<?,?>))return null;
-        Map<String,Object> content=new LinkedHashMap<>(data);
-        Map<String,Object> result=new LinkedHashMap<>((Map<String,Object>)rawResult);
-        Object rawSummary=result.get("summary");if(!(rawSummary instanceof Map<?,?>))return null;
-        Map<String,Object> summary=new LinkedHashMap<>((Map<String,Object>)rawSummary);
-        Object rawInspection=summary.get("inspection");if(!(rawInspection instanceof Map<?,?>))return null;
-        Map<String,Object> inspection=new LinkedHashMap<>((Map<String,Object>)rawInspection);
-        Object text=inspection.get("text");if(!(text instanceof String))return null;
-        String sourceText=(String)text;
-        String mapping=PackageResourceInspector.nativeExcelDataColumnsMappingSource(request.inspectionPath,sourceText);
-        if(mapping==null)return null;
-        String marker="__ATT_NATIVE_EXCEL_DATA_COLUMNS__";
-        while(sourceText.contains(marker))marker+="_";
-        inspection.put("text",PackageResourceInspector.replaceNativeExcelDataColumnsMappingSource(
-                request.inspectionPath,sourceText,marker));
-        summary.put("inspection",inspection);result.put("summary",summary);content.put("result",result);
-        return new PreservedNativeTestCaseSource(content,marker,mapping);
-    }
-    @SuppressWarnings("unchecked") private static void restoreValidatedNativeTestCaseMapping(Map<String,Object> safe,String marker,String mapping) {
-        Object rawResult=safe.get("result");if(!(rawResult instanceof Map<?,?>))return;
-        Map<String,Object> result=(Map<String,Object>)rawResult;
-        Object rawSummary=result.get("summary");if(!(rawSummary instanceof Map<?,?>))return;
-        Map<String,Object> summary=(Map<String,Object>)rawSummary;
-        Object rawInspection=summary.get("inspection");if(!(rawInspection instanceof Map<?,?>))return;
-        Object text=((Map<String,Object>)rawInspection).get("text");
-        if(text instanceof String)((Map<String,Object>)rawInspection).put("text",((String)text).replace(marker,mapping));
-    }
-    private static final class PreservedNativeTestCaseSource {
-        final Map<String,Object> data;final String marker;final String mapping;
-        PreservedNativeTestCaseSource(Map<String,Object> data,String marker,String mapping) {
-            this.data=data;this.marker=marker;this.mapping=mapping;
-        }
     }
     private static boolean isCompactLoadResult(Map<String,Object> event) {
         Object value=event.get("result");

@@ -188,11 +188,8 @@ describe('LoadPage React feature', () => {
     expect(observability.thresholds[0].profile).toBe('payments-preset');
   });
 
-  it('uses only the selected Package catalog for flat SUT Metrics Profiles', async () => {
+  it('loads flat SUT Metrics Profiles from the selected Package catalog', async () => {
     const api = makeApi();
-    api.listSutMetricProfiles = vi.fn(async () => ({ items: [
-      { id: 'global-only-profile', name: 'Must not be offered' },
-    ] }));
     api.getPackageSutMetricsCatalog = vi.fn(async () => ({
       schemaVersion: 'att-package-sut-metrics-catalog/v1', packageId: 'payments', environment: 'SIT',
       metricSources: [{ id: 'host', name: 'Host source' }], groups: [],
@@ -205,9 +202,7 @@ describe('LoadPage React feature', () => {
     /></NavigationGuardContext.Provider>));
     await flush();
     expect(api.getPackageSutMetricsCatalog).toHaveBeenCalledWith('payments', 'SIT', expect.any(AbortSignal));
-    expect(api.listSutMetricProfiles).not.toHaveBeenCalled();
     expect(host.textContent).toContain('Package flat profile');
-    expect(host.textContent).not.toContain('Must not be offered');
   });
 
   it('marks required Package Profile parameters incomplete and blocks validation while preserving its allowed target', async () => {
@@ -285,9 +280,8 @@ describe('LoadPage React feature', () => {
     expect([...metric.options].map(option => option.value)).toEqual(['', 'cpu']);
   });
 
-  it('shows package catalog load failures and never falls back to global profiles', async () => {
+  it('shows package catalog load failures without offering Profile bindings', async () => {
     const api = makeApi();
-    api.listSutMetricProfiles = vi.fn(async () => ({ items: [{ id: 'global-only-profile', name: 'Global only' }] }));
     api.getPackageSutMetricsCatalog = vi.fn(async () => { throw new Error('offline'); });
     await act(async () => root.render(<NavigationGuardContext.Provider value={{navigate:vi.fn(),registerUnsavedChanges:vi.fn(()=>vi.fn())} as never}><LoadPage
       api={api} packages={[{packageId:'payments',displayName:'Payments'}]} selectedPackage="payments" selectedEnvironment="SIT" environments={['SIT']} inlineLoadEnabled
@@ -295,8 +289,7 @@ describe('LoadPage React feature', () => {
     /></NavigationGuardContext.Provider>));
     await flush();
     expect(host.textContent).toContain('Package SUT Metrics inventory could not be loaded');
-    expect(host.textContent).not.toContain('Global only');
-    expect(api.listSutMetricProfiles).not.toHaveBeenCalled();
+    expect(host.querySelector('.att-sut-package-profile-picker select')).toBeNull();
   });
 
   it('inherits retained root pacing defaults and leaves unavailable workload values empty', () => {

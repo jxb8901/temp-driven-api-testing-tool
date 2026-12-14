@@ -52,18 +52,12 @@ function Harness({ api, sourceReference, canRevealAdminFields = false }: { api: 
 }
 
 describe('ConfigurationWorkspace', () => {
-  it('shows safe live-source context and refreshes without reading activation or writing source state', async () => {
-    const getConfigurationActivationStatus = vi.fn(async () => ({
-      state: 'FAILED' as const, failureCode: 'ATT-CONFIG-ACTIVATION-FAILED',
-      activeRevision: { revision: 'active-revision' }, publishedRevision: { revision: 'published-revision' },
-    }));
+  it('shows safe live-source context and refreshes without legacy activation UI or source writes', async () => {
     const refresh = vi.spyOn(inspectionCache, 'invalidateGlobalConfiguration');
-    const getCentralAuthoringSource = vi.fn();
     const api = {
       getDeclaredConfiguration: vi.fn(async () => ({ environments: [] })),
       listConfigurationFiles: vi.fn(async () => ({ items: [], total: 0 })),
       getConfigurationFileSource: vi.fn(async () => ({ available: true, text: 'password: [REDACTED]' })),
-      getConfigurationActivationStatus, getCentralAuthoringSource,
     } as unknown as ExplorerApi;
     await act(async () => root.render(<ConfigurationWorkspace api={api} packageId="" environment=""
       filePath="config/db.yaml" tab="source" onEnvironmentChange={vi.fn()} onFileChange={vi.fn()} onTabChange={vi.fn()}
@@ -72,11 +66,9 @@ describe('ConfigurationWorkspace', () => {
     expect(host.textContent).toContain('password: [REDACTED]');
     expect(host.textContent).toContain('Current source identity');
     expect(host.textContent).toContain('Unknown');
-    expect(host.textContent).not.toContain('active-revision');
-    expect(host.textContent).not.toContain('different-revision');
+    expect(host.textContent).not.toContain('Runtime Config activation status (legacy)');
+    expect(host.textContent).not.toContain('Published revision');
     expect(host.querySelector('textarea')).toBeNull();
-    expect(getConfigurationActivationStatus).not.toHaveBeenCalled();
-    expect(getCentralAuthoringSource).not.toHaveBeenCalled();
     const button = [...host.querySelectorAll<HTMLButtonElement>('button')]
       .find(item => item.textContent === 'Refresh configuration sources');
     expect(button).toBeDefined();

@@ -10,6 +10,8 @@ public class WorkerRequest {
     public static final String PROTOCOL_V1 = "att-worker/v1";
     /** Fail-closed protocol required when the Server supplies an accepted source snapshot. */
     public static final String SOURCE_SNAPSHOT_PROTOCOL = "att-worker/v2";
+    /** Direct Worker access to one durably owned managed source tree. */
+    public static final String MANAGED_SOURCE_PROTOCOL = "att-worker/v3";
     /** Internal one-shot prewarm envelope. The Server overwrites caller values. */
     public Map<String,String> executionEnvironment;
     /** Trusted Server policy, snapshotted for each new Job. */
@@ -40,6 +42,8 @@ public class WorkerRequest {
     public String managedSourceHandle;
     /** Internal #449 logical source digest paired with {@code managedSourceHandle}. */
     public String managedSourceDigest;
+    /** SHA-256 of the approved File-expression plans stored beside the owned source tree. */
+    public String managedFilePlansSha256;
     public String environment;
     /** Internal Server-approved value-free configuration snapshot. */
     public Map<String,Object> configurationProvenance;
@@ -130,19 +134,21 @@ public class WorkerRequest {
     public String inspectionResourceId;
     public String inspectionTargetId;
     public String draftResourceId;
+    /** Retained for decoding older private Worker requests; no Worker dispatch accepts authoring-source. */
+    @Deprecated
+    public String authoringSourceKind;
+    @Deprecated
+    public String authoringResourceType;
+    @Deprecated
+    public String authoringSourceSelector;
     public String inspectionQuery;
     public String inspectionSort;
     public String inspectionDirection;
     /** Bounded editor-owned Test Case YAML used only by the read-only native-case preview inspection. */
     public String nativeCasePreviewSource;
-    /** Internal Server-authorized lossless source read; never populated from an untrusted public body. */
-    public String authoringSourceKind;
-    public String authoringResourceType;
-    /** Closed selector for an indexed Testcase-authored source, such as its workbook sidecar. */
-    public String authoringSourceSelector;
     public Integer inspectionOffset;
     public Integer inspectionLimit;
-    /** Canonical execution-bound revision identity. */
+    /** Canonical execution-bound revision identity. For managed v3 it is the approved mounted source digest. */
     public String expectedExecutionRevisionDigest;
     /** @deprecated Legacy alias for expectedExecutionRevisionDigest. */
     @Deprecated

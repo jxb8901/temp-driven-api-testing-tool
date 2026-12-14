@@ -2,23 +2,18 @@ package att.server;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CentralSourceSnapshotPolicyTest {
-    @Test void keepsRevisionLimitsAndChangeSetCompatibilityAliases() {
+    @Test void keepsBoundedRevisionLimits() {
         assertEquals(20000, CentralSourceSnapshotPolicy.MAX_REVISION_FILES);
         assertEquals(512L * 1024L * 1024L, CentralSourceSnapshotPolicy.MAX_REVISION_BYTES);
         assertEquals(64L * 1024L * 1024L, CentralSourceSnapshotPolicy.MAX_REVISION_FILE_BYTES);
-        assertEquals(CentralSourceSnapshotPolicy.MAX_REVISION_FILES, ChangeSetPublisher.MAX_REVISION_FILES);
-        assertEquals(CentralSourceSnapshotPolicy.MAX_REVISION_BYTES, ChangeSetPublisher.MAX_REVISION_BYTES);
-        assertEquals(CentralSourceSnapshotPolicy.MAX_REVISION_FILE_BYTES, ChangeSetPublisher.MAX_REVISION_FILE_BYTES);
     }
 
-    @Test void keepsCentralSnapshotAndAuthoringBoundaries() {
+    @Test void keepsCentralSnapshotAndReferenceBoundaries() {
         assertTrue(CentralSourceSnapshotPolicy.centralPath("config/config.yaml"));
         assertFalse(CentralSourceSnapshotPolicy.centralPath("config/source-references.yaml"),
                 "inspection metadata remains outside the authorable central Config paths");
@@ -33,8 +28,7 @@ class CentralSourceSnapshotPolicyTest {
     }
 
     @Test void preservesPreExtractionNestedExclusionWorkbookAndNormalizationOutcomes() {
-        // These expected outcomes come from the original ChangeSetPublisher predicates,
-        // independent of the compatibility-delegate equivalence test below.
+        // These cases lock the normalization and exclusion boundaries used by source revision capture.
         assertFalse(CentralSourceSnapshotPolicy.centralSnapshotDirectory("config/tools/team/private"));
         assertFalse(CentralSourceSnapshotPolicy.centralSnapshotDirectory("config/environments/prod/secrets"));
         assertFalse(CentralSourceSnapshotPolicy.centralSnapshotDirectory("config/tools/team/.git"));
@@ -58,19 +52,4 @@ class CentralSourceSnapshotPolicyTest {
         assertFalse(CentralSourceSnapshotPolicy.centralReferencedTextExtension("settlement.XLSX"));
     }
 
-    @Test void existingChangeSetEntryPointsDelegateWithoutChangingTheirResults() {
-        List<String> paths = List.of("", "config", "config/config.yaml", "config/source-references.yaml",
-                "config/tools/runner.sh", "config/schemas/private.json", "CONFIG\\TOOLS\\runner.PY",
-                "output/server.log", "att-server.yaml");
-        for (String path : paths) {
-            assertEquals(CentralSourceSnapshotPolicy.centralPath(path), ChangeSetPublisher.centralPath(path), path);
-            assertEquals(CentralSourceSnapshotPolicy.centralSnapshotFile(path), ChangeSetPublisher.centralSnapshotFile(path), path);
-            assertEquals(CentralSourceSnapshotPolicy.centralSnapshotReferenceFile(path),
-                    ChangeSetPublisher.centralSnapshotReferenceFile(path), path);
-            assertEquals(CentralSourceSnapshotPolicy.centralSnapshotDirectory(path),
-                    ChangeSetPublisher.centralSnapshotDirectory(path), path);
-            assertEquals(CentralSourceSnapshotPolicy.centralReferencedTextExtension(path),
-                    ChangeSetPublisher.centralReferencedTextExtension(path), path);
-        }
-    }
 }

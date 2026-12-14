@@ -77,6 +77,26 @@ it('validates before submit and clears review when the environment changes', asy
   expect(api.submitRun).toHaveBeenCalledTimes(1); expect(api.submitRun).toHaveBeenCalledWith({ packageId: 'payments', draftId: 'R123' });
   expect(onAccepted).toHaveBeenCalledWith({ packageId: 'payments', jobId: 'J123' });
 });
+it('keeps the validated RUN review retryable after a queue-capacity rejection', async () => {
+  vi.mocked(api.submitRun)
+    .mockRejectedValueOnce(new ApiError('Worker capacity is full; retry after a Worker completes',
+      { status: 429, code: 'ATT-SERVER-CAPACITY-EXCEEDED' }))
+    .mockResolvedValueOnce({ jobId: 'J-retry' });
+  await change('Target ID', 'cases.default.C1');
+  await click('Validate');
+  await click('Run Now');
+
+  expect(host.querySelector('[role="alert"]')?.textContent)
+    .toContain('Worker capacity is full; retry after a Worker completes');
+  expect(host.querySelector('[aria-label="Review RUN"]')).not.toBeNull();
+  expect(onAccepted).not.toHaveBeenCalled();
+  expect(api.submitRun).toHaveBeenCalledTimes(1);
+
+  await click('Run Now');
+  expect(api.submitRun).toHaveBeenCalledTimes(2);
+  expect(api.submitRun).toHaveBeenLastCalledWith({ packageId: 'payments', draftId: 'R123' });
+  expect(onAccepted).toHaveBeenCalledWith({ packageId: 'payments', jobId: 'J-retry' });
+});
 it('compares RUN identity only after explicit Package refresh and a separate same-context validation', async () => {
   vi.mocked(api.previewRun)
     .mockResolvedValueOnce({ draftId: 'R1', preview: {}, liveSourceApproval: liveSourceApproval() })

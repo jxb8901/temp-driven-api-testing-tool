@@ -111,10 +111,8 @@ final class ServerRuntime implements AutoCloseable {
     private final String managedSourceUnavailable;
     private final SourcePublicationLifecycle sourcePublicationLifecycle;
     private final ConcurrentHashMap<String,String> observedSourceRevisionIds=new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String,SourceFileTransaction.AuditRecord> pendingConfigActivationAudits=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,ScheduleSourceOverride> scheduledSourceOverrides=new ConcurrentHashMap<>();
     final JobStore store;
-    private volatile List<LoadSchedule> impactScheduleSnapshot;
     private final LoadProgressPersistence loadProgressPersistence;
     final AuthService auth;
     final SutMetricsService sutMetrics;
@@ -190,6 +188,12 @@ final class ServerRuntime implements AutoCloseable {
     private LoadScheduleScheduler loadScheduleScheduler;
     @FunctionalInterface interface ScheduledAdmissionHook { void beforeJobAdmission(LoadSchedule schedule) throws Exception; }
     volatile ScheduledAdmissionHook scheduledAdmissionHook = schedule -> { };
+    // A capture probe always stops before isolation. It cannot enable either dispatch path.
+    @FunctionalInterface interface CaseCaptureProbe { void inspect(String id,CaseOwnershipStep step) throws Exception; }
+    @FunctionalInterface interface CaseOwnershipStep { WorkerRequest record() throws Exception; }
+    volatile CaseCaptureProbe beforeValidatedCaseIsolation;
+    @FunctionalInterface interface ManagedCaseSubmitProbe { void reached(String stage,String jobId) throws Exception; }
+    volatile ManagedCaseSubmitProbe managedCaseSubmitProbe = (stage,jobId) -> { };
     private final WorkerProcessLauncher processLauncher;
     private final Clock clock;
     private final long startedAtNanos=System.nanoTime();
@@ -198,9 +202,6 @@ final class ServerRuntime implements AutoCloseable {
     private volatile MonitoringSnapshot cachedMonitoringSnapshot;
     private volatile long cachedMonitoringSnapshotAtNanos;
     final MonitoringRequestMetrics monitoringRequests=new MonitoringRequestMetrics();
-    final PackageManifestPublisher manifestPublisher;
-    final ChangeSetPublisher changeSetPublisher;
-    private ConfigImpactAnalyzer configImpactAnalyzer;
     private ConfigActivationCoordinator configActivationCoordinator;
     private volatile Map<String,Object> jobStorageReport;
     private final ConcurrentHashMap<Process,Boolean> inspectionProcesses=new ConcurrentHashMap<>();
@@ -209,6 +210,7 @@ final class ServerRuntime implements AutoCloseable {
     private final ConcurrentHashMap<String,AtomicLong> packageLiveInspectionCacheEpochs=new ConcurrentHashMap<>();
     private final Object liveInspectionCacheEpochLock=new Object();
     private volatile long liveInspectionCacheRegistryGeneration=-1;
+    private final ThreadLocal<Set<String>> legacyRevisionObservationDraftExemptions=new ThreadLocal<>();
     private final Object draftLock=new Object();
     private final ConcurrentHashMap<String,DebugDraft> debugDrafts=new ConcurrentHashMap<>();
     private record RunDraft(String id,String principal,String packageId,String revision,JsonNode workerInput,
@@ -281,32 +283,37 @@ final class ServerRuntime implements AutoCloseable {
         sourceFileTransaction=new SourceFileTransaction(config.dataDir,sourcePublicationBarrier);
         Map<String,Path> sourceRecoveryRoots=new LinkedHashMap<String,Path>();
         for(Map.Entry<String,Path> entry:config.packages.entrySet())
-            sourceRecoveryRoots.put(ChangeSetPublisher.PACKAGE_SOURCE+":"+entry.getKey(),entry.getValue().toRealPath());
+            sourceRecoveryRoots.put(SourceRevisionDomains.PACKAGE_SOURCE+":"+entry.getKey(),entry.getValue().toRealPath());
         Path centralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
-        sourceRecoveryRoots.put(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG+":"+ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot);
+        sourceRecoveryRoots.put(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG+":"+SourceRevisionDomains.CENTRAL_SCOPE_ID,centralRoot);
         // registerRoot creates the initial baseline only when this source has never had a store;
         // subsequent live reads observe divergence without importing it or moving that pointer.
-        sourceFileTransaction.registerRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot,config.runtimeConfigPath);
-        sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit,false);
+        sourceFileTransaction.registerRoot(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,centralRoot,config.runtimeConfigPath);
+        sourceFileTransaction.recover(sourceRecoveryRoots,store::persistSourcePublicationAudit,false,
+                config.managedSourceDispatch.enabled?Set.copyOf(config.managedSourceDispatch.packageIds):Set.of());
         for(Map.Entry<String,Path> entry:config.packages.entrySet()) {
-            sourceFileTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+            // Recovery runs first. Inspect existing stores normally, including malformed
+            // entries. A fresh managed Package only needs its registry and live root.
+            if(config.managedSourceDispatch.allows(entry.getKey())
+                    &&sourceFileTransaction.packageStoreAbsent(entry.getKey(),entry.getValue()))continue;
+            sourceFileTransaction.registerRoot(SourceRevisionDomains.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
             // Startup validates the retained legacy pointer without importing a live mirror edit.
             // Live inspection reads the configured root; legacy admission still pins on demand.
             Path snapshot=sourceFileTransaction.activeRevisionRoot(
-                    ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+                    SourceRevisionDomains.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
             if(!sourceFileTransaction.configuredSourceMatchesActive(
-                    ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue()))
+                    SourceRevisionDomains.PACKAGE_SOURCE,entry.getKey(),entry.getValue()))
                 java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
                         "ATT live-source migration conflict: registered Package differs from its legacy active source; "
                                 +"reconcile before execution cutover (packageId="+entry.getKey()+")");
-            observedSourceRevisionIds.put(sourceRevisionKey(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey()),
-                    immutableSourceRevisionId(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),snapshot));
+            observedSourceRevisionIds.put(sourceRevisionKey(SourceRevisionDomains.PACKAGE_SOURCE,entry.getKey()),
+                    immutableSourceRevisionId(SourceRevisionDomains.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),snapshot));
         }
-        Path centralSnapshot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot);
-        observedSourceRevisionIds.put(sourceRevisionKey(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID),
-                immutableSourceRevisionId(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot,centralSnapshot));
+        Path centralSnapshot=sourceFileTransaction.activeRevisionRoot(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,centralRoot);
+        observedSourceRevisionIds.put(sourceRevisionKey(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID),
+                immutableSourceRevisionId(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,centralRoot,centralSnapshot));
         try {
             this.sutMetrics=new SutMetricsService(config.dataDir,runtimeConfigSnapshotPath(centralRoot,centralSnapshot),
                     centralSnapshot,secretResolver,this::sutMetricsManifestPublished);
@@ -333,315 +340,40 @@ final class ServerRuntime implements AutoCloseable {
                 java.time.Duration.ofMillis(PackageRegistry.MAX_OBSERVATION_MILLIS),
                 mutation->{admissionLifecycle.writeLock().lock();try{mutation.run();}finally{admissionLifecycle.writeLock().unlock();}},
                 (previous,next)->invalidateRegistryBoundState());
-        manifestPublisher=new PackageManifestPublisher(config.dataDir,config.packageConfiguration,clock,
-                this::manifestEditableRoot,this::validateManifestCandidate,
-                new PackageManifestPublisher.ResourceValidator() {
-                    @Override public Map<String,Object> validate(String packageId,String actor,String relativePath,
-                                                                  String environment,String source) throws Exception {
-                        return validatePackageMetricResourceCandidate(packageId,actor,relativePath,environment,source,
-                                null,null);
-                    }
-                    @Override public Map<String,Object> validateCandidate(String packageId,String actor,String relativePath,
-                                                                          String environment,String source,
-                                                                          String candidateManifestSource,
-                                                                          String expectedManifestDigest) throws Exception {
-                        return validatePackageMetricResourceCandidate(packageId,actor,relativePath,environment,source,
-                                candidateManifestSource,expectedManifestDigest);
-                    }
-                },
-                new PackageManifestPublisher.Audit() {
-                    @Override public void record(String actor,String action,String packageId,String detail) throws Exception {
-                        store.audit(actor,action,null,packageId,detail);
-                    }
-                    @Override public void recordCommitted(SourceFileTransaction.AuditRecord record) throws Exception {
-                        store.persistSourcePublicationAudit(record);
-                    }
-                },sourceFileTransaction);
-        ChangeSetCandidateValidator sourceCandidateValidator=new ChangeSetCandidateValidator((packageRoot,configFile,request)->{
-            request.packageRoot=packageRoot.toAbsolutePath().normalize().toString();
-            request.config=configFile.toAbsolutePath().normalize().toString();
-            request.packageRegistryRevision=packageRegistry.snapshot().revision;
-            try(att.server.api.internal.WorkerInspectionArtifact.Contents result=executeSourceOperation(packageRoot,request)) {
-                return new ChangeSetCandidateValidator.OperationResponse(result.takeResult(),result.takePayload(),result.takeLease());
-            }
-        });
+
         configActivationCoordinator=ConfigActivationCoordinator.fileBacked(new ConfigActivationCoordinator.RuntimeGuard() {
-            private volatile att.server.api.source.SourceManagementContracts.ActivationStatus observed;
-            private final ConcurrentHashMap<String,ConfigImpactAnalyzer.ActivationPlan> pendingPlans=new ConcurrentHashMap<>();
-
             @Override public boolean available() {
-                if(packageRegistry==null||configImpactAnalyzer==null||sourceFileTransaction==null)return false;
-                if(!Files.isDirectory(centralRoot,java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                        ||Files.isSymbolicLink(centralRoot))return false;
-                var current=observed;
-                if(current==null||current.state!=att.server.api.source.SourceManagementContracts.ActivationState.FAILED)
-                    return true;
-                if("ATT-CONFIG-EXTERNAL-SOURCE-DRIFT".equals(current.failureCode))return true;
-                if(current.publishedRevision==null||current.activeRevision==null
-                        ||current.publishedRevision.revision.equals(current.activeRevision.revision))return false;
-                try {
-                    String live=changeSetPublisher.centralSourceRevision(centralSourceRoot(),workerSchemaRegistryDigest);
-                    return current.activeRevision.revision.equals(live);
-                } catch(Exception unavailable) { return false; }
-            }
-
-            @Override public att.server.api.source.SourceManagementContracts.ActivationStatus activate(
-                    att.server.api.source.SourceManagementContracts.PublicationEvent event) {
-                var published=event==null||event.after==null?null:event.after.configSource;
-                var lastKnownGood=event==null||event.before==null?null:event.before.configSource;
-                if(event==null||event.domain!=att.server.api.source.SourceManagementContracts.Domain.CENTRAL_RUNTIME_CONFIG
-                        ||!ChangeSetPublisher.CENTRAL_SCOPE_ID.equals(event.scopeId)||published==null) {
-                    var failed=new att.server.api.source.SourceManagementContracts.ActivationStatus(
-                            ChangeSetPublisher.CENTRAL_SCOPE_ID,published,lastKnownGood,
-                            att.server.api.source.SourceManagementContracts.ActivationState.FAILED,
-                            "ATT-CONFIG-ACTIVATION-EVENT-INVALID");
-                    observed=failed;return failed;
-                }
-                try {
-                    ConfigImpactAnalyzer.ActivationPlan plan=configImpactAnalyzer.takeActivationPlan(published.revision);
-                    if(plan==null)throw new IllegalStateException("Approved Config impact plan is unavailable");
-                    Path activeRoot=centralSourceRoot();
-                    String activeRevision=changeSetPublisher.centralSourceRevision(activeRoot,workerSchemaRegistryDigest);
-                    if(!published.revision.equals(activeRevision))
-                        throw new IllegalStateException("Active Config source does not match the approved publication");
-                    String activeId=activeRoot.getFileName()==null?null:activeRoot.getFileName().toString();
-                    if(activeId==null||!activeId.matches("R[A-F0-9]{32}"))
-                        throw new IllegalStateException("Active Config source identity is unavailable");
-                    sourceFileTransaction.exportActiveToConfiguredRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                            ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot,activeId);
-                    if(!published.revision.equals(changeSetPublisher.centralSourceRevision(activeRoot,workerSchemaRegistryDigest)))
-                        throw new IllegalStateException("Configured Config export changed the approved active revision");
-                    sutMetrics.activateRuntimeConfigSnapshot(runtimeConfigSnapshotPath(centralRoot,activeRoot),activeRoot);
-                    pendingPlans.put(published.revision,plan);
-                    var active=new att.server.api.source.SourceManagementContracts.ActivationStatus(
-                            event.scopeId,published,published,
-                            att.server.api.source.SourceManagementContracts.ActivationState.ACTIVE,null);
-                    observed=active;
-                    return active;
-                } catch(Exception unavailable) {
-                    var failed=new att.server.api.source.SourceManagementContracts.ActivationStatus(
-                            event.scopeId,published,lastKnownGood,
-                            att.server.api.source.SourceManagementContracts.ActivationState.FAILED,
-                            "ATT-CONFIG-ACTIVATION-FAILED");
-                    observed=failed;
-                    return failed;
-                }
-            }
-
-            @Override public void invalidate(att.server.api.source.SourceManagementContracts.InvalidationScope scope) {
-                if(scope!=null&&scope.packageId!=null)invalidateEffectiveConfiguration(scope.packageId,scope.environment);
+                return packageRegistry!=null&&sourceFileTransaction!=null
+                        &&Files.isDirectory(centralRoot,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        &&!Files.isSymbolicLink(centralRoot);
             }
 
             @Override public att.server.api.source.SourceManagementContracts.ActivationStatus status(String scopeId) {
-                if(!ChangeSetPublisher.CENTRAL_SCOPE_ID.equals(scopeId)||!available())return null;
+                if(!SourceRevisionDomains.CENTRAL_SCOPE_ID.equals(scopeId)||!available())return null;
                 try {
                     Path activeRoot=centralSourceRoot();
-                    String activeRevision=changeSetPublisher.centralSourceRevision(activeRoot,workerSchemaRegistryDigest);
+                    String activeRevision=CentralSourceRevision.calculate(activeRoot,workerSchemaRegistryDigest);
                     var activeIdentity=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
                             att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,scopeId,activeRevision);
-                    var current=observed;
-                    if(!sourceFileTransaction.configuredSourceMatchesActive(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                            ChangeSetPublisher.CENTRAL_SCOPE_ID,centralRoot)) {
-                        var drift=new att.server.api.source.SourceManagementContracts.ActivationStatus(scopeId,
-                                activeIdentity,activeIdentity,
+                    if(!sourceFileTransaction.configuredSourceMatchesActive(
+                            SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,centralRoot))
+                        return new att.server.api.source.SourceManagementContracts.ActivationStatus(scopeId,activeIdentity,activeIdentity,
                                 att.server.api.source.SourceManagementContracts.ActivationState.FAILED,
                                 "ATT-CONFIG-EXTERNAL-SOURCE-DRIFT");
-                        observed=drift;
-                        return drift;
-                    }
-                    if(current!=null&&"ATT-CONFIG-EXTERNAL-SOURCE-DRIFT".equals(current.failureCode)) {
-                        var recovered=new att.server.api.source.SourceManagementContracts.ActivationStatus(scopeId,
-                                activeIdentity,activeIdentity,
-                                att.server.api.source.SourceManagementContracts.ActivationState.ACTIVE,null);
-                        observed=recovered;
-                        return recovered;
-                    }
-                    if(current!=null&&current.state!=att.server.api.source.SourceManagementContracts.ActivationState.ACTIVE) {
-                        var reconciled=new att.server.api.source.SourceManagementContracts.ActivationStatus(scopeId,
-                                current.publishedRevision,activeIdentity,current.state,current.failureCode);
-                        observed=reconciled;
-                        return reconciled;
-                    }
-                    if(current!=null) {
-                        if(current.publishedRevision!=null&&current.publishedRevision.revision.equals(activeRevision))return current;
-                        var unverified=new att.server.api.source.SourceManagementContracts.ActivationStatus(scopeId,
-                                current.publishedRevision,activeIdentity,
-                                att.server.api.source.SourceManagementContracts.ActivationState.FAILED,
-                                "ATT-CONFIG-ACTIVATION-STATE-UNVERIFIED");
-                        observed=unverified;
-                        return unverified;
-                    }
-                    var active=new att.server.api.source.SourceManagementContracts.ActivationStatus(
-                            scopeId,activeIdentity,activeIdentity,
+                    return new att.server.api.source.SourceManagementContracts.ActivationStatus(scopeId,activeIdentity,activeIdentity,
                             att.server.api.source.SourceManagementContracts.ActivationState.ACTIVE,null);
-                    observed=active;
-                    return active;
                 } catch(Exception unavailable) { return null; }
             }
-
-            @Override public void afterPublication(String revision) {
-                ConfigImpactAnalyzer.ActivationPlan plan=pendingPlans.remove(revision);
-                if(plan==null||!revision.equals(plan.revision))
-                    throw new IllegalStateException("Approved Config impact plan was lost before activation completed");
-                Set<String> affectedPackages=new java.util.TreeSet<>();
-                for(var affected:plan.affectedPackages)affectedPackages.add(affected.packageId);
-                if(executionWorkers==null&&!affectedPackages.isEmpty())
-                    throw new IllegalStateException("Execution Worker pool is unavailable for Config activation");
-                if(executionWorkers!=null)executionWorkers.retirePackages(affectedPackages);
-                for(var affected:plan.affectedPackages)
-                    invalidateEffectiveConfiguration(affected.packageId,affected.environment);
-            }
-
-            @Override public void recordStatus(att.server.api.source.SourceManagementContracts.ActivationStatus status) {
-                if(status!=null&&ChangeSetPublisher.CENTRAL_SCOPE_ID.equals(status.scopeId))observed=status;
-            }
         },config.dataDir.resolve("config-activation-status.json"));
-        configImpactAnalyzer=new ConfigImpactAnalyzer(new ConfigImpactAnalyzer.Inventory() {
-            @Override public PackageRegistry.Snapshot registry() { return packageRegistry.snapshot(); }
-            @Override public List<LoadSchedule> schedules() throws Exception {
-                List<LoadSchedule> snapshot=impactScheduleSnapshot;
-                return snapshot==null?store.schedules():snapshot;
-            }
-        },config.packageConfiguration,config.scheduling.packageChangePolicy,new ConfigImpactAnalyzer.ImpactEngine() {
-            @Override public att.server.api.source.SourceManagementContracts.CandidateValidation validateCentralConfig(
-                    Path configFile,Path runtimeRoot,
-                    att.server.api.source.SourceManagementContracts.RevisionSet revisions,String fingerprint) throws Exception {
-                return executeCandidateValidation("candidate-central",runtimeRoot,configFile,null,
-                        ChangeSetPublisher.CENTRAL_SCOPE_ID,revisions,fingerprint,null);
-            }
-            @Override public att.server.api.source.SourceManagementContracts.CandidateValidation validatePackage(
-                    Path packageRoot,Path configFile,Path runtimeRoot,String packageId,
-                    att.server.api.source.SourceManagementContracts.RevisionSet revisions,String fingerprint) throws Exception {
-                return executeCandidateValidation("candidate-package",packageRoot,configFile,null,
-                        packageId,revisions,fingerprint,null);
-            }
-            @Override public att.server.api.source.SourceManagementContracts.EffectiveResolution resolveEffective(
-                    String packageId,String environment,Path packageRoot,Path configFile,Path runtimeRoot,
-                    att.server.api.source.SourceManagementContracts.RevisionSet provenance) throws Exception {
-                return executeEffectiveResolution(packageId,environment,packageRoot,configFile,provenance);
-            }
-        },configActivationCoordinator);
-        ChangeSetPublisher.ConfigPublishGate configImpactGate=(candidate,review)->{
-            att.server.api.source.SourceManagementContracts.ApprovalDecision decision=
-                    configImpactAnalyzer.authorizeCandidate(candidate,review);
-            if(decision.state==att.server.api.source.SourceManagementContracts.ApprovalState.APPROVED)
-                return ChangeSetPublisher.GateDecision.allow(decision.approvalRevision);
-            if(decision.state==att.server.api.source.SourceManagementContracts.ApprovalState.STALE)
-                return ChangeSetPublisher.GateDecision.stale(decision.code==null
-                        ?"ATT-CONFIG-IMPACT-STALE":decision.code);
-            return ChangeSetPublisher.GateDecision.block(decision.code==null
-                    ?"ATT-CONFIG-IMPACT-BLOCKED":decision.code);
-        };
-        changeSetPublisher=new ChangeSetPublisher(clock,config.packageConfiguration.maxDrafts,
-                config.packageConfiguration.maxDraftsPerUser,config.packageConfiguration.draftTtlSeconds,
-                (domain,scopeId,actor,systemSettingsWrite)->{
-                    if(ChangeSetPublisher.PACKAGE_SOURCE.equals(domain)) {
-                        if(!canEditPackageContent(scopeId,actor))throw new ChangeSetPublisher.Denied();
-                        Path root=packageRoot(scopeId);if(root==null)throw new ChangeSetPublisher.Missing();
-                        return new ChangeSetPublisher.Scope(domain,scopeId,root,
-                                centralSourceRoot(),packageRegistry.snapshot().revision,
-                                workerSchemaRegistryDigest);
-                    }
-                    if(!config.centralConfigurationEditingEnabled
-                            ||!SourceAuthorizationPolicy.canWriteSystemSettings(config.authenticationRequired,systemSettingsWrite))
-                        throw new ChangeSetPublisher.Denied();
-                    Path activeCentralRoot=centralSourceRoot();
-                    return new ChangeSetPublisher.Scope(domain,scopeId,activeCentralRoot,activeCentralRoot,null,workerSchemaRegistryDigest);
-                },
-                sourceCandidateValidator,
-                configImpactGate,
-                new ChangeSetPublisher.Audit() {
-                    @Override public void record(String actor,String action,String domain,String scopeId,String detail) throws Exception {
-                        store.audit(actor,action,null,ChangeSetPublisher.PACKAGE_SOURCE.equals(domain)?scopeId:null,
-                                domain+" "+scopeId+" "+detail);
-                    }
-                    @Override public ChangeSetPublisher.HistoryBatch history(String domain,String scopeId,
-                                                                               int offset,int limit) throws Exception {
-                        return store.sourcePublicationHistory(domain,scopeId,offset,limit);
-                    }
-                    @Override public void recordCommitted(SourceFileTransaction.AuditRecord record) throws Exception {
-                        SourceFileTransaction.AuditRecord durableRecord=record;
-                        if(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(record.domain)) {
-                            att.server.api.source.SourceManagementContracts.RevisionIdentity before=
-                                    att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
-                                            att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,
-                                            record.scopeId,record.beforeRevision);
-                            att.server.api.source.SourceManagementContracts.RevisionIdentity after=
-                                    att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
-                                            att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,
-                                            record.scopeId,record.afterRevision);
-                            att.server.api.source.SourceManagementContracts.PublicationEvent event=
-                                    new att.server.api.source.SourceManagementContracts.PublicationEvent(
-                                            att.server.api.source.SourceManagementContracts.Domain.CENTRAL_RUNTIME_CONFIG,
-                                            record.scopeId,record.requestId,
-                                            new att.server.api.source.SourceManagementContracts.RevisionSet(null,null,null,null,
-                                                    before,null,null,null,null),
-                                            new att.server.api.source.SourceManagementContracts.RevisionSet(null,null,null,null,
-                                                    after,null,null,null,null),record.resources);
-                            configActivationCoordinator.committed(event);
-                            att.server.api.source.SourceManagementContracts.ActivationStatus status=
-                                    configActivationCoordinator.recordedStatus(record.scopeId);
-                            if(status==null||status.state!=att.server.api.source.SourceManagementContracts.ActivationState.ACTIVE) {
-                                String state=status==null?"FAILED":status.state.name();
-                                Exception rollbackFailure=null;
-                                try {
-                                    sourceFileTransaction.rollbackActivation(record,
-                                            "UNAVAILABLE".equals(state)?"UNAVAILABLE":"FAILED");
-                                    Path restoredRoot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                                            record.scopeId,centralRoot);
-                                    sutMetrics.activateRuntimeConfigSnapshot(runtimeConfigSnapshotPath(centralRoot,restoredRoot),restoredRoot);
-                                } catch(Exception failure) {
-                                    rollbackFailure=failure;
-                                }
-                                if(rollbackFailure!=null) {
-                                    durableRecord=record.withOutcome("FAILED").withActivationStatus("FAILED");
-                                    var failedActive=before;
-                                    try {
-                                        Path currentRoot=sourceFileTransaction.activeRevisionRoot(
-                                                ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,record.scopeId,centralRoot);
-                                        String currentRevision=changeSetPublisher.centralSourceRevision(currentRoot,workerSchemaRegistryDigest);
-                                        var activeIdentity=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
-                                                att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,
-                                                record.scopeId,currentRevision);
-                                        failedActive=activeIdentity;
-                                    } catch(Exception statusFailure) { rollbackFailure.addSuppressed(statusFailure); }
-                                    configActivationCoordinator.recordStatus(new att.server.api.source.SourceManagementContracts.ActivationStatus(
-                                            record.scopeId,after,failedActive,
-                                            att.server.api.source.SourceManagementContracts.ActivationState.FAILED,
-                                            "ATT-CONFIG-LAST-KNOWN-GOOD-RESTORE-FAILED"));
-                                    try { store.persistSourcePublicationAudit(durableRecord); }
-                                    catch(Exception auditFailure) {
-                                        rollbackFailure.addSuppressed(auditFailure);
-                                        throw new SourceFileTransaction.ActivationRollbackAuditPending(auditFailure);
-                                    }
-                                    throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIG-ACTIVATION-FAILED");
-                                }
-                                durableRecord=record.withOutcome("ROLLED_BACK").withActivationStatus(state);
-                                try { store.persistSourcePublicationAudit(durableRecord); }
-                                catch(Exception auditFailure) {
-                                    // Keep the rollback journal so startup recovery can replay the durable audit.
-                                    throw new SourceFileTransaction.ActivationRollbackAuditPending(auditFailure);
-                                }
-                                throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIG-ACTIVATION-FAILED");
-                            }
-                            durableRecord=record.withActivationStatus(status.state.name());
-                            pendingConfigActivationAudits.put(record.afterRevision,durableRecord);
-                        }
-                        store.persistSourcePublicationAudit(durableRecord);
-                    }
-                },
-                sourceFileTransaction,
-                sourceCandidateValidator,
-                configImpactAnalyzer);
         try {
             Path activeConfigRoot=centralSourceRoot();
-            String initialRevision=changeSetPublisher.centralSourceRevision(activeConfigRoot,workerSchemaRegistryDigest);
-            configActivationCoordinator.seed(ChangeSetPublisher.CENTRAL_SCOPE_ID,
+            String initialRevision=CentralSourceRevision.calculate(activeConfigRoot,workerSchemaRegistryDigest);
+            configActivationCoordinator.seed(SourceRevisionDomains.CENTRAL_SCOPE_ID,
                     att.server.api.source.SourceManagementContracts.RevisionIdentity.of(
                             att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE,
-                            ChangeSetPublisher.CENTRAL_SCOPE_ID,initialRevision));
+                            SourceRevisionDomains.CENTRAL_SCOPE_ID,initialRevision));
         } catch(Exception unavailable) {
-            // Config publication remains blocked when the current immutable source revision is unavailable.
+            // Runtime Config admission remains blocked when the active source identity is unavailable.
         }
         cursorRandom.nextBytes(cursorKey);
         java.util.concurrent.BlockingQueue<Runnable> queue=config.queuedLimit==0?new SynchronousQueue<>():new ArrayBlockingQueue<>(config.queuedLimit);
@@ -678,6 +410,7 @@ final class ServerRuntime implements AutoCloseable {
         retention.scheduleWithFixedDelay(this::cleanupSourceHistorySafely,1,1,TimeUnit.HOURS);
         if(config.jobStorage.enabled){if(!skipInitialStorageSweep)cleanupJobStorageSafely();retention.scheduleWithFixedDelay(this::cleanupJobStorageSafely,config.jobStorage.cleanupIntervalMinutes,config.jobStorage.cleanupIntervalMinutes,TimeUnit.MINUTES);}
         artifactMaintenance.scheduleWithFixedDelay(this::recoverArtifactArchivesSafely,5,5,TimeUnit.MINUTES);
+        artifactMaintenance.scheduleWithFixedDelay(this::reconcileManagedSourceCleanupSafely,1,5,TimeUnit.MINUTES);
         artifactMaintenance.scheduleWithFixedDelay(this::recoverLoadReportV2Safely,5,5,TimeUnit.MINUTES);
         artifactMaintenance.scheduleWithFixedDelay(this::reconcileWorkerReleases,1,1,TimeUnit.SECONDS);
         retention.scheduleWithFixedDelay(this::expireDraftsSafely,1,1,TimeUnit.MINUTES);
@@ -849,11 +582,7 @@ final class ServerRuntime implements AutoCloseable {
                 if(debugInput==null||!debugInput.isObject())throw new IllegalArgumentException("Validated resource input is unavailable");
                 definition.set("target",input.get("target").deepCopy());definition.set("input",debugInput.deepCopy());
             } else {
-                JsonNode caseIds=input.get("caseIds");
-                if(caseIds==null||!caseIds.isArray()||caseIds.isEmpty())throw new IllegalArgumentException("Validated exact Case selection is unavailable");
-                ObjectNode selection=definition.putObject("selection");selection.set("caseIds",caseIds.deepCopy());
-                for(String field:List.of("suites","suiteDirectory"))if(input.has(field))selection.set(field,input.get(field).deepCopy());
-                if(input.has("failFast"))options.set("failFast",input.get("failFast").deepCopy());
+                definition=frozenCaseDefinition(input,packageId,options.path("debug").asBoolean());
             }
             RunDefinition.parseRetained(definition);
         }
@@ -887,21 +616,19 @@ final class ServerRuntime implements AutoCloseable {
                 &&workerSchemaRegistryDigest!=null&&workerSchemaRegistryDigest.matches("[a-f0-9]{64}");
     }
 
-    private Map<String,Object> captureLiveSourceProvenance(String packageId,String environment,JsonNode definition,
-            List<String> packagePaths,List<String> configPaths,String principal) {
+    Map<String,Object> captureAcceptedSourceProvenance(String packageId,String environment,JsonNode definition,
+            List<String> packagePaths,List<String> configPaths,String principal,PackageRegistry.Snapshot registry,
+            JobSourceClosureStore.SourceSnapshot accepted) {
         if(!liveReplayBuildIdentityAvailable()||packageId==null||definition==null||packagePaths==null||configPaths==null
-                ||packagePaths.isEmpty()||configPaths.isEmpty())return null;
+                ||packagePaths.isEmpty()||configPaths.isEmpty()||registry==null||accepted==null)return null;
         try {
-            ResolvedLiveSourceContext context=resolveLiveSourceContext(packageId,environment);
-            List<String> packages=LiveSourceIdentity.validateLogicalPaths(packagePaths,false);
-            List<String> configs=LiveSourceIdentity.validateLogicalPaths(configPaths,false);
-            String digest=LiveSourceIdentity.sourceDigest(context,packages,configs);
-            Instant expires=clock.instant().plusSeconds(60);
-            LiveSourceIdentity.ValidatedExecutionIdentity identity=LiveSourceIdentity.bind(context,principal,definition,
-                    expires,packages,configs,digest,digest);
-            return LiveSourceReplayProvenance.from(identity,packageRootIdentity(packageId)).view();
+            Path registeredPackage=registry.packages.get(packageId);
+            if(registeredPackage==null)return null;
+            ResolvedLiveSourceContext context=resolveLiveSourceContext(registry,packageId,environment);
+            return LiveSourceReplayProvenance.fromAcceptedCapture(context,definition,principal,accepted,
+                    packagePaths,configPaths,clock,packageRootIdentity(registeredPackage)).view();
         } catch(Exception unavailable) {
-            logSubmissionFailure(null,"live-source.provenance",unavailable);
+            logSubmissionFailure(null,"accepted-source.provenance",unavailable);
             return null;
         }
     }
@@ -1381,9 +1108,21 @@ final class ServerRuntime implements AutoCloseable {
                                       String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,
                                       String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
                                       JobProvenance provenance,String requestId) throws Exception {
+        return submit(command,input,principal,serverIssuedDraft,scheduleOccurrenceId,scheduleIssued,rerunOfJobId,
+                replayIntent,prevalidatedSpec,fileBackedReplay,provenance,requestId,null);
+    }
+    private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft,
+                                      String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,
+                                      String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
+                                      JobProvenance provenance,String requestId,ManagedCaseInput validatedCase) throws Exception {
         admissionLifecycle.readLock().lock();
         sourcePublicationBarrier.readLock().lock();
         JobSourceClosureStore.SourceProvenance sourceProvenance=null;
+        JobSourceClosureStore.StagedSourceTrees managedStaged=null;
+        ManagedSourcePromotionStore.CaptureReservation managedCapacityReservation=null;
+        boolean managedOwnershipAttempted=false;
+        JobSourceSnapshotOwnership.Binding managedOwnershipBinding=null;
+        String managedAdmissionIntentDigest=null;
         try {
         if(closing)throw new QueueFullException("Server is shutting down");
         ensureRuntimeConfigDispatchable();
@@ -1393,6 +1132,18 @@ final class ServerRuntime implements AutoCloseable {
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         if(!serverIssuedDraft&&"run".equals(command)&&Set.of("nativeCase","nativeSuite").contains(input.path("target").path("type").asText()))
             throw new IllegalArgumentException("Native Case and Suite RUNs require a validated /drafts/run request");
+        boolean managedCaseAdmission=validatedCase!=null&&beforeValidatedCaseIsolation==null
+                &&config.managedSourceDispatch.allows(packageId)
+                &&"run".equals(command)&&serverIssuedDraft&&provenance==null
+                &&scheduleOccurrenceId==null&&!scheduleIssued&&rerunOfJobId==null&&!fileBackedReplay;
+        if(managedCaseAdmission) {
+            if(managedSources==null)
+                throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                        "The configured managed source store is unavailable; no Job was accepted.");
+            if(!System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux"))
+                throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                        "Managed Case RUN requires the supported Linux Worker isolation boundary; no Job was accepted.");
+        }
         LoadSchedule scheduledSource=null;String scheduledSourceOwner=null;JobSourceClosureStore.SourceSnapshot scheduledSnapshot=null;
         ScheduleSourceOverride sourceOverride=scheduleOccurrenceId==null?null:scheduledSourceOverrides.remove(scheduleOccurrenceId);
         if(sourceOverride!=null) {
@@ -1452,15 +1203,29 @@ final class ServerRuntime implements AutoCloseable {
                 validatePackageBackedReplayLoadLimits(config.inlineLoad,scenario);
             } else if(scheduleIssued)validateScheduledLoadLimits(config.inlineLoad,scenario);else enforceInlineLoadLimits(scenario);
         }
-        Path root=scheduledSnapshot==null?pinExecutionPackageRoot(registry,packageId):scheduledSnapshot.packageRoot;
+        // Managed Case RUNs stage the exact validated source closure into their
+        // durable ownership tree below. Reusing the immutable Package revision pin
+        // avoids writing a second, persistent execution copy of the whole Package.
+        // Other execution modes still use executionPin because their Worker reads
+        // that retained tree directly.
+        Path root;
+        if(scheduledSnapshot!=null)root=scheduledSnapshot.packageRoot;
+        else if(managedCaseAdmission) {
+            validateLiveSourceContext(validatedCase.context());
+            root=validatedCase.context().packageRoot();
+        }
+        else root=pinExecutionPackageRoot(registry,packageId);
         if(root==null)throw new IllegalArgumentException("Unknown packageId");
-        if(scheduledSnapshot==null)validatePackageRoot(root);
-        String acceptedPackageTreeDigest=SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,root);
+        if(scheduledSnapshot==null&&!managedCaseAdmission)validatePackageRoot(root);
+        // Only legacy dispatch consumes a full immutable Package tree digest.
+        // Managed dispatch verifies the approved closure at staging, ownership and launch.
+        String acceptedPackageTreeDigest=managedCaseAdmission?null:
+                SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,root);
         Path sourceClosurePackageRoot=root;
-        if(scheduledSnapshot==null&&List.of("run","debug","load").contains(command)) {
+        if(scheduledSnapshot==null&&!managedCaseAdmission&&List.of("run","debug","load").contains(command)) {
             sourceClosurePackageRoot=pinPackageRoot(registry,packageId);
             if(sourceClosurePackageRoot==null||!acceptedPackageTreeDigest.equals(
-                    SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,sourceClosurePackageRoot)))
+                    SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,sourceClosurePackageRoot)))
                 throw new StaleDraftException();
         }
         ObjectNode pinned=((ObjectNode)input).deepCopy();
@@ -1487,7 +1252,10 @@ final class ServerRuntime implements AutoCloseable {
             String expectedExecutionRevisionDigest=revisionFields.expectedExecutionRevisionDigest;
             if(expectedExecutionRevisionDigest==null&&prevalidatedSpec!=null)
                 expectedExecutionRevisionDigest=prevalidatedSpec.revision();
-            selectedConfiguration=resolvePinnedExecutionConfiguration(
+            if(managedCaseAdmission) {
+                selectedConfiguration=managedCaseConfiguration(validatedCase,requestedEnvironment,
+                        retainedConfiguration,expectedExecutionRevisionDigest);
+            } else selectedConfiguration=resolvePinnedExecutionConfiguration(
                     packageId,root,requestedEnvironment,retainedConfiguration,expectedExecutionRevisionDigest);
         }
         Map<String,Object> configuration=selectedConfiguration.evidence;
@@ -1495,7 +1263,7 @@ final class ServerRuntime implements AutoCloseable {
         pinned.set("configurationProvenance",JSON.valueToTree(configuration));
         input=pinned;
         WorkerRequest request=applyWorkerPolicy(JSON.treeToValue(input,WorkerRequest.class));
-        request.managedSourceHandle=null;request.managedSourceDigest=null;
+        request.managedSourceHandle=null;request.managedSourceDigest=null;request.managedFilePlansSha256=null;
         request.requestId=requestId;
         request.normalizeExpectedExecutionRevisionDigest();
         request.configurationProvenance=configuration;request.registeredPackageId=packageId;
@@ -1591,6 +1359,7 @@ final class ServerRuntime implements AutoCloseable {
                         JobSourceClosureStore.validationFingerprint(scheduledSource.sourceProvenance),
                         scheduledSnapshot.dependencies,scheduledSnapshot.packageLogicalPaths,
                         scheduledSnapshot.configLogicalPaths,null,null);
+                else if(managedCaseAdmission)sourceProvenance=managedCaseProvenance(validatedCase,configuration,request);
                 else sourceProvenance=jobSourceProvenance(packageId,registry,sourceClosurePackageRoot,selectedConfiguration,configuration,
                         request.expectedExecutionRevisionDigest,scheduleOccurrenceId,request);
             } catch(Exception failure) {
@@ -1598,7 +1367,7 @@ final class ServerRuntime implements AutoCloseable {
                 throw failure;
             }
         }
-        if(sourceProvenance!=null&&sourceProvenance.revisions.executionRevisionDigest!=null) {
+        if(!managedCaseAdmission&&sourceProvenance!=null&&sourceProvenance.revisions.executionRevisionDigest!=null) {
             String acceptedRevision=sourceProvenance.revisions.executionRevisionDigest.revision;
             if(request.expectedExecutionRevisionDigest!=null
                     &&!request.expectedExecutionRevisionDigest.equals(acceptedRevision))
@@ -1658,10 +1427,42 @@ final class ServerRuntime implements AutoCloseable {
         if(loadAdmission&&!loadSlots.tryAcquire()){loadCapacityRejections.incrementAndGet();store.audit(principal,"SUBMIT",null,packageId,"REJECTED_LOAD_CAPACITY");throw new QueueFullException("Load capacity is full; retry after a Load job completes");}
         if(!admissionSlots.tryAcquire()){if(loadAdmission)loadSlots.release();queueCapacityRejections.incrementAndGet();store.audit(principal,"SUBMIT",null,packageId,"REJECTED_QUEUE_FULL");throw new QueueFullException("Worker capacity is full; retry after a job completes");}
         AdmissionLease lease=new AdmissionLease(admissionSlots,loadAdmission?loadSlots:null);
-        String id=null;Path jobPath=null;boolean persisted=false,handedOff=false;att.server.api.source.SourceManagementContracts.SourceLease sourceLease=null;
+        String id=null;Path jobPath=null;boolean persisted=false,handedOff=false;Job submittedJob=null;att.server.api.source.SourceManagementContracts.SourceLease sourceLease=null;
         try {
             id="J"+UUID.randomUUID().toString().replace("-","").substring(0,16).toUpperCase();request.jobId=id;
-            if(sourceProvenance!=null) {
+            if(managedCaseAdmission) {
+                if(sourceProvenance==null||!validatedCase.plans().equals(CasePlans.from(sourceProvenance.compiledFilePlans)))
+                    throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case file plans changed.");
+                try {
+                    var estimate=JobSourceClosureStore.estimateApprovedSource(validatedCase.approval(),
+                            validatedCase.context(),sourceProvenance.compiledFilePlans,clock);
+                    try {
+                        managedCapacityReservation=managedSources.reserveCapture(
+                                estimate.totalBytes(),estimate.fileCount());
+                    } catch(ManagedSourcePromotionStore.ManagedSourceCapacityException full) {
+                        try {reconcileManagedSourceCleanup();}
+                        catch(Exception cleanupFailure) {full.addSuppressed(cleanupFailure);}
+                        try {
+                            managedCapacityReservation=managedSources.reserveCapture(
+                                    estimate.totalBytes(),estimate.fileCount());
+                        } catch(ManagedSourcePromotionStore.ManagedSourceCapacityException stillFull) {
+                            stillFull.addSuppressed(full);
+                            throw stillFull;
+                        }
+                    }
+                    managedStaged=JobSourceClosureStore.stageApprovedSourceForVerification(validatedCase.approval(),
+                            validatedCase.context(),managedSources.stagingParent(),
+                            sourceProvenance.compiledFilePlans,clock,estimate.sourceBytes());
+                } catch(ManagedSourcePromotionStore.ManagedSourceCapacityException capacity) {
+                    throw new JobConflictException(capacity.code,capacity.getMessage(),capacity);
+                } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
+                    throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case sources changed.",stale);
+                } catch(Exception unavailable) {
+                    throw sourceSnapshotAdmissionFailure(requestId,unavailable);
+                }
+                if(executionSpec!=null)
+                    executionSpec=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view()).json();
+            } else if(sourceProvenance!=null) {
                 JobSourceClosureStore.SourceSnapshot workerSnapshot;
                 try {
                     if(scheduledSnapshot!=null) {
@@ -1676,6 +1477,25 @@ final class ServerRuntime implements AutoCloseable {
                                 sourceProvenance.dependencies,sourceProvenance.compiledFilePlans);
                     }
                     workerSnapshot=jobSourceClosures.snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                    if(validatedCase!=null) {
+                        if(!validatedCase.plans().equals(CasePlans.from(sourceProvenance.compiledFilePlans)))
+                            throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case file plans changed.");
+                        if(managedSources==null)throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                                "The protected Case staging directory is unavailable.");
+                        try(var staged=JobSourceClosureStore.stageApprovedSourceForVerification(validatedCase.approval(),
+                                validatedCase.context(),managedSources.stagingParent(),sourceProvenance.compiledFilePlans,clock)) {
+                            LiveSourceIdentity.verifyLegacyProjection(validatedCase.approval(),staged,workerSnapshot);
+                            CaseCaptureProbe probe=beforeValidatedCaseIsolation;
+                            if(probe!=null) {
+                                String candidateId=id;
+                                probe.inspect(candidateId,()->recordCaseOwnership(candidateId,principal,validatedCase,staged));
+                                throw new JobConflictException("ATT-SOURCE-CAPTURE-ONLY",
+                                        "Case capture verification stopped before dispatch.");
+                            }
+                        } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
+                            throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case sources changed.",stale);
+                        }
+                    }
                     request.sourceSnapshotArchivePath=workerSnapshot.archivePath.toString();
                     request.sourceSnapshotArchiveSha256=workerSnapshot.archiveSha256;
                     request.sourceSnapshotDirectory=workerSnapshot.directory.toString();
@@ -1695,8 +1515,8 @@ final class ServerRuntime implements AutoCloseable {
                 if(executionSpec!=null) {
                     JobExecutionSpec captured=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view());
                     String environment=configuration.get("environment") instanceof String?(String)configuration.get("environment"):request.environment;
-                    Map<String,Object> live=captureLiveSourceProvenance(packageId,environment,captured.definition(),
-                            sourceProvenance.packageLogicalPaths,sourceProvenance.configLogicalPaths,principal);
+                    Map<String,Object> live=captureAcceptedSourceProvenance(packageId,environment,captured.definition(),
+                            sourceProvenance.packageLogicalPaths,sourceProvenance.configLogicalPaths,principal,registry,workerSnapshot);
                     if(live!=null)captured=captured.withLiveSourceProvenance(live);
                     executionSpec=captured.json();
                 }
@@ -1705,12 +1525,12 @@ final class ServerRuntime implements AutoCloseable {
             if(sutSnapshot!=null)sutMetrics.writeSnapshot(id,sutSnapshot);
             JobEvents events=new JobEvents(jobPath.resolve("events.jsonl"),config.maxEventsPerJob,config.maxEventJournalBytes,
                     config.maxEventJournalMemoryBytes,eventCompactions,eventNotifications,this::recordCompactionFailure);
-            Job job=new Job(id,command,packageId,principal,request,events);job.scheduleOccurrenceId=scheduleOccurrenceId;job.requestReceivedNanos=requestReceivedNanos;
+            Job job=new Job(id,command,packageId,principal,request,events);submittedJob=job;job.scheduleOccurrenceId=scheduleOccurrenceId;job.requestReceivedNanos=requestReceivedNanos;
             job.acceptedPackageTreeDigest=acceptedPackageTreeDigest;
             job.acceptedCentralSourceRoot=selectedConfiguration.centralSourceRoot;
             job.acceptedCentralTreeDigest=selectedConfiguration.centralTreeDigest;
             if(sourceProvenance!=null) {
-                job.sourceLeaseId=sourceLease.leaseId();
+                if(sourceLease!=null)job.sourceLeaseId=sourceLease.leaseId();
                 job.sourceProvenance=sourceProvenance.view();
             }
             if(provenance==null) {
@@ -1740,7 +1560,54 @@ final class ServerRuntime implements AutoCloseable {
             job.targetIdentity=JobListIdentity.from(listDefinition);
             summaryFields.put("targetIdentity",job.targetIdentity);
             String summary=JSON.writeValueAsString(summaryFields);
-            store.insert(job,summary,JobListIdentity.searchTargets(listDefinition));persisted=true;jobs.put(id,job);append(job,"status",Map.of("jobId",id,"status","QUEUED"));
+            if(managedCaseAdmission) {
+                if(managedStaged==null)throw new IllegalStateException("Managed Case capture was not staged");
+                var candidate=managedSources.promoteForAdmission(id,managedStaged,validatedCase.approval(),validatedCase.context(),clock);
+                try {
+                    if(managedCapacityReservation!=null) {
+                        managedCapacityReservation.close();
+                        managedCapacityReservation=null;
+                    }
+                    if(!validatedCase.plans().sha256().equals(candidate.filePlansSha256())
+                            ||validatedCase.plans().size()!=candidate.filePlansSize()) {
+                        managedSources.quarantine(candidate);
+                        throw new StaleDraftException();
+                    }
+                    Path output=jobPath.resolve("output").toRealPath();
+                    try {verifyManagedWorkerIsolation(candidate,output);}
+                    catch(Exception unavailable) {
+                        managedSources.quarantine(candidate);
+                        throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                                "The managed Linux Worker boundary could not be verified; no Job was accepted.",unavailable);
+                    }
+                    managedOwnershipBinding=new JobSourceSnapshotOwnership.Binding(id,
+                            new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(),candidate.sourceDigest(),
+                                    candidate.filePlansSha256(),candidate.filePlansSize()));
+                    managedAdmissionIntentDigest=JobStore.prepareSourceOwnershipAdmission(job,summary).digest();
+                    managedCaseSubmitProbe.reached("before-h2-ownership",id);
+                    managedOwnershipAttempted=true;
+                    WorkerRequest managedRequest;
+                    try {
+                        managedRequest=recordCaseOwnership(job,validatedCase,candidate,summary,
+                                JobListIdentity.searchTargets(listDefinition));
+                    } catch(Exception failedHandoff) {
+                        try {
+                            var ownership=store.sourceOwnershipForAdmissionIntent(id,managedAdmissionIntentDigest);
+                            if(ownership.state()==JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED)
+                                managedSources.quarantine(candidate);
+                        } catch(Exception readbackFailure) { failedHandoff.addSuppressed(readbackFailure); }
+                        throw failedHandoff;
+                    }
+                    job.request=managedRequest;
+                    persisted=true;
+                    managedCaseSubmitProbe.reached("before-worker-enqueue",id);
+                } finally {
+                    managedSources.endAdmission(candidate);
+                }
+            } else {
+                store.insert(job,summary,JobListIdentity.searchTargets(listDefinition));persisted=true;
+            }
+            jobs.put(id,job);append(job,"status",Map.of("jobId",id,"status","QUEUED"));
             FutureTask<Void> task=new FutureTask<>(()->{execute(job,activeJobPath,lease);return null;});tasks.put(id,task);leases.put(id,lease);
             job.admittedNanos=System.nanoTime();
             // Saved-revision submission holds the store monitor until admission is complete.
@@ -1755,15 +1622,52 @@ final class ServerRuntime implements AutoCloseable {
             return acceptedView;
         } catch(Exception failure) {
             if(!handedOff){
+                // A managed Job whose ownership was recorded but whose handoff then
+                // failed (queue full, view/append failure) never dispatched, yet owns
+                // its tree: terminalize it and release through the same deferred
+                // never-dispatched path as a queued cancel instead of stranding
+                // OWNED/BOUND until restart. The lease stays with that path.
+                boolean managedOwnerConfirmed=false,managedOwnershipUncertain=false;
+                if(managedOwnershipAttempted&&id!=null&&managedOwnershipBinding!=null
+                        &&managedAdmissionIntentDigest!=null) {
+                    try {
+                        var ownership=store.sourceOwnershipForAdmissionIntent(id,managedAdmissionIntentDigest);
+                        if(ownership.state()==JobSourceSnapshotOwnership.LookupState.BOUND)
+                            managedOwnerConfirmed=managedOwnershipBinding.equals(ownership.binding());
+                        else if(ownership.state()==JobSourceSnapshotOwnership.LookupState.RELEASED) {
+                            JobStore.TerminalReleaseReceipt receipt=store.terminalRunReleaseReceipt(id);
+                            managedOwnerConfirmed=receipt!=null&&managedOwnershipBinding.equals(receipt.binding());
+                        }
+                        managedOwnershipUncertain=!managedOwnerConfirmed
+                                &&ownership.state()!=JobSourceSnapshotOwnership.LookupState.JOB_ABSENT_CONFIRMED;
+                    } catch(Exception readbackFailure) {
+                        managedOwnershipUncertain=true;failure.addSuppressed(readbackFailure);
+                    }
+                }
+                boolean managedOrphan=managedOwnerConfirmed&&submittedJob!=null;
                 if(id!=null){
                     FutureTask<Void> task=tasks.remove(id);
                     if(task!=null)task.cancel(false);
-                    jobs.remove(id);leases.remove(id);
-                    if(persisted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
-                    if(jobPath!=null)try{deleteTree(jobPath);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                    jobs.remove(id);
+                    if(managedOrphan){
+                        submittedJob.managedSourceOwnerRecorded=true;
+                        leases.put(id,lease);
+                        finishQuietly(submittedJob,"ERROR",3,"ATT-MANAGED-SUBMIT-FAILED",
+                                "Managed Job admission failed after durable ownership; source cleanup was scheduled");
+                        scheduleArtifactArchive(id);
+                        if(!releaseStoppedWorker(submittedJob,lease))deferWorkerRelease(submittedJob);
+                    } else if(managedOwnershipUncertain) {
+                        leases.remove(id);
+                        logSubmissionFailure(requestId,"job.admission.ownership-uncertain",failure);
+                        // Keep the Job directory and managed candidate until H2 ownership can be reconciled.
+                    } else {
+                        leases.remove(id);
+                        if(persisted&&!managedOwnershipAttempted)try{store.deleteJob(id);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                        if(jobPath!=null)try{deleteTree(jobPath);}catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                    }
                 }
                 if(sourceLease!=null)sourceLease.close();
-                lease.release();
+                if(!managedOrphan)lease.release();
                 if(failure instanceof QueueFullException)try{store.audit(principal,"SUBMIT",id,packageId,"REJECTED_QUEUE_FULL");}
                 catch(Exception auditFailure){failure.addSuppressed(auditFailure);}
                 if(failure.getSuppressed().length>0)logSubmissionFailure(requestId,"job.admission.cleanup",failure);
@@ -1771,6 +1675,8 @@ final class ServerRuntime implements AutoCloseable {
             throw failure;
         }
         } finally {
+            if(managedStaged!=null)try{managedStaged.close();}catch(Exception ignored){}
+            if(managedCapacityReservation!=null)try{managedCapacityReservation.close();}catch(Exception ignored){}
             if(sourceProvenance!=null)sourceProvenance.close();
             sourcePublicationBarrier.readLock().unlock();admissionLifecycle.readLock().unlock();
         }
@@ -1819,19 +1725,20 @@ final class ServerRuntime implements AutoCloseable {
     private void execute(Job job,Path jobPath,AdmissionLease lease) {
         job.workerStartedNanos=System.nanoTime();
         ExecutionWorkerPool.Lease warm=null;
+        boolean managedDispatch=ManagedWorkerSourceResolver.requested(job.request);
         try {
+            if(managedDispatch&&!managedDispatchEligible(job)) {
+                finishQuietly(job,"ERROR",3,"ATT-MANAGED-SOURCE-HANDOFF-UNAVAILABLE",
+                        "Managed source ownership or the configured dispatch gate is unavailable.");
+                return;
+            }
             if(!sourceDispatchValid(job)) {
                 finishQuietly(job,"ERROR",3,"ATT-SOURCE-REVISION-STALE","The approved source snapshot is unavailable; validate the execution again.");
                 return;
             }
-            if(ManagedWorkerSourceResolver.requested(job.request)) {
-                finishQuietly(job,"ERROR",3,"ATT-MANAGED-SOURCE-HANDOFF-UNAVAILABLE",
-                        "Managed source execution is unavailable until trusted ownership and OS isolation are proven.");
-                return;
-            }
             // Inspector work must not hold the cancellation/process-publication lock.
-            String warmRevision=prewarmRevision(job);
-            Path approvedRoot=acceptedPackageRoot(job);
+            String warmRevision=managedDispatch?null:prewarmRevision(job);
+            Path approvedRoot=managedDispatch?null:acceptedPackageRoot(job);
             Process process;
             OutputStream workerInput;
             admissionLifecycle.readLock().lock();
@@ -1846,16 +1753,16 @@ final class ServerRuntime implements AutoCloseable {
                         finishQuietly(job,"ERROR",3,"ATT-SOURCE-REVISION-STALE","The approved source snapshot is unavailable; validate the execution again.");
                         return;
                     }
-                    if(ManagedWorkerSourceResolver.requested(job.request)) {
+                    if(managedDispatch&&!managedDispatchEligible(job)) {
                         finishQuietly(job,"ERROR",3,"ATT-MANAGED-SOURCE-HANDOFF-UNAVAILABLE",
-                                "Managed source execution is unavailable until trusted ownership and OS isolation are proven.");
+                                "Managed source ownership or the configured dispatch gate is unavailable.");
                         return;
                     }
                     transition(job,"PREPARING");
-                    if(job.sourceLeaseId==null) {
+                    if(job.sourceLeaseId==null&&!managedDispatch) {
                         validateAcceptedPackageRoot(approvedRoot);
                         if(job.acceptedPackageTreeDigest==null
-                                ||!job.acceptedPackageTreeDigest.equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,approvedRoot)))
+                                ||!job.acceptedPackageTreeDigest.equals(SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,approvedRoot)))
                             throw new java.io.IOException("Accepted Package source revision failed its integrity check");
                         verifyAcceptedCentralSource(job.acceptedCentralSourceRoot,job.acceptedCentralTreeDigest);
                     }
@@ -1863,7 +1770,7 @@ final class ServerRuntime implements AutoCloseable {
                     // Accepted source closures must enter a cold OS-sandboxed Worker. READY
                     // prewarmed JVMs were started before the snapshot was known, so they cannot
                     // safely inherit the required read-only mount/policy.
-                    if(warmRevision!=null&&job.sourceLeaseId==null) {
+                    if(warmRevision!=null&&job.sourceLeaseId==null&&!managedDispatch) {
                         Path selectedRoot=executionPackageRoot(job.packageId);
                         if(selectedRoot==null||!selectedRoot.equals(approvedRoot)) {
                             warmRevision=null;job.prewarmFallbackReason="registry_changed";
@@ -1874,10 +1781,25 @@ final class ServerRuntime implements AutoCloseable {
                             else job.prewarmFallbackReason="no_ready_worker";
                         }
                     }
-                    ProcessBuilder coldBuilder=warm==null?workerBuilder(false,job.packageId,
-                            job.sourceLeaseId==null?approvedRoot:config.dataDir,
-                            job.request.sourceSnapshotDirectory,job.request.sourceSnapshotArchivePath,
-                            job.request.outputDirectory):null;
+                    ProcessBuilder coldBuilder=null;
+                    if(warm==null&&managedDispatch) {
+                        if(managedSources==null||job.request.managedSourceHandle==null)
+                            throw new java.io.IOException("Managed source resolver is unavailable");
+                        Path output=jobPath.resolve("output").toRealPath();
+                        ManagedSourcePromotionStore.DispatchIdentity identity=
+                                managedSources.dispatchIdentity(job.request.managedSourceHandle);
+                        var prepared=ManagedWorkerSourceResolver.prepareDispatch(managedSources,identity.handoff(),
+                                identity.approval(),identity.admissionIntentDigest(),
+                                new ManagedSourceStartupOwnership(store,managedSources),job.request,workerCommand(false),output,
+                                managedWorkerProtectedRoots());
+                        coldBuilder=new ProcessBuilder(prepared.command());
+                        coldBuilder.environment().put("TMPDIR","/tmp");coldBuilder.environment().put("TMP","/tmp");coldBuilder.environment().put("TEMP","/tmp");
+                    } else if(warm==null) {
+                        coldBuilder=workerBuilder(false,job.packageId,
+                                job.sourceLeaseId==null?approvedRoot:config.dataDir,
+                                job.request.sourceSnapshotDirectory,job.request.sourceSnapshotArchivePath,
+                                job.request.outputDirectory);
+                    }
                     job.workerSpawnStartedNanos=System.nanoTime();
                     process=warm==null?startWorkerProcess(coldBuilder):warm.process;
                     job.workerSpawnedNanos=System.nanoTime();job.process=process;job.processFence=warm==null?new WorkerProcessFence(process):warm.fence;
@@ -1888,7 +1810,7 @@ final class ServerRuntime implements AutoCloseable {
                 }
             } finally {admissionLifecycle.readLock().unlock();}
             startStderrDrainer(process,"att-server-worker-stderr");
-            workerInput.write(workerRequestBytes(job.request,warm!=null));workerInput.write('\n');workerInput.flush();
+            workerInput.write(managedDispatch?workerRequestBytesManaged(job.request):workerRequestBytes(job.request,warm!=null));workerInput.write('\n');workerInput.flush();
             if(!"load".equals(job.command))workerInput.close();
             else synchronized(job) {job.workerControlStream=workerInput;}
             try(var reader=new java.io.BufferedInputStream(process.getInputStream())) {
@@ -1901,12 +1823,14 @@ final class ServerRuntime implements AutoCloseable {
             int exit=process.waitFor();job.workerTerminatedNanos=System.nanoTime();job.exitCode=exit;
             if(!job.terminal()) {
                 try {
-                    if(job.sourceLeaseId!=null) {
+                    if(managedDispatch) {
+                        if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted managed source ownership changed during Worker execution");
+                    } else if(job.sourceLeaseId!=null) {
                         if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted source snapshot archive changed during Worker execution");
                     } else {
                         Path executedRoot=acceptedPackageRoot(job);
                         if(job.acceptedPackageTreeDigest==null
-                                ||!job.acceptedPackageTreeDigest.equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,executedRoot)))
+                                ||!job.acceptedPackageTreeDigest.equals(SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,executedRoot)))
                             throw new java.io.IOException("Accepted Package execution snapshot changed during Worker reads");
                         verifyAcceptedCentralSource(job.acceptedCentralSourceRoot,job.acceptedCentralTreeDigest);
                     }
@@ -1941,12 +1865,22 @@ final class ServerRuntime implements AutoCloseable {
             tasks.remove(job.id);completed.incrementAndGet();
             // A terminal RESULT is not the execution cleanup fence. Publish only
             // after cleanup and admission release, never while this Job is active.
-            if(!releaseStoppedWorker(job,lease)&&!closing&&deferredWorkerReleaseIds.add(job.id))deferredWorkerReleases.add(job);
+            if(!releaseStoppedWorker(job,lease))deferWorkerRelease(job);
         }
     }
 
+    private void deferWorkerRelease(Job job) {
+        if(job==null||closing||!deferredWorkerReleaseIds.add(job.id))return;
+        deferredWorkerReleases.add(job);
+        // Close the race where artifact publication finishes between the first
+        // release attempt and insertion into this deferred queue. The attempt is
+        // bounded; a still-pending publication is picked up by periodic retry.
+        reconcileWorkerReleases();
+    }
+
     private boolean sourceDispatchValid(Job job) {
-        if(!JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id))return false;
+        if(!JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id,
+                config.managedSourceDispatch,job.packageId))return false;
         return job.sourceLeaseId==null||jobSourceClosures.verifyDispatch(job.sourceLeaseId,
                 JobSourceClosureStore.JOB_OWNER_PREFIX+job.id,job.request.sourceSnapshotArchivePath,
                 job.request.sourceSnapshotArchiveSha256,job.request.sourceSnapshotConfigPath);
@@ -1959,6 +1893,23 @@ final class ServerRuntime implements AutoCloseable {
 
     boolean managedSourceMayDispatch(String jobId) {
         return JobSourceDispatchFence.mayStartWorker(store,managedSources,jobId);
+    }
+
+    /** Narrow eligibility for managed dispatch: gate-allowlisted manual local Case
+     * RUN with a re-verified durable OWNED binding. Everything else (schedule,
+     * rerun/replay, DEBUG/LOAD, gate off, unlisted package) stays on the legacy
+     * path or the existing fail-closed rejection. */
+    boolean managedDispatchEligible(Job job) {
+        return job!=null&&config.managedSourceDispatch.allows(job.packageId)
+                &&"run".equals(job.command)&&"manual".equals(job.submissionSource)
+                &&job.scheduleOccurrenceId==null&&job.rerunOfJobId==null
+                &&managedSources!=null
+                &&JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id,
+                        config.managedSourceDispatch,job.packageId);
+    }
+
+    JobSourceClosureStore.SourceSnapshot sourceSnapshotForOwner(String owner) throws Exception {
+        return jobSourceClosures.snapshotForOwner(owner);
     }
 
     String managedSourceUnavailableReason() { return managedSourceUnavailable; }
@@ -1992,6 +1943,50 @@ final class ServerRuntime implements AutoCloseable {
     private boolean releaseStoppedWorker(Job job,AdmissionLease lease) {
         try {if((job.processFence!=null&&!job.processFence.observedStopped())||(job.process!=null&&job.process.isAlive()))return false;}
         catch(RuntimeException unavailable){return false;}
+        // A managed source tree is an execution input, so a successful terminal Worker
+        // result is not enough to release it: the identity-aware process fence and the
+        // H2 finalization receipt must also agree. Retry through the existing deferred
+        // release queue if the durable release or filesystem cleanup is temporarily
+        // unavailable. Unknown process evidence is still quarantined below and cannot
+        // authorize source deletion.
+        boolean managedRequested=job.managedSourceOwnerRecorded||ManagedWorkerSourceResolver.requested(job.request);
+        boolean unknownManagedProcess=managedRequested&&job.terminal()
+                &&((job.workerSpawnStartedNanos!=0&&job.processFence==null)
+                ||(job.workerPid!=null&&(job.workerStartTime==null||job.processFence==null
+                ||!job.processFence.confirmedStopped(job.workerPid,job.workerStartTime)))
+                ||(job.workerPid==null&&(job.processFence!=null||job.process!=null
+                ||job.resultReceived||!java.util.Set.of("ERROR","CANCELLED").contains(job.status)
+                ||job.exitCode==null)));
+        boolean quarantineManagedProcess=job.processFence!=null&&!job.processFence.verified()
+                ||unknownManagedProcess;
+        if(managedRequested&&job.terminal()) {
+            if(quarantineManagedProcess) {
+                // Unknown descendant evidence can never authorize source deletion.
+                // Durably quarantine (tree retained for operator reconciliation) and
+                // reclaim capacity below instead of pinning the lease on deferred
+                // retries that can never succeed.
+                try {store.quarantineWorker(job.id);}
+                catch(Exception unavailable){return false;}
+            } else if(managedSources==null) {
+                jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
+                return false;
+            } else {
+                try {
+                    if(!managedSources.releaseTerminalRun(store,job)) {
+                        // Durable release requires completed result finalization, which
+                        // includes artifact publication (artifact_recovery starts TRUE).
+                        // Publish the archive first, then retry release through the
+                        // deferred queue; scheduling it only after a successful release
+                        // would deadlock finalization against source cleanup.
+                        jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
+                        return false;
+                    }
+                } catch(Exception unavailable){
+                    jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
+                    return false;
+                }
+            }
+        }
         if(job.processFence!=null&&!job.processFence.verified()) {
             // Reclaim execution capacity only after known processes exit and a durable
             // quarantine independently prohibits publication AND retention across restart.
@@ -2033,11 +2028,7 @@ final class ServerRuntime implements AutoCloseable {
     private ProcessBuilder workerBuilder(boolean prewarm,String packageId,Path packageRoot,
                                          String sourceSnapshotDirectory,String sourceSnapshotArchivePath,
                                          String outputDirectory) {
-        List<String> command=new ArrayList<>();command.add(config.javaExecutable.toString());
-        if(config.workerHeapInitialMb>0)command.add("-Xms"+config.workerHeapInitialMb+"m");
-        if(config.workerHeapMaxMb>0)command.add("-Xmx"+config.workerHeapMaxMb+"m");
-        command.add("-cp");command.add(String.join(java.io.File.pathSeparator,workerClasspath()));command.add("att.worker.WorkerMain");
-        if(prewarm)command.add("--prewarmed-one-shot");
+        List<String> command=workerCommand(prewarm);
         if(packageRoot==null)throw new NotFoundException();
         if(sourceSnapshotDirectory!=null) {
             if(prewarm||sourceSnapshotArchivePath==null||outputDirectory==null)
@@ -2056,6 +2047,51 @@ final class ServerRuntime implements AutoCloseable {
             builder.environment().put("TMPDIR","/tmp");builder.environment().put("TMP","/tmp");builder.environment().put("TEMP","/tmp");
         }
         return builder;
+    }
+    private List<String> workerCommand(boolean prewarm) {
+        List<String> command=new ArrayList<>();command.add(config.javaExecutable.toString());
+        if(config.workerHeapInitialMb>0)command.add("-Xms"+config.workerHeapInitialMb+"m");
+        if(config.workerHeapMaxMb>0)command.add("-Xmx"+config.workerHeapMaxMb+"m");
+        command.add("-cp");command.add(String.join(java.io.File.pathSeparator,workerClasspath()));command.add("att.worker.WorkerMain");
+        if(prewarm)command.add("--prewarmed-one-shot");
+        return command;
+    }
+    private att.exec.SourceSnapshotIsolation.ProtectedRoots managedWorkerProtectedRoots() throws IOException {
+        String home=System.getProperty("user.home");
+        if(home==null||home.isBlank())throw new IOException("The Worker home root is unavailable");
+        Path configRoot=config.runtimeConfigPath.getParent();
+        if(configRoot==null)throw new IOException("The registered Config root is unavailable");
+        return new att.exec.SourceSnapshotIsolation.ProtectedRoots(config.dataDir,
+                new ArrayList<>(config.packages.values()),configRoot,Path.of(home));
+    }
+    /** Exercise the exact managed mount policy with a harmless JVM version probe before H2 admission. */
+    private void verifyManagedWorkerIsolation(ManagedSourcePromotionStore.FinalizedCandidate candidate,
+                                               Path output) throws IOException {
+        Path tree=managedSources.candidateTreeForIsolationProbe(candidate);
+        List<String> probe=workerCommand(false);
+        if(probe.isEmpty()||!"att.worker.WorkerMain".equals(probe.get(probe.size()-1)))
+            throw new IOException("The packaged Worker command is unavailable for the managed isolation probe");
+        probe.set(probe.size()-1,"-version");
+        List<String> command=att.exec.SourceSnapshotIsolation.wrapManaged(probe,tree,output,managedWorkerProtectedRoots());
+        ProcessBuilder builder=new ProcessBuilder(command).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().put("TMPDIR","/tmp");builder.environment().put("TMP","/tmp");builder.environment().put("TEMP","/tmp");
+        Process process=null;
+        try {
+            process=startWorkerProcess(builder);
+            if(!process.waitFor(10,TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                if(!process.waitFor(2,TimeUnit.SECONDS))throw new IOException("The managed Worker isolation probe did not stop");
+                throw new IOException("The managed Worker isolation probe timed out");
+            }
+            if(process.exitValue()!=0)throw new IOException("The managed Worker isolation probe failed");
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            if(process!=null&&process.isAlive())process.destroyForcibly();
+            throw new IOException("The managed Worker isolation probe was interrupted",interrupted);
+        } finally {
+            if(process!=null&&process.isAlive())process.destroyForcibly();
+        }
     }
     private boolean environmentFitsPrewarm() {
         // JVM bootstrap options cannot be applied after READY. Keep those
@@ -2294,9 +2330,15 @@ final class ServerRuntime implements AutoCloseable {
         if("local".equals(config.authMode))requireJobOwner(id,principal);
         Job j=jobs.get(id);if(j==null){Map<String,Object> stored=store.get(id);if(stored==null||!JOB_ID.matcher(id).matches())throw new NotFoundException();return String.valueOf(stored.get("status"));}
         boolean stopProcess=false;OutputStream controlStream=null;
+        AdmissionLease queuedManagedLease=null;
         synchronized(j){if(j.terminal())return j.status;append(j,"status",Map.of("jobId",id,"status","CANCEL_REQUESTED"));
-            Process p=j.process;if(p==null){FutureTask<Void> task=tasks.remove(id);if(task!=null){boolean cancelled=task.cancel(false);workers.remove(task);if(cancelled){AdmissionLease lease=leases.remove(id);if(lease!=null)lease.release();}}finish(j,"CANCELLED",143);jobs.remove(id,j);scheduleArtifactArchive(id);}
+            Process p=j.process;if(p==null){FutureTask<Void> task=tasks.remove(id);boolean cancelled=false;if(task!=null){cancelled=task.cancel(false);workers.remove(task);if(cancelled&&!ManagedWorkerSourceResolver.requested(j.request)){AdmissionLease lease=leases.remove(id);if(lease!=null)lease.release();}}finish(j,"CANCELLED",143);jobs.remove(id,j);scheduleArtifactArchive(id);
+                // A queued managed Job that never dispatched still owns its tree:
+                // retain the lease and release through the same terminal path (and
+                // deferred retry) as an executed Job, instead of leaking OWNED/BOUND.
+                if(cancelled&&ManagedWorkerSourceResolver.requested(j.request))queuedManagedLease=leases.get(id);}
             else {j.cancelRequested=true;controlStream=j.workerControlStream;stopProcess=true;}}
+        if(queuedManagedLease!=null&&!releaseStoppedWorker(j,queuedManagedLease))deferWorkerRelease(j);
         // Never hold the Job monitor while waiting for the Worker to exit. The
         // protocol reader needs that same monitor to accept the final live LOAD
         // snapshot and RESULT during graceful cancellation.
@@ -2514,10 +2556,10 @@ final class ServerRuntime implements AutoCloseable {
     private Map<String,Object> withLiveSourceContext(Map<String,Object> result,ResolvedLiveSourceContext context,
                                                      SutMetricsService.LiveConfiguredCatalog catalog) throws Exception {
         List<Map<String,Object>> scopes=new ArrayList<>();
-        scopes.add(liveSourceMigrationScope("CENTRAL_RUNTIME_CONFIG",ChangeSetPublisher.CENTRAL_SCOPE_ID,
-                ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,context.globalConfigRoot()));
+        scopes.add(liveSourceMigrationScope("CENTRAL_RUNTIME_CONFIG",SourceRevisionDomains.CENTRAL_SCOPE_ID,
+                SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,context.globalConfigRoot()));
         if(context.packageId()!=null)scopes.add(liveSourceMigrationScope("PACKAGE_SOURCE",context.packageId(),
-                ChangeSetPublisher.PACKAGE_SOURCE,context.packageRoot()));
+                SourceRevisionDomains.PACKAGE_SOURCE,context.packageRoot()));
         boolean reconciliationRequired=scopes.stream().anyMatch(scope->!"MATCHED".equals(scope.get("state")));
         Map<String,Object> sourceContext=sutFields("sourceRole","LIVE","packageId",context.packageId(),
                 "environment",context.environment(),"runtimeIdentity",sutFields("serverVersion",context.serverVersion(),
@@ -3042,7 +3084,7 @@ final class ServerRuntime implements AutoCloseable {
     Map<String,Object> packageRegistryView() { return packageRegistry.snapshot().view(); }
     private Map<String,Object> packageMetadata(String id,String principal,PackageRegistry.Snapshot registry) throws Exception {
         Map<String,Object> item=new LinkedHashMap<>();item.put("packageId",id);item.put("name",registry.packages.get(id).getFileName().toString());
-        item.put("canExecute",isOperationalPrincipal(principal));item.put("canEditPackageContent",false);item.put("registryRevision",registry.revision);
+        item.put("canExecute",isOperationalPrincipal(principal));item.put("registryRevision",registry.revision);
         item.put("state",registry.packageStates.getOrDefault(id,"Registered"));
         return item;
     }
@@ -3124,8 +3166,6 @@ final class ServerRuntime implements AutoCloseable {
             catalogLoadDrafts.clear();scheduleExecutionReviews.clear();replayReviews.clear();
             registryBoundDrafts.clear();
         }
-        manifestPublisher.invalidateDrafts();
-        changeSetPublisher.invalidateDrafts();
     }
 
     private void publishRegistryBoundDraft(String draftId,String registryRevision,Runnable publish) {
@@ -3174,8 +3214,8 @@ final class ServerRuntime implements AutoCloseable {
             throw new IllegalArgumentException("Configured Package root is no longer available under the original allowed root, canonical, and accessible",unavailable);
         }
         try {
-            Path snapshot=sourceFileTransaction.pin(ChangeSetPublisher.PACKAGE_SOURCE,id,configured);
-            observeSourceRevision(ChangeSetPublisher.PACKAGE_SOURCE,id,configured,snapshot);
+            Path snapshot=sourceFileTransaction.pin(SourceRevisionDomains.PACKAGE_SOURCE,id,configured);
+            observeSourceRevision(SourceRevisionDomains.PACKAGE_SOURCE,id,configured,snapshot);
             return snapshot;
         }
         catch(Exception unavailable) { throw new IllegalStateException("Package source revision is unavailable",unavailable); }
@@ -3190,7 +3230,7 @@ final class ServerRuntime implements AutoCloseable {
         } catch(java.io.IOException unavailable) {
             throw new IllegalArgumentException("Configured Package root is no longer available under the original allowed root, canonical, and accessible",unavailable);
         }
-        try { return sourceFileTransaction.executionPin(ChangeSetPublisher.PACKAGE_SOURCE,id,configured); }
+        try { return sourceFileTransaction.executionPin(SourceRevisionDomains.PACKAGE_SOURCE,id,configured); }
         catch(Exception unavailable) { throw new IllegalStateException("Package execution snapshot is unavailable",unavailable); }
     }
     Path executionPackageRoot(String id) {
@@ -3207,9 +3247,9 @@ final class ServerRuntime implements AutoCloseable {
         Path configured=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize();
         try {
             Path canonical=configured.toRealPath();
-            Path snapshot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,canonical);
-            observeSourceRevision(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,canonical,snapshot);
+            Path snapshot=sourceFileTransaction.activeRevisionRoot(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                    SourceRevisionDomains.CENTRAL_SCOPE_ID,canonical);
+            observeSourceRevision(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,canonical,snapshot);
             return snapshot;
         }
         catch(Exception unavailable) { throw new IllegalStateException("Central source revision is unavailable",unavailable); }
@@ -3232,7 +3272,7 @@ final class ServerRuntime implements AutoCloseable {
 
     private void ensureRuntimeConfigDispatchable() throws Exception {
         att.server.api.source.SourceManagementContracts.ActivationStatus status=
-                configActivationCoordinator.activationStatus(ChangeSetPublisher.CENTRAL_SCOPE_ID);
+                configActivationCoordinator.activationStatus(SourceRevisionDomains.CENTRAL_SCOPE_ID);
         if(status==null)throw new JobConflictException("ATT-CONFIG-ACTIVATION-STATUS-UNAVAILABLE",
                 "New Jobs are paused because the active Runtime Config revision cannot be verified.");
         boolean active=status.state==att.server.api.source.SourceManagementContracts.ActivationState.ACTIVE
@@ -3245,19 +3285,41 @@ final class ServerRuntime implements AutoCloseable {
         if(!active&&!verifiedLastKnownGood)throw new JobConflictException("ATT-CONFIG-ACTIVATION-FAILED",
                 "New Jobs are paused because the active Runtime Config could not be verified. Repair Config activation before retrying.");
         var lastKnownGood=status.activeRevision;
-        String current=changeSetPublisher.centralSourceRevision(centralSourceRoot(),workerSchemaRegistryDigest);
+        String current=CentralSourceRevision.calculate(centralSourceRoot(),workerSchemaRegistryDigest);
         if(!lastKnownGood.revision.equals(current))
             throw new JobConflictException("ATT-CONFIG-ACTIVATION-FAILED",
                     "New Jobs are paused because the verified last-known-good Runtime Config is no longer active.");
     }
+    private static boolean scopeMatchesManagedLiveCaseDraft(
+            att.server.api.source.SourceManagementContracts.InvalidationScope scope,RunDraft draft) {
+        return sourceScopeMatches(scope,draft.packageId,draft.workerInput.path("environment").asText(null))
+                &&draft.liveSourceApproval!=null
+                &&"validated".equals(draft.liveSourceApproval.get("status"))
+                &&draft.resourceDebugDraft==null
+                &&draft.workerInput.path("caseIds").isArray()
+                &&!draft.workerInput.path("diagnosticMode").asBoolean(false);
+    }
+
     private void observeSourceRevision(String domain,String scopeId,Path configuredRoot,Path snapshot) throws Exception {
         String key=sourceRevisionKey(domain,scopeId);
         String current=immutableSourceRevisionId(domain,scopeId,configuredRoot,snapshot);
         String previous=observedSourceRevisionIds.put(key,current);
-        if(previous!=null&&!previous.equals(current)) {
-            if(ChangeSetPublisher.PACKAGE_SOURCE.equals(domain))sourcePublicationLifecycle.invalidate(
-                    new att.server.api.source.SourceManagementContracts.InvalidationScope(scopeId,null,
-                            List.of("PACKAGE_RESOURCE","RESOURCE_INDEX","LOAD_CATALOG","VALIDATION","SCHEDULE_REVIEW")));
+        if(previous!=null&&!previous.equals(current)&&SourceRevisionDomains.PACKAGE_SOURCE.equals(domain)) {
+            var scope=new att.server.api.source.SourceManagementContracts.InvalidationScope(scopeId,null,
+                    List.of("PACKAGE_RESOURCE","RESOURCE_INDEX","LOAD_CATALOG","VALIDATION","SCHEDULE_REVIEW"));
+            Set<String> preserve=new java.util.HashSet<>();
+            synchronized(draftLock) {
+                for(RunDraft draft:runDrafts.values()) {
+                    if((beforeValidatedCaseIsolation!=null||config.managedSourceDispatch.allows(draft.packageId))
+                            &&scopeMatchesManagedLiveCaseDraft(scope,draft))preserve.add(draft.id);
+                }
+            }
+            if(preserve.isEmpty())sourcePublicationLifecycle.invalidate(scope);
+            else {
+                legacyRevisionObservationDraftExemptions.set(Set.copyOf(preserve));
+                try { sourcePublicationLifecycle.invalidate(scope); }
+                finally { legacyRevisionObservationDraftExemptions.remove(); }
+            }
         }
     }
 
@@ -3274,13 +3336,7 @@ final class ServerRuntime implements AutoCloseable {
         jobSourceClosures.retire(revision);
     }
 
-    att.server.api.source.SourceManagementContracts.ActivationStatus sourceActivationStatus(String scopeId) {
-        return sourcePublicationLifecycle.activationStatus(scopeId);
-    }
 
-    void recordSourceActivationStatus(att.server.api.source.SourceManagementContracts.ActivationStatus status) {
-        sourcePublicationLifecycle.recordActivationStatus(status);
-    }
 
     private static String sourceRevisionKey(String domain,String scopeId) { return domain+":"+scopeId; }
 
@@ -3422,61 +3478,22 @@ final class ServerRuntime implements AutoCloseable {
         return name.toString();
     }
 
-    void notifySourcePublished(String domain,String scopeId,Map<String,Object> publication,String requestId) {
-        try {
-            att.server.api.source.SourceManagementContracts.Domain sourceDomain=ChangeSetPublisher.PACKAGE_SOURCE.equals(domain)
-                    ?att.server.api.source.SourceManagementContracts.Domain.PACKAGE_SOURCE
-                    :att.server.api.source.SourceManagementContracts.Domain.CENTRAL_RUNTIME_CONFIG;
-            String key=sourceRevisionKey(domain,scopeId);
-            String before=observedSourceRevisionIds.get(key);
-            Path configured,root;
-            if(ChangeSetPublisher.PACKAGE_SOURCE.equals(domain)) {
-                PackageRegistry.Snapshot registry=packageRegistry.snapshot();configured=registry.packages.get(scopeId);
-                if(configured==null)return;
-                root=sourceFileTransaction.pin(domain,scopeId,configured);
-            } else {
-                configured=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize().toRealPath();
-                // A Central Config publication has already switched the approved pointer.
-                // Reading the active revision here must not import a later edit to the
-                // deployment mirror as an implicitly published revision.
-                root=sourceFileTransaction.activeRevisionRoot(domain,scopeId,configured);
-            }
-            String after=immutableSourceRevisionId(domain,scopeId,configured,root);
-            observedSourceRevisionIds.put(key,after);
-            att.server.api.source.SourceManagementContracts.RevisionSet beforeSet=sourceRevisionSetForPublication(sourceDomain,scopeId,before);
-            att.server.api.source.SourceManagementContracts.RevisionSet afterSet=sourceRevisionSetForPublication(sourceDomain,scopeId,after);
-            List<String> paths=new ArrayList<>();
-            Object raw=publication==null?null:publication.get("changedFiles");
-            if(raw instanceof List<?> rows)for(Object row:rows)if(row instanceof Map<?,?> value&&value.get("path") instanceof String path)paths.add(path);
-            if(paths.isEmpty()&&(publication!=null&&publication.containsKey("manifestDigest")))paths.add("package.yaml");
-            sourcePublicationLifecycle.committed(new att.server.api.source.SourceManagementContracts.PublicationEvent(
-                    sourceDomain,scopeId,requestId,beforeSet,afterSet,paths));
-        } catch(Exception unavailable) {
-            java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to record a scoped source refresh event");
-        }
-    }
 
-    private static att.server.api.source.SourceManagementContracts.RevisionSet sourceRevisionSetForPublication(
-            att.server.api.source.SourceManagementContracts.Domain domain,String scopeId,String revision) {
-        att.server.api.source.SourceManagementContracts.RevisionIdentity identity=null;
-        if(revision!=null&&!revision.isBlank()) {
-            att.server.api.source.SourceManagementContracts.RevisionKind kind=domain==att.server.api.source.SourceManagementContracts.Domain.PACKAGE_SOURCE
-                    ?att.server.api.source.SourceManagementContracts.RevisionKind.BUSINESS_SOURCE
-                    :att.server.api.source.SourceManagementContracts.RevisionKind.CONFIG_SOURCE;
-            identity=att.server.api.source.SourceManagementContracts.RevisionIdentity.of(kind,scopeId,revision);
-        }
-        return domain==att.server.api.source.SourceManagementContracts.Domain.PACKAGE_SOURCE
-                ?new att.server.api.source.SourceManagementContracts.RevisionSet(null,identity,null,null,null,null,null,null,null)
-                :new att.server.api.source.SourceManagementContracts.RevisionSet(null,null,null,null,identity,null,null,null,null);
-    }
 
     private void invalidateSourceScope(att.server.api.source.SourceManagementContracts.InvalidationScope scope) {
         if(scope==null||scope.packageId==null)return;
         boolean configurationScope=scope.resourceKinds.contains("EFFECTIVE_CONFIGURATION");
         Set<String> removed=new java.util.HashSet<>();
         synchronized(draftLock) {
-            runDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,
-                    entry.getValue().workerInput.path("environment").asText(null));if(match)removed.add(entry.getKey());return match;});
+            Set<String> observationExemptions=legacyRevisionObservationDraftExemptions.get();
+            runDrafts.entrySet().removeIf(entry->{
+                RunDraft draft=entry.getValue();
+                boolean match=sourceScopeMatches(scope,draft.packageId,draft.workerInput.path("environment").asText(null));
+                boolean preserve=match&&!configurationScope&&observationExemptions!=null
+                        &&observationExemptions.contains(entry.getKey());
+                if(match&&!preserve)removed.add(entry.getKey());
+                return match&&!preserve;
+            });
             debugDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
             quickLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
             advancedLoadDrafts.entrySet().removeIf(entry->{boolean match=sourceScopeMatches(scope,entry.getValue().packageId,entry.getValue().environment);if(match)removed.add(entry.getKey());return match;});
@@ -3504,7 +3521,7 @@ final class ServerRuntime implements AutoCloseable {
         try {
             if(configurationScope)store.markScheduleConfigurationChanged(scope.packageId,scope.environment,clock.instant().toString());
             else if(scope.environment==null)store.markPackageSchedulesSourceChanged(scope.packageId,
-                    observedSourceRevisionIds.get(sourceRevisionKey(ChangeSetPublisher.PACKAGE_SOURCE,scope.packageId)),
+                    observedSourceRevisionIds.get(sourceRevisionKey(SourceRevisionDomains.PACKAGE_SOURCE,scope.packageId)),
                     config.scheduling.packageChangePolicy,clock.instant().toString());
             else store.markScheduleConfigurationChanged(scope.packageId,scope.environment,clock.instant().toString());
         } catch(Exception failure) {
@@ -3519,86 +3536,12 @@ final class ServerRuntime implements AutoCloseable {
     private static String text(Object value) { return value instanceof String?(String)value:null; }
 
     att.server.api.source.SourceManagementContracts.ActivationStatus configurationActivationStatus() {
-        return configActivationCoordinator.activationStatus(ChangeSetPublisher.CENTRAL_SCOPE_ID);
-    }
-    att.server.api.source.SourceManagementContracts.ImpactReport configurationImpactReport(
-            String actor,String changeSetId,String cursor) throws Exception {
-        return ConfigImpactPublicationFence.runInventory(admissionLifecycle.readLock(),store,()->
-                withImpactScheduleSnapshot(()->changeSetPublisher.impactReport(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                        ChangeSetPublisher.CENTRAL_SCOPE_ID,actor,true,changeSetId,cursor)));
-    }
-    Map<String,Object> publishConfigurationChangeSet(String actor,String changeSetId,String requestId,
-            att.server.api.source.SourceManagementContracts.ImpactAcknowledgement acknowledgement) throws Exception {
-        // New Job admission and Worker startup use readLock; publishing must hold the
-        // exclusive writeLock through the source switch and activation handoff.
-        admissionLifecycle.writeLock().lock();
-        try {
-            Map<String,Object> publication=ConfigImpactPublicationFence.runPublication(admissionLifecycle.writeLock(),
-                    ()->packageRegistry.snapshot().packages,sourceFileTransaction,store,()->
-                    withImpactScheduleSnapshot(()->changeSetPublisher.publish(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                            ChangeSetPublisher.CENTRAL_SCOPE_ID,actor,true,changeSetId,requestId,acknowledgement)));
-            Object revision=publication.get("revision");
-            if(revision instanceof String text) {
-                boolean activationCompleted=configActivationCoordinator.afterPublication(text);
-                SourceFileTransaction.AuditRecord record=pendingConfigActivationAudits.remove(text);
-                if(record!=null&&!activationCompleted)
-                    rollbackPostPublicationConfigActivation(record,
-                            configActivationCoordinator.recordedStatus(ChangeSetPublisher.CENTRAL_SCOPE_ID));
-            }
-            return publication;
-        } finally { admissionLifecycle.writeLock().unlock(); }
-    }
-
-    private void rollbackPostPublicationConfigActivation(SourceFileTransaction.AuditRecord record,
-            att.server.api.source.SourceManagementContracts.ActivationStatus failedStatus) {
-        String failureCode=failedStatus==null||failedStatus.failureCode==null
-                ?"ATT-CONFIG-ACTIVATION-INVALIDATION-FAILED":failedStatus.failureCode;
-        RevisionIdentity published=RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,record.scopeId,record.afterRevision);
-        RevisionIdentity lastKnownGood=RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,record.scopeId,record.beforeRevision);
-        try {
-            Path centralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize().toRealPath();
-            sourceFileTransaction.rollbackActivation(record,"FAILED");
-            Path restoredRoot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    record.scopeId,centralRoot);
-            sutMetrics.activateRuntimeConfigSnapshot(runtimeConfigSnapshotPath(centralRoot,restoredRoot),restoredRoot);
-            store.persistSourcePublicationAudit(record.withOutcome("ROLLED_BACK").withActivationStatus("FAILED"));
-            sourceFileTransaction.completeActivationRollback(record);
-            configActivationCoordinator.recordStatus(new att.server.api.source.SourceManagementContracts.ActivationStatus(
-                    record.scopeId,published,lastKnownGood,
-                    att.server.api.source.SourceManagementContracts.ActivationState.FAILED,failureCode));
-            throw new ChangeSetPublisher.ValidationRejected(failureCode);
-        } catch(ChangeSetPublisher.ValidationRejected rejected) {
-            throw rejected;
-        } catch(Exception failure) {
-            try { store.persistSourcePublicationAudit(record.withOutcome("FAILED").withActivationStatus("FAILED")); }
-            catch(Exception auditFailure) { failure.addSuppressed(auditFailure); }
-            RevisionIdentity active=lastKnownGood;
-            try {
-                Path centralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize().toRealPath();
-                Path currentRoot=sourceFileTransaction.activeRevisionRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                        record.scopeId,centralRoot);
-                String currentRevision=changeSetPublisher.centralSourceRevision(currentRoot,workerSchemaRegistryDigest);
-                active=RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,record.scopeId,currentRevision);
-            } catch(Exception statusFailure) { failure.addSuppressed(statusFailure); }
-            String restoreFailure="ATT-CONFIG-LAST-KNOWN-GOOD-RESTORE-FAILED";
-            configActivationCoordinator.recordStatus(new att.server.api.source.SourceManagementContracts.ActivationStatus(
-                    record.scopeId,published,active,
-                    att.server.api.source.SourceManagementContracts.ActivationState.FAILED,restoreFailure));
-            ChangeSetPublisher.ValidationRejected rejected=new ChangeSetPublisher.ValidationRejected(restoreFailure);
-            rejected.addSuppressed(failure);
-            throw rejected;
-        }
-    }
-    private <T> T withImpactScheduleSnapshot(java.util.concurrent.Callable<T> operation) throws Exception {
-        List<LoadSchedule> previous=impactScheduleSnapshot;
-        impactScheduleSnapshot=List.copyOf(store.schedules());
-        try { return operation.call(); }
-        finally { impactScheduleSnapshot=previous; }
+        return configActivationCoordinator.activationStatus(SourceRevisionDomains.CENTRAL_SCOPE_ID);
     }
     Path executionCentralSourceRoot() {
         Path configured=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize();
-        try { return sourceFileTransaction.executionPin(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,configured.toRealPath()); }
+        try { return sourceFileTransaction.executionPin(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,configured.toRealPath()); }
         catch(Exception unavailable) { throw new IllegalStateException("Central execution snapshot is unavailable",unavailable); }
     }
     private Path workerConfigPath() throws Exception {
@@ -3620,7 +3563,7 @@ final class ServerRuntime implements AutoCloseable {
         final String centralTreeDigest;
         PinnedExecutionConfiguration(Map<String,Object> evidence,Path workerConfigPath,Path sourceRoot) throws Exception {
             this(evidence,workerConfigPath,sourceRoot,workerConfigPath,sourceRoot,
-                    SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,sourceRoot));
+                    SourceRevisionStore.treeDigest(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,sourceRoot));
         }
         PinnedExecutionConfiguration(Map<String,Object> evidence,Path workerConfigPath,Path sourceRoot,
                                      Path sourceWorkerConfigPath,Path centralSourceRoot,String centralTreeDigest) {
@@ -4207,10 +4150,17 @@ final class ServerRuntime implements AutoCloseable {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         if(!config.inspection.enabled)throw new NotFoundException();
         String packageId=run.workerInput.path("packageId").asText();
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();Path root=pinPackageRoot(registry,packageId);
-        if(root==null)throw new NotFoundException();validatePackageRoot(root);
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
         ObjectNode input=run.workerInput.deepCopy();
-        Map<String,Object> configuration=resolveExecutionConfiguration(packageId,root,optionalText(input,"environment"));
+        String requested=optionalText(input,"environment");
+        boolean liveCase=includeLiveSourceApproval&&config.managedSourceDispatch.allows(packageId)
+                &&!run.resourceTarget&&!run.nativeCaseTarget&&!run.nativeSuiteTarget&&!input.path("diagnosticMode").asBoolean();
+        ResolvedLiveSourceContext previewContext=liveCase?resolveLiveSourceContext(registry,packageId,requested):null;
+        Path root=liveCase?previewContext.packageRoot():pinPackageRoot(registry,packageId);
+        if(root==null)throw new NotFoundException();
+        if(liveCase)validateLiveSourceContext(previewContext);else validatePackageRoot(root);
+        Map<String,Object> configuration=liveCase?resolveLiveExecutionConfiguration(previewContext,requested,null)
+                :resolveExecutionConfiguration(packageId,root,requested);
         if(approvedConfiguration!=null)configuration=approvedConfiguration;
         input.put("environment",(String)configuration.get("environment"));
         // The request omits config when using the Server's shared runtime configuration.
@@ -4305,13 +4255,19 @@ final class ServerRuntime implements AutoCloseable {
             WorkerRequest request=applyWorkerPolicy(JSON.treeToValue(input,WorkerRequest.class));
             request.protocolVersion="att-worker/v1";request.command="inspect";request.packageRoot=root.toString();
             request.jobId="I"+UUID.randomUUID().toString().replace("-","");request.inspectionAction="run-input";
-            request.config=workerConfigPath().toString();
+            request.config=liveCase?previewContext.globalConfigPath().toString():workerConfigPath().toString();
             request.suites=safePaths(request.suites,"suites");if(request.suites!=null)for(String suite:request.suites)validatePackagePath(root,suite,"suites");
             request.suiteDirectory=safeRelative(request.suiteDirectory,"suiteDirectory");validatePackagePath(root,request.suiteDirectory,"suiteDirectory");
             if(request.environment!=null)request.environment=inspectionEnvironment(request.environment,"environment");
             ObjectNode policy=JSON.createObjectNode();applyInspectionPolicy(policy,packageId);
             JSON.readerForUpdating(request).readValue(policy);
-            preview=executeInspection(root,request);revision=(String)preview.remove("revisionDigest");
+            if(liveCase) {
+                var selected=previewContext.withEnvironment(request.environment);
+                String expected=requiredLiveApprovalDigest(configuration,"executionRevisionDigest");
+                preview=executeLiveInspection(selected,trustedLiveApprovalValidationRequest(selected,request,expected));
+                if(!expected.equals(preview.get("revisionDigest")))throw new StaleDraftException();
+            } else preview=executeInspection(root,request);
+            revision=(String)preview.remove("revisionDigest");
             Object ids=preview.get("selectedCaseIds");
             if(!(ids instanceof List<?> selected)||selected.isEmpty()||selected.size()>10000)throw new IllegalArgumentException("RUN must select between 1 and 10000 cases");
             // Freeze the resolved selection; never reevaluate tags or rerun history when a schedule fires.
@@ -4642,6 +4598,132 @@ final class ServerRuntime implements AutoCloseable {
         RunDraft draft=runDrafts.get(id);if(draft==null)throw new NotFoundException();
         return runDraftView(runDraft(id,principal,draft.packageId));
     }
+    /** Capture-only fixture. The ordinary legacy admission path never inserts this candidate. */
+    private WorkerRequest recordCaseOwnership(String id,String principal,ManagedCaseInput input,
+            JobSourceClosureStore.StagedSourceTrees staged) throws Exception {
+        var approval=input.approval();
+        if(!approval.principal().equals(principal)||!liveReplayBuildIdentityAvailable()
+                ||!ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"))
+            throw new JobConflictException("ATT-SOURCE-IDENTITY-UNAVAILABLE",
+                    "Managed Case ownership requires a verified principal, build and Worker schema.");
+        var definition=input.spec().definition();
+        var fields=RunDefinition.parseRetained(definition).workerInput.deepCopy();
+        fields.remove("packageId");
+        var request=JSON.treeToValue(fields,WorkerRequest.class);
+        request.command="run";request.jobId=id;
+        Job job=new Job(id,"run",approval.packageId(),principal,request,
+                new JobEvents(config.dataDir.resolve("jobs").resolve(id).resolve("events.jsonl"),config.maxEventsPerJob));
+        job.executionSpec=input.spec().json();
+        job.targetIdentity=JobListIdentity.from(definition);
+        Set<String> requestMismatches=ApprovedExecutionRequest.mismatchedFields(job,approval);
+        if(!requestMismatches.isEmpty()) {
+            logSubmissionFailure(job.id,"managed-source.approved-request",
+                    new IllegalArgumentException("Validated Worker request differs in fields: "+requestMismatches));
+            throw new StaleDraftException();
+        }
+        String summary=JSON.writeValueAsString(Map.of("command","run","packageId",approval.packageId(),
+                "environment",approval.environment(),"targetIdentity",job.targetIdentity));
+        var candidate=managedSources.promoteForAdmission(id,staged,approval,input.context(),clock);
+        try {
+            if(!input.plans().sha256().equals(candidate.filePlansSha256())
+                    ||input.plans().size()!=candidate.filePlansSize()) {
+                managedSources.quarantine(candidate);
+                throw new StaleDraftException();
+            }
+            return recordCaseOwnership(job,input,candidate,summary,JobListIdentity.searchTargets(definition));
+        } finally {
+            managedSources.endAdmission(candidate);
+        }
+    }
+
+    /** Records ownership for the exact Job that will be admitted to the ordinary worker queue. */
+    private WorkerRequest recordCaseOwnership(Job job,ManagedCaseInput input,
+            ManagedSourcePromotionStore.FinalizedCandidate candidate,String summary,
+            Set<Map<String,String>> targets) throws Exception {
+        var approval=input.approval();
+        if(!approval.principal().equals(job.principal)||!approval.packageId().equals(job.packageId)
+                ||!"run".equals(job.command)||!"manual".equals(job.submissionSource)
+                ||job.scheduleOccurrenceId!=null||job.rerunOfJobId!=null
+                ||!liveReplayBuildIdentityAvailable()||!ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"))
+            throw new JobConflictException("ATT-SOURCE-IDENTITY-UNAVAILABLE",
+                    "Managed Case ownership requires a verified principal, build and Worker schema.");
+        if(!input.plans().sha256().equals(candidate.filePlansSha256())
+                ||input.plans().size()!=candidate.filePlansSize()) {
+            managedSources.quarantine(candidate);
+            throw new StaleDraftException();
+        }
+        Set<String> requestMismatches=ApprovedExecutionRequest.mismatchedFields(job,approval);
+        if(!requestMismatches.isEmpty()) {
+            logSubmissionFailure(job.id,"managed-source.approved-request",
+                    new IllegalArgumentException("Validated Worker request differs in fields: "+requestMismatches));
+            throw new StaleDraftException();
+        }
+        var binding=new JobSourceSnapshotOwnership.Binding(job.id,new JobSourceSnapshotOwnership.FinalizedManagedSource(
+                candidate.handle(),candidate.sourceDigest(),candidate.filePlansSha256(),candidate.filePlansSize()));
+        var port=new ManagedSourceOwnershipPort(managedSources,candidate,approval,input.context(),store,job,summary,clock,
+                false,()->managedCaseSubmitProbe.reached("after-h2-commit-before-ack",job.id));
+        var intent=JobStore.prepareSourceOwnershipAdmission(job,summary);
+        var result=JobSourceOwnershipHandoffCoordinator.recordOwnership(port,store,binding,job,summary,targets);
+        if(result.outcome()!=JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED) {
+            var readback=store.sourceOwnershipForAdmissionIntent(job.id,intent.digest());
+            if(readback.state()==JobSourceSnapshotOwnership.LookupState.BOUND
+                    &&binding.equals(readback.binding()))
+                result=JobSourceOwnershipHandoffCoordinator.recordOwnership(port,store,binding,job,summary,targets);
+        }
+        if(result.outcome()!=JobSourceOwnershipHandoffCoordinator.Outcome.ACKNOWLEDGED)
+            throw new java.io.IOException("Case source ownership was not acknowledged");
+        managedCaseSubmitProbe.reached("before-worker-envelope",job.id);
+        return port.ownedCaseRunRequest();
+    }
+
+    record ManagedCaseInput(ResolvedLiveSourceContext context,
+                            LiveSourceIdentity.ValidatedExecutionIdentity approval,JobExecutionSpec spec,
+                            CasePlans plans) { }
+
+    record CasePlans(String sha256,int size) {
+        static CasePlans from(byte[] payload) throws Exception {
+            if(payload==null||payload.length==0||payload.length>ManagedSourcePromotionStore.MAX_FILE_PLANS_BYTES)
+                throw new StaleDraftException();
+            return new CasePlans(java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(payload)),payload.length);
+        }
+    }
+
+    /** Read-only preflight. Only a server-retained Validate draft supplies the approval.
+     * Staging must still verify the captured bytes, and dispatch remains fenced. */
+    ManagedCaseInput managedCaseInput(String draftId,String principal,String packageId) throws Exception {
+        requireReplayConfirmation(draftId,principal);
+        RunDraft draft=runDraft(draftId,principal,packageId);
+        synchronized(draft) {
+            return verifiedCaseInput(draft,principal,packageId);
+        }
+    }
+
+    private ManagedCaseInput verifiedCaseInput(RunDraft draft,String principal,String packageId) throws Exception {
+        if(runDrafts.get(draft.id)!=draft || draft.resourceDebugDraft!=null
+                || !draft.workerInput.path("caseIds").isArray()
+                || draft.workerInput.path("diagnosticMode").asBoolean(false))
+            throw new StaleDraftException();
+        var approval=identityFromApproval(draft.liveSourceApproval);
+        if(approval==null || !principal.equals(approval.principal())
+                || !draft.expiresAt.equals(approval.expiresAt())
+                || !approval.executionFingerprint().equals(LiveSourceIdentity.executionFingerprint(approval)))
+            throw new StaleDraftException();
+        var spec=capturePrevalidatedExecutionSpec("run",draft.workerInput,null);
+        if(spec==null || !draft.revision.equals(spec.revision())
+                || !approval.definitionDigest().equals(LiveSourceIdentity.definitionDigest(spec.definition())))
+            throw new StaleDraftException();
+        var context=resolveLiveSourceContext(packageId,approval.environment());
+        validateLiveSourceContext(context);
+        LiveSourceIdentity.verifyContextBinding(approval,context);
+        LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+        if(!(draft.liveSourceApproval.get("casePlans") instanceof CasePlans plans)
+                || !approval.sourceDigest().equals(LiveSourceIdentity.sourceDigest(context,
+                        approval.packageLogicalPaths(),approval.configLogicalPaths())))
+            throw new StaleDraftException();
+        return new ManagedCaseInput(context,approval,spec,plans);
+    }
+
     Map<String,Object> submitRunDraft(JsonNode body,String principal,String persistedPrincipal) throws Exception {
         return submitRunDraft(body,principal,persistedPrincipal,null);
     }
@@ -4651,13 +4733,33 @@ final class ServerRuntime implements AutoCloseable {
         RunDraft draft=runDraft(draftId,principal,required(body,"packageId"));
         synchronized(draft) {
             if(runDrafts.get(draft.id)!=draft)throw new NotFoundException();
-            JobExecutionSpec retained=draft.resourceDebugDraft!=null&&draft.resourceDebugDraft.containsSensitiveValues
+            // Reuse only the Server-retained approval for an explicitly allowlisted manual
+            // Case RUN. The submit path stages that exact validated closure, records durable
+            // H2 ownership before queueing, and still requires the supported Linux isolation
+            // probe and verified terminal cleanup. All other RUNs keep their established
+            // source path; request fields alone cannot authorize managed dispatch.
+            ManagedCaseInput validated;
+            try {
+                validated=(beforeValidatedCaseIsolation!=null
+                        ||config.managedSourceDispatch.allows(draft.packageId))
+                        && draft.liveSourceApproval!=null
+                        && "validated".equals(draft.liveSourceApproval.get("status"))
+                        && draft.workerInput.path("caseIds").isArray()
+                        && !draft.workerInput.path("diagnosticMode").asBoolean(false)
+                        ?verifiedCaseInput(draft,principal,draft.packageId):null;
+            } catch(StaleDraftException stale) {
+                runDrafts.remove(draft.id,draft);
+                registryBoundDrafts.remove(draft.id);
+                throw stale;
+            }
+            JobExecutionSpec retained=validated!=null?validated.spec()
+                    :draft.resourceDebugDraft!=null&&draft.resourceDebugDraft.containsSensitiveValues
                     ?null:capturePrevalidatedExecutionSpec("run",draft.workerInput,null);
             ObjectNode internal=((ObjectNode)draft.workerInput).deepCopy();internal.put("expectedRevisionDigest",draft.revision);bindRegistryDraftForAdmission(internal,draft.id);
             try {
                 String retrySourceJobId=internal.path("nativeSuiteRetry").path("sourceJobId").asText(null);
                 Map<String,Object> accepted=submit("run",internal,persistedPrincipal,true,null,false,retrySourceJobId,
-                        null,retained,false,null,requestId);
+                        null,retained,false,null,requestId,validated);
                 runDrafts.remove(draft.id,draft);
                 registryBoundDrafts.remove(draft.id);
                 return accepted;
@@ -5103,9 +5205,9 @@ final class ServerRuntime implements AutoCloseable {
             Path configured=registry.packages.get(packageId);
             if(configured!=null&&normalized.equals(configured.toAbsolutePath().normalize()))return "LIVE";
             if(configured!=null&&sourceFileTransaction.ownsExecutionRevision(
-                    ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured,root))return "EXECUTION_COPY";
+                    SourceRevisionDomains.PACKAGE_SOURCE,packageId,configured,root))return "EXECUTION_COPY";
             if(configured!=null&&sourceFileTransaction.ownsRevision(
-                    ChangeSetPublisher.PACKAGE_SOURCE,packageId,configured,root))return "REVISION";
+                    SourceRevisionDomains.PACKAGE_SOURCE,packageId,configured,root))return "REVISION";
         } catch(Exception unavailable) {
             return "unknown";
         }
@@ -5626,7 +5728,7 @@ final class ServerRuntime implements AutoCloseable {
     }
     WorkerRequest applyWorkerPolicy(WorkerRequest request) {
         request.executionEnvironment=null;
-        request.managedSourceHandle=null;request.managedSourceDigest=null;
+        request.managedSourceHandle=null;request.managedSourceDigest=null;request.managedFilePlansSha256=null;
         if(!"inspect".equals(request.command))request.packageManifestSource=null;
         request.liveOutputMaxEntryChars=config.liveOutput.maxEntryChars;request.liveOutputMaxEntryLines=config.liveOutput.maxEntryLines;
         return request;
@@ -5634,6 +5736,29 @@ final class ServerRuntime implements AutoCloseable {
     byte[] workerRequestBytes(WorkerRequest request) throws Exception {
         request.normalizeExpectedExecutionRevisionDigest();
         return JSON.writeValueAsBytes(applyWorkerPolicy(request));
+    }
+    /**
+     * Wire bytes for a server-assembled managed v3 envelope. applyWorkerPolicy
+     * still strips managed fields on every public/legacy path; this variant
+     * restores only the exact server-set identity of an already-populated
+     * managed request after policy sanitisation, and refuses anything that is
+     * not a complete v3 envelope. Callers must have populated the request from
+     * durable ownership (prepareDispatch/ownedCaseRunRequest), never from a
+     * public body.
+     */
+    byte[] workerRequestBytesManaged(WorkerRequest request) throws Exception {
+        if(request==null||!WorkerRequest.MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)
+                ||request.managedSourceHandle==null||request.managedSourceDigest==null
+                ||request.managedFilePlansSha256==null)
+            throw new IllegalArgumentException("A complete server-assembled managed Worker envelope is required");
+        String handle=request.managedSourceHandle,digest=request.managedSourceDigest,
+                plans=request.managedFilePlansSha256;
+        request.normalizeExpectedExecutionRevisionDigest();
+        applyWorkerPolicy(request);
+        request.protocolVersion=WorkerRequest.MANAGED_SOURCE_PROTOCOL;
+        request.managedSourceHandle=handle;request.managedSourceDigest=digest;
+        request.managedFilePlansSha256=plans;
+        return JSON.writeValueAsBytes(request);
     }
     private byte[] workerRequestBytes(WorkerRequest request,boolean warm) throws Exception {
         if(!warm)return workerRequestBytes(request);
@@ -5709,7 +5834,6 @@ final class ServerRuntime implements AutoCloseable {
     }
     private void expireDraftsSafely() {
         synchronized(draftLock){expireDrafts();}
-        changeSetPublisher.expireDrafts();
         try {store.expireReplayIntents(clock.instant().toEpochMilli());}
         catch(Exception failure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to expire old replay intents");}
     }
@@ -5717,22 +5841,30 @@ final class ServerRuntime implements AutoCloseable {
         if(closing)return;
         Map<String,Path> packages=packageRegistry.snapshot().packages;
         for(Map.Entry<String,Path> entry:packages.entrySet())
-            cleanupSourceHistoryScope(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
+            cleanupSourceHistoryScope(SourceRevisionDomains.PACKAGE_SOURCE,entry.getKey(),entry.getValue());
         Set<String> activePackageScopes=new HashSet<>();
-        for(String packageId:packages.keySet())activePackageScopes.add(ChangeSetPublisher.PACKAGE_SOURCE+":"+packageId);
-        sourceHistoryRetentionScopes.keySet().removeIf(key->key.startsWith(ChangeSetPublisher.PACKAGE_SOURCE+":")
+        for(String packageId:packages.keySet())activePackageScopes.add(SourceRevisionDomains.PACKAGE_SOURCE+":"+packageId);
+        sourceHistoryRetentionScopes.keySet().removeIf(key->key.startsWith(SourceRevisionDomains.PACKAGE_SOURCE+":")
                 &&!activePackageScopes.contains(key));
         try {
             Path central=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toRealPath();
-            cleanupSourceHistoryScope(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,central);
+            cleanupSourceHistoryScope(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                    SourceRevisionDomains.CENTRAL_SCOPE_ID,central);
         } catch(Exception unavailable) {
-            recordSourceHistoryCleanupFailure(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID);
+            recordSourceHistoryCleanupFailure(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                    SourceRevisionDomains.CENTRAL_SCOPE_ID);
             java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Central source history cleanup will retry");
         }
     }
     private void cleanupSourceHistoryScope(String domain,String scopeId,Path root) {
+        // Managed Jobs have no legacy lease. Absence of one is not authority to
+        // prune pre-cutover revisions or audit history during startup or retention.
+        // Global Config is shared by every managed Package.
+        if(config.managedSourceDispatch.enabled && (SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain)
+                || config.managedSourceDispatch.allows(scopeId))) {
+            updateSourceHistoryScopeMetric(domain,scopeId,"PRESERVED",false,0,0,0,0);
+            return;
+        }
         sourceHistoryCleanupAttempts.incrementAndGet();
         java.util.concurrent.locks.Lock publicationLock=sourcePublicationBarrier.writeLock();
         if(!publicationLock.tryLock()) {
@@ -5742,7 +5874,7 @@ final class ServerRuntime implements AutoCloseable {
         try(SourceRevisionStore.WriterLock ignored=sourceFileTransaction.lock(domain,scopeId,root)) {
             Set<String> retainedLeases=jobSourceClosures.retainedSourceRevisionIds(domain,scopeId);
             Set<String> retainedHistory=store.pruneSourcePublicationHistory(
-                    domain,scopeId,ChangeSetPublisher.MAX_HISTORY_RECORDS);
+                    domain,scopeId,SourcePublicationHistory.MAX_RECORDS);
             Set<String> retained=new LinkedHashSet<>(retainedHistory);
             retained.addAll(retainedLeases);
             int removed=sourceFileTransaction.pruneUnreferencedRevisions(domain,scopeId,root,retained);
@@ -5771,7 +5903,7 @@ final class ServerRuntime implements AutoCloseable {
         scope.put("domain",domain);scope.put("scopeId",scopeId);scope.put("state",state);
         scope.put("inventoryAvailable",inventoryAvailable);scope.put("historySnapshots",historySnapshots);
         scope.put("pinnedJobScheduleSnapshots",pinnedSnapshots);scope.put("retainedSnapshots",retainedSnapshots);
-        scope.put("removedSnapshots",removedSnapshots);scope.put("historyTransactionLimit",ChangeSetPublisher.MAX_HISTORY_RECORDS);
+        scope.put("removedSnapshots",removedSnapshots);scope.put("historyTransactionLimit",SourcePublicationHistory.MAX_RECORDS);
         if("FAILED".equals(state))scope.put("alertCode","ATT-SOURCE-HISTORY-CLEANUP-FAILED");
         sourceHistoryRetentionScopes.put(domain+":"+scopeId,Map.copyOf(scope));
     }
@@ -5981,7 +6113,7 @@ final class ServerRuntime implements AutoCloseable {
         }
         Map<String,Object> resolved=resolveExecutionConfiguration(packageId,root,selection,pinnedWorkerConfig,expectedExecutionRevisionDigest);
         if(retainedEvidence!=null&&!sameConfigurationEvidence(retainedEvidence,resolved))throw new StaleDraftException();
-        String centralTreeDigest=SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,pinnedCentralRoot);
+        String centralTreeDigest=SourceRevisionStore.treeDigest(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,pinnedCentralRoot);
         // Execution admission must bind the source lease to the very revision whose
         // Worker Config was inspected. Reading the *current* central pointer here
         // mixes two publication instants when another Server publishes midflight.
@@ -5989,13 +6121,13 @@ final class ServerRuntime implements AutoCloseable {
         // its retained immutable revision rather than consulting the new active tip.
         Path configuredCentralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath)
                 .toAbsolutePath().normalize().toRealPath();
-        if(!sourceFileTransaction.ownsExecutionRevision(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,configuredCentralRoot,pinnedCentralRoot))
+        if(!sourceFileTransaction.ownsExecutionRevision(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,configuredCentralRoot,pinnedCentralRoot))
             throw new StaleDraftException();
         String pinnedRevisionId=pinnedCentralRoot.getFileName().toString();
-        Path sourceCentralRoot=sourceFileTransaction.revisionRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,configuredCentralRoot,pinnedRevisionId);
-        if(!centralTreeDigest.equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,sourceCentralRoot)))
+        Path sourceCentralRoot=sourceFileTransaction.revisionRoot(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,configuredCentralRoot,pinnedRevisionId);
+        if(!centralTreeDigest.equals(SourceRevisionStore.treeDigest(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,sourceCentralRoot)))
             throw new StaleDraftException();
         Path sourceWorkerConfig=workerConfigPath(sourceCentralRoot);
         return new PinnedExecutionConfiguration(resolved,pinnedWorkerConfig,sourceCentralRoot,
@@ -6011,7 +6143,7 @@ final class ServerRuntime implements AutoCloseable {
             throw new java.io.IOException("Accepted Runtime Config source revision is unavailable");
         try {
             if(!expectedDigest.equals(SourceRevisionStore.treeDigest(
-                    ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,sourceRoot)))
+                    SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,sourceRoot)))
                 throw new java.io.IOException("Accepted Runtime Config source revision failed its integrity check");
         } catch(java.io.IOException failure) { throw failure; }
         catch(Exception unavailable) {
@@ -6019,6 +6151,16 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     private void verifyAcceptedExecutionSources(Job job) throws Exception {
+        // Managed v3 rewrites packageRoot/config to the Worker-visible mount paths.
+        // Those paths exist only inside bubblewrap, so comparing packageRoot with
+        // the legacy registered-package digest would reject a valid managed RUN.
+        // Revalidate the exact durable owner instead: that fence checks the bound
+        // H2 row, approval, manifest, file-plan identity, and owned-tree digest.
+        if(ManagedWorkerSourceResolver.requested(job.request)) {
+            if(!sourceDispatchValid(job))
+                throw new java.io.IOException("Accepted managed source ownership or tree changed");
+            return;
+        }
         if(job.sourceLeaseId!=null) {
             if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted source snapshot archive is unavailable or changed");
             return;
@@ -6026,7 +6168,7 @@ final class ServerRuntime implements AutoCloseable {
         Path packageRoot=acceptedPackageRoot(job);
         if(job.acceptedPackageTreeDigest==null
                 ||!job.acceptedPackageTreeDigest.equals(SourceRevisionStore.treeDigest(
-                        ChangeSetPublisher.PACKAGE_SOURCE,packageRoot)))
+                        SourceRevisionDomains.PACKAGE_SOURCE,packageRoot)))
             throw new java.io.IOException("Accepted Package execution snapshot failed its integrity check");
         verifyAcceptedCentralSource(job.acceptedCentralSourceRoot,job.acceptedCentralTreeDigest);
     }
@@ -6051,15 +6193,15 @@ final class ServerRuntime implements AutoCloseable {
             String validationFingerprint,LoadSchedule schedule,WorkerRequest request) throws Exception {
         Path configuredPackageRoot=registry.packages.get(packageId);
         if(configuredPackageRoot==null)throw new JobConflictException("ATT-SOURCE-REVISION-STALE","The Package registration changed during execution acceptance.");
-        String packageRevision=immutableSourceRevisionId(ChangeSetPublisher.PACKAGE_SOURCE,packageId,configuredPackageRoot,packageSnapshot);
+        String packageRevision=immutableSourceRevisionId(SourceRevisionDomains.PACKAGE_SOURCE,packageId,configuredPackageRoot,packageSnapshot);
         Path configuredCentralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize().toRealPath();
-        String configRevision=immutableSourceRevisionId(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,configuredCentralRoot,configurationSnapshot.sourceRoot);
+        String configRevision=immutableSourceRevisionId(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,configuredCentralRoot,configurationSnapshot.sourceRoot);
         RevisionIdentity packageSource=RevisionIdentity.of(RevisionKind.PACKAGE_SOURCE,packageId,packageRevision);
         RevisionIdentity business=RevisionIdentity.of(RevisionKind.BUSINESS_SOURCE,packageId,packageRevision);
-        RevisionIdentity configSource=RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,ChangeSetPublisher.CENTRAL_SCOPE_ID,configRevision);
-        jobSourceClosures.registerSnapshot(business,ChangeSetPublisher.PACKAGE_SOURCE,packageSnapshot);
-        jobSourceClosures.registerSnapshot(configSource,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,configurationSnapshot.sourceRoot);
+        RevisionIdentity configSource=RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,SourceRevisionDomains.CENTRAL_SCOPE_ID,configRevision);
+        jobSourceClosures.registerSnapshot(business,SourceRevisionDomains.PACKAGE_SOURCE,packageSnapshot);
+        jobSourceClosures.registerSnapshot(configSource,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,configurationSnapshot.sourceRoot);
 
         String environment=String.valueOf(configuration.get("environment"));
         String manifestDigest=requiredDigest(configuration.get("manifestDigest"),"Package Manifest revision");
@@ -6312,7 +6454,7 @@ final class ServerRuntime implements AutoCloseable {
                     liveExecutionRevision,executionRequest);
             stage="checking the repeated selected dependency closure";
             SelectedLiveSourcePaths verifiedPaths=selectedLiveSourcePaths(verified,context,executionRequest);
-            if(!firstPaths.equals(verifiedPaths)
+            if(!firstPaths.equals(verifiedPaths)||!java.util.Objects.equals(first.plans(),verified.plans())
                     ||!java.util.Objects.equals(first.resolution().effectiveFingerprint,
                             verified.resolution().effectiveFingerprint)
                     ||!sameRevisionIdentity(first.resolution().revisions.environment,
@@ -6335,6 +6477,7 @@ final class ServerRuntime implements AutoCloseable {
             Map<String,Object> handoff=new LinkedHashMap<>();
             handoff.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);handoff.put("status","validated");
             handoff.put("dispatchable",Boolean.FALSE);handoff.put("identity",identity.handoffView());
+            if(verified.plans()!=null)handoff.put("casePlans",verified.plans());
             return Collections.unmodifiableMap(handoff);
         } catch(LiveSourceApprovalUnavailable unavailable) {
             logLiveSourceApprovalUnavailable(stage,unavailable);
@@ -6412,7 +6555,7 @@ final class ServerRuntime implements AutoCloseable {
                 RevisionIdentity.of(RevisionKind.PACKAGE_REGISTRATION,packageId,context.packageRegistryRevision()),
                 null,null,
                 RevisionIdentity.of(RevisionKind.PACKAGE_MANIFEST,packageId,manifest),
-                RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,ChangeSetPublisher.CENTRAL_SCOPE_ID,global),
+                RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,SourceRevisionDomains.CENTRAL_SCOPE_ID,global),
                 null,
                 null,
                 RevisionIdentity.of(RevisionKind.ENGINE_SCHEMA,"embedded-engine-schema",schema),
@@ -6422,6 +6565,59 @@ final class ServerRuntime implements AutoCloseable {
 
     private LiveSourceClosure resolveLiveSourceClosure(ResolvedLiveSourceContext context,RevisionSet revisions,
             Map<String,Object> configuration,String executionRevision,WorkerRequest selection) throws Exception {
+        return consumeLiveClosure(context,revisions,configuration,executionRevision,selection,
+                (closure,payload,contents)->closure);
+    }
+
+    @FunctionalInterface
+    private interface LiveClosureConsumer<T> {
+        T accept(LiveSourceClosure closure,byte[] plans,att.server.api.internal.WorkerInspectionArtifact.Contents contents) throws Exception;
+    }
+
+    PinnedExecutionConfiguration managedCaseConfiguration(ManagedCaseInput validatedCase,String requestedEnvironment,
+            Map<String,Object> retainedConfiguration,String expectedExecutionRevisionDigest) throws Exception {
+        var context=validatedCase.context();
+        if(retainedConfiguration==null||expectedExecutionRevisionDigest==null
+                ||!context.environment().equals(requestedEnvironment))throw new StaleDraftException();
+        String selection=switch(String.valueOf(retainedConfiguration.get("environmentOrigin"))) {
+            case "global","package" -> null;
+            case "request","context" -> requestedEnvironment;
+            default -> throw new StaleDraftException();
+        };
+        var evidence=resolveLiveExecutionConfiguration(context,selection,expectedExecutionRevisionDigest);
+        if(!sameConfigurationEvidence(retainedConfiguration,evidence))throw new StaleDraftException();
+        // Live paths are inspection inputs only. No legacy execution revision was pinned.
+        return new PinnedExecutionConfiguration(evidence,context.globalConfigPath(),context.globalConfigRoot(),
+                context.globalConfigPath(),null,null);
+    }
+
+    JobSourceClosureStore.SourceProvenance managedCaseProvenance(ManagedCaseInput accepted,
+            Map<String,Object> configuration,WorkerRequest request) throws Exception {
+        var context=accepted.context();
+        String revision=request.expectedExecutionRevisionDigest;
+        if(!accepted.spec().revision().equals(revision))throw new StaleDraftException();
+        return consumeLiveClosure(context,liveApprovalRevisions(context,configuration,revision),configuration,revision,request,
+                (closure,payload,contents)->{
+                    var paths=selectedLiveSourcePaths(closure,context,request);
+                    if(!paths.packagePaths().equals(accepted.approval().packageLogicalPaths())
+                            ||!paths.configPaths().equals(accepted.approval().configLogicalPaths())
+                            ||!accepted.plans().equals(closure.plans()))throw new StaleDraftException();
+                    validateLiveSourceContext(context);
+                    List<Map<String,Object>> dependencies=JSON.convertValue(closure.resolution().dependencies,List.class);
+                    var lease=contents.takeLease();
+                    try {
+                        return jobSourceClosures.provenance(closure.resolution().revisions,revision,dependencies,
+                                paths.packagePaths(),paths.configPaths(),payload,lease);
+                    } catch(RuntimeException failure) {
+                        if(lease!=null)lease.close();
+                        throw failure;
+                    }
+                });
+    }
+
+    private <T> T consumeLiveClosure(ResolvedLiveSourceContext context,RevisionSet revisions,
+            Map<String,Object> configuration,String executionRevision,WorkerRequest selection,
+            LiveClosureConsumer<T> consumer) throws Exception {
         WorkerRequest operation=liveInspectionRequest(context);
         operation.sourceOperation="execution-source-closure";
         operation.sourceOperationPackageId=context.packageId();operation.sourceOperationEnvironment=context.environment();
@@ -6452,7 +6648,13 @@ final class ServerRuntime implements AutoCloseable {
             contents.checkDeadline();
             verifyLiveSourceClosure(context,revisions,closure,executionRevision);
             validateLiveSourceContext(context);
-            return new LiveSourceClosure(closure,List.copyOf(paths));
+            boolean caseSelection=selection!=null&&"run".equals(selection.command)
+                    &&selection.caseIds!=null&&!selection.caseIds.isEmpty()
+                    &&!Boolean.TRUE.equals(selection.diagnosticMode);
+            byte[] payload=caseSelection?contents.takePayload():null;
+            CasePlans plans=caseSelection?CasePlans.from(payload):null;
+            contents.checkDeadline();
+            return consumer.accept(new LiveSourceClosure(closure,List.copyOf(paths),plans),payload,contents);
         }
     }
 
@@ -6523,7 +6725,7 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private record LiveSourceClosure(att.server.api.source.SourceManagementContracts.EffectiveResolution resolution,
-                                     List<String> selectedSourcePaths) { }
+                                     List<String> selectedSourcePaths,CasePlans plans) { }
     private record SelectedLiveSourcePaths(List<String> packagePaths,List<String> configPaths) { }
     private static final class LiveSourceApprovalUnavailable extends Exception {
         final String code;
@@ -6593,7 +6795,7 @@ final class ServerRuntime implements AutoCloseable {
         request.configurationProvenance=null;
         request.sourceSnapshotArchivePath=null;request.sourceSnapshotArchiveSha256=null;
         request.sourceSnapshotDirectory=null;request.sourceSnapshotConfigPath=null;
-        request.managedSourceHandle=null;request.managedSourceDigest=null;
+        request.managedSourceHandle=null;request.managedSourceDigest=null;request.managedFilePlansSha256=null;
         request.sourceOperation=null;request.sourceOperationArtifactDirectory=null;
         request.sourceOperationPackageId=null;request.sourceOperationEnvironment=null;
         request.sourceOperationRevisions=null;request.sourceOperationValidationFingerprint=null;
@@ -6660,7 +6862,26 @@ final class ServerRuntime implements AutoCloseable {
         return compared;
     }
 
+    // Validate and H2 admission must hash the same resolved Case definition. The draft
+    // also carries transient paths, policy fields and the original broad selectors.
+    static ObjectNode frozenCaseDefinition(JsonNode input,String packageId,boolean debug) {
+        ObjectNode definition=JSON.createObjectNode();
+        definition.put("schemaVersion",RunDefinition.VERSION);
+        definition.put("executionType","run");definition.put("packageId",packageId);
+        if(input.has("environment"))definition.set("environment",input.get("environment").deepCopy());
+        ObjectNode options=definition.putObject("options");options.put("debug",debug);
+        JsonNode caseIds=input.get("caseIds");
+        if(caseIds==null||!caseIds.isArray()||caseIds.isEmpty())throw new IllegalArgumentException("Validated exact Case selection is unavailable");
+        ObjectNode selection=definition.putObject("selection");selection.set("caseIds",caseIds.deepCopy());
+        for(String field:List.of("suites","suiteDirectory"))if(input.has(field))selection.set(field,input.get(field).deepCopy());
+        if(input.has("failFast"))options.set("failFast",input.get("failFast").deepCopy());
+        return definition;
+    }
+
     private static JsonNode runExecutionDefinition(RunDraft draft) {
+        if(draft.workerInput.has("caseIds") && draft.resourceDebugDraft==null
+                && !draft.workerInput.has("nativeCaseDefinitionId") && !draft.workerInput.has("nativeSuiteDefinitionIds"))
+            return frozenCaseDefinition(draft.workerInput,draft.packageId,draft.workerInput.path("diagnosticMode").asBoolean(false));
         ObjectNode definition=draft.workerInput.deepCopy();
         for(String field:List.of("config","expectedRevisionDigest","packageRoot","registeredPackageId",
                 "packageRegistryRevision","protocolVersion","command","jobId","requestId",
@@ -6838,9 +7059,11 @@ final class ServerRuntime implements AutoCloseable {
                     provenance.dependencies,provenance.compiledFilePlans);
             schedule.sourceLeaseId=lease.leaseId();schedule.sourceProvenance=provenance.view();
             schedule.configuration=configuration;schedule.packageRootIdentity=packageRootIdentity(registry.packages.get(schedule.packageId));
-            schedule.liveSourceProvenance=captureLiveSourceProvenance(schedule.packageId,schedule.environment,scheduleExecutionDefinition(schedule),
-                    provenance.packageLogicalPaths,provenance.configLogicalPaths,
-                    schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()?schedule.createdBy:schedule.executionPrincipal);
+            JobSourceClosureStore.SourceSnapshot accepted=jobSourceClosures.snapshotForOwner(owner);
+            schedule.liveSourceProvenance=captureAcceptedSourceProvenance(schedule.packageId,schedule.environment,
+                    scheduleExecutionDefinition(schedule),provenance.packageLogicalPaths,provenance.configLogicalPaths,
+                    schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()?schedule.createdBy:schedule.executionPrincipal,
+                    registry,accepted);
             schedule.sourceStatus=null;schedule.currentSourceRevision=null;schedule.configurationStatus=null;
             return lease;
         } catch(Exception failure) {
@@ -6863,86 +7086,36 @@ final class ServerRuntime implements AutoCloseable {
     private static Map<String,Object> retainedConfiguration(Map<String,Object> preview) {
         return att.server.api.ConfigurationSnapshot.copy((Map<?,?>)preview.get("configuration"));
     }
-    private Path manifestEditableRoot(String packageId,String principal) throws Exception {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        Path root=registry.packages.get(packageId);
-        if(root==null)throw new PackageManifestPublisher.Missing();
-        if(!canEditPackageContent(packageId,principal)) {
-            store.audit(principal==null?"anonymous":principal,"PACKAGE_MANIFEST_DENIED",null,packageId,"source editing is not authorized");
-            throw new PackageManifestPublisher.Denied();
-        }
-        Path registered=sourceFileTransaction.registeredRoot(ChangeSetPublisher.PACKAGE_SOURCE,packageId);
-        if(root==null||registered==null||!root.equals(registered)
-                ||Files.isSymbolicLink(root)||!Files.isDirectory(root,java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                ||!root.equals(root.toRealPath())
-                ||registry.allowedRoots.stream().noneMatch(root::startsWith))
-            throw new PackageManifestPublisher.Missing();
-        // Manifest publication edits the registered mirror. Workers still read only pinned immutable
-        // Package revisions; pinning here would turn unrelated asset edits into a draft conflict.
-        return root;
+    private boolean isActiveArtifactUser(String loginId) throws Exception {
+        if(!config.authenticationRequired||loginId==null||loginId.isBlank()
+                ||RequestIdentity.ANONYMOUS.equals(loginId))return false;
+        if("local".equals(config.authMode))return isActiveUserOperator(loginId);
+        PackageSourceAuthority authority=packageSourceAuthority.get();
+        return authority!=null&&authority.loginId.equals(loginId)
+                &&authority.activeUserCheck.isActiveUser(loginId);
     }
 
-    // Used only to select the response for a retired route, after the live USER-role check.
-    boolean isFormerPackageEditor(String packageId,String loginId) {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        return registry.packages.containsKey(packageId)&&SourceAuthorizationPolicy.canEditPackageContent(
-                config.authenticationRequired,true,packageId,loginId,true,registry.editors.getOrDefault(packageId,List.of()));
-    }
-
-    boolean canEditPackageContent(String packageId,String loginId) throws Exception {
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        if(packageId==null||!registry.packages.containsKey(packageId))return false;
-        boolean activeUser=false;
-        if(config.authenticationRequired&&loginId!=null&&!loginId.isBlank()
-                &&!RequestIdentity.ANONYMOUS.equals(loginId)) {
-            if("local".equals(config.authMode))activeUser=isActiveUserOperator(loginId);
-            else {
-                PackageSourceAuthority authority=packageSourceAuthority.get();
-                // Do not infer USER status from an operational principal. In container auth
-                // modes that predicate intentionally includes ADMIN identities, while package
-                // editing is restricted to an active USER explicitly assigned to this package.
-                activeUser=authority!=null&&authority.loginId.equals(loginId)
-                        &&authority.activeUserCheck.isActiveUser(loginId);
-            }
-        }
-        return SourceAuthorizationPolicy.canEditPackageContent(config.authenticationRequired,
-                config.packageConfiguration.sourceEditingEnabled,packageId,loginId,activeUser,
-                registry.editors.getOrDefault(packageId,List.of()));
-    }
-
-    /**
-     * Source-workbook inclusion runs after the request thread that authorized a manual Job has
-     * ended. In container auth, USER role membership is available only through the live servlet
-     * request, so this path accepts only the server-persisted identity tuple from a manual Job and
-     * rechecks the current package editor policy. Artifact reads still recheck the live requester
-     * role through {@link #withPackageSourceAuthority(String, PackageSourceActiveUserCheck,
-     * PackageSourceAction)}.
-     */
-    boolean canPublishNativeSourceWorkbook(Map<String,Object> storedJob) throws Exception {
-        if(storedJob==null||!config.authenticationRequired||!config.packageConfiguration.sourceEditingEnabled)
-            return false;
-        String packageId=nullableText(storedJob.get("packageId"));
+    private static boolean hasTrustedManualSourceWorkbookOwner(Map<String,Object> storedJob) {
+        if(storedJob==null)return false;
         String principal=nullableText(storedJob.get("principal"));
         String submittedBy=nullableText(storedJob.get("submittedBy"));
         String executionPrincipal=nullableText(storedJob.get("executionPrincipal"));
-        String submissionSource=nullableText(storedJob.get("submissionSource"));
-        if(!"run".equals(storedJob.get("command"))||!"manual".equals(submissionSource)
-                ||principal==null||principal.isBlank()||RequestIdentity.ANONYMOUS.equals(principal)
-                ||!principal.equals(submittedBy)||!principal.equals(executionPrincipal)
-                ||!noText(storedJob.get("originatingScheduleId"))||!noText(storedJob.get("scheduleId"))
-                ||!noText(storedJob.get("scheduleOwner"))||!noText(storedJob.get("triggeredBy")))
-            return false;
+        return "run".equals(storedJob.get("command"))&&"manual".equals(storedJob.get("submissionSource"))
+                &&principal!=null&&!principal.isBlank()&&!RequestIdentity.ANONYMOUS.equals(principal)
+                &&principal.equals(submittedBy)&&principal.equals(executionPrincipal)
+                &&noText(storedJob.get("originatingScheduleId"))&&noText(storedJob.get("scheduleId"))
+                &&noText(storedJob.get("scheduleOwner"))&&noText(storedJob.get("triggeredBy"));
+    }
 
-        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
-        if(packageId==null||!registry.packages.containsKey(packageId))return false;
-        if("local".equals(config.authMode))return canEditPackageContent(packageId,principal);
+    boolean canReadNativeSourceWorkbook(Map<String,Object> storedJob,String requester) throws Exception {
+        return config.authenticationRequired&&hasTrustedManualSourceWorkbookOwner(storedJob)
+                &&requester!=null&&requester.equals(nullableText(storedJob.get("principal")))
+                &&isActiveArtifactUser(requester);
+    }
 
-        // In container mode, ServerRuntime records these fields only after ApiServlet's live
-        // authenticated USER-role gate. Re-evaluate the current Package/editor policy here; the
-        // live role is checked again against the requesting user before any private entry is read.
-        return SourceAuthorizationPolicy.canEditPackageContent(config.authenticationRequired,
-                config.packageConfiguration.sourceEditingEnabled,packageId,principal,true,
-                registry.editors.getOrDefault(packageId,List.of()));
+    boolean canPublishNativeSourceWorkbook(Map<String,Object> storedJob) {
+        // Use the accepted Job identity, never the current Package registry or retired editor ACL.
+        return config.authenticationRequired&&hasTrustedManualSourceWorkbookOwner(storedJob);
     }
 
     private static boolean noText(Object value) {
@@ -6965,22 +7138,6 @@ final class ServerRuntime implements AutoCloseable {
     @FunctionalInterface interface PackageSourceAction<T> { T run() throws Exception; }
     private record PackageSourceAuthority(String loginId,PackageSourceActiveUserCheck activeUserCheck) { }
 
-    private Map<String,Object> validateManifestCandidate(String packageId,String source) throws Exception {
-        if(!config.inspection.enabled)throw new NotFoundException();
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        WorkerRequest request=inspectionRequest(packageId,root,null);
-        request.inspectionType="package-configuration";request.inspectionAction="validate";request.packageManifestSource=source;
-        return executeInspection(root,request);
-    }
-    private Map<String,Object> validatePackageMetricResourceCandidate(String packageId,String actor,String relativePath,
-                                                                        String environment,String source,
-                                                                        String candidateManifestSource,
-                                                                        String expectedManifestDigest) throws Exception {
-        if(!config.inspection.enabled)throw new NotFoundException();
-        Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
-        return sutMetrics.validatePackageMetricResource(root,packageId,actor,relativePath,environment,source,
-                candidateManifestSource,expectedManifestDigest);
-    }
     Map<String,Object> inspectPackageConfiguration(String packageId,String action,String environment,String principal) throws Exception {
         return inspectPackageConfiguration(packageId,action,environment,principal,false);
     }
@@ -7261,7 +7418,7 @@ final class ServerRuntime implements AutoCloseable {
             throw new IllegalStateException("Package inspection Worker failed: "+workerError);
         }
         Object raw=envelope.get("inspection");if(!(raw instanceof Map))throw new IllegalStateException("Package inspection Worker returned an invalid response");
-        JsonNode safe=projectInspectionPaths(JSON.valueToTree(sanitizeInspectionResult(raw,request)),root,"");
+        JsonNode safe=projectInspectionPaths(JSON.valueToTree(att.server.api.internal.DiagnosticSanitizer.sanitizeValue(raw)),root,"");
         @SuppressWarnings("unchecked") Map<String,Object> result=JSON.convertValue(safe,Map.class);
         return result;
     }
@@ -7357,7 +7514,7 @@ final class ServerRuntime implements AutoCloseable {
             }
         }
         String expectedDomain="candidate-package".equals(operation)
-                ?ChangeSetPublisher.PACKAGE_SOURCE:ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
+                ?SourceRevisionDomains.PACKAGE_SOURCE:SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
         if(result==null||result.domain==null||!expectedDomain.equals(result.domain.name())
                 ||!packageId.equals(result.scopeId)||!fingerprint.equals(result.validationFingerprint)
                 ||result.revisions==null||!sameRevisionIdentity(revisions.changeSet,result.revisions.changeSet)
@@ -7418,38 +7575,6 @@ final class ServerRuntime implements AutoCloseable {
         return request;
     }
 
-    private static Object sanitizeInspectionResult(Object raw,WorkerRequest request) {
-        if("authoring-source".equals(request.inspectionAction)&&"native-testcase".equals(request.authoringSourceKind)
-                &&request.inspectionPath!=null&&request.inspectionPath.endsWith("/testcase.yaml")&&raw instanceof Map<?,?>) {
-            Map<?,?> source=(Map<?,?>)raw;
-            Object sourceText=source.get("text");
-            if(sourceText instanceof String) {
-                String mapping=att.resource.PackageResourceInspector.nativeExcelDataColumnsMappingSource(
-                        request.inspectionPath,(String)sourceText);
-                if(mapping!=null) {
-                    // Keep only the schema-validated mapping scalar out of generic text redaction;
-                    // sanitize the rest of the source and the response metadata as usual.
-                    String marker="__ATT_NATIVE_EXCEL_DATA_COLUMNS__";
-                    while(((String)sourceText).contains(marker))marker+="_";
-                    Map<String,Object> content=new LinkedHashMap<>();
-                    for(Map.Entry<?,?> entry:source.entrySet())if(entry.getKey() instanceof String)
-                        content.put((String)entry.getKey(),entry.getValue());
-                    content.put("text",att.resource.PackageResourceInspector.replaceNativeExcelDataColumnsMappingSource(
-                            request.inspectionPath,(String)sourceText,marker));
-                    Object sanitized=att.server.api.internal.DiagnosticSanitizer.sanitizeValue(content);
-                    if(sanitized instanceof Map<?,?>) {
-                        Map<String,Object> safe=new LinkedHashMap<>();
-                        for(Map.Entry<?,?> entry:((Map<?,?>)sanitized).entrySet())if(entry.getKey() instanceof String)
-                            safe.put((String)entry.getKey(),entry.getValue());
-                        Object safeText=safe.get("text");
-                        if(safeText instanceof String)safe.put("text",((String)safeText).replace(marker,mapping));
-                        return safe;
-                    }
-                }
-            }
-        }
-        return att.server.api.internal.DiagnosticSanitizer.sanitizeValue(raw);
-    }
     private List<Map<String,Object>> safeResourceLimitDiagnostics(Object raw) {
         List<Map<String,Object>> result=new ArrayList<Map<String,Object>>();
         if(raw instanceof List<?>)for(Object value:(List<?>)raw)if(value instanceof Map<?,?>) {
@@ -7569,9 +7694,9 @@ final class ServerRuntime implements AutoCloseable {
         boolean liveRoot=validateInspectionLiveRoot(root,request);
         if(request.registeredPackageId!=null&&!request.registeredPackageId.isBlank()
                 &&!privateCandidateRoot&&!liveRoot
-                &&!(sourceFileTransaction.ownsRevision(ChangeSetPublisher.PACKAGE_SOURCE,request.registeredPackageId,
+                &&!(sourceFileTransaction.ownsRevision(SourceRevisionDomains.PACKAGE_SOURCE,request.registeredPackageId,
                         registry.packages.get(request.registeredPackageId),root)
-                    ||sourceFileTransaction.ownsExecutionRevision(ChangeSetPublisher.PACKAGE_SOURCE,
+                    ||sourceFileTransaction.ownsExecutionRevision(SourceRevisionDomains.PACKAGE_SOURCE,
                         request.registeredPackageId,registry.packages.get(request.registeredPackageId),root)))
             throw new StaleCursorException();
         if(request.registeredPackageId!=null&&!request.registeredPackageId.isBlank()
@@ -8516,8 +8641,8 @@ final class ServerRuntime implements AutoCloseable {
         var approvedRevisions=JobSourceClosureStore.revisionsFromProvenance(approved.sourceProvenance);
         if(approvedRevisions.configSource==null)throw new JobConflictException("ATT-SOURCE-REVISION-STALE","The approved Schedule Config revision is unavailable.");
         Path configuredCentralRoot=ServerConfig.runtimeConfigRoot(config.runtimeConfigPath).toAbsolutePath().normalize().toRealPath();
-        Path acceptedConfigRoot=sourceFileTransaction.revisionRoot(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,configuredCentralRoot,approvedRevisions.configSource.revision);
+        Path acceptedConfigRoot=sourceFileTransaction.revisionRoot(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,configuredCentralRoot,approvedRevisions.configSource.revision);
         if(!SourceRevisionStore.treeDigest(approvedSnapshot.configRoot).equals(SourceRevisionStore.treeDigest(acceptedConfigRoot)))
             throw new JobConflictException("ATT-SOURCE-REVISION-STALE","The approved Schedule Config bytes do not match their retained revision.");
         Path acceptedWorkerConfig=acceptedConfigRoot.resolve(approvedSnapshot.configRelativePath).normalize();
@@ -8671,7 +8796,7 @@ final class ServerRuntime implements AutoCloseable {
                         var approvedRevisions=JobSourceClosureStore.revisionsFromProvenance(original.sourceProvenance);
                         Path configured=packageRegistry.snapshot().packages.get(original.packageId);
                         if(approvedRevisions.businessSource==null||configured==null)throw new java.io.IOException("Approved Package revision is unavailable");
-                        Path retainedPackageRoot=sourceFileTransaction.revisionRoot(ChangeSetPublisher.PACKAGE_SOURCE,
+                        Path retainedPackageRoot=sourceFileTransaction.revisionRoot(SourceRevisionDomains.PACKAGE_SOURCE,
                                 original.packageId,configured,approvedRevisions.businessSource.revision);
                         String retainedTree=SourceRevisionStore.treeDigest(retainedPackageRoot);
                         if(retainedTree.equals(SourceRevisionStore.treeDigest(root))) {
@@ -9216,7 +9341,7 @@ final class ServerRuntime implements AutoCloseable {
         result.put("cleanupSuccessesSinceStart",sourceHistoryCleanupSuccesses.get());
         result.put("cleanupFailuresSinceStart",sourceHistoryCleanupFailuresSinceStart.get());
         result.put("removedSnapshotsSinceStart",sourceHistoryRevisionsRemoved.get());
-        result.put("historyTransactionLimit",ChangeSetPublisher.MAX_HISTORY_RECORDS);
+        result.put("historyTransactionLimit",SourcePublicationHistory.MAX_RECORDS);
         if(sourceHistoryLastSuccessAt!=null)result.put("lastSuccessAt",sourceHistoryLastSuccessAt);
         if(sourceHistoryLastFailureAt!=null)result.put("lastFailureAt",sourceHistoryLastFailureAt);
         if(failed)result.put("alertCode","ATT-SOURCE-HISTORY-CLEANUP-FAILED");
@@ -9548,8 +9673,8 @@ final class ServerRuntime implements AutoCloseable {
         boolean registeredRevision=false;
         for(Map.Entry<String,Path> entry:registry.packages.entrySet()) {
             if(registry.allowedRoots.stream().anyMatch(entry.getValue()::startsWith)
-                    &&(sourceFileTransaction.ownsRevision(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),current)
-                        ||sourceFileTransaction.ownsExecutionRevision(ChangeSetPublisher.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),current))) {
+                    &&(sourceFileTransaction.ownsRevision(SourceRevisionDomains.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),current)
+                        ||sourceFileTransaction.ownsExecutionRevision(SourceRevisionDomains.PACKAGE_SOURCE,entry.getKey(),entry.getValue(),current))) {
                 registeredRevision=true;break;
             }
         }
@@ -9581,7 +9706,15 @@ final class ServerRuntime implements AutoCloseable {
         if(active!=null)return acceptedPackageRoot(active);
         Map<String,Object> row=store.get(id);
         if(row==null)throw new NotFoundException();
-        return packageRoot(String.valueOf(row.get("packageId")));
+        String packageId=String.valueOf(row.get("packageId"));
+        JobSourceSnapshotOwnership.Lookup ownership=store.sourceOwnership(id);
+        if(ownership.state()!=JobSourceSnapshotOwnership.LookupState.LEGACY_NO_BINDING) {
+            // Result, event and artifact sanitization need a path prefix only. Do not
+            // materialize a legacy Package revision for a managed Job after its owned
+            // source tree has been released.
+            return packageRegistry.snapshot().packages.get(packageId);
+        }
+        return packageRoot(packageId);
     }
     Path outputDirectoryForJob(String id) {
         return config.dataDir.resolve("jobs").resolve(id).resolve("output").toAbsolutePath().normalize();
@@ -9959,8 +10092,7 @@ final class ServerRuntime implements AutoCloseable {
                     Map<String,Object> data=ArtifactArchive.verify(archive,false,expectedNativeRunId);
                     long archiveSize=Files.size(archive);
                     List<?> all=(List<?>)data.get("entries");
-                    boolean sourceWorkbookAllowed=requester==null
-                            ||canEditPackageContent(String.valueOf(storedJob.get("packageId")),requester);
+                    boolean sourceWorkbookAllowed=requester==null||canReadNativeSourceWorkbook(storedJob,requester);
                     if(!sourceWorkbookAllowed)all=all.stream().filter(item->!(item instanceof Map<?,?> row)
                             ||!(row.get("path") instanceof String entryPath)
                             ||!isNativeSourceWorkbookEntry(entryPath,expectedNativeRunId)).toList();
@@ -10017,8 +10149,8 @@ final class ServerRuntime implements AutoCloseable {
                 Map<String,Object> storedJob=store.get(id);if(storedJob==null)throw new NotFoundException();
                 String expectedNativeRunId=trustedArtifactRunId(id,storedJob);
                 if(isNativeSourceWorkbookEntry(requested,expectedNativeRunId)
-                        &&!canEditPackageContent(String.valueOf(storedJob.get("packageId")),requester))
-                    throw new AuthoringSourceDeniedException();
+                        &&!canReadNativeSourceWorkbook(storedJob,requester))
+                    throw new PrivateSourceArtifactDeniedException();
             }
             try(ArtifactRead read=openArtifactArchive(id,false)) { return read.verified.read(requested); }
             catch(java.io.FileNotFoundException missing){throw new NotFoundException();}
@@ -10077,8 +10209,8 @@ final class ServerRuntime implements AutoCloseable {
             String archiveState=readArchiveStatus(status).path("state").asText("FAILED");
             if(!"READY".equals(archiveState))throw new ArchiveUnavailableException(archiveState);
             if(requester!=null&&digests&&archiveContainsNativeSourceWorkbook(archive,expectedNativeRunId)
-                    &&!canEditPackageContent(String.valueOf(storedJob.get("packageId")),requester))
-                throw new AuthoringSourceDeniedException();
+                    &&!canReadNativeSourceWorkbook(storedJob,requester))
+                throw new PrivateSourceArtifactDeniedException();
             ArtifactArchive.VerifiedRead verified=null;ArtifactDownload download=null;
             try { if(digests)download=ArtifactDownload.open(archive,null,expectedNativeRunId);else verified=ArtifactArchive.openVerified(archive,false,expectedNativeRunId); }
             catch(Exception invalid){throw new ArchiveUnavailableException("FAILED");}
@@ -10186,16 +10318,10 @@ final class ServerRuntime implements AutoCloseable {
                     archiveStatus(id,"ARCHIVING","");
                     if(!Files.isDirectory(output))throw new java.io.IOException("Worker output is unavailable");
                     cleanupArtifactStaging(archive.getParent());
-                    // Preserve the exact bytes produced by the Engine/Worker; ZIP publication never rewrites them.
-                    boolean allowNativeSourceWorkbook=false;
-                    try {
-                        allowNativeSourceWorkbook=expectedNativeRunId!=null
-                                &&canPublishNativeSourceWorkbook(storedJob);
-                    } catch(Exception unavailable) {
-                        // Optional source-workbook reports fail closed without blocking standard artifacts.
-                        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).fine(
-                                "Native source-workbook report authorization was unavailable for Job "+id);
-                    }
+                    // Preserve exact Engine/Worker report bytes. Source-workbook reports are tied to
+                    // trusted manual Job identity; online Package editor configuration has been retired.
+                    boolean allowNativeSourceWorkbook=expectedNativeRunId!=null
+                            &&canPublishNativeSourceWorkbook(storedJob);
                     artifactPublisher.publish(output,archive,ServerRuntime::validateApprovedArtifactBytes,
                             expectedNativeRunId,allowNativeSourceWorkbook);
                 }
@@ -10205,7 +10331,10 @@ final class ServerRuntime implements AutoCloseable {
                 metrics.value.zipBytes=Files.size(archive);
                 metrics.value.outcome="READY";
                 metrics.phase("cleanup");
-                try {deleteTree(output);cleanupArtifactStaging(archive.getParent());store.artifactRecoveryNeeded(id,false);}
+                try {
+                    deleteTree(output);cleanupArtifactStaging(archive.getParent());
+                    store.artifactRecoveryNeeded(id,false);
+                }
                 catch(Exception cleanupFailure){metrics.fail("cleanup_failed");metrics.value.outcome="CLEANUP_PENDING";java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Artifact cleanup will be retried for Job "+id);}
                 try {store.audit("SYSTEM","ARTIFACT_PUBLICATION",id,null,"READY");}
                 catch(Exception auditFailure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to audit artifact publication for Job "+id);}
@@ -10299,6 +10428,61 @@ final class ServerRuntime implements AutoCloseable {
     private void recoverArtifactArchivesSafely() {
         try {recoverArtifactArchives();}
         catch(Exception failure){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Unable to recover pending artifact publications");}
+    }
+    private volatile String lastManagedCleanupDiagnostic="";
+    /**
+     * Bounded periodic retry of retained managed-source cleanup (5-minute fixed
+     * delay on the artifact-maintenance executor, after archive recovery on the
+     * same single thread). Each attempt re-verifies the exact manifest/H2 receipt
+     * or terminal evidence; unknown, conflicting, and quarantined candidates are
+     * retained and only reported. Diagnostics are de-duplicated by signature so a
+     * permanent wedge logs once per state change, not once per cycle.
+     */
+    int reconcileManagedSourceCleanup() throws Exception {
+        if(closing||managedSources==null)return 0;
+        java.util.List<ManagedSourcePromotionStore.StartupRecovery> recovered=
+                managedSources.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(store),
+                        java.util.Set.copyOf(jobs.keySet()));
+        StringBuilder signature=new StringBuilder();
+        int retained=0,completedHistoryMarkers=0;
+        for(ManagedSourcePromotionStore.StartupRecovery entry:recovered) {
+            if(entry.state()==ManagedSourcePromotionStore.State.RELEASED)continue;
+            retained++;
+            signature.append(entry.handle()).append(':')
+                    .append(entry.state()==null?"UNKNOWN":entry.state()).append(';');
+        }
+        // Recover a crash after file deletion but before its H2 completion marker. A RELEASED
+        // Job row remains authoritative; cleanup is complete only when both managed paths are absent.
+        for(String jobId:store.managedSourceCleanupPendingIds()) {
+            try {
+                JobStore.TerminalReleaseReceipt receipt=store.terminalRunReleaseReceipt(jobId);
+                if(receipt==null) {
+                    retained++;signature.append(jobId).append(":RELEASE_RECEIPT_UNAVAILABLE;");
+                    continue;
+                }
+                String handle=receipt.binding().source().handle();
+                if(managedSources.cleanupArtifactsAbsent(handle)
+                        &&store.markManagedSourceCleanupComplete(jobId,receipt))completedHistoryMarkers++;
+                else {
+                    retained++;signature.append(handle).append(":CLEANUP_PENDING;");
+                }
+            } catch(Exception unavailable) {
+                retained++;signature.append(jobId).append(":CLEANUP_CHECK_UNKNOWN;");
+            }
+        }
+        String current=signature.toString();
+        if(!current.equals(lastManagedCleanupDiagnostic)) {
+            lastManagedCleanupDiagnostic=current;
+            if(retained>0)java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                    "Managed-source cleanup retained "+retained+" candidate(s) for retry/operator reconciliation: "+current);
+            else java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).info(
+                    "Managed-source retained cleanup completed; no candidates retained");
+        }
+        return recovered.size()+completedHistoryMarkers;
+    }
+    private void reconcileManagedSourceCleanupSafely() {
+        try {reconcileManagedSourceCleanup();}
+        catch(Exception failure){if(!closing)java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Managed-source cleanup retry did not finish; candidates retained for the next cycle",failure);}
     }
     Object publicEventData(Object data,Path output,Path packageRoot) throws Exception {
         JsonNode node=JSON.valueToTree(att.server.api.internal.DiagnosticSanitizer.sanitizeValue(data));
@@ -10812,17 +10996,17 @@ final class ServerRuntime implements AutoCloseable {
         interruptValidationExecutions();
         packageRegistry.close();
         if(inspectionWarmup!=null)inspectionWarmup.shutdownNow();
-        manifestPublisher.close();
-        changeSetPublisher.close();
         if(executionWorkers!=null)executionWorkers.close();
         if(loadScheduleScheduler!=null)loadScheduleScheduler.close();
         retention.shutdownNow();artifactMaintenance.shutdownNow();targetIndexMaintenance.shutdownNow();inspectionWatchdogs.shutdownNow();
         synchronized(draftLock){runDrafts.clear();debugDrafts.clear();quickLoadDrafts.clear();advancedLoadDrafts.clear();catalogLoadDrafts.clear();scheduleExecutionReviews.clear();replayReviews.clear();}
         validationExecutor.shutdownNow();inspectors.shutdownNow();workers.shutdownNow();streams.shutdownNow();
         for(InspectionWorker worker:inspectionWorkerPool)worker.close();
+        java.util.List<Job> managedCloseJobs=new java.util.ArrayList<>();
         for(Job j:jobs.values())if(j.process!=null) {
             try {if(j.processFence!=null){j.processFence.observe();rememberWorkerProcesses(j,j.processFence);}stopWorkerTree(j);finishQuietly(j,"ERROR",143,"ATT-SERVER-INTERRUPTED","Server shutdown interrupted the Worker");}
             catch(Exception ignored){if(j.processFence!=null)j.processFence.force();else forceTree(j.process);}
+            if(ManagedWorkerSourceResolver.requested(j.request))managedCloseJobs.add(j);
         }
         for(Process process:inspectionProcesses.keySet())if(process.isAlive())forceTree(process);
         terminateExecutor(validationExecutor,"validations");terminateExecutor(workers,"workers");terminateExecutor(inspectors,"inspectors");terminateExecutor(streams,"SSE streams");
@@ -10831,7 +11015,13 @@ final class ServerRuntime implements AutoCloseable {
         for(Job job:jobs.values())if(!job.terminal()) {
             FutureTask<Void> task=tasks.remove(job.id);if(task!=null)task.cancel(false);
             finishQuietly(job,"ERROR",143,"ATT-SERVER-INTERRUPTED","Server shutdown stopped the queued Worker");
-            AdmissionLease lease=leases.remove(job.id);if(lease!=null)lease.release();
+            if(ManagedWorkerSourceResolver.requested(job.request)) {
+                // Never dispatched, but owns its tree: retain the lease and release
+                // inline after artifact writers drain (below), mirroring queued cancel.
+                managedCloseJobs.add(job);
+            } else {
+                AdmissionLease lease=leases.remove(job.id);if(lease!=null)lease.release();
+            }
             jobs.remove(job.id,job);scheduleArtifactArchive(job.id);
         }
         long stderrDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
@@ -10846,6 +11036,17 @@ final class ServerRuntime implements AutoCloseable {
         eventCompactions.shutdown();terminateExecutor(eventCompactions,"event compactions");
         synchronized(terminalEventCacheLock){terminalEventCache.clear();terminalEventCacheWeight=0L;}
         sutMetrics.close();
+        // Final inline managed-source cleanup before the store closes: terminal
+        // managed Jobs collected above release through the verified terminal path
+        // (never-dispatched evidence is only provable in this process), then one
+        // retained-cleanup reconcile finishes any authorized RELEASING candidate.
+        // Anything still retained is durable and resumes at next startup/periodic retry.
+        for(Job job:managedCloseJobs) {
+            AdmissionLease lease=leases.get(job.id);
+            if(lease!=null)try{releaseStoppedWorker(job,lease);}catch(Exception ignored){}
+        }
+        if(managedSources!=null)try{managedSources.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(store),java.util.Set.of());}
+        catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Managed-source cleanup at shutdown did not finish; candidates retained for restart",failed);}
         try {store.close();}catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"ATT database cleanup failed",failed);}
     }
     static void terminateExecutor(java.util.concurrent.ExecutorService executor,String name) {
@@ -11010,7 +11211,7 @@ final class ServerRuntime implements AutoCloseable {
     }
     static final class InspectionTimeoutException extends RuntimeException {}
     static final class InspectionResponseTooLargeException extends RuntimeException {}
-    static final class AuthoringSourceDeniedException extends RuntimeException {}
+    static final class PrivateSourceArtifactDeniedException extends RuntimeException {}
     static final class StaleCursorException extends RuntimeException {}
     static final class StaleDraftException extends RuntimeException {}
     static final class DraftCapacityException extends RuntimeException {}

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -13,6 +14,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
@@ -22,6 +24,9 @@ class ServerRuntimeUnifiedRunTest {
     @TempDir Path temp;
 
     @Test void unifiedRunExecutesAllTargetsAndFreezesCaseSelectionsAcrossEnvironments() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This end-to-end test needs the supported Linux Worker isolation boundary");
         Path root=Files.createDirectories(temp.resolve("unified-package"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));Files.createDirectories(root.resolve("templates/BAD"));Files.createDirectories(root.resolve("templates/flows/simple"));
@@ -49,7 +54,7 @@ class ServerRuntimeUnifiedRunTest {
         Path libs=Files.createDirectory(temp.resolve("unified-libs"));
         for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
-        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString())) {
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString(),false)) {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
             runtime.store.createAuthUser("legacy-admin","Legacy administrator","unused","ADMIN","csrf");
             for(String environment:List.of("SIT","UAT"))for(String type:List.of("case","template","flow","tool")) {
@@ -138,6 +143,168 @@ class ServerRuntimeUnifiedRunTest {
     }
 
     @Test void runApprovalRejectsChangedLiveCaseSelectionAgainstLegacyPreview() throws Exception {
+        workbookApproval(false,false);
+    }
+
+    @Test void validatedWorkbookReachesDurableMountedRequestWithoutDispatch() throws Exception {
+        workbookApproval(true,false);
+    }
+
+    @Test void submitValidatedWorkbookChecksCaptureAndReleasesBeforeQueue() throws Exception {
+        workbookApproval(false,true);
+    }
+
+    @Test void managedAllowlistedCaseRunUsesDurableOwnerAndCleansAfterVerifiedPass() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This end-to-end test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true);
+    }
+
+    @Test void managedAllowlistedQueuedCancelReleasesWithoutStartingAWorker() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This end-to-end test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true,true);
+    }
+
+    @Test void managedAllowlistedCaseRunFailsClosedWithoutLegacyFallbackOnUnsupportedPlatform() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "Linux coverage exercises the supported managed Worker path");
+        workbookApproval(false,true,true,false,true);
+    }
+
+    @Test void managedCaseSubmitRetriesLostAcknowledgementAfterH2Commit() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This admission recovery test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true,false,false,"after-h2-commit-before-ack");
+    }
+
+    @Test void managedCaseSubmitTerminalizesAfterOwnedH2BeforeWorkerEnvelopeFailure() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This admission recovery test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true,false,false,"before-worker-envelope");
+    }
+
+    @Test void managedCaseSubmitTerminalizesAfterOwnedH2BeforeEnqueueFailure() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This admission recovery test needs the supported Linux Worker isolation boundary");
+        workbookApproval(false,true,true,false,false,"before-worker-enqueue");
+    }
+
+    @Test void managedCaseSubmitKeepsPendingTreeWhenPeriodicCleanupRunsBeforeH2() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "This admission race test needs the supported Linux Worker isolation boundary");
+        Path allowed=Files.createDirectories(temp.resolve("admission-race-packages"));
+        Path root=Files.createDirectories(allowed.resolve("p"));
+        Files.createDirectories(root.resolve("testcase"));
+        Files.createDirectories(root.resolve("templates/SIMPLE"));
+        Path runtimeConfig=Files.createDirectories(temp.resolve("admission-race-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Admission race fixture\n"
+                        +"actions:\n  show: {type: log, message: once}\n");
+        Path workbook=root.resolve("testcase/cases.xlsx");
+        writeCaseWorkbook(workbook,List.of("C1"));
+        Files.writeString(root.resolve("testcase/cases.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n  sheet: default=Cases\n"
+                        +"  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n    template: Template\n    required: true\n");
+        new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",
+                List.of(workbook),null,java.util.Set.of(),false));
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path data=temp.resolve("admission-race-data");
+        Path server=temp.resolve("admission-race-server.yaml");
+        Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  auth: {mode: local}\n  inspection: {enabled: true, timeoutMs: 30000}\n"
+                +"  scheduling: {enabled: true}\n"
+                +"  managedSourceDispatch: {enabled: true, packageIds: [p]}\n"
+                +"workers: {maxConcurrent: 1, queuedLimit: 2}\n"
+                +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
+                +"  entries: {p: "+ServerRuntimeTestSupport.yaml(root)+"}\n");
+        Path libs=Files.createDirectory(temp.resolve("admission-race-libs"));
+        for(String module:List.of("att-worker","att-engine","att-server-api","att-security"))
+            ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+
+        CountDownLatch beforeH2=new CountDownLatch(1);
+        CountDownLatch releaseAdmission=new CountDownLatch(1);
+        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString());
+                AutoCloseable release=releaseAdmission::countDown) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            assertTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
+                    "The managed admission identity must contain the exact tested build commit");
+            JsonNode definition=ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                    +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C1\"]}}");
+            Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
+            assertEquals("validated",ServerRuntime.JSON.valueToTree(draft).at("/liveSourceApproval/status").asText());
+            runtime.managedCaseSubmitProbe=(stage,jobId)->{
+                if(!"before-h2-ownership".equals(stage))return;
+                beforeH2.countDown();
+                if(!releaseAdmission.await(30,TimeUnit.SECONDS))
+                    throw new java.io.IOException("Timed out waiting to release managed admission before H2 commit");
+            };
+            var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",draft.get("draftId")));
+            FutureTask<Map<String,Object>> submit=new FutureTask<>(()->runtime.submitRunDraft(body,"alice","alice"));
+            Thread admission=new Thread(submit,"managed-admission-race");
+            admission.start();
+            assertTrue(beforeH2.await(30,TimeUnit.SECONDS),
+                    "Managed admission must reach the pre-H2 checkpoint");
+            assertTrue(runtime.store.jobIds(10).isEmpty(),
+                    "The latch must hold admission before the durable Job row exists");
+            Path managed=data.resolve("managed-sources/managed");
+            Path metadata=data.resolve("managed-sources/metadata");
+            List<Path> pendingTrees;
+            try(var entries=Files.list(managed)) {
+                pendingTrees=entries.filter(path->Files.isDirectory(path,java.nio.file.LinkOption.NOFOLLOW_LINKS)).toList();
+            }
+            assertEquals(1,pendingTrees.size(),"Promotion must publish exactly one pending managed tree");
+            Path pendingTree=pendingTrees.get(0);
+            Path pendingManifest=metadata.resolve(pendingTree.getFileName()+".json");
+            assertTrue(Files.isRegularFile(pendingManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            runtime.reconcileManagedSourceCleanup();
+            assertTrue(Files.isDirectory(pendingTree,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "Periodic cleanup must not remove a live pre-H2 managed tree");
+            assertTrue(Files.isRegularFile(pendingManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "Periodic cleanup must not remove a live pre-H2 recovery record");
+            assertTrue(runtime.store.jobIds(10).isEmpty());
+            releaseAdmission.countDown();
+            Map<String,Object> accepted=submit.get(30,TimeUnit.SECONDS);
+            String jobId=String.valueOf(accepted.get("jobId"));
+            Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
+            assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());
+        }
+    }
+
+    private void workbookApproval(boolean admit,boolean submit) throws Exception {
+        workbookApproval(admit,submit,false);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch) throws Exception {
+        workbookApproval(admit,submit,managedDispatch,false);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
+                                  boolean queuedCancellation) throws Exception {
+        workbookApproval(admit,submit,managedDispatch,queuedCancellation,false);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
+                                  boolean queuedCancellation,boolean expectUnsupportedPlatform) throws Exception {
+        workbookApproval(admit,submit,managedDispatch,queuedCancellation,expectUnsupportedPlatform,null);
+    }
+
+    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
+                                  boolean queuedCancellation,boolean expectUnsupportedPlatform,
+                                  String managedSubmitFaultStage) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
@@ -146,8 +313,21 @@ class ServerRuntimeUnifiedRunTest {
                 +"templates: {root: templates}\ntestcase: {root: testcase}\n");
         Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),"schemaVersion: att-template/v3.6\nname: SIMPLE\n"
                 +"description: RUN divergence fixture\nactions:\n  show: {type: log, message: once}\n");
+        if(queuedCancellation)
+            Files.writeString(Files.createDirectories(root.resolve("templates/flows/simple")).resolve("flow.yaml"),
+                    "schemaVersion: att-flow/v3.6\nid: simple.flow.v1\nname: Queue cancellation fixture\n"
+                            +"description: Holds the worker slot while a managed Case is cancelled in queue\nactions:\n"
+                            +"  show: {type: log, message: once}\n");
+        if(queuedCancellation)
+            Files.writeString(root.resolve("templates/flows/simple/debug.yaml"),
+                    "schemaVersion: att-debug/v1.2\ninputs: {}\n");
         Path workbook=root.resolve("testcase/cases.xlsx");
-        writeCaseWorkbook(workbook,List.of("C1"));
+        if(managedDispatch) {
+            Files.writeString(Files.createDirectories(root.resolve("templates/BAD")).resolve("template.yaml"),
+                    "schemaVersion: att-template/v3.6\nname: BAD\ndescription: Failed managed Case fixture\n"
+                            +"actions:\n  check: {type: assert, assert: '#{1 == 2}'}\n");
+            writeCaseWorkbookTemplates(workbook,Map.of("C1","name: SIMPLE","C2","name: BAD"));
+        } else writeCaseWorkbook(workbook,List.of("C1"));
         Files.writeString(root.resolve("testcase/cases.yaml"),"schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n"
                 +"  sheet: default=Cases\n  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n    template: Template\n    required: true\n");
         new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",
@@ -160,7 +340,9 @@ class ServerRuntimeUnifiedRunTest {
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)
                 +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
                 +"\n  auth: {mode: local}\n  inspection: {enabled: true, timeoutMs: 30000}\n"
-                +"  scheduling: {enabled: true}\nworkers: {maxConcurrent: 1, queuedLimit: 2}\n"
+                +"  scheduling: {enabled: true}\n"
+                +(managedDispatch?"  managedSourceDispatch: {enabled: true, packageIds: [p]}\n":"")
+                +"workers: {maxConcurrent: 1, queuedLimit: 2}\n"
                 +"packages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
                 +"  entries: {p: "+ServerRuntimeTestSupport.yaml(root)+"}\n");
         Path libs=Files.createDirectory(temp.resolve("run-divergence-libs"));
@@ -168,17 +350,405 @@ class ServerRuntimeUnifiedRunTest {
             ServerRuntimeTestSupport.addModuleJar(libs,module,Path.of(module+"/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
 
-        try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(server),libs.toString())) {
+        CountDownLatch firstWorkerLaunchEntered=new CountDownLatch(1),releaseFirstWorkerLaunch=new CountDownLatch(1);
+        CountDownLatch firstArtifactPublishEntered=new CountDownLatch(1),releaseFirstArtifactPublish=new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean countFixtureLaunches=new java.util.concurrent.atomic.AtomicBoolean();
+        AtomicInteger workerLaunchAttempts=new AtomicInteger();
+        AtomicBoolean managedSubmitFaultInjected=new AtomicBoolean();
+        AtomicInteger artifactPublishAttempts=new AtomicInteger();
+        ServerRuntime.WorkerProcessLauncher processLauncher=(queuedCancellation||managedSubmitFaultStage!=null)?builder->{
+            // Managed admission runs a harmless `java -version` isolation probe.
+            // Count only actual WorkerMain launches so the queue-cancel assertion
+            // measures dispatch, not the pre-admission boundary probe.
+            boolean workerMain=builder.command().stream().anyMatch("att.worker.WorkerMain"::equals);
+            int fixtureAttempt=countFixtureLaunches.get()&&workerMain?workerLaunchAttempts.incrementAndGet():0;
+            if(queuedCancellation&&fixtureAttempt==1) {
+                firstWorkerLaunchEntered.countDown();
+                try {
+                    if(!releaseFirstWorkerLaunch.await(30,TimeUnit.SECONDS))
+                        throw new java.io.IOException("Timed out waiting to release the fixture Worker launch");
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException("Interrupted while holding the fixture Worker launch",interrupted);
+                }
+            }
+            return builder.start();
+        }:null;
+        ServerRuntime.ArtifactPublisher artifactPublisher=queuedCancellation?(output,archive,validator)->{
+            if(artifactPublishAttempts.getAndIncrement()==0) {
+                firstArtifactPublishEntered.countDown();
+                try {
+                    if(!releaseFirstArtifactPublish.await(30,TimeUnit.SECONDS))
+                        throw new java.io.IOException("Timed out waiting to release the fixture artifact publication");
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException("Interrupted while holding the fixture artifact publication",interrupted);
+                }
+            }
+            return ArtifactArchive.build(output,archive,validator);
+        }:(output,archive,validator)->ArtifactArchive.build(output,archive,validator);
+        ServerRuntime opened=processLauncher==null
+                ?new ServerRuntime(ServerConfig.load(server),libs.toString())
+                :new ServerRuntime(ServerConfig.load(server),libs.toString(),processLauncher,
+                        Clock.systemUTC(),artifactPublisher);
+        try(ServerRuntime runtime=opened;
+                AutoCloseable releaseFixtureLatches=()->{
+                    releaseFirstWorkerLaunch.countDown();
+                    releaseFirstArtifactPublish.countDown();
+                }) {
             runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            if(managedDispatch)try(var stores=Files.newDirectoryStream(allowed,".p.att-source-revisions-*")) {
+                assertFalse(stores.iterator().hasNext(),"Startup should leave a fresh managed Package live-only");
+            }
+            JsonNode definition=managedDispatch
+                    ?ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                            +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C1\"]}}")
+                    :ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                            +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"all\":true}}");
+            if(managedDispatch) {
+                var fresh=runtime.createRunDraft(definition,"alice");
+                assertEquals("validated",ServerRuntime.JSON.valueToTree(fresh).at("/liveSourceApproval/status").asText());
+                try(var stores=Files.newDirectoryStream(allowed,".p.att-source-revisions-*")) {
+                    assertFalse(stores.iterator().hasNext(),"Fresh Validate must not create a Package revision store");
+                }
+            }
+            // Exercise the still-supported legacy reader separately from managed Validate.
             Path legacyPin=runtime.packageRoot("p");
-            assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
-            JsonNode definition=ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
-                    +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"all\":true}}");
+            assertEquals(managedDispatch?2:1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+            Path pointer=sourceRevisionStore(root).resolve("active");
+            String beforeValidation=Files.readString(pointer);
+            if(managedDispatch)Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),
+                    "# live preview edit\n",java.nio.file.StandardOpenOption.APPEND);
+            var approvedDraft=runtime.createRunDraft(definition,"alice");
+            JsonNode live=ServerRuntime.JSON.valueToTree(approvedDraft.get("liveSourceApproval"));
+            assertEquals("validated",live.path("status").asText(),live.toString());
+            assertEquals(Boolean.FALSE,live.get("dispatchable").booleanValue());
+            JsonNode retained=ServerRuntime.JSON.readTree("""
+                    {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"p",
+                     "environment":"SIT","selection":{"caseIds":["cases.default.C1"]},"options":{"debug":false}}
+                    """);
+            assertEquals(LiveSourceIdentity.definitionDigest(retained),live.at("/identity/definitionDigest").asText());
+            assertTrue(runtime.store.jobIds(10).isEmpty());
+            if(submit) {
+                assertFalse(live.has("casePlans"));
+                var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",approvedDraft.get("draftId")));
+                if(managedDispatch) {
+                    Path snapshots=data.resolve("job-source-closures/snapshots");
+                    Path leases=data.resolve("job-source-closures/leases");
+                    Path packageExecutions=sourceRevisionStore(root).resolve("executions");
+                    long legacyZipCount=countMatchingFiles(snapshots,"*.zip");
+                    long legacyLeaseCount=countMatchingFiles(leases,"*.json");
+                    long legacyExecutionSnapshotCount=countMatchingFiles(packageExecutions,"R*");
+                    assertEquals(beforeValidation,Files.readString(pointer));
+                    var acceptedInput=runtime.managedCaseInput((String)approvedDraft.get("draftId"),"alice","p");
+                    var selection=new att.server.api.WorkerRequest();
+                    selection.command="run";selection.caseIds=List.of("cases.default.C1");
+                    selection.expectedExecutionRevisionDigest=acceptedInput.spec().revision();
+                    var selectedConfig=runtime.managedCaseConfiguration(acceptedInput,"SIT",
+                            ServerRuntime.JSON.convertValue(approvedDraft.get("configuration"),Map.class),acceptedInput.spec().revision());
+                    assertEquals(runtimeConfig.toRealPath(),selectedConfig.workerConfigPath);
+                    try(var proof=runtime.managedCaseProvenance(acceptedInput,selectedConfig.evidence,selection)) {
+                        acceptedInput.spec().withSourceProvenance(proof.view());
+                        assertEquals(acceptedInput.approval().packageLogicalPaths(),proof.packageLogicalPaths);
+                        assertEquals(acceptedInput.approval().configLogicalPaths(),proof.configLogicalPaths);
+                        assertEquals(acceptedInput.plans(),ServerRuntime.CasePlans.from(proof.compiledFilePlans));
+                    }
+                    assertEquals(beforeValidation,Files.readString(pointer));
+                    if(expectUnsupportedPlatform) {
+                        ServerRuntime.JobConflictException blocked=assertThrows(
+                                ServerRuntime.JobConflictException.class,
+                                ()->runtime.submitRunDraft(body,"alice","alice"));
+                        assertEquals("ATT-SOURCE-ISOLATION-UNAVAILABLE",blocked.code);
+                        assertTrue(runtime.store.jobIds(10).isEmpty(),
+                                "An explicitly managed RUN must not be persisted when its platform boundary is unsupported");
+                        assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"),
+                                "Unsupported isolation must not fall back to a legacy Worker ZIP");
+                        assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
+                                "Unsupported isolation must not fall back to a legacy source lease");
+                        assertEquals(legacyExecutionSnapshotCount,countMatchingFiles(packageExecutions,"R*"),
+                                "Unsupported isolation must not create a legacy Package execution snapshot");
+                        Path stagingDirectory=data.resolve("managed-sources/staging");
+                        if(Files.isDirectory(stagingDirectory))try(var staging=Files.list(stagingDirectory)) {
+                            assertEquals(0,staging.count(),"Failed managed admission must discard its staging tree");
+                        }
+                        else assertFalse(Files.exists(stagingDirectory),
+                                "Failed managed admission must not leave a staging path");
+                        return;
+                    }
+                    assertTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
+                            "The managed admission identity must contain the exact tested build commit");
+                    if(managedSubmitFaultStage!=null) {
+                        runtime.managedCaseSubmitProbe=(stage,jobId)->{
+                            if(managedSubmitFaultStage.equals(stage)&&managedSubmitFaultInjected.compareAndSet(false,true))
+                                throw new java.io.IOException("Synthetic managed submit failure at "+stage);
+                        };
+                        countFixtureLaunches.set(true);
+                    }
+                    if(queuedCancellation) {
+                        // Draft creation itself starts an inspection Worker through the same
+                        // launcher. Arm the fixture only after that preflight is complete so
+                        // this latch holds the submitted legacy RUN in the sole worker slot.
+                        countFixtureLaunches.set(true);
+                        Map<String,Object> legacyAccepted=runtime.submit("run",ServerRuntime.JSON.valueToTree(Map.of(
+                                "packageId","p","environment","SIT",
+                                "target",Map.of("type","flow","id","simple.flow.v1"))),"alice");
+                        String legacyJobId=String.valueOf(legacyAccepted.get("jobId"));
+                        assertTrue(firstWorkerLaunchEntered.await(20,TimeUnit.SECONDS),
+                                "The first legacy Worker must hold the only active slot");
+                        legacyZipCount=countMatchingFiles(snapshots,"*.zip");
+                        legacyLeaseCount=countMatchingFiles(leases,"*.json");
+                        legacyExecutionSnapshotCount=countMatchingFiles(packageExecutions,"R*");
+                        String approvedDraftId=String.valueOf(approvedDraft.get("draftId"));
+                        assertNotNull(runtime.getRunDraft(approvedDraftId,"alice"),
+                                "A legacy pointer refresh must not delete the current live-approved Case draft");
+                        assertNotNull(runtime.managedCaseInput(approvedDraftId,"alice","p"),
+                                "Managed admission must re-verify the retained live approval after legacy refresh");
+
+                        Map<String,Object> queued=runtime.submitRunDraft(body,"alice","alice");
+                        String queuedJobId=String.valueOf(queued.get("jobId"));
+                        assertEquals("QUEUED",queued.get("status"));
+                        assertEquals("CANCELLED",runtime.cancel(queuedJobId,"alice"));
+                        assertTrue(firstArtifactPublishEntered.await(20,TimeUnit.SECONDS),
+                                "The cancelled Job's terminal artifact publication must start");
+                        releaseFirstArtifactPublish.countDown();
+
+                        JobStore.TerminalReleaseReceipt receipt=null;
+                        long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                        while(System.nanoTime()<releaseDeadline) {
+                            receipt=runtime.store.terminalRunReleaseReceipt(queuedJobId);
+                            if(receipt!=null&&runtime.store.sourceOwnership(queuedJobId).state()
+                                    ==JobSourceSnapshotOwnership.LookupState.RELEASED)break;
+                            Thread.sleep(20);
+                        }
+                        assertNotNull(receipt,"A cancelled queued owner must reach durable terminal cleanup");
+                        assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                            runtime.store.sourceOwnership(queuedJobId).state(),
+                            "the terminal receipt must release the exact durable source owner");
+                        assertEquals("CANCELLED",receipt.status());
+                        assertEquals(JobStore.TerminalReleaseReason.NEVER_DISPATCHED,receipt.reason());
+                        String handle=receipt.binding().source().handle();
+                        assertFalse(Files.exists(data.resolve("managed-sources/managed").resolve(handle),
+                                java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                        assertFalse(Files.exists(data.resolve("managed-sources/metadata").resolve(handle+".json"),
+                                java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                        assertFalse(runtime.store.workerQuarantined(queuedJobId),
+                                "A provably never-dispatched queue cancellation is not process uncertainty");
+                        Map<String,Object> changedAfterApproval=runtime.createRunDraft(definition,"alice");
+                        JsonNode changedBody=ServerRuntime.JSON.valueToTree(Map.of(
+                                "packageId","p","draftId",changedAfterApproval.get("draftId")));
+                        int jobsBeforeChangedAdmission=runtime.store.jobIds(10).size();
+                        Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),
+                                "# changed after Validate\n",java.nio.file.StandardOpenOption.APPEND);
+                        assertThrows(ServerRuntime.StaleDraftException.class,
+                                ()->runtime.submitRunDraft(changedBody,"alice","alice"),
+                                "A real source edit after Validate must still reject managed admission");
+                        assertEquals(jobsBeforeChangedAdmission,runtime.store.jobIds(10).size(),
+                                "A stale live approval must not create a Job");
+                        assertEquals(1,workerLaunchAttempts.get(),
+                                "The cancelled managed Job must not reach the Worker launcher");
+                        assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"),
+                                "The managed queue cancellation must not create a legacy Worker ZIP");
+                        assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
+                                "The managed queue cancellation must not create a legacy source lease");
+                        assertEquals(legacyExecutionSnapshotCount,countMatchingFiles(packageExecutions,"R*"),
+                                "The managed queue cancellation must not create a persistent Package execution snapshot");
+
+                        releaseFirstWorkerLaunch.countDown();
+                        Map<String,Object> legacyResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,legacyJobId);
+                        assertEquals("PASS",((Map<?,?>)legacyResult.get("job")).get("status"),legacyResult.toString());
+                        assertEquals(1,workerLaunchAttempts.get(),
+                                "the cancelled managed Job must still not launch after the worker slot opens");
+                        return;
+                    }
+                    Map<String,Object> accepted;
+                    if("after-h2-commit-before-ack".equals(managedSubmitFaultStage)) {
+                        accepted=runtime.submitRunDraft(body,"alice","alice");
+                        assertTrue(managedSubmitFaultInjected.get(),
+                                "The synthetic lost acknowledgement must occur after the durable H2 binding");
+                    } else if(managedSubmitFaultStage!=null) {
+                        assertThrows(java.io.IOException.class,()->runtime.submitRunDraft(body,"alice","alice"));
+                        assertTrue(managedSubmitFaultInjected.get(),"The requested submit checkpoint must be reached");
+                        assertEquals(0,workerLaunchAttempts.get(),"A failed managed admission must never launch a Worker");
+                        List<String> failedIds=runtime.store.jobIds(10);
+                        assertEquals(1,failedIds.size(),"The committed owner must remain attached to one terminal Job");
+                        String failedId=failedIds.get(0);
+                        assertEquals("ERROR",runtime.store.get(failedId).get("status"));
+                        JobStore.TerminalReleaseReceipt failedReceipt=null;
+                        long failedReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                        while(System.nanoTime()<failedReleaseDeadline) {
+                            failedReceipt=runtime.store.terminalRunReleaseReceipt(failedId);
+                            if(failedReceipt!=null&&runtime.store.sourceOwnership(failedId).state()
+                                    ==JobSourceSnapshotOwnership.LookupState.RELEASED
+                                    &&!Files.exists(data.resolve("managed-sources/managed")
+                                            .resolve(failedReceipt.binding().source().handle()),
+                                            java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                    &&!Files.exists(data.resolve("managed-sources/metadata")
+                                            .resolve(failedReceipt.binding().source().handle()+".json"),
+                                            java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                            Thread.sleep(20);
+                        }
+                        assertNotNull(failedReceipt,"A durably bound but unqueued Job must terminalize and release safely");
+                        assertEquals("ERROR",failedReceipt.status());
+                        assertEquals(JobStore.TerminalReleaseReason.NEVER_DISPATCHED,failedReceipt.reason());
+                        assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                                runtime.store.sourceOwnership(failedId).state());
+                        assertEquals(0,workerLaunchAttempts.get(),"Admission fault injection must remain before Worker dispatch");
+                        awaitArchivedOutput(runtime,failedId,data.resolve("jobs").resolve(failedId).resolve("output"));
+                        return;
+                    } else {
+                        accepted=runtime.submitRunDraft(body,"alice","alice");
+                    }
+                    String jobId=String.valueOf(accepted.get("jobId"));
+                    Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
+                    assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());
+                    assertTrue(runtime.events(jobId).after(0).stream().anyMatch(event->"result".equals(event.get("event"))),
+                            "The user-facing Case RUN must deliver its Worker result");
+                    // Release follows artifact finalization and the deferred release
+                    // retry, so poll for the durable receipt and exact cleanup.
+                    JobStore.SuccessfulRunReleaseReceipt receipt=null;
+                    long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                    while(System.nanoTime()<releaseDeadline) {
+                        receipt=runtime.store.successfulRunReleaseReceipt(jobId);
+                        if(receipt!=null
+                                &&runtime.store.sourceOwnership(jobId).state()
+                                        ==JobSourceSnapshotOwnership.LookupState.RELEASED
+                                &&!Files.exists(data.resolve("managed-sources/managed")
+                                        .resolve(receipt.binding().source().handle()),
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                &&!Files.exists(data.resolve("managed-sources/metadata")
+                                        .resolve(receipt.binding().source().handle()+".json"),
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                        Thread.sleep(20);
+                    }
+                    assertNotNull(receipt,"Only a verified PASS with durable finalization may release this owner");
+                    assertEquals(jobId,receipt.binding().jobId());
+                    String handle=receipt.binding().source().handle();
+                    assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,runtime.store.sourceOwnership(jobId).state());
+                    assertFalse(runtime.managedSourceMayDispatch(jobId),"Released ownership must never dispatch again");
+                    assertFalse(Files.exists(data.resolve("managed-sources/managed").resolve(handle),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS),"The exact owned tree must be removed after its verified exit");
+                    assertFalse(Files.exists(data.resolve("managed-sources/metadata").resolve(handle+".json"),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS),"The exact release manifest must be removed after its verified exit");
+                    assertEquals(0,countMatchingFiles(data.resolve("managed-sources/staging"),"*"),
+                            "Managed staging must be empty after admission returns");
+                    assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"),
+                            "Managed RUN must not create another legacy Worker ZIP");
+                    assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
+                            "Managed RUN must not create another legacy source lease");
+                    assertEquals(legacyExecutionSnapshotCount,countMatchingFiles(packageExecutions,"R*"),
+                            "Managed RUN must not create a persistent Package execution snapshot");
+                    assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
+                            ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId),
+                            "The managed Job must not retain a legacy source owner");
+                    assertEquals(managedDispatch?2:1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")),
+                            "The preexisting legacy-readable Package snapshot remains available");
+                    awaitArchivedOutput(runtime,jobId,data.resolve("jobs").resolve(jobId).resolve("output"));
+                    assertTrue(runtime.archiveEntry(jobId,"latest-run.yaml").length>0,
+                            "The completed Case result remains readable after source cleanup");
+
+                    JsonNode failedDefinition=ServerRuntime.JSON.readTree("{\"schemaVersion\":\"att-execution/v1\","
+                            +"\"executionType\":\"run\",\"packageId\":\"p\",\"selection\":{\"caseIds\":[\"cases.default.C2\"]}}");
+                    Map<String,Object> failedDraft=runtime.createRunDraft(failedDefinition,"alice");
+                    Map<String,Object> failedAccepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(
+                            Map.of("packageId","p","draftId",failedDraft.get("draftId"))),"alice","alice");
+                    String failedJobId=String.valueOf(failedAccepted.get("jobId"));
+                    Map<String,Object> failedResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,failedJobId);
+                    assertEquals("FAIL",((Map<?,?>)failedResult.get("job")).get("status"),failedResult.toString());
+                    JobStore.TerminalReleaseReceipt failedReceipt=null;
+                    long failedReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                    while(System.nanoTime()<failedReleaseDeadline) {
+                        failedReceipt=runtime.store.terminalRunReleaseReceipt(failedJobId);
+                        if(failedReceipt!=null&&runtime.store.sourceOwnership(failedJobId).state()
+                                ==JobSourceSnapshotOwnership.LookupState.RELEASED
+                                &&!Files.exists(data.resolve("managed-sources/managed")
+                                        .resolve(failedReceipt.binding().source().handle()),
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                &&!Files.exists(data.resolve("managed-sources/metadata")
+                                        .resolve(failedReceipt.binding().source().handle()+".json"),
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                        Thread.sleep(20);
+                    }
+                    assertNotNull(failedReceipt,"A completed failing Case must keep its result and release only after verified exit");
+                    assertEquals("FAIL",failedReceipt.status());
+                    assertEquals(JobStore.TerminalReleaseReason.WORKER_RESULT,failedReceipt.reason());
+                    String failedHandle=failedReceipt.binding().source().handle();
+                    assertEquals(JobSourceSnapshotOwnership.LookupState.RELEASED,
+                            runtime.store.sourceOwnership(failedJobId).state());
+                    assertFalse(Files.exists(data.resolve("managed-sources/managed").resolve(failedHandle),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                    assertFalse(Files.exists(data.resolve("managed-sources/metadata").resolve(failedHandle+".json"),
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                    assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"));
+                    assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"));
+                    awaitArchivedOutput(runtime,failedJobId,data.resolve("jobs").resolve(failedJobId).resolve("output"));
+                    assertTrue(runtime.archiveEntry(failedJobId,"latest-run.yaml").length>0,
+                            "The failing Case result remains readable after source cleanup");
+                    return;
+                }
+                var candidate=new AtomicReference<String>();
+                runtime.beforeValidatedCaseIsolation=(id,step)->candidate.set(id);
+                assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitRunDraft(body,"alice","alice")).code);
+                assertNotNull(candidate.get());
+                assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
+                        ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+candidate.get()));
+                try(var staging=Files.list(data.resolve("managed-sources/staging"))) {
+                    assertEquals(0,staging.count());
+                }
+                byte[] original=Files.readAllBytes(workbook);
+                assertTrue(runtime.store.jobIds(10).isEmpty());
+                writeCaseWorkbook(workbook,List.of("C2"));
+                assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(body,"alice","alice"));
+                String first=candidate.get();
+                Files.write(workbook,original);
+                Map<String,Object> restoredDraft=runtime.createRunDraft(definition,"alice");
+                assertEquals("validated",ServerRuntime.JSON.valueToTree(restoredDraft.get("liveSourceApproval"))
+                        .path("status").asText());
+                JsonNode restoredBody=ServerRuntime.JSON.valueToTree(Map.of(
+                        "packageId","p","draftId",restoredDraft.get("draftId")));
+                assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitRunDraft(restoredBody,"alice","alice")).code);
+                assertNotEquals(first,candidate.get());
+                assertTrue(runtime.store.jobIds(10).isEmpty());
+                assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+                return;
+            }
+            if(admit) {
+                String id=approvedDraft.get("draftId").toString();
+                assertThrows(ServerRuntime.NotFoundException.class,()->runtime.managedCaseInput(id,"bob","p"));
+                var prepared=runtime.managedCaseInput(id,"alice","p");
+                var approval=prepared.approval();
+                var body=ServerRuntime.JSON.valueToTree(Map.of("packageId","p","draftId",id));
+                var captured=new AtomicReference<att.server.api.WorkerRequest>();
+                runtime.beforeValidatedCaseIsolation=(jobId,step)->captured.set(step.record());
+                if(!ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}")) {
+                    assertEquals("ATT-SOURCE-IDENTITY-UNAVAILABLE",assertThrows(ServerRuntime.JobConflictException.class,
+                            ()->runtime.submitRunDraft(body,"alice","alice")).code);
+                    assertNull(captured.get());
+                    assertTrue(runtime.store.jobIds(10).isEmpty());
+                    return;
+                }
+                assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.submitRunDraft(body,"alice","alice")).code);
+                var wire=captured.get();
+                assertNotNull(wire);
+                assertEquals(List.of("cases.default.C1"),wire.caseIds);
+                assertEquals(approval.sourceDigest(),wire.managedSourceDigest);
+                assertEquals(prepared.plans().sha256(),wire.managedFilePlansSha256);
+                assertEquals(approval.sourceDigest(),wire.expectedExecutionRevisionDigest);
+                assertTrue(runtime.managedSourceOwnershipRecorded(wire.jobId));
+                assertFalse(runtime.managedSourceMayDispatch(wire.jobId));
+                assertEquals(List.of(wire.jobId),runtime.store.jobIds(10));
+                assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
+                        ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+wire.jobId));
+                assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+                return;
+            }
             SourceFileTransaction mirrorTransaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
             Path registeredRoot=root.toRealPath();
-            mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);
+            mirrorTransaction.registerRoot(SourceRevisionDomains.PACKAGE_SOURCE,"p",registeredRoot);
             Map<String,Object> draft;
-            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot)) {
+            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(SourceRevisionDomains.PACKAGE_SOURCE,"p",registeredRoot)) {
                 writeCaseWorkbook(workbook,List.of("C2"));
                 assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")),
                         "The legacy revision remains pinned while the live registered source changes");
@@ -207,13 +777,50 @@ class ServerRuntimeUnifiedRunTest {
         }
     }
 
+    private static void writeCaseWorkbookTemplates(Path workbook,Map<String,String> templates) throws Exception {
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(workbook)) {
+            var sheet=book.createSheet("Cases");String[] columns={"ID","Tags","Template"};var header=sheet.createRow(0);
+            for(int index=0;index<columns.length;index++)header.createCell(index).setCellValue(columns[index]);
+            int rowIndex=1;
+            for(Map.Entry<String,String> entry:templates.entrySet()) {
+                var row=sheet.createRow(rowIndex++);row.createCell(0).setCellValue(entry.getKey());
+                row.createCell(1).setCellValue("smoke");row.createCell(2).setCellValue(entry.getValue());
+            }
+            book.write(out);
+        }
+    }
+
     private static int countWorkbookCases(Path workbook) throws Exception {
         try(var input=Files.newInputStream(workbook);var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(input)) {
             return Math.max(0,book.getSheet("Cases").getPhysicalNumberOfRows()-1);
         }
     }
 
+    private static long countMatchingFiles(Path directory,String glob) throws Exception {
+        if(!Files.isDirectory(directory))return 0;
+        try(var entries=Files.newDirectoryStream(directory,glob)) {
+            long count=0;for(Path ignored:entries)count++;
+            return count;
+        }
+    }
+
+    private static Path sourceRevisionStore(Path sourceRoot) throws Exception {
+        String glob="."+sourceRoot.getFileName()+".att-source-revisions-*";
+        try(var entries=Files.newDirectoryStream(sourceRoot.getParent(),glob)) {
+            Path found=null;
+            for(Path entry:entries) {
+                if(found!=null)throw new java.io.IOException("Package source has ambiguous revision stores");
+                found=entry;
+            }
+            if(found==null)throw new java.io.IOException("Package source revision store was not initialized");
+            return found;
+        }
+    }
+
     @Test void caseRunScheduleProjectsTopLevelFailFastAndAllowsDisable() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "Scheduled Worker submission requires the supported Linux isolation boundary");
         Path root=Files.createDirectories(temp.resolve("failfast-package"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));

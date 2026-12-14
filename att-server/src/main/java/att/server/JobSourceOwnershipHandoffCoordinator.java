@@ -7,8 +7,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Uncalled #450 coordinator core. Its source-store port is a narrow boundary over the existing
- * Job binding; it does not define a manifest format, manifest states, queue API, or deletion policy.
+ * #450 coordinator core. Its source-store port is a narrow boundary over the existing Job binding;
+ * it does not define a manifest format, manifest states, queue API, or deletion policy.
  */
 final class JobSourceOwnershipHandoffCoordinator {
     enum SourceAcknowledgementState { ACKNOWLEDGED, QUARANTINED, UNKNOWN }

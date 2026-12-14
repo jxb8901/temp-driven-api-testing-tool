@@ -80,8 +80,7 @@
 .att-config-explorer select:focus-visible,
 .att-explorer-page textarea:focus-visible,
 .att-config-explorer textarea:focus-visible,
-.att-explorer-tree-scroll:focus-visible,
-.att-source-viewport:focus-visible {
+.att-explorer-tree-scroll:focus-visible {
   outline: var(--att-focus-ring, 3px solid #74b8ff);
   outline-offset: 2px;
 }
@@ -237,15 +236,6 @@
 .att-source-details dl > div { display: grid; grid-template-columns: minmax(7rem, .28fr) minmax(0, 1fr); gap: .25rem .75rem; padding-top: .35rem; border-top: 1px solid var(--att-color-border, #cbd5e1); }
 .att-source-details dt { color: var(--att-color-muted, #526171); font-size: .82rem; font-weight: 650; }
 .att-source-details dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.att-source-viewport { height: 30rem; overflow: auto; border: 1px solid var(--att-color-border, #cbd5e1); background: #101923; color: #eef4f8; contain: strict; }
-.att-source-line { display: flex; min-width: max-content; font: 14px/20px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
-.att-source-line-number { flex: 0 0 4rem; padding-right: var(--att-space-2, .5rem); text-align: right; color: #9aabb8; background: #17232e; user-select: none; }
-.att-source-line code { padding-inline: var(--att-space-3, .75rem); font: inherit; }
-.att-source-token-comment { color: #91a7b7; }
-.att-source-token-key { color: #86d9c6; }
-.att-source-token-string { color: #f3c77b; }
-.att-source-token-number,
-.att-source-token-literal { color: #a9b7ff; }
 .att-relation-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--att-space-4, 1rem); }
 .att-relation-columns ul { padding-left: 1.25rem; }
 .att-relation-columns li { padding-block: var(--att-space-1, .25rem); overflow-wrap: anywhere; }
@@ -326,7 +316,6 @@
   .att-config-grid [role="cell"]::before { content: attr(data-label); font-size: .75rem; color: var(--att-color-muted, #526171); }
   .att-config-compare-row:first-child { display: none; }
   .att-config-compare-row [data-label]::before { display: block; }
-  .att-source-viewport { height: 22rem; }
 }
 @media (max-width: 600px) {
   .att-explorer-table { min-width: 44rem; }

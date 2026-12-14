@@ -95,7 +95,7 @@ class AuthenticationIntegrationTest {
         } finally {tomcat.stop();tomcat.destroy();restore(previousServerConfig);}
     }
 
-    @Test void retiredSourceAuthoringPreservesAuthenticationCsrfAndReadContracts() throws Exception {
+    @Test void retiredAuthoringAndActivationRoutesPreserveAuthenticationAndReadContracts() throws Exception {
         previousAttHome=System.getProperty("att.home");Path home=createLocalRuntime();System.setProperty("att.home",home.toString());
         Path packages=Files.createDirectories(temp.resolve("manifest-packages"));Path pkg=Files.createDirectories(packages.resolve("business-folder"));
         Path adminPackage=Files.createDirectories(packages.resolve("admin-business"));
@@ -123,9 +123,9 @@ class AuthenticationIntegrationTest {
         Files.writeString(adminPackage.resolve("package.yaml"),original);
         Path data=temp.resolve("manifest-data");Path config=Files.writeString(temp.resolve("manifest-server.yaml"),
                 "server:\n  dataDir: "+yaml(data)+"\n  auth: {mode: local}\n  centralConfigurationEditingEnabled: true\n  security: {checkCrossOrigin: true}\n"
-                +"  packageConfiguration: {sourceEditingEnabled: true}\n  inspection: {redaction: {sensitiveFieldPatterns: [\"^opaqueConfigValue$\"]}}\n"
+                +"  inspection: {redaction: {sensitiveFieldPatterns: [\"^opaqueConfigValue$\"]}}\n"
                 +"workers: {}\npackages:\n  allowedRoots: ["+yaml(packages)+"]\n  entries:\n"
-                +"    owner:\n      path: "+yaml(pkg)+"\n      editors: [editor, admin]\n"
+                +"    owner:\n      path: "+yaml(pkg)+"\n"
                 +"    admin: "+yaml(adminPackage)+"\n");
         System.setProperty("att.server.config",config.toString());
         Path users=Files.writeString(temp.resolve("manifest-users.xml"),"<tomcat-users></tomcat-users>");
@@ -136,11 +136,11 @@ class AuthenticationIntegrationTest {
             String bootstrap=ServerRuntime.JSON.writeValueAsString(Map.of("token",Files.readString(data.resolve("bootstrap-admin.token")).strip(),"loginId","admin","displayName","Admin","password",password));
             assertEquals(201,send(client,port,"POST","/att/api/v1/auth/bootstrap",origin,null,bootstrap).statusCode());
             ManifestSession admin=manifestLogin(client,port,"admin",password);
-            for(String login:List.of("owner","editor","other")) {
+            for(String login:List.of("owner","other")) {
                 String body=ServerRuntime.JSON.writeValueAsString(Map.of("loginId",login,"displayName",login,"password",password,"role","USER"));
                 assertEquals(201,sendWithCookie(client,port,"POST","/att/api/v1/auth/users",admin.cookie,origin,admin.csrf,body).statusCode());
             }
-            ManifestSession owner=manifestLogin(client,port,"owner",password),editor=manifestLogin(client,port,"editor",password),
+            ManifestSession owner=manifestLogin(client,port,"owner",password),
                     other=manifestLogin(client,port,"other",password);
             String base="/att/api/v1/packages/owner/package-configuration";
             assertEquals(401,send(client,port,"GET",base+"/source",null,null,null).statusCode());
@@ -165,7 +165,7 @@ class AuthenticationIntegrationTest {
                     ownerPackage+"/authoring-source?type=tool",
                     ownerPackage+"/authoring-source?type=file",ownerPackage+"/authoring-source?type=testdata")) {
                 assertRetired(sendWithCookie(client,port,"GET",route,owner.cookie,null,null,null));
-                assertRetired(sendWithCookie(client,port,"GET",route,editor.cookie,null,null,null));
+                assertRetired(sendWithCookie(client,port,"GET",route,other.cookie,null,null,null));
             }
             for(String route:List.of(base+"/drafts",base+"/rollback",manifestDraft+"/validate",manifestDraft+"/review",
                     manifestDraft+"/publish",manifestDraft+"/discard",ownerPackage+"/native-testcase-preview",
@@ -174,10 +174,11 @@ class AuthenticationIntegrationTest {
                 assertRetired(sendWithCookie(client,port,"POST",route,owner.cookie,origin,owner.csrf,fixtures));
             }
             for(String method:List.of("PUT","PATCH","DELETE")) {
-                assertRetired(sendWithCookie(client,port,method,changeSet+"/publish",editor.cookie,origin,editor.csrf,fixtures));
+                assertRetired(sendWithCookie(client,port,method,changeSet+"/publish",other.cookie,origin,other.csrf,fixtures));
             }
             for(String route:List.of("/configuration/authoring-source?path=config%2Fconfig.yaml",
-                    "/configuration/source-history","/configuration/source-history/diff","/configuration/change-sets/C1/impact")) {
+                    "/configuration/source-history","/configuration/source-history/diff","/configuration/change-sets/C1/impact",
+                    "/configuration/activation-status")) {
                 assertRetired(sendWithCookie(client,port,"GET",api+route,admin.cookie,null,null,null));
                 assertEquals(403,sendWithCookie(client,port,"GET",api+route,owner.cookie,null,null,null).statusCode());
             }
@@ -186,31 +187,26 @@ class AuthenticationIntegrationTest {
                     "/configuration/change-sets/C1/publish","/configuration/change-sets/C1/discard")) {
                 assertRetired(sendWithCookie(client,port,"POST",api+route,admin.cookie,origin,admin.csrf,fixtures));
             }
-            HttpResponse<String> activationStatus=sendWithCookie(client,port,"GET",
-                    api+"/configuration/activation-status",admin.cookie,null,null,null);
-            assertEquals(200,activationStatus.statusCode(),activationStatus.body());
-            assertTrue(ServerRuntime.JSON.readTree(activationStatus.body()).path("state").isTextual(),
-                    "The protected legacy activation-status response remains available");
+            assertEquals(401,send(client,port,"GET",api+"/configuration/activation-status",null,null,null).statusCode(),
+                    "The retired activation-status route still requires authentication");
             String retired=ownerPackage+"/authoring-source?type=manifest";
             assertEquals(401,send(client,port,"GET",retired,null,null,null).statusCode());
-            assertEquals(403,sendWithCookie(client,port,"GET",retired,other.cookie,null,null,null).statusCode());
+            assertEquals(410,sendWithCookie(client,port,"GET",retired,other.cookie,null,null,null).statusCode(),
+                    "An active USER receives the same retired response even without a legacy editor assignment");
             assertEquals(403,sendWithCookie(client,port,"GET",retired,admin.cookie,null,null,null).statusCode());
-            assertEquals(403,sendWithCookie(client,port,"GET",api+"/packages/default/authoring-source",
+            assertEquals(410,sendWithCookie(client,port,"GET",api+"/packages/default/authoring-source",
                     owner.cookie,null,null,null).statusCode());
-            HttpResponse<String> noCsrf=sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,origin,null,fixtures);
-            assertEquals(403,noCsrf.statusCode());
-            assertEquals("ATT-AUTH-CSRF-INVALID",ServerRuntime.JSON.readTree(noCsrf.body()).path("error").path("code").asText());
-            HttpResponse<String> crossOrigin=sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,
-                    "https://different-origin.example",owner.csrf,fixtures);
-            assertEquals(403,crossOrigin.statusCode());
-            assertEquals("ATT-SERVER-ORIGIN-MISMATCH",ServerRuntime.JSON.readTree(crossOrigin.body()).path("error").path("code").asText());
+            HttpResponse<String> missingCsrf = sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,null,null,fixtures);
+            assertEquals(403, missingCsrf.statusCode(), "Unsafe requests to retired routes still require CSRF verification.");
+            assertEquals("ATT-AUTH-CSRF-INVALID", ServerRuntime.JSON.readTree(missingCsrf.body()).path("error").path("code").asText());
+            assertRetired(sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,origin,owner.csrf,fixtures));
 
             assertEquals(200,sendWithCookie(client,port,"GET",api+"/configuration/declared",admin.cookie,null,null,null).statusCode());
             assertEquals(200,sendWithCookie(client,port,"GET",ownerPackage+"/resources?type=case",other.cookie,null,null,null).statusCode());
             JsonNode files=ServerRuntime.JSON.readTree(sendWithCookie(client,port,"GET",ownerPackage+"/resources/files",
                     owner.cookie,null,null,null).body());
             assertFalse(files.path("canEdit").asBoolean(true));
-            for(ManifestSession session:List.of(owner,editor,admin)) {
+            for(ManifestSession session:List.of(owner,other,admin)) {
                 JsonNode caps=ServerRuntime.JSON.readTree(sendWithCookie(client,port,"GET",api+"/auth/capabilities",
                         session.cookie,null,null,null).body()).path("capabilities");
                 assertFalse(caps.path("sourceEditing").asBoolean(true));
@@ -244,7 +240,7 @@ class AuthenticationIntegrationTest {
         Path data=temp.resolve("package-sut-metrics-data");Path config=Files.writeString(temp.resolve("package-sut-metrics-server.yaml"),
                 "server:\n  dataDir: "+yaml(data)+"\n  auth: {mode: local}\n  security: {checkCrossOrigin: true}\n"
                 +"  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  inspection: {enabled: true}\n"
-                +"  packageConfiguration: {sourceEditingEnabled: true}\nworkers: {}\npackages:\n  allowedRoots: ["+yaml(packages)+"]\n  entries: {owner: "+yaml(pkg)+"}\n");
+                +"workers: {}\npackages:\n  allowedRoots: ["+yaml(packages)+"]\n  entries: {owner: "+yaml(pkg)+"}\n");
         System.setProperty("att.server.config",config.toString());
         Path users=Files.writeString(temp.resolve("package-sut-metrics-users.xml"),"<tomcat-users></tomcat-users>");
         Tomcat tomcat=start(users,appDirectory("package-sut-metrics-http"));
@@ -269,9 +265,12 @@ class AuthenticationIntegrationTest {
             assertFalse(packageCatalog.path("canEdit").asBoolean(true));
             HttpResponse<String> peerCatalog=sendWithCookie(client,port,"GET",base+"/catalog",other.cookie,null,null,null);
             assertEquals(200,peerCatalog.statusCode(),peerCatalog.body());
-            assertRetired(sendWithCookie(client,port,"GET",base+"/resource?kind=source&id=cpu",owner.cookie,null,null,null));
-            assertEquals(403,sendWithCookie(client,port,"GET",base+"/resource?kind=source&id=cpu",
-                    other.cookie,null,null,null).statusCode());
+            String retiredResource = base+"/resource?kind=source&id=cpu";
+            assertEquals(401,send(client,port,"GET",retiredResource,null,null,null).statusCode());
+            assertRetired(sendWithCookie(client,port,"GET",retiredResource,owner.cookie,null,null,null));
+            assertRetired(sendWithCookie(client,port,"GET",retiredResource,other.cookie,null,null,null));
+            assertEquals(403,sendWithCookie(client,port,"GET",retiredResource,admin.cookie,null,null,null).statusCode(),
+                    "An ADMIN-only identity does not satisfy the package OPERATE role.");
             for(String action:List.of("/drafts","/drafts/R1/validate","/drafts/R1/review","/drafts/R1/publish","/drafts/R1/discard")) {
                 assertRetired(sendWithCookie(client,port,"POST",base+action,owner.cookie,origin,owner.csrf,"{}"));
             }
@@ -566,12 +565,12 @@ class AuthenticationIntegrationTest {
         Path users=Files.writeString(temp.resolve("tomcat-users.xml"),"<tomcat-users><role rolename=\"ATT_USER\"/><role rolename=\"ATT_ADMIN\"/><role rolename=\"OTHER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/><user username=\"peer\" password=\"secret\" roles=\"ATT_USER\"/><user username=\"admin\" password=\"secret\" roles=\"ATT_ADMIN\"/><user username=\"both\" password=\"secret\" roles=\"ATT_ADMIN,ATT_USER\"/><user username=\"other\" password=\"secret\" roles=\"OTHER\"/></tomcat-users>");
         Path config=Files.writeString(temp.resolve("server.yaml"),"server:\n  dataDir: "+yaml(temp.resolve("data"))+"\n  authenticationRequired: true\n"
                 +"  authorization: {userRole: ATT_USER, adminRole: ATT_ADMIN}\n  security:\n    checkCrossOrigin: true\n"
-                +"  packageConfiguration: {sourceEditingEnabled: true}\n  inlineLoad:\n    enabled: true\n    maxWorkloads: 1\n"
+                +"  inlineLoad:\n    enabled: true\n    maxWorkloads: 1\n"
                 +"workers:\n  maxConcurrent: 2\n  queuedLimit: 2\n  maxConcurrentLoad: 2\npackages:\n  allowedRoots:\n    - "+yaml(packages)+"\n  entries:\n"
                 +"    p: "+yaml(packages.resolve("p"))+"\n    debug: "+yaml(debugPackage)+"\n"
-                +"    fpp-common:\n      path: "+yaml(sharedPackage)+"\n      editors: [att]\n"
+                +"    fpp-common:\n      path: "+yaml(sharedPackage)+"\n"
                 +"    admin: "+yaml(adminPackage)+"\n"
-                +"    both:\n      path: "+yaml(dualRolePackage)+"\n      editors: [both]\n");
+                +"    both:\n      path: "+yaml(dualRolePackage)+"\n");
         String old=System.getProperty("att.server.config");System.setProperty("att.server.config",config.toString());
         Tomcat tomcat=start(users,appDirectory("authenticated"),true);
         try {
@@ -584,17 +583,16 @@ class AuthenticationIntegrationTest {
             String adminBasic="Basic "+Base64.getEncoder().encodeToString("admin:secret".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             String both="Basic "+Base64.getEncoder().encodeToString("both:secret".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             JsonNode packageItems=getJson(port,"/att/api/v1/packages",basic).path("items");
-            boolean editorCanEdit=false;
-            for(JsonNode item:packageItems)if("fpp-common".equals(item.path("packageId").asText()))
-                editorCanEdit=item.path("canEditPackageContent").asBoolean();
-            assertFalse(editorCanEdit,"Legacy editing flags do not advertise editing to a trusted USER editor");
+            assertTrue(packageItems.isArray());
+            for(JsonNode item:packageItems)
+                assertFalse(item.has("canEditPackageContent"),"The retired Package edit capability is absent from the public API");
             assertEquals(410,get(port,"/att/api/v1/packages/fpp-common/authoring-source?type=manifest",basic));
-            assertEquals(403,get(port,"/att/api/v1/packages/fpp-common/authoring-source?type=manifest",peerUser),
-                    "An authenticated USER without a registry grant cannot read the source");
+            assertEquals(410,get(port,"/att/api/v1/packages/fpp-common/authoring-source?type=manifest",peerUser),
+                    "Authenticated users receive the same retired-route response regardless of legacy editor assignments");
             assertEquals(403,get(port,"/att/api/v1/packages/admin/authoring-source?type=manifest",adminBasic),
-                    "An ADMIN whose login matches the Package ID still cannot read Package source");
+                    "ADMIN-only identities remain blocked from retired source authoring routes");
             assertEquals(403,get(port,"/att/api/v1/packages/both/authoring-source?type=manifest",both),
-                    "A principal with both ADMIN and USER roles remains ADMIN-only for Package editing");
+                    "Mixed administrative roles do not reopen retired source authoring routes");
             assertEquals(200,get(port,"/att/ui/index.html",basic));
             assertEquals(200,get(port,"/att/ui/app.js",basic));
             JsonNode resources=getJson(port,"/att/api/v1/packages/debug/resources?type=template",basic);
@@ -1346,10 +1344,6 @@ class AuthenticationIntegrationTest {
         assertEquals(expected,count,"All concurrent SSE streams should subscribe before the live event is appended");
     }
     private static Object field(Object target,String name)throws Exception {var field=target.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(target);}
-    private static void copySchemas(Path packageRoot)throws Exception {
-        Path source=Path.of("schemas").toRealPath(),destination=packageRoot.resolve("schemas");
-        try(var paths=Files.walk(source)) {for(Path path:(Iterable<Path>)paths::iterator){Path target=destination.resolve(source.relativize(path));if(Files.isDirectory(path))Files.createDirectories(target);else{Files.createDirectories(target.getParent());Files.copy(path,target);}}}
-    }
     private static void addModuleJar(Path lib,String name,Path classes)throws Exception {
         Path target=lib.resolve(name+".jar");try(OutputStream file=Files.newOutputStream(target);JarOutputStream jar=new JarOutputStream(file);var paths=Files.walk(classes)) {
             paths.filter(Files::isRegularFile).forEach(path->{try{jar.putNextEntry(new JarEntry(classes.relativize(path).toString().replace('\\','/')));Files.copy(path,jar);jar.closeEntry();}catch(Exception error){throw new IllegalStateException(error);}});

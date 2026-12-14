@@ -51,20 +51,13 @@ public final class PackageConfig {
     private final Set<String> observabilityFields;
     private final Path root;
     private final List<String> metricSourceInventory, metricGroupInventory, metricProfileInventory;
-    private final MetricResourceOverride metricResourceOverride;
     private volatile Map<String, PackageMetricResource> metricSourceResources = Collections.emptyMap();
     private volatile Map<String, PackageMetricResource> metricGroupResources = Collections.emptyMap();
     private volatile Map<String, PackageMetricResource> metricProfileResources = Collections.emptyMap();
     private volatile boolean metricResourcesLoaded;
 
     private PackageConfig(Path root, Map<?, ?> document, boolean present, String digest) throws Exception {
-        this(root, document, present, digest, null);
-    }
-
-    private PackageConfig(Path root, Map<?, ?> document, boolean present, String digest,
-                          MetricResourceOverride metricResourceOverride) throws Exception {
         this.root = root.toAbsolutePath().normalize();
-        this.metricResourceOverride = metricResourceOverride;
         this.present = present;
         this.digest = digest;
         Object declaredSchemaVersion = document.get("schemaVersion");
@@ -163,11 +156,6 @@ public final class PackageConfig {
     }
 
     private static PackageConfig parse(Path root, String source, String digest) throws Exception {
-        return parse(root, source, digest, null);
-    }
-
-    private static PackageConfig parse(Path root, String source, String digest,
-                                       MetricResourceOverride metricResourceOverride) throws Exception {
         if (source.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) throw invalid(FILE_NAME, "size-limit");
         LoaderOptions options = new LoaderOptions(); options.setAllowDuplicateKeys(false);
         options.setMaxAliasesForCollections(0); options.setCodePointLimit(MAX_BYTES);
@@ -185,158 +173,7 @@ public final class PackageConfig {
         if (schemaName == null) throw invalid("schemaVersion", "unsupported-package-schema");
         try { JsonSchemaVerifier.verify(SchemaFiles.resolve(root, schemaName), loaded); }
         catch (JsonSchemaVerifier.SchemaValidationException e) { throw invalid(e.field(), "invalid-schema or forbidden field"); }
-        return new PackageConfig(root, (Map<?, ?>) loaded, true, digest, metricResourceOverride);
-    }
-
-    /** Parses one candidate over an existing explicitly inventoried Package resource without writing it. */
-    public static PackageConfig loadWithMetricResourceOverride(Path packageRoot, String relativePath,
-                                                               String source) throws IOException {
-        if (packageRoot == null) throw invalid(FILE_NAME, "package-root-unavailable");
-        Path root = packageRoot.toAbsolutePath().normalize();
-        try {
-            PackageConfig current = load(root);
-            if (!current.present()) throw invalid(FILE_NAME, "manifest-required-for-resource-validation");
-            String normalizedPath = canonicalMetricResourcePath(root, relativePath);
-            if (!containsMetricResourcePath(current, normalizedPath))
-                throw invalid("observability", "resource-is-not-in-an-explicit-inventory");
-            if (source == null || source.indexOf('\0') >= 0
-                    || !StandardCharsets.UTF_8.newEncoder().canEncode(source))
-                throw invalid(normalizedPath, "invalid-utf8-or-unavailable");
-            byte[] candidateBytes = source.getBytes(StandardCharsets.UTF_8);
-            if (candidateBytes.length > MAX_BYTES) throw invalid(normalizedPath, "size-limit");
-            byte[] manifestBytes = readManifestBytes(root);
-            if (!current.digest().equals(sha256(manifestBytes)))
-                throw invalid(FILE_NAME, "manifest-changed-during-resource-validation");
-            String manifestSource = decodeUtf8(manifestBytes, FILE_NAME);
-            MetricResourceOverride override = new MetricResourceOverride(normalizedPath, source, false);
-            PackageConfig candidate = parse(root, manifestSource, current.digest(), override);
-            candidate.ensureMetricResourcesLoaded();
-            return candidate;
-        } catch (PackageConfigException invalid) { throw invalid; }
-        catch (Exception unavailable) {
-            if (unavailable instanceof IOException) throw (IOException) unavailable;
-            throw invalid(relativePath == null ? "observability" : relativePath, "invalid-resource-override");
-        }
-    }
-
-    /** Parses a v2 Package inventory addition and its new resource as one detached candidate. */
-    public static PackageConfig loadWithCandidateManifestAndMetricResourceOverride(
-            Path packageRoot, String candidateManifestSource, String relativePath, String source,
-            String expectedCurrentManifestDigest) throws IOException {
-        if (packageRoot == null) throw invalid(FILE_NAME, "package-root-unavailable");
-        Path root = packageRoot.toAbsolutePath().normalize();
-        try {
-            PackageConfig current = load(root);
-            if (!current.present() || !Version.PACKAGE_SCHEMA.equals(current.schemaVersion()))
-                throw invalid(FILE_NAME, "new-metric-resources-require-an-existing-v2-package");
-            if (expectedCurrentManifestDigest == null || !expectedCurrentManifestDigest.matches("[a-f0-9]{64}")
-                    || !expectedCurrentManifestDigest.equals(current.digest()))
-                throw invalid(FILE_NAME, "manifest-changed-before-resource-validation");
-            String normalizedPath = canonicalMetricResourcePath(root, relativePath);
-            if (containsMetricResourcePath(current, normalizedPath))
-                throw invalid("observability", "resource-is-already-inventoried");
-            if (source == null || source.indexOf('\0') >= 0
-                    || !StandardCharsets.UTF_8.newEncoder().canEncode(source))
-                throw invalid(normalizedPath, "invalid-utf8-or-unavailable");
-            byte[] candidateBytes = source.getBytes(StandardCharsets.UTF_8);
-            if (candidateBytes.length > MAX_BYTES) throw invalid(normalizedPath, "size-limit");
-            if (candidateManifestSource == null || candidateManifestSource.indexOf('\0') >= 0
-                    || !StandardCharsets.UTF_8.newEncoder().canEncode(candidateManifestSource))
-                throw invalid(FILE_NAME, "invalid-utf8-or-unavailable");
-            byte[] candidateManifestBytes = candidateManifestSource.getBytes(StandardCharsets.UTF_8);
-            if (candidateManifestBytes.length > MAX_BYTES) throw invalid(FILE_NAME, "size-limit");
-
-            Path target = safeMetricResourceTarget(root, normalizedPath);
-            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                if (Files.isSymbolicLink(target) || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
-                        || Files.size(target) > MAX_BYTES
-                        || !java.util.Arrays.equals(Files.readAllBytes(target), candidateBytes))
-                    throw invalid(normalizedPath, "resource-path-already-exists");
-            }
-
-            MetricResourceOverride override = new MetricResourceOverride(normalizedPath, source, true);
-            PackageConfig candidate = parse(root, candidateManifestSource, sha256(candidateManifestBytes), override);
-            if (!onlyAddsMetricResourcePath(current, candidate, root, normalizedPath))
-                throw invalid(FILE_NAME, "candidate-manifest-may-only-add-this-resource-to-its-inventory");
-            candidate.ensureMetricResourcesLoaded();
-            byte[] currentManifestBytes = readManifestBytes(root);
-            if (!expectedCurrentManifestDigest.equals(sha256(currentManifestBytes)))
-                throw invalid(FILE_NAME, "manifest-changed-during-resource-validation");
-            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)
-                    && !java.util.Arrays.equals(Files.readAllBytes(target), candidateBytes))
-                throw invalid(normalizedPath, "resource-changed-during-validation");
-            return candidate;
-        } catch (PackageConfigException invalid) { throw invalid; }
-        catch (Exception unavailable) {
-            if (unavailable instanceof IOException) throw (IOException) unavailable;
-            throw invalid(relativePath == null ? "observability" : relativePath, "invalid-resource-and-manifest-candidate");
-        }
-    }
-
-    private static Path safeMetricResourceTarget(Path root, String relativePath) throws IOException {
-        Path canonicalRoot = root.toRealPath();
-        Path target = canonicalRoot.resolve(safeRelative(canonicalRoot, relativePath)).normalize();
-        if (!target.startsWith(canonicalRoot)) throw invalid("observability", "resource-path-escapes-package");
-        for (Path current = target; current != null && current.startsWith(canonicalRoot); current = current.getParent()) {
-            if (Files.isSymbolicLink(current)) throw invalid(relativePath, "resource-path-contains-symbolic-link");
-            if (!current.equals(target) && Files.exists(current, LinkOption.NOFOLLOW_LINKS)
-                    && !Files.isDirectory(current, LinkOption.NOFOLLOW_LINKS))
-                throw invalid(relativePath, "resource-path-traverses-non-directory");
-            if (current.equals(canonicalRoot)) break;
-        }
-        return target;
-    }
-
-    private static boolean onlyAddsMetricResourcePath(PackageConfig current, PackageConfig candidate,
-                                                      Path root, String relativePath) {
-        String field;
-        if (relativePath.startsWith("load/sut-metrics/sources/")) field = "metricSources";
-        else if (relativePath.startsWith("load/sut-metrics/groups/")) field = "groups";
-        else if (relativePath.startsWith("load/sut-metrics/profiles/")) field = "profiles";
-        else return false;
-        Map<String, Object> oldManifest = new LinkedHashMap<String, Object>(current.declared(root));
-        Map<String, Object> newManifest = new LinkedHashMap<String, Object>(candidate.declared(root));
-        Map<String, Object> oldObservability = mutableMap(oldManifest.get("observability"));
-        Map<String, Object> newObservability = mutableMap(newManifest.get("observability"));
-        List<String> oldPaths = stringList(oldObservability.get(field));
-        List<String> newPaths = stringList(newObservability.get(field));
-        if (Collections.frequency(newPaths, relativePath) != 1) return false;
-        List<String> withoutCandidate = new ArrayList<String>(newPaths);
-        withoutCandidate.remove(relativePath);
-        if (!oldPaths.equals(withoutCandidate)) return false;
-        oldObservability.remove(field);
-        newObservability.remove(field);
-        if (oldObservability.isEmpty()) oldManifest.remove("observability");
-        else oldManifest.put("observability", oldObservability);
-        if (newObservability.isEmpty()) newManifest.remove("observability");
-        else newManifest.put("observability", newObservability);
-        return oldManifest.equals(newManifest);
-    }
-
-    private static Map<String, Object> mutableMap(Object value) {
-        if (!(value instanceof Map<?, ?>)) return new LinkedHashMap<String, Object>();
-        Map<String, Object> copy = new LinkedHashMap<String, Object>();
-        for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet())
-            copy.put(String.valueOf(entry.getKey()), entry.getValue());
-        return copy;
-    }
-
-    private static List<String> stringList(Object value) {
-        if (!(value instanceof List<?>)) return new ArrayList<String>();
-        List<String> copy = new ArrayList<String>();
-        for (Object item : (List<?>) value) if (item instanceof String) copy.add((String) item);
-        else return new ArrayList<String>();
-        return copy;
-    }
-
-    private static byte[] readManifestBytes(Path root) throws IOException {
-        Path file = root.resolve(FILE_NAME);
-        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                || !Files.isReadable(file) || Files.size(file) > MAX_BYTES)
-            throw invalid(FILE_NAME, "unreadable-or-outside-package");
-        byte[] bytes = Files.readAllBytes(file);
-        if (bytes.length > MAX_BYTES) throw invalid(FILE_NAME, "size-limit");
-        return bytes;
+        return new PackageConfig(root, (Map<?, ?>) loaded, true, digest);
     }
 
     private static String decodeUtf8(byte[] bytes, String field) {
@@ -357,25 +194,9 @@ public final class PackageConfig {
         return normalized;
     }
 
-    private static boolean containsMetricResourcePath(PackageConfig config, String path) {
-        return config.metricSourceInventory.contains(path) || config.metricGroupInventory.contains(path)
-                || config.metricProfileInventory.contains(path);
-    }
-
-    private static final class MetricResourceOverride {
-        private final String relativePath, source;
-        private final boolean allowMissing;
-        private MetricResourceOverride(String relativePath, String source, boolean allowMissing) {
-            this.relativePath = relativePath;
-            this.source = source;
-            this.allowMissing = allowMissing;
-        }
-    }
-
     private static Map<String, PackageMetricResource> metricResources(Path root, Object raw, String field,
                                                                         String requiredPrefix, int maxItems,
-                                                                        Set<String> allowedSchemas,
-                                                                        MetricResourceOverride metricResourceOverride) throws Exception {
+                                                                        Set<String> allowedSchemas) throws Exception {
         if (raw == null) return Collections.emptyMap();
         if (!(raw instanceof List<?>)) throw invalid(field, "expected-path-list");
         List<?> paths = (List<?>) raw;
@@ -403,30 +224,15 @@ public final class PackageConfig {
             if (!logicalPath.startsWith(requiredPrefix) || logicalPath.length() <= requiredPrefix.length())
                 throw invalid(pathField, "path-must-be-under-" + requiredPrefix);
             if (!yamlPath(logicalPath)) throw invalid(pathField, "expected-yaml-file");
-            boolean overlayEntry = metricResourceOverride != null
-                    && logicalPath.equals(metricResourceOverride.relativePath);
-            Path file;
-            String canonicalLogicalPath;
-            Path expectedFile = canonicalRoot.resolve(relative).normalize();
-            if (overlayEntry && metricResourceOverride.allowMissing
-                    && Files.notExists(expectedFile, LinkOption.NOFOLLOW_LINKS)) {
-                try { file = resolver.internalCandidate(expectedFile); }
-                catch (Exception unsafe) { throw invalid(pathField, "missing-or-unsafe-package-file"); }
-                if (!file.equals(expectedFile)) throw invalid(pathField, "noncanonical-package-resource-path");
-                canonicalLogicalPath = logicalPath;
-            } else {
-                PackageResourceResolver.PackageResource resource;
-                try { resource = resolver.resolvePackageRelative(logicalPath, PackageResourceResolver.Kind.FILE); }
-                catch (Exception unsafeOrMissing) { throw invalid(pathField, "missing-or-unsafe-package-file"); }
-                canonicalLogicalPath = resource.logicalName();
-                file = resource.canonicalPath();
-            }
+            PackageResourceResolver.PackageResource resource;
+            try { resource = resolver.resolvePackageRelative(logicalPath, PackageResourceResolver.Kind.FILE); }
+            catch (Exception unsafeOrMissing) { throw invalid(pathField, "missing-or-unsafe-package-file"); }
+            String canonicalLogicalPath = resource.logicalName();
+            Path file = resource.canonicalPath();
             if (!canonicalLogicalPath.startsWith(requiredPrefix) || !yamlPath(canonicalLogicalPath))
                 throw invalid(pathField, "canonical-target-must-remain-under-" + requiredPrefix);
             if (!canonicalFiles.add(file)) throw invalid(pathField, "duplicate-package-file");
-            MetricDefinition loaded = overlayEntry
-                    ? readMetricDefinition(metricResourceOverride.source, canonicalRoot, pathField, allowedSchemas)
-                    : readMetricDefinition(file, canonicalRoot, pathField, allowedSchemas);
+            MetricDefinition loaded = readMetricDefinition(file, canonicalRoot, pathField, allowedSchemas);
             Map<?, ?> definition = loaded.definition;
             Object rawId = definition.get("id");
             if (!(rawId instanceof String) || ((String) rawId).isEmpty()) throw invalid(pathField + ".id", "invalid-resource-id");
@@ -469,13 +275,13 @@ public final class PackageConfig {
             try {
                 Map<String, PackageMetricResource> sources = metricResources(root, metricSourceInventory,
                         "observability.metricSources", "load/sut-metrics/sources/", 64,
-                        Collections.singleton("att-sut-metrics-metric-source/v1"), metricResourceOverride);
+                        Collections.singleton("att-sut-metrics-metric-source/v1"));
                 Map<String, PackageMetricResource> groups = metricResources(root, metricGroupInventory,
                         "observability.groups", "load/sut-metrics/groups/", 256,
-                        Collections.singleton("att-sut-metrics-group/v1"), metricResourceOverride);
+                        Collections.singleton("att-sut-metrics-group/v1"));
                 Map<String, PackageMetricResource> profiles = metricResources(root, metricProfileInventory,
                         "observability.profiles", "load/sut-metrics/profiles/", 256,
-                        Collections.singleton("att-sut-metrics-profile/v2"), metricResourceOverride);
+                        Collections.singleton("att-sut-metrics-profile/v2"));
                 metricSourceResources = sources;
                 metricGroupResources = groups;
                 metricProfileResources = profiles;
@@ -504,15 +310,6 @@ public final class PackageConfig {
             bytes = output.toByteArray();
         } catch (PackageConfigException invalid) { throw invalid; }
         catch (Exception unavailable) { throw invalid(field, "unreadable-package-file"); }
-        return parseMetricDefinition(bytes, schemaRoot, field, allowedSchemas);
-    }
-
-    private static MetricDefinition readMetricDefinition(String source, Path schemaRoot, String field,
-                                                         Set<String> allowedSchemas) throws Exception {
-        if (source == null || !StandardCharsets.UTF_8.newEncoder().canEncode(source))
-            throw invalid(field, "invalid-utf8");
-        byte[] bytes = source.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > MAX_BYTES) throw invalid(field, "size-limit");
         return parseMetricDefinition(bytes, schemaRoot, field, allowedSchemas);
     }
 

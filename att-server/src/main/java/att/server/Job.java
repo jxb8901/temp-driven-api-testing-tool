@@ -23,7 +23,9 @@ final class Job {
     volatile long requestReceivedNanos=System.nanoTime();
     volatile long admittedNanos,workerStartedNanos,workerSpawnStartedNanos,workerSpawnedNanos;
     volatile long workerReadyNanos,executionReadyNanos,resultReceivedNanos,workerTerminatedNanos;
-    final WorkerRequest request;
+    volatile WorkerRequest request;
+    /** In-memory cleanup routing hint set only after an exact durable H2 owner readback. */
+    volatile boolean managedSourceOwnerRecorded;
     volatile String status="QUEUED";
     volatile Instant startedAt,finishedAt;
     volatile Long workerPid;

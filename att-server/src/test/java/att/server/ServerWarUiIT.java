@@ -38,6 +38,9 @@ class ServerWarUiIT {
                                           PackagedExecutionCapture failedRun, PackagedExecutionCapture failedDebug,
                                           PackagedExecutionCapture cancelledRun, PackagedExecutionCapture cancelledDebug,
                                           PackagedExecutionCapture timedOutRun, PackagedExecutionCapture timedOutDebug) { }
+    private record ManagedRunRow(String status, Integer exitCode, Long workerPid,
+                                 String workerStartTime, boolean released,
+                                 String releaseReason, JsonNode requestSummary) { }
 
     @Test void repeatedRedeployReleasesCompactorsAndJdbcWhilePreservingSchedulesAndJournals() throws Exception {
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
@@ -330,6 +333,873 @@ class ServerWarUiIT {
             if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
             if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
         }
+    }
+
+    @Test void packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot() throws Exception {
+        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
+                "OS-enforced source snapshot sandbox is unavailable on this host");
+        Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
+        Path home=createScheduledLocalRuntime();
+        Files.createDirectories(home.resolve("config"));
+        Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                        +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path allowed=Files.createDirectories(temp.resolve("quick-load-source-allowed"));
+        Path pkg=Files.createDirectories(allowed.resolve("quick"));
+        Path template=Files.createDirectories(pkg.resolve("templates/QUICK_SOURCE")).resolve("template.yaml");
+        Files.createDirectories(pkg.resolve("testcase"));
+        String templateAText="schemaVersion: att-template/v3.6\nname: QUICK_SOURCE\n"
+                +"description: Disposable packaged Quick Load source pin\nactions:\n"
+                +"  identify: {type: log, message: quick-load-source-A}\n"
+                +"  hold: {type: tool, call: '#{pause()}'}\n"
+                +"  verify: {type: assert, assert: '#{1 == 2}'}\n";
+        String templateBText=templateAText.replace("quick-load-source-A","quick-load-source-B")
+                .replace("#{1 == 2}","#{1 == 1}");
+        String templateCText=templateBText.replace("quick-load-source-B","quick-load-source-C")
+                .replace("#{1 == 1}","#{1 == 2}");
+        assertTrue(templateAText.contains("assert: '#{1 == 2}'"));
+        assertTrue(templateBText.contains("assert: '#{1 == 1}'"));
+        assertTrue(templateCText.contains("assert: '#{1 == 2}'"));
+        Files.writeString(template,templateAText);
+        Path tools=Files.createDirectories(pkg.resolve("tools"));
+        Files.writeString(tools.resolve("pause.yaml"),
+                "schemaVersion: att-tool/v1\nid: pause\nname: Pause\n"
+                        +"description: Short local Quick Load lifecycle hold\n"
+                        +"command: [/usr/bin/sleep, '5']\n"
+                        +"stdoutFormat: text\narguments: {}\n");
+        copySchemas(pkg);
+
+        Path data=temp.resolve("quick-load-source-data");
+        Path serverConfig=Files.writeString(temp.resolve("quick-load-source-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(data)
+                        +"\n  authenticationRequired: true\n"
+                        +"  inlineLoad: {enabled: true}\n"
+                        +"  inspection: {enabled: true, maxConcurrent: 1, queuedLimit: 2, timeoutMs: 30000}\n"
+                        +"workers: {maxConcurrent: 1, queuedLimit: 1, maxConcurrentLoad: 1, heapMaxMb: 128}\n"
+                        +"packages:\n  allowedRoots: ["+yaml(allowed)+"]\n"
+                        +"  entries: {quick: "+yaml(pkg)+"}\n");
+        Path users=Files.writeString(temp.resolve("quick-load-source-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",serverConfig.toString());System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            int port=tomcat.getConnector().getLocalPort();
+            String api="/tools/att/api/v1",auth=basic("att"),origin="http://127.0.0.1:"+port;
+            Path snapshots=data.resolve("job-source-closures/snapshots");
+            Path leases=data.resolve("job-source-closures/leases");
+            long baselineArchives=countMatchingFiles(snapshots,"*.zip");
+            long baselineLeases=countMatchingFiles(leases,"*.json");
+            Map<String,Object> definition=Map.of("packageId","quick",
+                    "target",Map.of("type","template","id","QUICK_SOURCE"),"model","virtualUsers",
+                    "input",Map.of("inputs",Map.of("value","fixture")),
+                    "load",Map.of("users",1,"duration","1s"));
+
+            JsonNode staleDraft=apiJsonResponse(port,"POST",api+"/drafts/quick-load",auth,origin,definition,201);
+            assertEquals("validated",staleDraft.path("liveSourceApproval").path("status").asText(),staleDraft.toString());
+            assertEquals(Boolean.FALSE,staleDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
+                    "Quick Load source approval remains review-only on the legacy execution path");
+            Files.writeString(template,templateBText);
+            JsonNode rejected=apiJsonResponse(port,"POST",api+"/jobs/load",auth,origin,
+                    Map.of("packageId","quick","draftId",staleDraft.path("draftId").asText()),409);
+            assertEquals("ATT-SERVER-DRAFT-STALE",rejected.path("error").path("code").asText(),rejected.toString());
+            assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
+                    "A stale Quick Load draft must not create an execution snapshot");
+            assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
+                    "A stale Quick Load draft must not retain a Job source owner");
+
+            JsonNode freshDraft=apiJsonResponse(port,"POST",api+"/drafts/quick-load",auth,origin,definition,201);
+            assertEquals("validated",freshDraft.path("liveSourceApproval").path("status").asText(),freshDraft.toString());
+            assertEquals(Boolean.FALSE,freshDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
+                    "Managed Case RUN support must not silently enable managed Quick Load");
+            JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/load",auth,origin,
+                    Map.of("packageId","quick","draftId",freshDraft.path("draftId").asText()),202);
+            String jobId=accepted.path("jobId").asText();
+            assertTrue(jobId.matches("J[A-F0-9]{16}"),accepted.toString());
+
+            ManagedRunRow active=null;
+            long activeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,jobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null&&row.workerPid()>0) {
+                    active=row;break;
+                }
+                Thread.sleep(20);
+            } while(System.nanoTime()<activeDeadline);
+            assertNotNull(active,"The accepted Quick Load must start its packaged Worker");
+            assertFalse(active.requestSummary().path("sourceSnapshotOwnership").isObject(),
+                    "Quick Load remains on its legacy immutable snapshot path");
+            JsonNode activeView=getJson(port,api+"/jobs/"+jobId,auth);
+            assertEquals(Boolean.TRUE,activeView.path("sourceSnapshotAvailable").asBoolean(false),activeView.toString());
+            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
+                    "Fresh Quick Load admission must retain one immutable source archive");
+            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
+                    "Fresh Quick Load admission must bind one durable Job source owner");
+
+            Files.writeString(template,templateCText);
+            JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
+            assertEquals("PASS",terminal.path("status").asText(),terminal.toString());
+            JsonNode result=getJson(port,api+"/jobs/"+jobId+"/result",auth);
+            assertEquals("PASS",result.path("job").path("status").asText(),result.toString());
+            JsonNode archive=awaitArchive(port,api,jobId,auth);
+            List<String> artifactPaths=java.util.stream.StreamSupport.stream(archive.path("items").spliterator(),false)
+                    .map(item->item.path("path").asText()).toList();
+            JsonNode acceptedLease=sourceLeaseForOwner(leases,"job:"+jobId);
+            assertNotNull(acceptedLease,"The accepted Quick Load must retain an exact durable source lease");
+            Path acceptedSnapshot=Path.of(acceptedLease.path("snapshotArchivePath").asText()).toAbsolutePath().normalize();
+            assertTrue(acceptedSnapshot.startsWith(snapshots.toAbsolutePath().normalize()),acceptedSnapshot.toString());
+            assertEquals(acceptedLease.path("snapshotArchiveSha256").asText(),
+                    sha256(Files.readAllBytes(acceptedSnapshot)),
+                    "The accepted source archive must match its durable lease identity");
+            try(var snapshot=new java.util.zip.ZipFile(acceptedSnapshot.toFile())) {
+                var entry=snapshot.getEntry("package/templates/QUICK_SOURCE/template.yaml");
+                assertNotNull(entry,"The accepted source archive must retain the selected template");
+                String captured;
+                try(var input=snapshot.getInputStream(entry)) {
+                    captured=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+                }
+                assertEquals(templateBText,captured,
+                        "The Worker lease must refer to the validated B source, even after the live edit to C");
+            }
+
+            String workloadSummaryPath=artifactPaths.stream()
+                    .filter(path->path.matches(".*details/v1/workloads/workload-\\d{4}/summary\\.json"))
+                    .findFirst().orElse(null);
+            assertNotNull(workloadSummaryPath,
+                    "The LOAD artifact index must publish its versioned workload summary: "+artifactPaths);
+            String workloadSummaryText=readArchiveEntryText(port,
+                    api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,workloadSummaryPath);
+            assertNotNull(workloadSummaryText,workloadSummaryPath);
+            JsonNode workloadSummary=ServerRuntime.JSON.readTree(workloadSummaryText);
+            JsonNode metrics=workloadSummary.path("workload").path("metrics");
+            assertTrue(metrics.path("success").isNumber()&&metrics.path("success").asLong()>0,
+                    "The accepted B source must produce at least one successful LOAD sample: "+workloadSummary);
+            assertTrue(metrics.path("failure").isNumber(),
+                    "The accepted workload summary must report failures: "+workloadSummary);
+            assertEquals(0,metrics.path("failure").asLong(),
+                    "A/C carry the same-schema failing assertion; only the accepted B source passes: "+workloadSummary);
+            long workerPid=active.workerPid();
+            long exitDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false)
+                    &&System.nanoTime()<exitDeadline)Thread.sleep(20);
+            assertFalse(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false),
+                    "Terminal Quick Load must not leave its Worker process running");
+            JsonNode retained=getJson(port,api+"/jobs/"+jobId,auth);
+            assertEquals(Boolean.TRUE,retained.path("sourceSnapshotAvailable").asBoolean(false),retained.toString());
+            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
+                    "The legacy archive remains available for Job history and replay after terminal completion");
+            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
+                    "The durable Job owner remains until normal Job-history retention removes it");
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/managed"),"*"),
+                    "Quick Load must not create a managed source tree");
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/metadata"),"*.json"),
+                    "Quick Load must not create managed ownership metadata");
+        } finally {
+            if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
+            if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+            if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
+        }
+    }
+
+    @Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
+        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
+                "OS-enforced source snapshot sandbox is unavailable on this host");
+        Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
+        Path home=createScheduledLocalRuntime();
+        Files.createDirectories(home.resolve("config"));
+        Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                        +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path allowed=Files.createDirectories(temp.resolve("debug-source-allowed"));
+        Path pkg=Files.createDirectories(allowed.resolve("managed"));
+        Path template=Files.createDirectories(pkg.resolve("templates/DEBUG_SOURCE")).resolve("template.yaml");
+        String templateText="schemaVersion: att-template/v3.6\nname: DEBUG_SOURCE\n"
+                +"description: Disposable packaged DEBUG source pin\nactions:\n"
+                +"  hold: {type: tool, call: '#{pause()}'}\n"
+                +"  report: {type: log, message: debug-source-A}\n";
+        Files.writeString(template,templateText);
+        Files.writeString(template.getParent().resolve("debug.yaml"),
+                "schemaVersion: att-debug/v1.2\ninputs: {}\n");
+        Path tools=Files.createDirectories(pkg.resolve("tools"));
+        Files.writeString(tools.resolve("pause.yaml"),
+                "schemaVersion: att-tool/v1\nid: pause\nname: Pause\n"
+                        +"description: Short local DEBUG source-pin hold\ncommand: [/usr/bin/sleep, '5']\n"
+                        +"stdoutFormat: text\narguments: {}\n");
+        copySchemas(pkg);
+
+        Path data=temp.resolve("debug-source-data");
+        Path serverConfig=Files.writeString(temp.resolve("debug-source-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(data)
+                        +"\n  authenticationRequired: true\n"
+                        +"  inspection: {enabled: true, maxConcurrent: 1, queuedLimit: 2, timeoutMs: 30000}\n"
+                        +"  managedSourceDispatch: {enabled: true, packageIds: [managed]}\n"
+                        +"workers: {maxConcurrent: 1, queuedLimit: 1, heapMaxMb: 128}\n"
+                        +"packages:\n  allowedRoots: ["+yaml(allowed)+"]\n"
+                        +"  entries: {managed: "+yaml(pkg)+"}\n");
+        Path users=Files.writeString(temp.resolve("debug-source-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",serverConfig.toString());System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            int port=tomcat.getConnector().getLocalPort();
+            String api="/tools/att/api/v1",auth=basic("att"),origin="http://127.0.0.1:"+port;
+            Path snapshots=data.resolve("job-source-closures/snapshots");
+            Path leases=data.resolve("job-source-closures/leases");
+            long baselineArchives=countMatchingFiles(snapshots,"*.zip");
+            long baselineLeases=countMatchingFiles(leases,"*.json");
+            Map<String,Object> definition=Map.of("packageId","managed",
+                    "target",Map.of("type","template","id","DEBUG_SOURCE"),"input",Map.of());
+
+            JsonNode staleDraft=apiJsonResponse(port,"POST",api+"/drafts/debug",auth,origin,definition,201);
+            assertEquals("validated",staleDraft.path("liveSourceApproval").path("status").asText(),staleDraft.toString());
+            assertEquals(Boolean.FALSE,staleDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
+                    "A legacy DEBUG approval is validated for review but is not managed admission");
+            Files.writeString(template,templateText.replace("debug-source-A","debug-source-B"));
+            JsonNode rejected=apiJsonResponse(port,"POST",api+"/jobs/debug",auth,origin,
+                    Map.of("packageId","managed","draftId",staleDraft.path("draftId").asText()),409);
+            assertEquals("ATT-SERVER-DRAFT-STALE",rejected.path("error").path("code").asText(),rejected.toString());
+            assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
+                    "A stale draft must be rejected before creating a durable execution snapshot");
+            assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
+                    "A stale draft must not leave a source owner behind");
+
+            JsonNode freshDraft=apiJsonResponse(port,"POST",api+"/drafts/debug",auth,origin,definition,201);
+            assertEquals("validated",freshDraft.path("liveSourceApproval").path("status").asText(),freshDraft.toString());
+            assertEquals(Boolean.FALSE,freshDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
+                    "Managed Case RUN opt-in does not silently enable managed DEBUG");
+            JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/debug",auth,origin,
+                    Map.of("packageId","managed","draftId",freshDraft.path("draftId").asText()),202);
+            String jobId=accepted.path("jobId").asText();
+            assertTrue(jobId.matches("J[A-F0-9]{16}"),accepted.toString());
+
+            ManagedRunRow active=null;
+            long activeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,jobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null&&row.workerPid()>0) {
+                    active=row;break;
+                }
+                Thread.sleep(20);
+            } while(System.nanoTime()<activeDeadline);
+            assertNotNull(active,"The accepted DEBUG must start a real packaged Worker");
+            assertFalse(active.requestSummary().path("sourceSnapshotOwnership").isObject(),
+                    "This path is the legacy immutable snapshot, not managed H2 ownership");
+            JsonNode activeView=getJson(port,api+"/jobs/"+jobId,auth);
+            assertEquals(Boolean.TRUE,activeView.path("sourceSnapshotAvailable").asBoolean(false),activeView.toString());
+            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
+                    "Fresh DEBUG admission must retain one immutable source archive");
+            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
+                    "Fresh DEBUG admission must bind one durable Job source owner");
+
+            Files.writeString(template,templateText.replace("debug-source-A","debug-source-C"));
+            JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
+            assertEquals("PASS",terminal.path("status").asText(),terminal.toString());
+            JsonNode result=getJson(port,api+"/jobs/"+jobId+"/result",auth);
+            assertEquals("PASS",result.path("job").path("status").asText(),result.toString());
+            awaitArchive(port,api,jobId,auth);
+            String output=readArchiveEntryText(port,api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,"case.log");
+            assertNotNull(output,"The terminal DEBUG must publish its Case output");
+            assertTrue(output.contains("debug-source-B"),"The Worker must use the freshly accepted source: "+output);
+            assertFalse(output.contains("debug-source-A"),output);
+            assertFalse(output.contains("debug-source-C"),"Post-admission live edits must not change accepted output: "+output);
+            long workerPid=active.workerPid();
+            long exitDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false)
+                    &&System.nanoTime()<exitDeadline)Thread.sleep(20);
+            assertFalse(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false),
+                    "Terminal DEBUG must not leave its Worker process running");
+            JsonNode retained=getJson(port,api+"/jobs/"+jobId,auth);
+            assertEquals(Boolean.TRUE,retained.path("sourceSnapshotAvailable").asBoolean(false),retained.toString());
+            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
+                    "The legacy execution snapshot remains available for replay/history after terminal cleanup");
+            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
+                    "The durable Job owner remains until ordinary Job retention removes its history");
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/managed"),"*"),
+                    "DEBUG must not create a managed source tree");
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/metadata"),"*.json"),
+                    "DEBUG must not create managed ownership metadata");
+        } finally {
+            if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
+            if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+            if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
+        }
+    }
+
+    @Test void newLocalRunOwnsOneTreeAndCleansTerminalSource() throws Exception {
+        Assumptions.assumeTrue(System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+                "Managed source dispatch requires the supported Linux Worker boundary");
+        Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
+        Path home=createScheduledLocalRuntime();
+        Files.createDirectories(home.resolve("config"));
+        Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Path allowed=Files.createDirectories(temp.resolve("managed-war-allowed"));
+        Path pkg=Files.createDirectories(allowed.resolve("managed"));
+        Path simple=Files.createDirectories(pkg.resolve("templates/SIMPLE"));
+        Path simpleTemplate=simple.resolve("template.yaml");
+        String initialSimpleTemplate="schemaVersion: att-template/v3.6\nname: SIMPLE\n"
+                +"description: Disposable packaged managed RUN\nactions:\n"
+                +"  wait: {type: tool, call: '#{wait()}'}\n"
+                +"  report: {type: log, message: packaged-managed-run-ok}\n";
+        Files.writeString(simpleTemplate,initialSimpleTemplate);
+        Path cancel=Files.createDirectories(pkg.resolve("templates/CANCEL"));
+        Files.writeString(cancel.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: CANCEL\n"
+                +"description: Disposable packaged managed RUN cancelled while its Worker is active\nactions:\n"
+                +"  hold: {type: tool, call: '#{hold()}'}\n"
+                +"  report: {type: log, message: packaged-managed-cancel-run-ok}\n");
+        Path failed=Files.createDirectories(pkg.resolve("templates/FAIL"));
+        Files.writeString(failed.resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: FAIL\n"
+                +"description: Disposable packaged managed RUN that returns a normal assertion failure\nactions:\n"
+                +"  report: {type: log, message: packaged-managed-fail-run-started}\n"
+                +"  fail: {type: assert, assert: '#{1 == 2}'}\n");
+        Path tools=Files.createDirectories(pkg.resolve("tools"));
+        Files.writeString(tools.resolve("wait.yaml"),"schemaVersion: att-tool/v1\nid: wait\nname: Wait\n"
+                +"description: Short local Worker lifecycle hold\ncommand: [/usr/bin/sleep, '5']\n"
+                +"stdoutFormat: text\narguments: {}\n");
+        Files.writeString(tools.resolve("hold.yaml"),"schemaVersion: att-tool/v1\nid: hold\nname: Hold\n"
+                +"description: Long-enough local Worker lifecycle hold for cancellation\ncommand: [/usr/bin/sleep, '20']\n"
+                +"stdoutFormat: text\narguments: {}\n");
+        Files.createDirectories(pkg.resolve("testcase"));
+        Path workbook=pkg.resolve("testcase/cases.xlsx");
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(workbook)) {
+            var sheet=book.createSheet("Cases");var header=sheet.createRow(0);
+            header.createCell(0).setCellValue("ID");header.createCell(1).setCellValue("Tags");header.createCell(2).setCellValue("Template");
+            var row=sheet.createRow(1);row.createCell(0).setCellValue("C1");row.createCell(1).setCellValue("smoke");
+            row.createCell(2).setCellValue("name: SIMPLE");
+            var cancelRow=sheet.createRow(2);cancelRow.createCell(0).setCellValue("C2");
+            cancelRow.createCell(1).setCellValue("smoke");cancelRow.createCell(2).setCellValue("name: CANCEL");
+            var failedRow=sheet.createRow(3);failedRow.createCell(0).setCellValue("C3");
+            failedRow.createCell(1).setCellValue("smoke");failedRow.createCell(2).setCellValue("name: FAIL");book.write(out);
+        }
+        Files.writeString(pkg.resolve("testcase/cases.yaml"),"schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n"
+                +"  sheet: default=Cases\n  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n"
+                +"    template: Template\n    required: true\n");
+        copySchemas(pkg);
+        new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(pkg,runtimeConfig,"SIT",
+                List.of(workbook),null,Set.of(),false));
+
+        Path data=temp.resolve("managed-war-data");
+        Path config=Files.writeString(temp.resolve("managed-war-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(data)
+                +"\n  authenticationRequired: true\n  inspection: {enabled: true, maxConcurrent: 1, queuedLimit: 4, timeoutMs: 30000}\n"
+                +"  managedSourceDispatch: {enabled: true, packageIds: [managed]}\nworkers:\n"
+                +"  maxConcurrent: 1\n  queuedLimit: 1\n  heapMaxMb: 128\npackages:\n  allowedRoots: ["
+                +yaml(allowed)+"]\n  entries: {managed: "+yaml(pkg)+"}\n");
+        Path users=Files.writeString(temp.resolve("managed-war-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><role rolename=\"ATT_OPERATOR\"/>"
+                        +"<user username=\"att\" password=\"secret\" roles=\"ATT_USER,ATT_OPERATOR\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",config.toString());System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            try(var stores=Files.newDirectoryStream(allowed,".managed.att-source-revisions-*")) {
+                assertFalse(stores.iterator().hasNext(),"Fresh managed startup must not create a Package revision store");
+            }
+            int port=tomcat.getConnector().getLocalPort();String origin="http://127.0.0.1:"+port;
+            String api="/tools/att/api/v1",auth=basic("att");
+            JsonNode definition=ServerRuntime.JSON.readTree("""
+                    {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
+                     "environment":"SIT","selection":{"caseIds":["cases.default.C1"]},"options":{"debug":false}}
+                    """);
+            Path snapshots=data.resolve("job-source-closures/snapshots"),leases=data.resolve("job-source-closures/leases");
+            long oldZipCount=countMatchingFiles(snapshots,"*.zip"),oldLeaseCount=countMatchingFiles(leases,"*.json");
+            Map<String,String> oldStorageBefore=sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history")));
+            JsonNode draft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,definition,201);
+            assertEquals("validated",draft.path("liveSourceApproval").path("status").asText(),draft.toString());
+            assertSourceStateEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Initial managed Validate must not change legacy storage");
+            JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
+                    Map.of("packageId","managed","draftId",draft.path("draftId").asText()),202);
+            String jobId=accepted.path("jobId").asText();assertTrue(jobId.matches("J[A-F0-9]{16}"),accepted.toString());
+
+            ManagedRunRow active=null;JsonNode summary=null;
+            long activeDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,jobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null
+                        &&row.workerPid()>0&&!row.released()) {
+                    active=row;summary=row.requestSummary();break;
+                }
+                Thread.sleep(10);
+            } while(System.nanoTime()<activeDeadline);
+            assertNotNull(active,"The accepted synthetic Job must expose an active H2 row before terminal cleanup");
+            JsonNode binding=summary.path("sourceSnapshotOwnership");
+            String handle=binding.path("handle").asText(),sourceDigest=binding.path("sourceDigest").asText();
+            assertTrue(handle.matches("M[a-f0-9]{32}"),summary.toString());
+            assertTrue(sourceDigest.matches("[a-f0-9]{64}"),summary.toString());
+            assertTrue(binding.path("filePlansSize").asLong()>0,binding.toString());
+            Path managedRoot=data.resolve("managed-sources/managed"),metadataRoot=data.resolve("managed-sources/metadata");
+            Path ownedTree=managedRoot.resolve(handle),manifestPath=metadataRoot.resolve(handle+".json");
+            assertTrue(Files.isDirectory(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            long activeTreeBytes=regularFileBytes(ownedTree);
+            assertTrue(activeTreeBytes>0,"The active managed source tree must contain the accepted fixture bytes");
+            assertEquals(1,countMatchingFiles(managedRoot,"*"),"Only the accepted Job's managed tree may exist");
+            assertEquals(1,countMatchingFiles(metadataRoot,"*.json"),"Only the accepted Job's ownership manifest may exist");
+            JsonNode manifest=ServerRuntime.JSON.readTree(Files.readAllBytes(manifestPath));
+            assertEquals("OWNED",manifest.path("state").asText(),manifest.toString());
+            assertEquals(sourceDigest,manifest.path("sourceDigest").asText(),"H2 binding and manifest digest must match");
+            assertEquals(binding.path("filePlansSha256").asText(),manifest.path("filePlansSha256").asText());
+            assertEquals(binding.path("filePlansSize").asLong(),manifest.path("filePlansSize").asLong());
+            Thread.sleep(100);
+            assertEquals(activeTreeBytes,regularFileBytes(ownedTree),
+                    "The protected Worker must read, not mutate, the accepted source tree");
+            assertTrue(active.workerPid()!=null&&active.workerPid()>0,
+                    "The running packaged Job must carry the real Worker process identity: "+active);
+            assertNotNull(active.workerStartTime(),"The active Worker PID must be bound to a persisted process start time");
+            assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"),"Managed RUN must not create an old source ZIP");
+            assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"),"Managed RUN must not create an old source lease");
+            assertSourceStateEquals(oldStorageBefore,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Managed admission must not create legacy source stores before Worker completion");
+            assertTrue(ProcessHandle.of(active.workerPid()).map(ProcessHandle::isAlive).orElse(false),
+                    "The Worker must still be alive while the live Package is edited");
+            Path stagedSimpleTemplate=ownedTree.resolve("package/templates/SIMPLE/template.yaml");
+            assertEquals(initialSimpleTemplate,Files.readString(stagedSimpleTemplate));
+            String updatedMessage="packaged-managed-run-after-live-edit";
+            String updatedSimpleTemplate=initialSimpleTemplate.replace("packaged-managed-run-ok",updatedMessage);
+            assertNotEquals(initialSimpleTemplate,updatedSimpleTemplate);
+            Files.writeString(simpleTemplate,updatedSimpleTemplate);
+            assertTrue(ProcessHandle.of(active.workerPid()).map(ProcessHandle::isAlive).orElse(false),
+                    "The accepted Worker must remain alive across the live Package edit");
+            assertEquals(initialSimpleTemplate,Files.readString(stagedSimpleTemplate),
+                    "A live Package edit after admission must not alter the active Job's protected source");
+            Map<String,String> storageAfterLiveEdit=sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history")));
+            String liveTemplateKey=allowed.toAbsolutePath().normalize()+"/managed/templates/SIMPLE/template.yaml";
+            assertTrue(oldStorageBefore.containsKey(liveTemplateKey),"The live fixture must be present in the source-state baseline");
+            assertNotNull(storageAfterLiveEdit.get(liveTemplateKey),"The edited live template must remain registered in the source inventory");
+            Map<String,String> expectedStorageAfterLiveEdit=new java.util.TreeMap<>(oldStorageBefore);
+            expectedStorageAfterLiveEdit.put(liveTemplateKey,storageAfterLiveEdit.get(liveTemplateKey));
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,storageAfterLiveEdit,
+                    "The intentional live template edit must be the only change in the source/storage inventory");
+
+            JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
+            assertEquals("PASS",terminal.path("status").asText(),getJson(port,api+"/jobs/"+jobId+"/result",auth).toString());
+            JsonNode archive=awaitArchive(port,api,jobId,auth);
+            assertTrue(archive.path("archiveStatus").asText().equals("READY"),archive.toString());
+            String output=readArchiveEntryText(port,api+"/jobs/"+jobId+"/artifacts/archive.zip",auth,"case.log");
+            assertNotNull(output);assertTrue(output.contains("packaged-managed-run-ok"),output);
+
+            ManagedRunRow released=null;long releaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            do {
+                released=managedRunRow(tomcat,jobId);
+                if(released!=null&&released.released()&&"WORKER_RESULT".equals(released.releaseReason())
+                        &&!Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        &&!Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                Thread.sleep(20);
+            } while(System.nanoTime()<releaseDeadline);
+            assertNotNull(released);assertTrue(released.released(),"H2 must retain the durable release receipt: "+released);
+            assertEquals("PASS",released.status());assertEquals(0,released.exitCode());
+            assertEquals("WORKER_RESULT",released.releaseReason());
+            assertEquals(active.workerPid(),released.workerPid(),"The durable release must retain the Worker PID identity");
+            assertEquals(active.workerStartTime(),released.workerStartTime(),"The durable release must retain the Worker start identity");
+            assertFalse(Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertFalse(Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/staging"),"*"));
+            assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
+            assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
+            assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "A new managed RUN must not write old Package/Config revisions, source archives, leases, or history");
+
+            JsonNode refreshedDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,definition,201);
+            assertEquals("validated",refreshedDraft.path("liveSourceApproval").path("status").asText(),refreshedDraft.toString());
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Managed Validate must not publish the live edit into legacy source storage");
+            JsonNode refreshedAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
+                    Map.of("packageId","managed","draftId",refreshedDraft.path("draftId").asText()),202);
+            String refreshedJobId=refreshedAccepted.path("jobId").asText();
+            ManagedRunRow refreshedActive=null;long refreshedActiveDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,refreshedJobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null
+                        &&row.workerPid()>0&&!row.released()) {refreshedActive=row;break;}
+                Thread.sleep(10);
+            } while(System.nanoTime()<refreshedActiveDeadline);
+            assertNotNull(refreshedActive,"A fresh Validate after the live edit must admit a new managed RUN");
+            JsonNode refreshedBinding=refreshedActive.requestSummary().path("sourceSnapshotOwnership");
+            assertNotEquals(sourceDigest,refreshedBinding.path("sourceDigest").asText(),
+                    "A new Job must bind to the updated live source digest");
+            String refreshedHandle=refreshedBinding.path("handle").asText();
+            Path refreshedTree=managedRoot.resolve(refreshedHandle),refreshedManifest=metadataRoot.resolve(refreshedHandle+".json");
+            assertEquals(updatedSimpleTemplate,Files.readString(refreshedTree.resolve("package/templates/SIMPLE/template.yaml")));
+            assertEquals(1,countMatchingFiles(managedRoot,"*"));assertEquals(1,countMatchingFiles(metadataRoot,"*.json"));
+            JsonNode refreshedTerminal=awaitTerminalJobStatus(port,api+"/jobs/"+refreshedJobId,auth);
+            assertEquals("PASS",refreshedTerminal.path("status").asText(),refreshedTerminal.toString());
+            awaitArchive(port,api,refreshedJobId,auth);
+            String refreshedOutput=readArchiveEntryText(port,api+"/jobs/"+refreshedJobId+"/artifacts/archive.zip",auth,"case.log");
+            assertNotNull(refreshedOutput);assertTrue(refreshedOutput.contains(updatedMessage),refreshedOutput);
+            ManagedRunRow refreshedReleased=null;long refreshedReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            do {
+                refreshedReleased=managedRunRow(tomcat,refreshedJobId);
+                if(refreshedReleased!=null&&refreshedReleased.released()
+                        &&"WORKER_RESULT".equals(refreshedReleased.releaseReason())
+                        &&!Files.exists(refreshedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        &&!Files.exists(refreshedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                Thread.sleep(20);
+            } while(System.nanoTime()<refreshedReleaseDeadline);
+            assertNotNull(refreshedReleased);assertEquals("PASS",refreshedReleased.status());
+            assertEquals("WORKER_RESULT",refreshedReleased.releaseReason());
+            assertFalse(Files.exists(refreshedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertFalse(Files.exists(refreshedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "The second managed RUN must not add legacy source-store writes after Validate");
+
+            JsonNode cancelDefinition=ServerRuntime.JSON.readTree("""
+                    {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
+                     "environment":"SIT","selection":{"caseIds":["cases.default.C2"]},"options":{"debug":false}}
+                    """);
+            JsonNode cancelDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,cancelDefinition,201);
+            assertEquals("validated",cancelDraft.path("liveSourceApproval").path("status").asText(),cancelDraft.toString());
+            JsonNode cancelAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
+                    Map.of("packageId","managed","draftId",cancelDraft.path("draftId").asText()),202);
+            String cancelledJobId=cancelAccepted.path("jobId").asText();
+            assertTrue(cancelledJobId.matches("J[A-F0-9]{16}"),cancelAccepted.toString());
+            ManagedRunRow cancelActive=null;
+            long cancelActiveDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            do {
+                ManagedRunRow row=managedRunRow(tomcat,cancelledJobId);
+                if(row!=null&&"RUNNING".equals(row.status())&&row.workerPid()!=null
+                        &&row.workerPid()>0&&!row.released()) {cancelActive=row;break;}
+                Thread.sleep(10);
+            } while(System.nanoTime()<cancelActiveDeadline);
+            assertNotNull(cancelActive,"The cancellable managed RUN must own its source while the Worker is active");
+            JsonNode cancelBinding=cancelActive.requestSummary().path("sourceSnapshotOwnership");
+            String cancelHandle=cancelBinding.path("handle").asText();
+            Path cancelledTree=managedRoot.resolve(cancelHandle),cancelManifest=metadataRoot.resolve(cancelHandle+".json");
+            assertTrue(Files.isDirectory(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertEquals(1,countMatchingFiles(managedRoot,"*"));
+            assertEquals(1,countMatchingFiles(metadataRoot,"*.json"));
+            JsonNode cancelManifestJson=ServerRuntime.JSON.readTree(Files.readAllBytes(cancelManifest));
+            assertEquals("OWNED",cancelManifestJson.path("state").asText(),cancelManifestJson.toString());
+            assertEquals(cancelBinding.path("sourceDigest").asText(),cancelManifestJson.path("sourceDigest").asText());
+            assertEquals(cancelBinding.path("filePlansSha256").asText(),cancelManifestJson.path("filePlansSha256").asText());
+            assertEquals(cancelBinding.path("filePlansSize").asLong(),cancelManifestJson.path("filePlansSize").asLong());
+            ProcessHandle toolDescendant=awaitManagedToolDescendant(cancelActive.workerPid(),"/sleep",
+                    System.nanoTime()+TimeUnit.SECONDS.toNanos(5));
+            assertNotNull(toolDescendant,
+                    "The running packaged Worker must expose its synthetic /usr/bin/sleep tool descendant");
+            long toolDescendantPid=toolDescendant.pid();
+            var toolDescendantStart=toolDescendant.info().startInstant().orElseThrow(
+                    ()->new AssertionError("The synthetic tool process must have a verifiable start identity"));
+            JsonNode cancellation=apiJsonResponse(port,"DELETE",api+"/jobs/"+cancelledJobId,auth,origin,null,200);
+            assertEquals("CANCELLED",cancellation.path("status").asText(),cancellation.toString());
+            JsonNode cancelledTerminal=awaitTerminalJobStatus(port,api+"/jobs/"+cancelledJobId,auth);
+            assertEquals("CANCELLED",cancelledTerminal.path("status").asText(),cancelledTerminal.toString());
+            assertEquals("CANCELLED",getJson(port,api+"/jobs/"+cancelledJobId+"/result",auth)
+                    .path("job").path("status").asText());
+            awaitArchive(port,api,cancelledJobId,auth);
+            ManagedRunRow cancelReleased=null;long cancelReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            do {
+                cancelReleased=managedRunRow(tomcat,cancelledJobId);
+                if(cancelReleased!=null&&cancelReleased.released()
+                        &&"WORKER_TERMINATED".equals(cancelReleased.releaseReason())
+                        &&!Files.exists(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        &&!Files.exists(cancelManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                Thread.sleep(20);
+            } while(System.nanoTime()<cancelReleaseDeadline);
+            assertNotNull(cancelReleased,"A running cancellation must retain its exact durable release receipt");
+            assertEquals("CANCELLED",cancelReleased.status());
+            assertEquals("WORKER_TERMINATED",cancelReleased.releaseReason());
+            assertEquals(cancelActive.workerPid(),cancelReleased.workerPid());
+            assertEquals(cancelActive.workerStartTime(),cancelReleased.workerStartTime());
+            assertFalse(ProcessHandle.of(cancelActive.workerPid()).map(ProcessHandle::isAlive).orElse(false),
+                    "The cancelled Worker process must have exited before source release");
+            assertFalse(sameLiveProcess(toolDescendantPid,toolDescendantStart),
+                    "The observed synthetic tool descendant must exit before source ownership is released");
+            assertFalse(Files.exists(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertFalse(Files.exists(cancelManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertEquals(0,countMatchingFiles(data.resolve("managed-sources/staging"),"*"));
+            assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
+            assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
+            assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "A cancelled managed RUN must not write old Package/Config revisions, source archives, leases, or history");
+
+            JsonNode failDefinition=ServerRuntime.JSON.readTree("""
+                    {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"managed",
+                     "environment":"SIT","selection":{"caseIds":["cases.default.C3"]},"options":{"debug":false}}
+                    """);
+            JsonNode failDraft=apiJsonResponse(port,"POST",api+"/drafts/run",auth,origin,failDefinition,201);
+            assertEquals("validated",failDraft.path("liveSourceApproval").path("status").asText(),failDraft.toString());
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "FAIL Validate must not create legacy Package/Config storage");
+            JsonNode failAccepted=apiJsonResponse(port,"POST",api+"/jobs/run",auth,origin,
+                    Map.of("packageId","managed","draftId",failDraft.path("draftId").asText()),202);
+            String failedJobId=failAccepted.path("jobId").asText();
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Managed FAIL admission must not create legacy Package/Config storage");
+            JsonNode failedTerminal=awaitTerminalJobStatus(port,api+"/jobs/"+failedJobId,auth);
+            assertEquals("FAIL",failedTerminal.path("status").asText(),failedTerminal.toString());
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "The terminal FAIL status lookup must not create legacy Package/Config storage");
+            JsonNode failedResult=getJson(port,api+"/jobs/"+failedJobId+"/result",auth);
+            assertEquals("FAIL",failedResult.path("job").path("status").asText(),failedResult.toString());
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Reading a terminal managed FAIL result must not create legacy Package/Config storage");
+            awaitArchive(port,api,failedJobId,auth);
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "Reading a terminal managed FAIL archive must not create legacy Package/Config storage");
+            JsonNode failRequestSummary=null;ManagedRunRow failedReleased=null;
+            Path failedTree=null,failedManifest=null;
+            long failReleaseDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            do {
+                failedReleased=managedRunRow(tomcat,failedJobId);
+                if(failedReleased!=null&&failedReleased.released()
+                        &&"WORKER_RESULT".equals(failedReleased.releaseReason())) {
+                    failRequestSummary=failedReleased.requestSummary();
+                    String failedHandle=failRequestSummary.path("sourceSnapshotOwnership").path("handle").asText();
+                    failedTree=managedRoot.resolve(failedHandle);failedManifest=metadataRoot.resolve(failedHandle+".json");
+                    if(!Files.exists(failedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            &&!Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS))break;
+                }
+                Thread.sleep(20);
+            } while(System.nanoTime()<failReleaseDeadline);
+            assertNotNull(failRequestSummary,"A failed managed RUN must have a durable terminal release receipt");
+            assertEquals("FAIL",failedReleased.status());assertEquals("WORKER_RESULT",failedReleased.releaseReason());
+            assertNotNull(failedReleased.exitCode());assertNotEquals(0,failedReleased.exitCode());
+            assertFalse(Files.exists(failedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "The durable failure receipt must be followed by terminal source cleanup");
+            assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "The durable failure receipt must be followed by ownership metadata cleanup");
+            assertEquals(0,countMatchingFiles(managedRoot,"*"));assertEquals(0,countMatchingFiles(metadataRoot,"*.json"));
+            assertEquals(oldZipCount,countMatchingFiles(snapshots,"*.zip"));
+            assertEquals(oldLeaseCount,countMatchingFiles(leases,"*.json"));
+            assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                    data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                    data.resolve("package-source-history"))),
+                    "A failed managed RUN must not write old Package/Config revisions, source archives, leases, or history");
+
+            tomcat.stop();tomcat.destroy();tomcat=null;
+            Tomcat restarted=startManagedWar(war,users);
+            try {
+                int restartedPort=restarted.getConnector().getLocalPort();String restartedApi="/tools/att/api/v1";
+                assertEquals("PASS",getJson(restartedPort,restartedApi+"/jobs/"+jobId,auth).path("status").asText());
+                assertEquals("PASS",getJson(restartedPort,restartedApi+"/jobs/"+refreshedJobId,auth).path("status").asText());
+                ManagedRunRow afterRestart=managedRunRow(restarted,jobId);
+                assertNotNull(afterRestart);assertTrue(afterRestart.released());
+                assertEquals("WORKER_RESULT",afterRestart.releaseReason());
+                assertEquals(active.workerPid(),afterRestart.workerPid());
+                assertEquals(active.workerStartTime(),afterRestart.workerStartTime());
+                ManagedRunRow refreshedAfterRestart=managedRunRow(restarted,refreshedJobId);
+                assertNotNull(refreshedAfterRestart);assertTrue(refreshedAfterRestart.released());
+                assertEquals("PASS",refreshedAfterRestart.status());
+                assertEquals("WORKER_RESULT",refreshedAfterRestart.releaseReason());
+                assertEquals(refreshedActive.workerPid(),refreshedAfterRestart.workerPid());
+                assertEquals(refreshedActive.workerStartTime(),refreshedAfterRestart.workerStartTime());
+                assertEquals("CANCELLED",getJson(restartedPort,restartedApi+"/jobs/"+cancelledJobId,auth)
+                        .path("status").asText());
+                ManagedRunRow cancelledAfterRestart=managedRunRow(restarted,cancelledJobId);
+                assertNotNull(cancelledAfterRestart);assertTrue(cancelledAfterRestart.released());
+                assertEquals("WORKER_TERMINATED",cancelledAfterRestart.releaseReason());
+                assertEquals(cancelActive.workerPid(),cancelledAfterRestart.workerPid());
+                assertEquals(cancelActive.workerStartTime(),cancelledAfterRestart.workerStartTime());
+                assertFalse(Files.exists(cancelledTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.exists(cancelManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertEquals("FAIL",getJson(restartedPort,restartedApi+"/jobs/"+failedJobId,auth).path("status").asText());
+                ManagedRunRow failedAfterRestart=managedRunRow(restarted,failedJobId);
+                assertNotNull(failedAfterRestart);assertTrue(failedAfterRestart.released());
+                assertEquals("FAIL",failedAfterRestart.status());assertEquals("WORKER_RESULT",failedAfterRestart.releaseReason());
+                assertEquals(failedReleased.workerPid(),failedAfterRestart.workerPid());
+                assertEquals(failedReleased.workerStartTime(),failedAfterRestart.workerStartTime());
+                assertFalse(Files.exists(failedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.exists(failedManifest,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.exists(ownedTree,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.exists(manifestPath,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertSourceStateEquals(expectedStorageAfterLiveEdit,sourceState(List.of(allowed,home.resolve("config"),
+                        data.resolve("source-transactions"),data.resolve("job-source-closures"),
+                        data.resolve("package-source-history"))),
+                        "Terminal managed Job restart must not alter legacy source storage");
+            } finally {restarted.stop();restarted.destroy();}
+        } finally {
+            if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
+            if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+            if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
+        }
+    }
+
+    private static ManagedRunRow managedRunRow(Tomcat tomcat,String jobId) throws Exception {
+        // Observe the WAR's own JobStore connection/driver. Opening the same file through
+        // Failsafe's parent classloader creates a second H2 engine and collides on MVStore's lock.
+        org.apache.catalina.Container child=tomcat.getHost().findChild("/tools/att");
+        if(!(child instanceof org.apache.catalina.Context context))
+            throw new IllegalStateException("Packaged ATT context is unavailable for the H2 observer");
+        Object runtime=context.getServletContext().getAttribute(ServerBootstrap.RUNTIME);
+        if(runtime==null)throw new IllegalStateException("Packaged ATT runtime is unavailable for the H2 observer");
+        var storeField=runtime.getClass().getDeclaredField("store");storeField.setAccessible(true);
+        Object store=storeField.get(runtime);
+        var connect=store.getClass().getDeclaredMethod("connect");connect.setAccessible(true);
+        try(var connection=(java.sql.Connection)connect.invoke(store);
+            var query=connection.prepareStatement("SELECT status,exit_code,worker_pid,worker_start_time,managed_source_released,managed_source_release_reason,request_summary FROM jobs WHERE job_id=?")) {
+            query.setString(1,jobId);
+            try(var rows=query.executeQuery()) {
+                if(!rows.next())return null;
+                int exit=rows.getInt(2);Integer exitCode=rows.wasNull()?null:exit;
+                long pid=rows.getLong(3);Long workerPid=rows.wasNull()?null:pid;
+                return new ManagedRunRow(rows.getString(1),exitCode,workerPid,rows.getString(4),
+                        rows.getBoolean(5),rows.getString(6),ServerRuntime.JSON.readTree(rows.getString(7)));
+            }
+        }
+    }
+
+    @Test void packagedWarH2ObserverUsesRuntimeOwnedConnection() throws Exception {
+        Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
+        Path home=createScheduledLocalRuntime();Files.createDirectories(home.resolve("config"));
+        Path runtimeConfig=Files.writeString(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                        +"templates: {root: templates}\ntestcase: {root: testcase}\n");
+        Path data=Files.createDirectories(temp.resolve("h2-observer-data"));
+        Path packages=Files.createDirectories(temp.resolve("h2-observer-packages"));
+        Path config=Files.writeString(temp.resolve("h2-observer-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(data)
+                        +"\n  authenticationRequired: true\nworkers: {maxConcurrent: 1, queuedLimit: 1, heapMaxMb: 128}\n"
+                        +"packages:\n  allowedRoots: ["+yaml(packages)+"]\n  entries: {}\n");
+        Path users=Files.writeString(temp.resolve("h2-observer-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",config.toString());System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            var context=(org.apache.catalina.Context)tomcat.getHost().findChild("/tools/att");
+            assertNotNull(context);assertTrue(context.getState().isAvailable());
+            assertNull(managedRunRow(tomcat,"J0000000000000000"),
+                    "The observer must query the live WAR H2 engine without opening a competing MVStore file owner");
+        } finally {
+            if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
+            if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+            if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
+        }
+    }
+
+    private static Map<String,String> sourceState(List<Path> roots) throws Exception {
+        Map<String,String> state=new java.util.TreeMap<>();
+        for(Path root:roots) {
+            String label=root.toAbsolutePath().normalize().toString();
+            if(!Files.exists(root,java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                state.put(label,"MISSING");continue;
+            }
+            try(var paths=Files.walk(root)) {
+                for(Path path:(Iterable<Path>)paths.sorted()::iterator) {
+                    var attrs=Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes.class,
+                            java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                    String relative=root.equals(path)?".":root.relativize(path).toString().replace('\\','/');
+                    String mode;
+                    try {mode=java.nio.file.attribute.PosixFilePermissions.toString(
+                            Files.getPosixFilePermissions(path,java.nio.file.LinkOption.NOFOLLOW_LINKS));}
+                    catch(UnsupportedOperationException unsupported){mode="unsupported";}
+                    String value=attrs.isSymbolicLink()?"LINK|"+mode+"|"+Files.readSymbolicLink(path)
+                            :attrs.isDirectory()?"DIR|"+mode
+                            :attrs.isRegularFile()?"FILE|"+mode+"|"+attrs.size()+"|"+sha256(Files.readAllBytes(path))
+                            :"OTHER|"+mode;
+                    state.put(label+"/"+relative,value);
+                }
+            }
+        }
+        return state;
+    }
+
+    private static void assertSourceStateEquals(Map<String,String> expected,Map<String,String> actual,String message) {
+        Set<String> paths=new java.util.TreeSet<>();paths.addAll(expected.keySet());paths.addAll(actual.keySet());
+        List<String> changes=paths.stream().filter(path->!java.util.Objects.equals(expected.get(path),actual.get(path)))
+                .map(path->path+": "+expected.get(path)+" -> "+actual.get(path)).toList();
+        assertTrue(changes.isEmpty(),()->message+"; changed entries: "+changes);
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+    private static JsonNode sourceLeaseForOwner(Path leasesDirectory,String expectedOwner) throws Exception {
+        if(!Files.isDirectory(leasesDirectory))return null;
+        try(var files=Files.newDirectoryStream(leasesDirectory,"*.json")) {
+            for(Path file:files) {
+                JsonNode lease=ServerRuntime.JSON.readTree(Files.readString(file));
+                JsonNode owners=lease.path("owners");
+                if(owners.isArray())for(JsonNode owner:owners)
+                    if(expectedOwner.equals(owner.asText()))return lease;
+            }
+        }
+        return null;
+    }
+
+
+    private static long countMatchingFiles(Path directory,String glob) throws Exception {
+        if(!Files.isDirectory(directory))return 0;
+        try(var entries=Files.newDirectoryStream(directory,glob)) {
+            long count=0;for(Path ignored:entries)count++;
+            return count;
+        }
+    }
+
+    private static long regularFileBytes(Path root) throws Exception {
+        long total=0;
+        try(var paths=Files.walk(root)) {
+            for(Path path:(Iterable<Path>)paths::iterator) {
+                var attrs=Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes.class,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                if(attrs.isRegularFile())total=Math.addExact(total,attrs.size());
+            }
+        }
+        return total;
+    }
+
+    private static ProcessHandle awaitManagedToolDescendant(long workerPid,String commandSuffix,long deadlineNanos)
+            throws Exception {
+        do {
+            ProcessHandle worker=ProcessHandle.of(workerPid).orElse(null);
+            if(worker!=null)try(var descendants=worker.descendants()) {
+                ProcessHandle tool=descendants.filter(ProcessHandle::isAlive)
+                        .filter(handle->handle.info().command().map(command->command.endsWith(commandSuffix)).orElse(false))
+                        .findFirst().orElse(null);
+                if(tool!=null)return tool;
+            }
+            Thread.sleep(10);
+        } while(System.nanoTime()<deadlineNanos);
+        return null;
+    }
+
+    private static boolean sameLiveProcess(long pid,java.time.Instant start) {
+        ProcessHandle process=ProcessHandle.of(pid).orElse(null);
+        if(process==null||!process.isAlive())return false;
+        java.time.Instant currentStart=process.info().startInstant().orElse(null);
+        return currentStart==null||start.equals(currentStart);
+    }
+
+    private Tomcat startManagedWar(Path war,Path users) throws Exception {
+        Tomcat tomcat=new Tomcat();tomcat.setBaseDir(temp.resolve("managed-war-tomcat-"+System.nanoTime()).toString());
+        tomcat.setPort(0);tomcat.getConnector().setProperty("address","127.0.0.1");
+        MemoryRealm realm=new MemoryRealm();realm.setPathname(users.toString());tomcat.getEngine().setRealm(realm);
+        ((StandardHost)tomcat.getHost()).setUnpackWARs(false);tomcat.addWebapp("/tools/att",war.toString());tomcat.start();
+        return tomcat;
     }
 
     private static void assertFileCallSite(JsonNode provenance,String canonicalPath,String callerPath) {
@@ -713,14 +1583,21 @@ class ServerWarUiIT {
                 }
                 try(var archive=new java.util.zip.ZipFile(zip.toFile())) {
                     for(JsonNode entry:manifest.path("entries")) {
-                        String logical=entry.path("path").asText();byte[] published;
+                        String logical=entry.path("path").asText();String extension=logical.substring(logical.lastIndexOf('.')+1).toLowerCase(java.util.Locale.ROOT);byte[] published;
                         try(var in=archive.getInputStream(archive.getEntry(logical))){published=in.readAllBytes();}
                         if(previewPaths.contains(logical)) {
                             HttpURLConnection preview=open(port,api+"/jobs/"+id+"/artifacts/view/"+encodeEntry(logical),peer);
                             try {
                                 assertEquals(200,preview.getResponseCode(),logical);assertTrue(preview.getHeaderField("Cache-Control").contains("no-store"));
                                 assertFalse(preview.getHeaderField("Content-Disposition").contains("attachment"));
-                                try(var in=preview.getInputStream()){assertArrayEquals(published,in.readAllBytes(),logical);}
+                                byte[] viewed;
+                                try(var in=preview.getInputStream()){viewed=in.readAllBytes();}
+                                Set<String> projectedTextExtensions=Set.of(
+                                        "txt","log","json","yaml","yml","xml","html","htm","css","csv","md");
+                                if(projectedTextExtensions.contains(extension)) {
+                                    String previewText=new String(viewed,java.nio.charset.StandardCharsets.UTF_8);
+                                    assertFalse(previewText.contains(pkg.toString()),logical+" exposed the Package root");
+                                } else assertArrayEquals(published,viewed,logical);
                                 if(entry.path("report").asBoolean())assertTrue(preview.getHeaderField("Content-Security-Policy").contains("sandbox allow-scripts"));
                                 else assertTrue(preview.getHeaderField("Content-Security-Policy").contains("sandbox; default-src 'none'"));
                                 assertTrue(preview.getHeaderField("Content-Security-Policy").contains("frame-ancestors 'self'"));
@@ -730,6 +1607,13 @@ class ServerWarUiIT {
                         Files.createDirectories(target.getParent());Files.write(target,published);
                     }
                 }
+                HttpURLConnection archiveAfterPreview=open(port,archiveRoute,peer);
+                try {
+                    assertEquals(200,archiveAfterPreview.getResponseCode());
+                    try(var in=archiveAfterPreview.getInputStream()) {
+                        assertArrayEquals(bytes,in.readAllBytes(),"Viewing projected entries must not rewrite the verified archive");
+                    }
+                } finally {archiveAfterPreview.disconnect();}
                 for(JsonNode report:index.path("primaryReports")) {
                     Path html=extracted.resolve(report.path("path").asText());
                     for(var link:org.jsoup.Jsoup.parse(Files.readString(html)).select("a[href]")) {
@@ -795,7 +1679,15 @@ class ServerWarUiIT {
                 var storeField=deployedRuntime.getClass().getDeclaredField("store");storeField.setAccessible(true);Object deployedStore=storeField.get(deployedRuntime);
                 var claim=deployedStore.getClass().getDeclaredMethod("claimRequestedDeletion",String.class,long.class);claim.setAccessible(true);assertEquals(true,claim.invoke(deployedStore,id,Long.MAX_VALUE));
                 assertEquals("ALREADY_CLAIMED",apiJsonResponse(port,"POST",api+"/jobs/"+id+"/delete",peer,origin,Map.of("requested",false),409).path("outcome").asText());
-                var reconcile=deployedRuntime.getClass().getDeclaredMethod("reconcileDeletingJobs");reconcile.setAccessible(true);assertEquals(true,reconcile.invoke(deployedRuntime));
+                var reconcile=deployedRuntime.getClass().getDeclaredMethod("reconcileDeletingJobs");reconcile.setAccessible(true);
+                long reconcileDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);boolean reconciled=false;
+                do {
+                    reconciled=Boolean.TRUE.equals(reconcile.invoke(deployedRuntime));
+                    if(reconciled)break;
+                    Thread.sleep(20);
+                } while(System.nanoTime()<reconcileDeadline);
+                assertTrue(reconciled,"Claimed deletion must finish after transient archive/worker fences clear; directoryExists="
+                        +Files.exists(temp.resolve("data/jobs").resolve(id)));
                 assertEquals("ALREADY_UNAVAILABLE",apiJsonResponse(port,"POST",api+"/jobs/"+id+"/delete",peer,origin,Map.of("confirm",true),200).path("outcome").asText());
                 for(String suffix:List.of("","/result","/events","/artifacts","/artifacts/archive.zip"))assertEquals(404,get(port,api+"/jobs/"+id+suffix,auth));
                 assertFalse(Files.exists(temp.resolve("data/jobs").resolve(id)));
@@ -834,8 +1726,44 @@ class ServerWarUiIT {
         return null;
     }
 
+    private static void assertStudioAssets(int port, String auth) throws Exception {
+        String index = getText(port, "/tools/att/ui/index.html", auth);
+        assertTrue(index.contains("id=\"root\""), "The active page must mount the React application.");
+        assertFalse(index.contains("app.js"), "The active page must not load the legacy DOM-mutating script.");
+        assertFalse(index.contains("legacy.html"), "The rollback page must not be part of the active entry.");
+        String script = findAsset(index, "src");
+        String scriptBody = getText(port, "/tools/att/ui/" + script.replaceFirst("^\\./", ""), auth);
+        boolean contextRelativeApi = scriptBody.contains("../api/v1/");
+        for (var module : org.jsoup.Jsoup.parse(index).select("link[rel=modulepreload][href$=.js]")) {
+            String modulePath = module.attr("href").replaceFirst("^\\./", "");
+            contextRelativeApi |= getText(port, "/tools/att/ui/" + modulePath, auth).contains("../api/v1/");
+        }
+        assertTrue(contextRelativeApi, "The active entry or its preloaded module must resolve API URLs below the non-root context path.");
+        assertTrue(scriptBody.contains("Server managed") && scriptBody.contains("not exposed by API"),
+                "The shell must not imply a principal that the API does not expose.");
+        var stylesheets = org.jsoup.Jsoup.parse(index).select("link[rel=stylesheet][href$=.css]");
+        assertFalse(stylesheets.isEmpty(), "The active Vite entry must reference a generated stylesheet.");
+        boolean sharedTokens = false;
+        for (var stylesheet : stylesheets) {
+            String stylePath = stylesheet.attr("href").replaceFirst("^\\./", "");
+            String styleBody = getText(port, "/tools/att/ui/" + stylePath, auth);
+            sharedTokens |= styleBody.contains("--att-color-primary") && styleBody.contains("--att-focus-ring");
+        }
+        assertTrue(sharedTokens,
+                "The generated stylesheet must include the shared design tokens.");
+    }
+
+    @Test
+    void packagedWarReadOnlyStudioAssets() throws Exception {
+        verifyPackagedStudio(true);
+    }
+
     @Test
     void packagedWarServesAuthenticatedUiAssetsUnderNonRootContext() throws Exception {
+        verifyPackagedStudio(false);
+    }
+
+    private void verifyPackagedStudio(boolean assetsOnly) throws Exception {
         Path war = Path.of(System.getProperty("att.server.war"));
         assertTrue(Files.isRegularFile(war), "Packaged server WAR must exist: " + war);
         Path localHome = createScheduledLocalRuntime();
@@ -894,6 +1822,11 @@ class ServerWarUiIT {
             assertEquals(401, get(port, "/tools/att/ui/index.html", null));
             String auth = "Basic " + Base64.getEncoder().encodeToString(
                     "att:secret".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            if (assetsOnly) {
+                assertJobDeepLink(port, auth);
+                assertStudioAssets(port, auth);
+                return;
+            }
             assertSharedConfiguration(port,"/tools/att/api/v1",auth);
             String scheduleAdminAuth = "Basic " + Base64.getEncoder().encodeToString(
                     "schedule-admin:secret".getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -952,30 +1885,7 @@ class ServerWarUiIT {
                     "cross-origin deletes must be rejected before schedule lookup");
             assertJobDeepLink(port, auth);
 
-            String index = getText(port, "/tools/att/ui/index.html", auth);
-            assertTrue(index.contains("id=\"root\""), "The active page must mount the React application.");
-            assertFalse(index.contains("app.js"), "The active page must not load the legacy DOM-mutating script.");
-            assertFalse(index.contains("legacy.html"), "The rollback page must not be part of the active entry.");
-            String script = findAsset(index, "src");
-            String scriptBody = getText(port, "/tools/att/ui/" + script.replaceFirst("^\\./", ""), auth);
-            boolean contextRelativeApi = scriptBody.contains("../api/v1/");
-            for (var module : org.jsoup.Jsoup.parse(index).select("link[rel=modulepreload][href$=.js]")) {
-                String modulePath = module.attr("href").replaceFirst("^\\./", "");
-                contextRelativeApi |= getText(port, "/tools/att/ui/" + modulePath, auth).contains("../api/v1/");
-            }
-            assertTrue(contextRelativeApi, "The active entry or its preloaded module must resolve API URLs below the non-root context path.");
-            assertTrue(scriptBody.contains("Server managed") && scriptBody.contains("not exposed by API"),
-                    "The shell must not imply a principal that the API does not expose.");
-            var stylesheets = org.jsoup.Jsoup.parse(index).select("link[rel=stylesheet][href$=.css]");
-            assertFalse(stylesheets.isEmpty(), "The active Vite entry must reference a generated stylesheet.");
-            boolean sharedTokens = false;
-            for (var stylesheet : stylesheets) {
-                String stylePath = stylesheet.attr("href").replaceFirst("^\\./", "");
-                String styleBody = getText(port, "/tools/att/ui/" + stylePath, auth);
-                sharedTokens |= styleBody.contains("--att-color-primary") && styleBody.contains("--att-focus-ring");
-            }
-            assertTrue(sharedTokens,
-                    "The generated stylesheet must include the shared design tokens.");
+            assertStudioAssets(port, auth);
             for (String asset : new String[]{"legacy.html", "app.js", "app-shell.js", "app.css"}) {
                 HttpURLConnection connection = open(port, "/tools/att/ui/" + asset, auth);
                 try {

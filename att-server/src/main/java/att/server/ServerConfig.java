@@ -34,11 +34,9 @@ public final class ServerConfig {
     public final int maxRequestBytes, maxEventsPerJob, maxArtifacts;
     public final long maxEventJournalBytes, maxEventJournalMemoryBytes;
     public final boolean authenticationRequired;
-    public final boolean centralConfigurationEditingEnabled;
     public final String authMode;
     public final Security security;
     public final Map<String, Path> packages;
-    public final Map<String, List<String>> packageEditors;
     public final List<Path> allowedRoots;
     public final List<Path> workerLibraryDirs;
     public final Inspection inspection;
@@ -50,29 +48,27 @@ public final class ServerConfig {
     public final LiveOutput liveOutput;
     public final ArchiveCompression archiveCompression;
     public final ExecutionPool executionPool;
+    public final ManagedSourceDispatch managedSourceDispatch;
     final PackageConfigurationPolicy packageConfiguration;
 
     private ServerConfig(Path sourceFile, Path dataDir, Path runtimeConfigPath, Path javaExecutable, int maxConcurrent, int queuedLimit,
                          int maxConcurrentLoad, int gracefulStopMs, int jobRetentionDays,
                          int workerHeapInitialMb, int workerHeapMaxMb, int maxRequestBytes,
                          int maxEventsPerJob, long maxEventJournalBytes, int maxArtifacts, boolean authenticationRequired,
-                         boolean centralConfigurationEditingEnabled, String authMode, Security security, Map<String, Path> packages,
-                         Map<String,List<String>> packageEditors,List<Path> allowedRoots, List<Path> workerLibraryDirs, Inspection inspection,
+                         String authMode, Security security, Map<String, Path> packages,
+                         List<Path> allowedRoots, List<Path> workerLibraryDirs, Inspection inspection,
                          ValidationRecords validationRecords, InlineLoad inlineLoad, Scheduling scheduling, Authorization authorization,
                          JobStorage jobStorage, LiveOutput liveOutput, ArchiveCompression archiveCompression, ExecutionPool executionPool,
-                         PackageConfigurationPolicy packageConfiguration, String sourceDigest, Map<?,?> sourceDocument) {
+                         PackageConfigurationPolicy packageConfiguration, ManagedSourceDispatch managedSourceDispatch, String sourceDigest, Map<?,?> sourceDocument) {
         this.sourceFile=sourceFile;this.dataDir=dataDir; this.runtimeConfigPath=runtimeConfigPath; this.javaExecutable=javaExecutable; this.maxConcurrent=maxConcurrent;
         this.sourceDigest=sourceDigest;this.sourceDocument=Collections.unmodifiableMap(new LinkedHashMap<>(sourceDocument));
         this.queuedLimit=queuedLimit; this.maxConcurrentLoad=maxConcurrentLoad; this.gracefulStopMs=gracefulStopMs;this.jobRetentionDays=jobRetentionDays;
         this.workerHeapInitialMb=workerHeapInitialMb;this.workerHeapMaxMb=workerHeapMaxMb;
-        this.maxRequestBytes=maxRequestBytes; this.maxEventsPerJob=maxEventsPerJob;this.maxEventJournalBytes=maxEventJournalBytes; this.maxArtifacts=maxArtifacts;this.authenticationRequired=authenticationRequired;this.centralConfigurationEditingEnabled=centralConfigurationEditingEnabled;this.authMode=authMode;this.security=security;
+        this.maxRequestBytes=maxRequestBytes; this.maxEventsPerJob=maxEventsPerJob;this.maxEventJournalBytes=maxEventJournalBytes; this.maxArtifacts=maxArtifacts;this.authenticationRequired=authenticationRequired;this.authMode=authMode;this.security=security;
         long retainedJobLimit=Math.max(1L,(long)maxConcurrent+queuedLimit);
         this.maxEventJournalMemoryBytes=Math.max(1024L,
                 Math.min(JobEvents.MAX_RETAINED_MEMORY_BYTES,(128L*1024L*1024L)/retainedJobLimit));
         this.packages=Collections.unmodifiableMap(new LinkedHashMap<>(packages));
-        Map<String,List<String>> editorCopy=new LinkedHashMap<>();
-        packageEditors.forEach((id,editors)->editorCopy.put(id,List.copyOf(editors)));
-        this.packageEditors=Collections.unmodifiableMap(editorCopy);
         this.allowedRoots=List.copyOf(allowedRoots);
         this.workerLibraryDirs=List.copyOf(workerLibraryDirs);
         this.inspection=inspection;
@@ -81,7 +77,7 @@ public final class ServerConfig {
         this.scheduling=scheduling;
         this.authorization=authorization;
         this.jobStorage=jobStorage;this.liveOutput=liveOutput;this.archiveCompression=archiveCompression;
-        this.executionPool=executionPool;this.packageConfiguration=packageConfiguration;
+        this.executionPool=executionPool;this.packageConfiguration=packageConfiguration;this.managedSourceDispatch=managedSourceDispatch;
     }
 
     public static ServerConfig load(Path file) throws Exception {
@@ -148,6 +144,7 @@ public final class ServerConfig {
         if(heapInitial>0&&heapMax==0)throw new IllegalArgumentException("workers.heapInitialMb requires workers.heapMaxMb");
         if(heapInitial>heapMax)throw new IllegalArgumentException("workers.heapInitialMb must not exceed workers.heapMaxMb");
         ExecutionPool executionPool=executionPool(workers.get("executionPool"),resolved,heapMax);
+        ManagedSourceDispatch managedSourceDispatch=managedSourceDispatch(server.get("managedSourceDispatch"),resolved);
         int retention=intValue(server,"jobRetentionDays",30,1,3650);
         JobStorage jobStorage=jobStorage(server.get("jobStorage"));
         LiveOutput liveOutput=liveOutput(server.get("liveOutput"));
@@ -157,7 +154,6 @@ public final class ServerConfig {
         long eventJournalBytes=longValue(server,"maxEventJournalBytes",JobEvents.DEFAULT_MAX_JOURNAL_BYTES,
                 1024L*1024L,256L*1024L*1024L);
         boolean authenticationRequired=boolValue(server,"authenticationRequired",true);
-        boolean centralConfigurationEditingEnabled=boolValue(server,"centralConfigurationEditingEnabled",false);
         Map<?,?> auth=server.get("auth")==null?Collections.emptyMap():map(server.get("auth"),"server.auth");
         String authMode=auth.get("mode")==null?"container":string(auth.get("mode"),"server.auth.mode").toLowerCase(Locale.ROOT);
         if(!Set.of("container","local").contains(authMode))throw new IllegalArgumentException("server.auth.mode must be container or local");
@@ -189,20 +185,43 @@ public final class ServerConfig {
         if (initializeDataDirectory) {
             if(server.containsKey("centralConfigurationEditingEnabled"))
                 warnRetiredSourceFlag("server.centralConfigurationEditingEnabled");
-            if(rawPackageConfiguration instanceof Map<?,?> values&&values.containsKey("sourceEditingEnabled"))
-                warnRetiredSourceFlag("server.packageConfiguration.sourceEditingEnabled");
+            if(rawPackageConfiguration instanceof Map<?,?> values) {
+                if(values.containsKey("sourceEditingEnabled"))
+                    warnRetiredSourceFlag("server.packageConfiguration.sourceEditingEnabled");
+                for(String key:List.of("maxDrafts","maxDraftsPerUser","draftTtlSeconds","maxHistory"))
+                    if(values.containsKey(key))warnRetiredPackageAuthoringSetting("server.packageConfiguration."+key);
+            }
+            if(containsRetiredPackageEditors(packagesNode))
+                warnRetiredPackageAuthoringSetting("packages.entries.*.editors");
             privateDirectory(realData);privateDirectory(realData.resolve("db"));privateDirectory(realData.resolve("jobs"));
         }
         return new ServerConfig(configFile,realData,runtimeConfig,java,max,queue,load,stop,retention,heapInitial,heapMax,request,
-                events,eventJournalBytes,artifacts,authenticationRequired,centralConfigurationEditingEnabled,authMode,security,
-                resolved,packageRoots.editors(),allowed,workerLibraries,inspection,validationRecords,inlineLoad,scheduling,authorization,jobStorage,
-                liveOutput,archiveCompression,executionPool,packageConfiguration,
+                events,eventJournalBytes,artifacts,authenticationRequired,authMode,security,
+                resolved,allowed,workerLibraries,inspection,validationRecords,inlineLoad,scheduling,authorization,jobStorage,
+                liveOutput,archiveCompression,executionPool,packageConfiguration,managedSourceDispatch,
                 digest(sourceBytes),root);
+    }
+
+    private static boolean containsRetiredPackageEditors(Map<?,?> packagesNode) {
+        Object entries=packagesNode.get("entries");
+        if(entries instanceof Map<?,?> mapping) {
+            for(Object declaration:mapping.values())
+                if(declaration instanceof Map<?,?> fields&&fields.containsKey("editors"))return true;
+        } else if(entries instanceof List<?> list) {
+            for(Object declaration:list)
+                if(declaration instanceof Map<?,?> fields&&fields.containsKey("editors"))return true;
+        }
+        return false;
     }
 
     private static void warnRetiredSourceFlag(String name) {
         System.getLogger(ServerConfig.class.getName()).log(System.Logger.Level.WARNING,
                 name + " is deprecated and cannot enable online source authoring.");
+    }
+
+    private static void warnRetiredPackageAuthoringSetting(String name) {
+        System.getLogger(ServerConfig.class.getName()).log(System.Logger.Level.WARNING,
+                name + " is deprecated and ignored because Package source authoring has been retired.");
     }
 
     private static String digest(byte[] bytes) throws Exception {
@@ -265,6 +284,41 @@ public final class ServerConfig {
         return new ExecutionPool(enabled,min,max,budget,idle,startup,ids);
     }
 
+    /**
+     * Default-off gate for managed-source Worker dispatch. Enabling it never grants
+     * dispatch by itself: a Job must also carry a re-verified durable OWNED binding,
+     * be a manual local Case RUN, and pass the dispatch fence. Package allowlist
+     * entries must be registered packages, mirroring workers.executionPool.
+     */
+    public static final class ManagedSourceDispatch {
+        static final ManagedSourceDispatch DISABLED=new ManagedSourceDispatch(false,List.of());
+        public final boolean enabled;
+        public final List<String> packageIds;
+        ManagedSourceDispatch(boolean enabled,List<String> packageIds) {
+            this.enabled=enabled;this.packageIds=List.copyOf(packageIds);
+        }
+        public boolean allows(String packageId) {
+            return enabled&&packageId!=null&&packageIds.contains(packageId);
+        }
+    }
+    private static ManagedSourceDispatch managedSourceDispatch(Object raw,Map<String,Path> packages) {
+        if(raw==null)return ManagedSourceDispatch.DISABLED;
+        Map<?,?> values=map(raw,"server.managedSourceDispatch");
+        for(Object key:values.keySet())if(!Set.of("enabled","packageIds").contains(key))
+            throw new IllegalArgumentException("server.managedSourceDispatch contains an unknown setting");
+        boolean enabled=boolValue(values,"enabled",false);
+        List<String> ids=new java.util.ArrayList<>();
+        if(values.get("packageIds")!=null)for(Object value:list(values.get("packageIds"),"server.managedSourceDispatch.packageIds")) {
+            String id=string(value,"server.managedSourceDispatch.packageIds entry");
+            if(!packages.containsKey(id)||ids.contains(id))
+                throw new IllegalArgumentException("server.managedSourceDispatch.packageIds must contain unique registered package IDs");
+            ids.add(id);
+        }
+        if(enabled&&ids.isEmpty())
+            throw new IllegalArgumentException("Enabled server.managedSourceDispatch requires packageIds");
+        return new ManagedSourceDispatch(enabled,ids);
+    }
+
     public static Path configPath() {
         return configPath(System.getProperty("att.server.config"), System.getenv("ATT_SERVER_CONFIG"),
                 System.getProperty("att.home"), System.getenv("ATT_HOME"));
@@ -299,7 +353,7 @@ public final class ServerConfig {
     }
 
     /** Canonical, trusted roots selected from the deployment-controlled packages section. */
-    record PackageRoots(Map<String,Path> packages,Map<String,List<String>> editors,List<Path> allowedRoots) { }
+    record PackageRoots(Map<String,Path> packages,List<Path> allowedRoots) { }
 
     /** Validate an entire proposed Package Registry before a caller publishes it. */
     static PackageRoots validatePackageRoots(Object raw,Path dataDirectory,Path runtimeConfiguration,
@@ -329,7 +383,6 @@ public final class ServerConfig {
         }
         if(allowed.isEmpty())throw new IllegalArgumentException("packages.allowedRoots must contain at least one directory");
         Map<String,Path> resolved=new LinkedHashMap<>();
-        Map<String,List<String>> editorsByPackage=new LinkedHashMap<>();
         List<Map.Entry<String,Object>> declarations=new ArrayList<>();
         for(Map.Entry<?,?> entry:entries.entrySet()) {
             String id=string(entry.getKey(),"package ID");
@@ -343,7 +396,6 @@ public final class ServerConfig {
                 String id=string(declaration.get("id"),"packages.entries["+index+"].id");
                 Map<String,Object> normalized=new LinkedHashMap<>();
                 if(declaration.containsKey("path"))normalized.put("path",declaration.get("path"));
-                if(declaration.containsKey("editors"))normalized.put("editors",declaration.get("editors"));
                 declarations.add(new java.util.AbstractMap.SimpleImmutableEntry<>(id,normalized));
             }
         }
@@ -353,18 +405,13 @@ public final class ServerConfig {
             Object rawDeclaration=entry.getValue();
             String pathField="packages.entries."+id;
             Object rawPath=rawDeclaration;
-            Object rawEditors=null;
-            boolean editorsDeclared=false;
             if(rawDeclaration instanceof Map<?,?> declaration) {
                 for(Object key:declaration.keySet())if(!(key instanceof String name)||!Set.of("path","editors").contains(name))
                     throw new IllegalArgumentException(pathField+" contains an unsupported setting");
                 rawPath=declaration.get("path");
-                editorsDeclared=declaration.containsKey("editors");
-                rawEditors=declaration.get("editors");
+                // Retired Package editor assignments remain parseable but have no runtime effect.
                 pathField+=".path";
             }
-            if(editorsDeclared&&rawEditors==null)
-                throw new IllegalArgumentException("packages.entries."+id+".editors must be a list of canonical user IDs");
             Path packageRoot=trustedDirectory(string(rawPath,pathField),pathField);
             if(allowed.stream().noneMatch(packageRoot::startsWith))throw new IllegalArgumentException("Package root is outside packages.allowedRoots");
             if(packageRoot.startsWith(candidateData)||candidateData.startsWith(packageRoot))
@@ -375,31 +422,9 @@ public final class ServerConfig {
                 throw new IllegalArgumentException("Package entries collide on overlapping directories");
             if(resolved.containsKey(id))throw new IllegalArgumentException("Package entries contain a duplicate package ID");
             resolved.put(id,packageRoot);
-            editorsByPackage.put(id,packageEditors(rawEditors,"packages.entries."+id+".editors"));
         }
         if(resolved.isEmpty()&&!allowEmpty)throw new IllegalArgumentException("packages.entries must define at least one package ID");
-        return new PackageRoots(Collections.unmodifiableMap(new LinkedHashMap<>(resolved)),
-                immutableEditors(editorsByPackage),List.copyOf(allowed));
-    }
-
-    private static Map<String,List<String>> immutableEditors(Map<String,List<String>> editors) {
-        Map<String,List<String>> result=new LinkedHashMap<>();
-        editors.forEach((id,users)->result.put(id,List.copyOf(users)));
-        return Collections.unmodifiableMap(result);
-    }
-
-    private static List<String> packageEditors(Object raw,String field) {
-        if(raw==null)return List.of();
-        List<?> values=list(raw,field);
-        if(values.size()>100)throw new IllegalArgumentException(field+" may contain at most 100 user IDs");
-        java.util.TreeSet<String> unique=new java.util.TreeSet<>();
-        for(Object value:values) {
-            String user=string(value,field+" entry");
-            if(!SourceAuthorizationPolicy.canonicalOwnerIdentity(user))
-                throw new IllegalArgumentException(field+" entries must be canonical trusted login IDs");
-            if(!unique.add(user))throw new IllegalArgumentException(field+" contains a duplicate or ambiguous user ID");
-        }
-        return List.copyOf(unique);
+        return new PackageRoots(Collections.unmodifiableMap(new LinkedHashMap<>(resolved)),List.copyOf(allowed));
     }
 
     private static Path trustedDirectory(String value,String field) throws Exception {

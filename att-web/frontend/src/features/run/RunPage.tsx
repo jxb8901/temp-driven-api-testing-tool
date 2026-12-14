@@ -2,6 +2,7 @@ import { EnvironmentResolutionNotice } from '../explorer/EnvironmentResolutionNo
 import './run.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
+import { ApiError } from '../../types';
 import { useInspectionSessionEpoch } from '../../useInspectionRefresh';
 import { useNavigationGuard } from '../../router';
 import type { ResourceRoute } from '../../router';
@@ -24,6 +25,10 @@ function isDebugTarget(type: string): type is DebugResourceType {
 }
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+function retryableAdmissionCapacityFailure(failure: unknown): boolean {
+  return failure instanceof ApiError && failure.status === 429
+    && failure.code === 'ATT-SERVER-CAPACITY-EXCEEDED';
 }
 
 export function RunPage({ packageId: initialPackage = '', initialTarget, initialBatchMode = false, initialEnvironment = '', replayDraftId, replaySourceJobId, onAccepted, onSchedule, schedulingEnabled }: {
@@ -250,7 +255,13 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
         : await api.submitRun({ packageId: definition.packageId, draftId: draft.draftId });
       releaseNavigationGuard.current();
       setDraft(null); setDirty(false); onAccepted({ jobId: job.jobId, packageId: definition.packageId });
-    } catch (failure) { setDraft(null); setError(failure instanceof Error ? failure.message : 'RUN submission failed.'); }
+    } catch (failure) {
+      // A capacity rejection is known to occur before admission. Keep the validated
+      // review so the user can retry when a Worker slot opens; stale/auth/unknown
+      // errors still require a fresh validation before another submit.
+      if (!retryableAdmissionCapacityFailure(failure)) setDraft(null);
+      setError(failure instanceof Error ? failure.message : 'RUN submission failed.');
+    }
     finally { setBusy(false); }
   }
   const backToExplorer = () => navigation.navigate(initialTarget

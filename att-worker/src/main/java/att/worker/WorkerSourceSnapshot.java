@@ -47,21 +47,31 @@ final class WorkerSourceSnapshot implements AutoCloseable {
     final JsonNode manifest;
     private final String executionTreeFingerprint;
     private final AutoCloseable planRegistration;
+    private final boolean managed;
+    private final String approvedSourceDigest;
+    private final String managedPlansDigest;
     private volatile WatchService mutationWatcher;
     private volatile Thread mutationMonitor;
     private volatile Thread guardedExecutionThread;
     private volatile boolean changedDuringExecution;
     private volatile boolean closed;
 
-    private WorkerSourceSnapshot(Path directory, Path packageRoot, Path configRoot, Path configPath,
+    WorkerSourceSnapshot(Path directory, Path packageRoot, Path configRoot, Path configPath,
                                  String packageId, JsonNode manifest,String executionTreeFingerprint,
-                                 AutoCloseable planRegistration) {
+                                 AutoCloseable planRegistration, boolean managed,
+                                 String approvedSourceDigest,
+                                 String managedPlansDigest) {
         this.directory=directory;this.packageRoot=packageRoot;this.configRoot=configRoot;
         this.configPath=configPath;this.packageId=packageId;this.manifest=manifest;
         this.executionTreeFingerprint=executionTreeFingerprint;this.planRegistration=planRegistration;
+        this.managed=managed;this.approvedSourceDigest=approvedSourceDigest;
+        this.managedPlansDigest=managedPlansDigest;
     }
 
     static WorkerSourceSnapshot stage(WorkerRequest request) throws IOException {
+        if (request.managedSourceHandle != null || request.managedSourceDigest != null
+                || request.managedFilePlansSha256 != null)
+            return stageManaged(request);
         boolean any=request.sourceSnapshotArchivePath!=null||request.sourceSnapshotArchiveSha256!=null
                 ||request.sourceSnapshotConfigPath!=null||request.sourceSnapshotDirectory!=null;
         if(!any)return null;
@@ -120,11 +130,81 @@ final class WorkerSourceSnapshot implements AutoCloseable {
             planRegistration=FileExpressionResolver.registerApprovedSnapshot(packageRoot,restoredPlans);
             String executionTreeFingerprint=executionTreeFingerprint(directory);
             return new WorkerSourceSnapshot(directory,packageRoot,configRoot,configPath,packageId,manifest,
-                    executionTreeFingerprint,planRegistration);
+                    executionTreeFingerprint,planRegistration,false,
+                    null,null);
         } catch(Exception failure) {
             if(planRegistration!=null)try{planRegistration.close();}catch(Exception cleanup){failure.addSuppressed(cleanup);}
             if(failure instanceof IOException)throw (IOException)failure;
             throw new IOException("Unable to open the accepted source snapshot",failure);
+        }
+    }
+
+    /** Opens the exact read-only tree mounted by the Server; it never copies or extracts source. */
+    private static WorkerSourceSnapshot stageManaged(WorkerRequest request) throws IOException {
+        if (request.managedSourceHandle == null || !request.managedSourceHandle.matches("M[a-f0-9]{32}")
+                || request.managedSourceDigest == null || !request.managedSourceDigest.matches("[a-f0-9]{64}")
+                || request.managedFilePlansSha256 == null || !request.managedFilePlansSha256.matches("[a-f0-9]{64}"))
+            throw new IOException("The managed Worker source request is incomplete");
+        if (request.expectedExecutionRevisionDigest == null
+                || !request.expectedExecutionRevisionDigest.matches("[a-f0-9]{64}"))
+            throw new IOException("Managed source execution requires an approved execution revision");
+        if (!SourceSnapshotIsolation.workerBoundaryDeclared()
+                || !SourceSnapshotIsolation.managedWorkerBoundaryDeclared())
+            throw new IOException("Managed source execution requires a Server-mounted OS isolation boundary");
+        String rootProperty=System.getProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY);
+        if (!SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT.equals(rootProperty))
+            throw new IOException("The managed Worker source root was not mounted by the Server");
+        Path directory=Paths.get(rootProperty).toAbsolutePath().normalize();
+        if (Files.isSymbolicLink(directory)||!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("The mounted managed-source tree is unavailable");
+        Path packageRoot=directory.resolve("package"),configRoot=directory.resolve("config");
+        if (Files.isSymbolicLink(packageRoot)||Files.isSymbolicLink(configRoot)
+                ||!Files.isDirectory(packageRoot,LinkOption.NOFOLLOW_LINKS)
+                ||!Files.isDirectory(configRoot,LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("The mounted managed Package or Config tree is unavailable");
+        Path plans=directory.resolve("file-plans.bin");
+        if (Files.isSymbolicLink(plans)||!Files.isRegularFile(plans,LinkOption.NOFOLLOW_LINKS)
+                ||Files.size(plans)<=0||Files.size(plans)>128L*1024L*1024L)
+            throw new IOException("The approved File-expression plans are unavailable");
+        List<String> names=new ArrayList<String>();
+        try (java.util.stream.Stream<Path> children=Files.list(directory)) {
+            children.limit(4).forEach(path->names.add(path.getFileName().toString()));
+        }
+        Collections.sort(names);
+        if (!java.util.Arrays.asList("config","file-plans.bin","package").equals(names))
+            throw new IOException("The mounted managed-source tree contains an unexpected entry");
+        byte[] compiledPlans;
+        try(InputStream input=Files.newInputStream(plans,LinkOption.NOFOLLOW_LINKS)) {
+            compiledPlans=readBounded(input,128L*1024L*1024L);
+        }
+        String plansDigest=digest(compiledPlans);
+        if (!request.managedFilePlansSha256.equals(plansDigest))
+            throw new IOException("The approved File-expression plans failed their integrity check");
+        String packageId=request.registeredPackageId;
+        if (packageId==null||packageId.trim().isEmpty())
+            throw new IOException("The managed Worker source has no trusted Package identity");
+        Path suppliedPackage=request.packageRoot==null?null:Paths.get(request.packageRoot).toAbsolutePath().normalize();
+        if (suppliedPackage!=null&&!suppliedPackage.equals(packageRoot.toAbsolutePath().normalize()))
+            throw new IOException("The Worker Package root does not match the mounted managed tree");
+        Path configPath=request.config==null?null:Paths.get(request.config).toAbsolutePath().normalize();
+        if (configPath==null||!configPath.startsWith(configRoot.toAbsolutePath().normalize())
+                ||Files.isSymbolicLink(configPath)||!Files.isRegularFile(configPath,LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("The Worker Config file is unavailable in the managed tree");
+        att.exec.ManagedSourceDigest.verify(packageId,packageRoot,configRoot,configPath,request.managedSourceDigest);
+        AutoCloseable planRegistration=null;
+        try {
+            FileExpressionResolver.FileExpressionSnapshot restored=
+                    FileExpressionResolver.FileExpressionSnapshot.open(packageRoot,compiledPlans);
+            planRegistration=FileExpressionResolver.registerApprovedSnapshot(packageRoot,restored);
+            JsonNode manifest=JSON.createObjectNode().put("packageId",packageId);
+            String executionFingerprint=executionTreeFingerprint(directory);
+            return new WorkerSourceSnapshot(directory,packageRoot,configRoot,configPath,packageId,manifest,
+                    executionFingerprint,planRegistration,true,request.managedSourceDigest,plansDigest);
+        } catch (Exception failure) {
+            if (planRegistration!=null) try { planRegistration.close(); }
+            catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+            if (failure instanceof IOException) throw (IOException) failure;
+            throw new IOException("Unable to open the mounted managed source",failure);
         }
     }
 
@@ -226,6 +306,16 @@ final class WorkerSourceSnapshot implements AutoCloseable {
     }
 
     void verifyUnchanged() throws IOException {
+        if(managed) {
+            att.exec.ManagedSourceDigest.verify(packageId,packageRoot,configRoot,configPath,approvedSourceDigest);
+            Path plans=directory.resolve("file-plans.bin");
+            if(changedDuringExecution||!Files.isRegularFile(plans,LinkOption.NOFOLLOW_LINKS)
+                    ||Files.size(plans)>128L*1024L*1024L
+                    ||!managedPlansDigest.equals(digestFile(plans))
+                    ||!executionTreeFingerprint.equals(executionTreeFingerprint(directory)))
+                throw sourceChanged();
+            return;
+        }
         if(changedDuringExecution
                 ||!manifest.path("packageTreeDigest").asText().equals(treeDigest(packageRoot))
                 ||!manifest.path("configTreeDigest").asText().equals(treeDigest(configRoot))
@@ -237,6 +327,13 @@ final class WorkerSourceSnapshot implements AutoCloseable {
 
     /** Returns true when the verified archive carries the canonical accepted execution identity. */
     boolean verifyExecutionRevision(String expected) throws IOException {
+        if(managed) {
+            if(expected==null||!expected.matches("[a-f0-9]{64}")||approvedSourceDigest==null
+                    ||!java.security.MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
+                            approvedSourceDigest.getBytes(StandardCharsets.US_ASCII)))
+                throw new IOException("The managed Worker source digest does not match the approved execution identity");
+            return true;
+        }
         String accepted=manifest.path("executionRevisionDigest").asText(null);
         if(accepted==null)return false; // Older v1 archives are checked from their restored tree.
         if(expected==null||!expected.matches("[a-f0-9]{64}")||!accepted.equals(expected))
@@ -249,8 +346,11 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         if(executionThread==null)throw new IllegalArgumentException("Worker execution thread is required");
         WatchService watcher=FileSystems.getDefault().newWatchService();
         try {
-            registerDirectories(packageRoot,watcher);
-            registerDirectories(configRoot,watcher);
+            if(managed)registerDirectories(directory,watcher);
+            else {
+                registerDirectories(packageRoot,watcher);
+                registerDirectories(configRoot,watcher);
+            }
         } catch(IOException|RuntimeException failure) {
             try { watcher.close(); } catch(IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
