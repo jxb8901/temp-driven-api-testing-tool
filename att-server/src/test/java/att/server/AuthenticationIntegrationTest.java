@@ -198,7 +198,10 @@ class AuthenticationIntegrationTest {
             assertEquals(403,sendWithCookie(client,port,"GET",retired,admin.cookie,null,null,null).statusCode());
             assertEquals(410,sendWithCookie(client,port,"GET",api+"/packages/default/authoring-source",
                     owner.cookie,null,null,null).statusCode());
-            assertRetired(sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,null,null,fixtures));
+            HttpResponse<String> missingCsrf = sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,null,null,fixtures);
+            assertEquals(403, missingCsrf.statusCode(), "Unsafe requests to retired routes still require CSRF verification.");
+            assertEquals("ATT-AUTH-CSRF-INVALID", ServerRuntime.JSON.readTree(missingCsrf.body()).path("error").path("code").asText());
+            assertRetired(sendWithCookie(client,port,"POST",changeSet+"/publish",owner.cookie,origin,owner.csrf,fixtures));
 
             assertEquals(200,sendWithCookie(client,port,"GET",api+"/configuration/declared",admin.cookie,null,null,null).statusCode());
             assertEquals(200,sendWithCookie(client,port,"GET",ownerPackage+"/resources?type=case",other.cookie,null,null,null).statusCode());
@@ -264,9 +267,12 @@ class AuthenticationIntegrationTest {
             assertFalse(packageCatalog.path("canEdit").asBoolean(true));
             HttpResponse<String> peerCatalog=sendWithCookie(client,port,"GET",base+"/catalog",other.cookie,null,null,null);
             assertEquals(200,peerCatalog.statusCode(),peerCatalog.body());
-            assertRetired(sendWithCookie(client,port,"GET",base+"/resource?kind=source&id=cpu",owner.cookie,null,null,null));
-            assertEquals(403,sendWithCookie(client,port,"GET",base+"/resource?kind=source&id=cpu",
-                    other.cookie,null,null,null).statusCode());
+            String retiredResource = base+"/resource?kind=source&id=cpu";
+            assertEquals(401,send(client,port,"GET",retiredResource,null,null,null).statusCode());
+            assertRetired(sendWithCookie(client,port,"GET",retiredResource,owner.cookie,null,null,null));
+            assertRetired(sendWithCookie(client,port,"GET",retiredResource,other.cookie,null,null,null));
+            assertEquals(403,sendWithCookie(client,port,"GET",retiredResource,admin.cookie,null,null,null).statusCode(),
+                    "An ADMIN-only identity does not satisfy the package OPERATE role.");
             for(String action:List.of("/drafts","/drafts/R1/validate","/drafts/R1/review","/drafts/R1/publish","/drafts/R1/discard")) {
                 assertRetired(sendWithCookie(client,port,"POST",base+action,owner.cookie,origin,owner.csrf,"{}"));
             }

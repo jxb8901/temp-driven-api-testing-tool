@@ -37,16 +37,16 @@ function buttons() {
 }
 
 function expectSourceAuthoringAbsent() {
-  const panel = host.querySelector('[aria-labelledby="sut-metrics-panel-title"]');
+  const panel = host.querySelector('[aria-labelledby="sut-metrics-admin-title"]');
   expect(panel).not.toBeNull();
+  expect(panel!.querySelector('[aria-label="SUT Metrics configuration is read-only"]')).not.toBeNull();
   const panelButtons = Array.from(panel!.querySelectorAll('button')).map(button => button.textContent?.trim());
+  expect(panelButtons).toContain('View JSON');
   for (const retiredControl of ['Edit JSON', 'Save', 'Save Data Source', 'Publish', 'Delete',
     'Save Metric Source', 'Save Metric Group', 'Save Metrics Profile', 'Save Business Metrics Profile',
     'Save Flat Profile', 'New Metric Source draft', 'New Metric Group draft', 'New Flat Profile draft']) {
     expect(panelButtons).not.toContain(retiredControl);
   }
-  const sourceJson = panel!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Data Source JSON"]');
-  expect(sourceJson?.readOnly).toBe(true);
 }
 
 describe('SettingsPage global SUT Metrics Data Sources', () => {
@@ -80,6 +80,7 @@ describe('SettingsPage global SUT Metrics Data Sources', () => {
     const viewButton = Array.from(sourceRow.querySelectorAll('button')).find(button => button.textContent === 'View JSON')!;
     await act(async () => { viewButton.click(); });
     const sourceJson = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Data Source JSON"]')!;
+    expect(sourceJson.readOnly).toBe(true);
     expect(JSON.parse(sourceJson.value)).toMatchObject({
       provider: 'PROMETHEUS', url: 'http://prometheus.sit.example:9090', apiPath: '/api/v1',
       readers: ['alice'], readRoles: ['SUT_VIEWER'], allowedTenants: ['42'], defaultTenant: '42',
@@ -165,7 +166,6 @@ describe('SettingsPage global SUT Metrics Data Sources', () => {
     });
 
     expect(host.textContent).toContain('Loading the read-only SUT Metrics Data Source catalog.');
-    expectSourceAuthoringAbsent();
     await act(async () => {
       resolveSources({ items: [{ id: 'legacy-source', name: 'Legacy source' }] });
       await Promise.resolve();
@@ -181,6 +181,5 @@ describe('SettingsPage global SUT Metrics Data Sources', () => {
       await new Promise(resolve => window.setTimeout(resolve, 0));
     });
     expect(host.textContent).toContain('The SUT Metrics Data Source catalog is unavailable.');
-    expectSourceAuthoringAbsent();
   });
 });

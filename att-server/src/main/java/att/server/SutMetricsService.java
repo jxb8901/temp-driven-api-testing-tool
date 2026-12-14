@@ -1091,14 +1091,6 @@ final class SutMetricsService implements AutoCloseable {
         return status;
     }
 
-    private void requireCatalogWritable() {
-        if (runtimeConfigSource != null && runtimeConfigSource.configPath != null) throw new ReadOnlyCatalogException();
-    }
-
-    static final class ReadOnlyCatalogException extends IllegalStateException {
-        ReadOnlyCatalogException() { super("SUT Metrics definitions are read-only through this API and come from the selected Runtime Config source."); }
-    }
-
     static final class LiveSourceChangedException extends RuntimeException {
         LiveSourceChangedException() { super("The configured Global Config changed during the live SUT Metrics operation."); }
     }
@@ -1211,128 +1203,6 @@ final class SutMetricsService implements AutoCloseable {
         return fields("schemaVersion", group.get("schemaVersion"), "id", group.get("id"),
                 "title", group.get("title"), "order", group.get("order"),
                 "groupBy", group.get("groupBy"), "display", group.get("display"));
-    }
-
-    Map<String, Object> upsertSource(Map<String, Object> submitted) throws Exception {
-        requireCatalogWritable();
-        Map<String, Object> source = validateSource(submitted, true);
-        synchronized (catalogLock) {
-            Map<String, Map<String, Object>> prior = sources;
-            Map<String, Map<String, Object>> updated = deepMap(prior);
-            if (!updated.containsKey(String.valueOf(source.get("id"))) && updated.size() >= MAX_SOURCES)
-                throw new IllegalArgumentException("Data Source catalog exceeds 64 sources.");
-            updated.put(String.valueOf(source.get("id")), source);
-            sources = updated;
-            try { saveCatalog(); clients.keySet().removeIf(key -> key.startsWith(source.get("id") + ":")); }
-            catch (Exception failure) { sources = prior; throw failure; }
-        }
-        return sourceView(source, true);
-    }
-
-    Map<String, Object> upsertMetricSource(Map<String, Object> submitted) throws Exception {
-        requireCatalogWritable();
-        synchronized (catalogLock) {
-            Map<String, Object> source = validateMetricSource(submitted);
-            Map<String, Map<String, Object>> prior = metricSources;
-            Map<String, Map<String, Object>> updated = deepMap(prior);
-            if (!updated.containsKey(String.valueOf(source.get("id"))) && updated.size() >= MAX_SOURCES)
-                throw new IllegalArgumentException("Metric Source catalog exceeds 64 entries.");
-            updated.put(String.valueOf(source.get("id")), source);
-            metricSources = updated;
-            try { validateProfileReferences(); saveCatalog(); }
-            catch (Exception failure) { metricSources = prior; throw failure; }
-            return new LinkedHashMap<>(source);
-        }
-    }
-
-    Map<String, Object> upsertGroup(Map<String, Object> submitted) throws Exception {
-        requireCatalogWritable();
-        synchronized (catalogLock) {
-            Map<String, Object> group = validateGroup(submitted);
-            Map<String, Map<String, Object>> prior = metricGroups;
-            Map<String, Map<String, Object>> updated = deepMap(prior);
-            if (!updated.containsKey(String.valueOf(group.get("id"))) && updated.size() >= MAX_PROFILES)
-                throw new IllegalArgumentException("Metric Group catalog exceeds 256 entries.");
-            updated.put(String.valueOf(group.get("id")), group);
-            metricGroups = updated;
-            try { validateProfileReferences(); saveCatalog(); }
-            catch (Exception failure) { metricGroups = prior; throw failure; }
-            return new LinkedHashMap<>(group);
-        }
-    }
-
-    Map<String, Object> upsertProfile(Map<String, Object> submitted) throws Exception {
-        requireCatalogWritable();
-        synchronized (catalogLock) {
-            Map<String, Object> profile = validateProfile(submitted);
-            Map<String, Map<String, Object>> prior = profiles;
-            Map<String, Map<String, Object>> updated = deepMap(prior);
-            updated.put(String.valueOf(profile.get("id")), profile);
-            profiles = updated;
-            try { validateProfileGraph(); validateProfileReferences(); saveCatalog(); }
-            catch (Exception failure) { profiles = prior; throw failure; }
-            return profileView(profile, true);
-        }
-    }
-
-    Map<String, Object> deleteSource(String id) throws Exception {
-        requireCatalogWritable();
-        synchronized (catalogLock) {
-            if (!sources.containsKey(id)) throw new IllegalArgumentException("Data Source was not found.");
-            for (Map<String, Object> profile : profiles.values()) if (profileReferencesSource(profile, id))
-                throw new IllegalArgumentException("A Metrics Profile still references this Data Source.");
-            for (Map<String, Object> source : metricSources.values()) {
-                Map<String, Object> connection = objectOrEmpty(source.get("connection"));
-                if ("DATA_SOURCE".equals(connection.get("kind")) && id.equals(connection.get("id")))
-                    throw new IllegalArgumentException("A Metric Source still references this Data Source.");
-            }
-            Map<String, Map<String, Object>> prior = sources;
-            Map<String, Map<String, Object>> updated = deepMap(prior); updated.remove(id); sources = updated;
-            try { saveCatalog(); } catch (Exception failure) { sources = prior; throw failure; }
-            clients.keySet().removeIf(key -> key.startsWith(id + ":"));
-            return fields("deleted", Boolean.TRUE, "id", id);
-        }
-    }
-
-    Map<String, Object> deleteMetricSource(String id) throws Exception {
-        requireCatalogWritable();
-        synchronized (catalogLock) {
-            if (!metricSources.containsKey(id)) throw new IllegalArgumentException("Metric Source was not found.");
-            for (Map<String, Object> profile : profiles.values())
-                if (listOfStrings(profile.get("metricSourceIds")).contains(id))
-                    throw new IllegalArgumentException("A Metrics Profile still references this Metric Source.");
-            Map<String, Map<String, Object>> prior = metricSources;
-            Map<String, Map<String, Object>> updated = deepMap(prior); updated.remove(id); metricSources = updated;
-            try { saveCatalog(); } catch (Exception failure) { metricSources = prior; throw failure; }
-            return fields("deleted", Boolean.TRUE, "id", id);
-        }
-    }
-
-    Map<String, Object> deleteGroup(String id) throws Exception {
-        requireCatalogWritable();
-        synchronized (catalogLock) {
-            if (!metricGroups.containsKey(id)) throw new IllegalArgumentException("Metric Group was not found.");
-            for (Map<String, Object> profile : profiles.values())
-                if (listOfStrings(profile.get("groupIds")).contains(id))
-                    throw new IllegalArgumentException("A Metrics Profile still references this Metric Group.");
-            Map<String, Map<String, Object>> prior = metricGroups;
-            Map<String, Map<String, Object>> updated = deepMap(prior); updated.remove(id); metricGroups = updated;
-            try { saveCatalog(); } catch (Exception failure) { metricGroups = prior; throw failure; }
-            return fields("deleted", Boolean.TRUE, "id", id);
-        }
-    }
-
-    Map<String, Object> deleteProfile(String id) throws Exception {
-        requireCatalogWritable();
-        synchronized (catalogLock) {
-            if (!profiles.containsKey(id)) throw new IllegalArgumentException("Metrics Profile was not found.");
-            for (Map<String, Object> profile : profiles.values()) if (!id.equals(profile.get("id")) && profileReferencesProfile(profile, id))
-                throw new IllegalArgumentException("Another Metrics Profile still references this profile.");
-            Map<String, Map<String, Object>> prior = profiles;
-            Map<String, Map<String, Object>> updated = deepMap(prior); updated.remove(id); profiles = updated;
-            try { saveCatalog(); } catch (Exception failure) { profiles = prior; throw failure; }
-            return fields("deleted", Boolean.TRUE, "id", id);
-        }
     }
 
     Map<String, Object> testSource(String id) throws Exception {
@@ -5865,15 +5735,6 @@ final class SutMetricsService implements AutoCloseable {
             }
             profiles = validatedProfiles; validateProfileGraph(); validateProfileReferences();
         }
-    }
-
-    private void saveCatalog() throws Exception {
-        requireCatalogWritable();
-        List<Map<String, Object>> sourceRows = new ArrayList<>(sources.values()), profileRows = new ArrayList<>(profiles.values());
-        Map<String, Object> catalog = fields("schemaVersion", "att-sut-metrics-catalog/v1", "updatedAt", Instant.now().toString(),
-                "sources", sourceRows, "metricSources", new ArrayList<>(metricSources.values()),
-                "groups", new ArrayList<>(metricGroups.values()), "profiles", profileRows);
-        atomicJson(catalogPath, catalog);
     }
 
     void writeManifest(Path directory, Map<String, Object> manifest) throws Exception {

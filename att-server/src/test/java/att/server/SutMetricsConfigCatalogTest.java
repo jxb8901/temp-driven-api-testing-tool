@@ -61,8 +61,6 @@ class SutMetricsConfigCatalogTest {
             firstConnectionRevision = String.valueOf(connection.get("revision"));
             assertEquals(firstSourceRevision, firstConnectionRevision);
             assertEquals("ACTIVE", configuration(service).get("state"));
-            assertThrows(SutMetricsService.ReadOnlyCatalogException.class,
-                    () -> service.upsertSource(Map.of("id", "other", "name", "Other", "url", "http://localhost:9091")));
 
             writeConfig(config, "Prometheus Renamed");
             assertEquals("Prometheus Renamed", source(service).get("name"), "A valid Runtime Config edit must hot reload without restart.");
