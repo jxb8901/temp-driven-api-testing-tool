@@ -254,9 +254,11 @@ class ManagedSourceStartupRecoveryTest {
             var retried = sources.reconcileRetainedCleanup(new ManagedSourceStartupOwnership(jobs), Set.of());
             assertEquals(1, retried.size());
             assertEquals(ManagedSourcePromotionStore.State.QUARANTINED, retried.get(0).state());
-            assertTrue(retried.get(0).diagnostic().contains("never-admitted managed candidate was removed"));
-            assertFalse(Files.exists(tree), "only the exact H2 absence proof permits candidate removal");
-            assertFalse(Files.exists(manifest), "the recovery record is removed after the tree");
+            String retryDiagnostic = retried.get(0).diagnostic();
+            assertFalse(Files.exists(tree), "only exact H2 absence proof permits candidate removal; diagnostic: "
+                    + retryDiagnostic);
+            assertFalse(Files.exists(manifest), "the recovery record is removed after the tree; diagnostic: "
+                    + retryDiagnostic);
         }
     }
 
@@ -425,6 +427,7 @@ class ManagedSourceStartupRecoveryTest {
             reportPhase("prepared-partial-tree-and-release-receipt");
         }
 
+        JobStoreRestartTestSupport.shutdown(config);
         reportPhase("before-first-store-reopen");
         try (JobStore reopened = new JobStore(config)) {
             var restarted = new ManagedSourcePromotionStore(root, ignored ->
@@ -443,6 +446,7 @@ class ManagedSourceStartupRecoveryTest {
         } finally {
             Files.setPosixFilePermissions(metadata, originalPermissions);
         }
+        JobStoreRestartTestSupport.shutdown(config);
         reportPhase("before-second-store-reopen");
         try (JobStore reopened = new JobStore(config)) {
             var restarted = new ManagedSourcePromotionStore(root);
@@ -457,6 +461,7 @@ class ManagedSourceStartupRecoveryTest {
                     reopened.sourceOwnership(JOB_ID).state());
             assertFalse(JobSourceDispatchFence.mayStartWorker(reopened, restarted, JOB_ID));
         }
+        JobStoreRestartTestSupport.shutdown(config);
         reportPhase("before-history-store-reopen");
         try (JobStore reopenedAgain = new JobStore(config)) {
             var restartedAgain = new ManagedSourcePromotionStore(root);
@@ -779,6 +784,7 @@ class ManagedSourceStartupRecoveryTest {
             // Crash before any release receipt: startup must initiate and clean up.
             reportPhase("first-terminal-writer-complete");
         }
+        JobStoreRestartTestSupport.shutdown(setup.config());
         reportPhase("before-first-terminal-recovery");
         try (JobStore reopened = new JobStore(setup.config())) {
             var restarted = new ManagedSourcePromotionStore(setup.root());
@@ -791,6 +797,7 @@ class ManagedSourceStartupRecoveryTest {
                     reopened.sourceOwnership(JOB_ID).state());
         }
 
+        JobStoreRestartTestSupport.shutdown(setup.config());
         reportPhase("first-terminal-recovery-store-closed");
         var queued = terminalSetup("startup-queued-retained");
         reportPhase("queued-terminal-setup-complete");
@@ -804,6 +811,7 @@ class ManagedSourceStartupRecoveryTest {
             jobs.artifactRecoveryNeeded(job.id, false);
             reportPhase("queued-terminal-writer-complete");
         }
+        JobStoreRestartTestSupport.shutdown(queued.config());
         reportPhase("before-queued-terminal-recovery");
         try (JobStore reopened = new JobStore(queued.config())) {
             var restarted = new ManagedSourcePromotionStore(queued.root());

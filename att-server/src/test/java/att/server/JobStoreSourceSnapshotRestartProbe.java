@@ -40,6 +40,7 @@ public final class JobStoreSourceSnapshotRestartProbe {
             if (store.get(JOB_ID).containsKey("sourceSnapshotOwnership"))
                 throw new IllegalStateException("Private source ownership leaked into the public Job view");
         }
+        JobStoreRestartTestSupport.shutdown(config);
         reportPhase("store-closed");
     }
 
@@ -58,6 +59,7 @@ public final class JobStoreSourceSnapshotRestartProbe {
             if (store.get(JOB_ID).containsKey("sourceSnapshotOwnership"))
                 throw new IllegalStateException("Private source ownership leaked into the public Job view");
         }
+        JobStoreRestartTestSupport.shutdown(config);
         reportPhase("store-closed");
     }
 

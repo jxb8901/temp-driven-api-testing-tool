@@ -61,6 +61,7 @@ public final class ManagedSourceStartupRecoveryRestartProbe {
             if (JobSourceDispatchFence.mayStartWorker(jobs, sources, JOB_ID))
                 throw new IllegalStateException("Unacknowledged managed ownership allowed a Worker to start");
         }
+        JobStoreRestartTestSupport.shutdown(config);
         reportPhase("writer-store-closed");
     }
 
@@ -82,6 +83,7 @@ public final class ManagedSourceStartupRecoveryRestartProbe {
             if (runtime.managedSourceMayDispatch(JOB_ID))
                 throw new IllegalStateException("Restarted Server allowed the queued Job to dispatch");
         }
+        JobStoreRestartTestSupport.shutdown(config);
         reportPhase("server-runtime-closed");
     }
 
