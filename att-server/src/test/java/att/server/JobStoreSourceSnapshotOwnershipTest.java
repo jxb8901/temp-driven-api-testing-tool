@@ -78,8 +78,12 @@ class JobStoreSourceSnapshotOwnershipTest {
                 probe.waitFor(5, TimeUnit.SECONDS);
             }
             String output = Files.exists(logFile) ? Files.readString(logFile) : "";
-            assertTrue(exited, phase + " store probe did not exit within 30 seconds: " + output);
-            assertEquals(0, probe.exitValue(), phase + " store probe failed: " + output);
+            if (!output.isBlank()) {
+                System.out.println("[ci-child-output] " + phase + "\n" + output);
+                System.out.flush();
+            }
+            assertTrue(exited, phase + " store probe did not exit within 30 seconds");
+            assertEquals(0, probe.exitValue(), phase + " store probe failed");
         } finally {
             if (probe.isAlive()) probe.destroyForcibly();
         }

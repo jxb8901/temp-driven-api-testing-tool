@@ -301,12 +301,16 @@ class ManagedSourceStartupRecoveryTest {
 
     @Test void interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailure() throws Exception {
         assumeLinuxProcessInspection();
-        Path logFile = temp.resolve("cleanup-retry.probe.log");
+        runDirectTestProbe("cleanup-retry");
+    }
+
+    private void runDirectTestProbe(String scenario) throws Exception {
+        Path logFile = temp.resolve(scenario + ".probe.log");
         Path javaBinary = Path.of(System.getProperty("java.home"), "bin",
                 System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win")
                         ? "java.exe" : "java");
         Process probe = new ProcessBuilder(javaBinary.toString(), "-cp", restartProbeClassPath(),
-                ManagedSourceStartupRecoveryDirectTestProbe.class.getName(), temp.toString())
+                ManagedSourceStartupRecoveryDirectTestProbe.class.getName(), temp.toString(), scenario)
                 .redirectErrorStream(true)
                 .redirectOutput(logFile.toFile())
                 .start();
@@ -317,8 +321,12 @@ class ManagedSourceStartupRecoveryTest {
                 probe.waitFor(5, TimeUnit.SECONDS);
             }
             String output = Files.exists(logFile) ? Files.readString(logFile) : "";
-            assertTrue(exited, "Cleanup-retry test process did not exit within 60 seconds: " + output);
-            assertEquals(0, probe.exitValue(), "Cleanup-retry test process failed: " + output);
+            if (!output.isBlank()) {
+                System.out.println("[ci-child-output] " + scenario + "\n" + output);
+                System.out.flush();
+            }
+            assertTrue(exited, scenario + " test process did not exit within 60 seconds");
+            assertEquals(0, probe.exitValue(), scenario + " test process failed");
         } finally {
             if (probe.isAlive()) probe.destroyForcibly();
         }
@@ -744,7 +752,15 @@ class ManagedSourceStartupRecoveryTest {
 
     @Test void startupInitiatesTerminalReleaseButNeverInfersNonDispatch() throws Exception {
         assumeLinuxProcessInspection();
+        runDirectTestProbe("startup-terminal");
+    }
+
+    void startupInitiatesTerminalReleaseButNeverInfersNonDispatchBody() throws Exception {
+        assumeLinuxProcessInspection();
+        reportPhase("startup-terminal-body-start");
         var setup = terminalSetup("startup-terminal-release");
+        reportPhase("first-terminal-setup-complete");
+        reportPhase("before-first-terminal-store-open");
         try (JobStore jobs = new JobStore(setup.config())) {
             Job job = recordOwned(setup, jobs);
             Process worker = new ProcessBuilder("/bin/sh", "-c", "sleep 1; exit 5").start();
@@ -761,10 +777,13 @@ class ManagedSourceStartupRecoveryTest {
             jobs.update(job);
             jobs.artifactRecoveryNeeded(job.id, false);
             // Crash before any release receipt: startup must initiate and clean up.
+            reportPhase("first-terminal-writer-complete");
         }
+        reportPhase("before-first-terminal-recovery");
         try (JobStore reopened = new JobStore(setup.config())) {
             var restarted = new ManagedSourcePromotionStore(setup.root());
             var reconciled = restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened));
+            reportPhase("first-terminal-recovery-complete");
             assertEquals(1, reconciled.size());
             assertEquals(ManagedSourcePromotionStore.State.RELEASED, reconciled.get(0).state());
             assertFalse(Files.exists(setup.tree()));
@@ -772,7 +791,10 @@ class ManagedSourceStartupRecoveryTest {
                     reopened.sourceOwnership(JOB_ID).state());
         }
 
+        reportPhase("first-terminal-recovery-store-closed");
         var queued = terminalSetup("startup-queued-retained");
+        reportPhase("queued-terminal-setup-complete");
+        reportPhase("before-queued-terminal-store-open");
         try (JobStore jobs = new JobStore(queued.config())) {
             Job job = recordOwned(queued, jobs);
             job.status = "CANCELLED";
@@ -780,10 +802,13 @@ class ManagedSourceStartupRecoveryTest {
             job.finishedAt = Instant.now();
             jobs.update(job);
             jobs.artifactRecoveryNeeded(job.id, false);
+            reportPhase("queued-terminal-writer-complete");
         }
+        reportPhase("before-queued-terminal-recovery");
         try (JobStore reopened = new JobStore(queued.config())) {
             var restarted = new ManagedSourcePromotionStore(queued.root());
             var reconciled = restarted.reconcileStartup(new ManagedSourceStartupOwnership(reopened));
+            reportPhase("queued-terminal-recovery-complete");
             assertEquals(1, reconciled.size());
             assertEquals(ManagedSourcePromotionStore.State.OWNED, reconciled.get(0).state(),
                     "pid absence after restart never proves non-dispatch");
@@ -984,8 +1009,12 @@ class ManagedSourceStartupRecoveryTest {
                 probe.waitFor(5, TimeUnit.SECONDS);
             }
             String output = Files.exists(logFile) ? Files.readString(logFile) : "";
-            assertTrue(exited, phase + " startup recovery probe did not exit within 30 seconds: " + output);
-            assertEquals(0, probe.exitValue(), phase + " startup recovery probe failed: " + output);
+            if (!output.isBlank()) {
+                System.out.println("[ci-child-output] " + phase + "\n" + output);
+                System.out.flush();
+            }
+            assertTrue(exited, phase + " startup recovery probe did not exit within 30 seconds");
+            assertEquals(0, probe.exitValue(), phase + " startup recovery probe failed");
         } finally {
             if (probe.isAlive()) probe.destroyForcibly();
         }

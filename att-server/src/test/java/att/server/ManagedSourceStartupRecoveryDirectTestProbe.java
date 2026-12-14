@@ -2,18 +2,23 @@ package att.server;
 
 import java.nio.file.Path;
 
-/** Runs the slow filesystem cleanup-retry test in a killable, isolated JVM. */
+/** Runs selected long startup recovery tests in a killable, isolated JVM. */
 public final class ManagedSourceStartupRecoveryDirectTestProbe {
     private ManagedSourceStartupRecoveryDirectTestProbe() { }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 1) throw new IllegalArgumentException("Expected the JUnit temporary directory");
+        if (args.length != 2) throw new IllegalArgumentException("Expected temporary directory and test scenario");
         ManagedSourceStartupRecoveryTest test = new ManagedSourceStartupRecoveryTest();
         test.temp = Path.of(args[0]);
-        System.out.println("[restart-probe] direct cleanup test start");
+        System.out.println("[restart-probe] direct test start " + args[1]);
         System.out.flush();
-        test.interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailureBody();
-        System.out.println("[restart-probe] direct cleanup test complete");
+        switch (args[1]) {
+            case "cleanup-retry" ->
+                    test.interruptedReleaseRetriesAfterPartialTreeAndManifestDeletionFailureBody();
+            case "startup-terminal" -> test.startupInitiatesTerminalReleaseButNeverInfersNonDispatchBody();
+            default -> throw new IllegalArgumentException("Unknown test scenario: " + args[1]);
+        }
+        System.out.println("[restart-probe] direct test complete " + args[1]);
         System.out.flush();
     }
 }
