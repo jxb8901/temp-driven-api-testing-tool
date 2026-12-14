@@ -6,9 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
 import java.nio.file.attribute.PosixFilePermission;
-import java.util.LinkedHashMap;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -27,70 +25,12 @@ class SourceFileTransactionTest {
     private static final String SCOPE = "owner";
     @TempDir Path temp;
 
-    @Test void interruptedCandidateBuildLeavesTheOldCompleteRevisionActiveAndRecoversWithoutRestore() throws Exception {
-        Path root = initialTree();
-        Path data = Files.createDirectories(temp.resolve("data"));
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), applied -> {
-            if (applied == 1) throw new SourceFileTransaction.SimulatedCrash();
-        });
-        Path oldPin = transaction.pin(PACKAGE, SCOPE, root);
-        assertThrows(SourceFileTransaction.SimulatedCrash.class, () -> transaction.commit(
-                PACKAGE, SCOPE, oldPin, "owner", BEFORE_REVISION, AFTER_REVISION,
-                writes("old-a", "old-b", "new-a", "new-b"), () -> { }));
-
-        assertPair(oldPin, "old-a", "old-b");
-        assertPair(transaction.pin(PACKAGE, SCOPE, root), "old-a", "old-b");
-        AtomicReference<SourceFileTransaction.AuditRecord> recovered = new AtomicReference<>();
-        Map<String, Path> trusted = Map.of(PACKAGE + ":" + SCOPE, root);
-        assertEquals(1, transaction.recover(trusted, recovered::set));
-        assertPair(transaction.pin(PACKAGE, SCOPE, root), "old-a", "old-b");
-        assertEquals("ROLLED_BACK", recovered.get().outcome);
-        assertEquals(BEFORE_REVISION, recovered.get().beforeRevision);
-        assertEquals(AFTER_REVISION, recovered.get().afterRevision);
-    }
-
-    @Test void startupRecoveryWaitsForLivePublisherBeforePreJournalCleanupAndCandidateReconciliation() throws Exception {
-        for (String pauseAt : List.of("pre-journal", "candidate-delete")) {
-            Path scenario = Files.createDirectories(temp.resolve("recovery-race-" + pauseAt));
-            Path root = initialTree(scenario.resolve("package"));
-            Path data = Files.createDirectories(scenario.resolve("data"));
-            new SourceFileTransaction(data, new SourcePublicationBarrier()).pin(PACKAGE, SCOPE, root);
-
-            Path recoveryStarted = scenario.resolve("recovery.started");
-            Path allowRecovery = scenario.resolve("recovery.go");
-            Path recoveryResult = scenario.resolve("recovery.result");
-            Process recovery = startProbe("--recover", data.toString(), root.toString(), recoveryStarted.toString(),
-                    allowRecovery.toString(), recoveryResult.toString());
-            awaitFile(recoveryStarted, "recovery process did not register its source root");
-
-            Path publisherReady = scenario.resolve("publisher.ready");
-            Path allowPublisher = scenario.resolve("publisher.go");
-            Path publisherResult = scenario.resolve("publisher.result");
-            Process publisher = startProbe("--publish-paused", data.toString(), root.toString(), publisherReady.toString(),
-                    allowPublisher.toString(), publisherResult.toString(), pauseAt);
-            awaitFile(publisherReady, "publisher did not reach " + pauseAt + " window");
-            Files.writeString(allowRecovery, "go", StandardCharsets.UTF_8);
-            Thread.sleep(300);
-            assertTrue(recovery.isAlive(), "recovery must wait for the live publisher at " + pauseAt);
-            assertFalse(Files.exists(recoveryResult), "recovery must not reconcile an in-flight transaction");
-
-            Files.writeString(allowPublisher, "go", StandardCharsets.UTF_8);
-            assertProcessSuccess(publisher, "publisher failed at " + pauseAt);
-            assertProcessSuccess(recovery, "recovery failed at " + pauseAt);
-            assertEquals("published", Files.readString(publisherResult, StandardCharsets.UTF_8));
-            assertTrue(Files.readString(recoveryResult, StandardCharsets.UTF_8).startsWith("recovered:"));
-            assertPair(new SourceFileTransaction(data, new SourcePublicationBarrier()).pin(PACKAGE, SCOPE, root), "new-a", "new-b");
-        }
-    }
-
-    @Test void configuredSourceImportsExternalEditsAfterRestartAndExportsPublishedRevisions() throws Exception {
+    @Test void configuredSourceImportsExternalEditsAfterRestart() throws Exception {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
-        Path active = transaction.pin(PACKAGE, SCOPE, root);
-        transaction.commit(PACKAGE, SCOPE, active, "owner", BEFORE_REVISION, AFTER_REVISION,
-                writes("old-a", "old-b", "published-a", "published-b"), () -> { });
-        assertPair(root, "published-a", "published-b");
+        Path before = transaction.pin(PACKAGE, SCOPE, root);
+        assertPair(before, "old-a", "old-b");
 
         Files.writeString(root.resolve("templates/a.yaml"), "deployment-a", StandardCharsets.UTF_8);
         Files.writeString(root.resolve("templates/b.yaml"), "deployment-b", StandardCharsets.UTF_8);
@@ -170,7 +110,7 @@ class SourceFileTransactionTest {
         Files.writeString(tools.resolve("echo.yaml"), "schemaVersion: att-tool/v1\ncommand: [echo]\n");
         Files.writeString(tools.resolve("echo.sh"), "#!/bin/sh\necho helper\n");
         Path unrelatedNodeModules = Files.createDirectories(root.resolve("node_modules/.bin"));
-        Files.writeString(unrelatedNodeModules.resolve("yaml"), "mutable build output");
+        Path unrelatedTool = Files.writeString(unrelatedNodeModules.resolve("yaml"), "mutable build output");
         Path unrelatedOutput = Files.createDirectories(root.resolve("output"));
         Path outputMarker = Files.writeString(unrelatedOutput.resolve("server.log"), "before");
         Path unrelatedConfig = Files.createDirectories(config.resolve("schemas"));
@@ -180,23 +120,16 @@ class SourceFileTransactionTest {
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
         Path firstPin = transaction.pin(domain, "central", root);
         assertTrue(Files.exists(firstPin.resolve("config/config.yaml")));
-        assertTrue(Files.exists(firstPin.resolve("config/source-references.yaml")),
-                "The source-link index is part of the bounded inspection closure, not an editable Config category");
+        assertTrue(Files.exists(firstPin.resolve("config/custom/dependencies/db-discovery.yaml")));
+        assertTrue(Files.exists(firstPin.resolve("config/sut-metrics/prometheus.yaml")));
         assertTrue(Files.exists(firstPin.resolve("config/tools/echo.yaml")));
         assertTrue(Files.exists(firstPin.resolve("config/tools/echo.sh")));
-        assertTrue(Files.exists(firstPin.resolve("config/custom/dependencies/db-discovery.yaml")),
-                "Direct Helper paths named by Config are part of the immutable candidate closure");
-        assertTrue(Files.exists(firstPin.resolve("config/sut-metrics/prometheus.yaml")),
-                "Runtime Config v2.15 Data Source descriptors are part of the immutable central snapshot");
-        assertFalse(Files.exists(firstPin.resolve("config/not-referenced.yaml")),
-                "Unreferenced Config-root files are not captured");
-        assertFalse(CentralSourceSnapshotPolicy.centralPath("config/source-references.yaml"),
-                "Inspection metadata is retained without making it a central authoring path");
+        assertFalse(Files.exists(firstPin.resolve("config/not-referenced.yaml")));
         assertFalse(Files.exists(firstPin.resolve("node_modules")));
         assertFalse(Files.exists(firstPin.resolve("output")));
         assertFalse(Files.exists(firstPin.resolve("config/schemas")));
 
-        Files.writeString(unrelatedNodeModules.resolve("yaml"), "changed unrelated build output");
+        Files.writeString(unrelatedTool, "changed unrelated build output");
         Files.writeString(outputMarker, "changed unrelated runtime output");
         AtomicBoolean mutate = new AtomicBoolean(true);
         Thread outputWriter = new Thread(() -> {
@@ -212,25 +145,16 @@ class SourceFileTransactionTest {
         finally { mutate.set(false); outputWriter.join(5000); }
         assertFalse(outputWriter.isAlive());
         assertEquals(firstPin, afterUnrelatedChanges, "unrelated ATT_HOME writes must not create Config revisions");
-
-        byte[] replacement = bytes("schemaVersion: att-config/v2.15\nenvironment: UAT\n");
-        Map<String, SourceFileTransaction.Write> writes = new LinkedHashMap<>();
-        writes.put("config/config.yaml", new SourceFileTransaction.Write("config/config.yaml", replacement,
-                digest(bytes("schemaVersion: att-config/v2.15\nenvironment: SIT\ndbhelpers: [config/custom/dependencies/db-discovery.yaml]\n"
-                        + "sutMetrics: {dataSources: [config/sut-metrics/prometheus.yaml]}\n"))));
-        transaction.commit(domain, "central", afterUnrelatedChanges, "admin", BEFORE_REVISION,
-                AFTER_REVISION, writes, () -> { });
-
-        assertEquals("changed unrelated build output", Files.readString(unrelatedNodeModules.resolve("yaml")));
+        assertEquals("changed unrelated build output", Files.readString(unrelatedTool));
         assertTrue(Files.readString(outputMarker).startsWith("concurrent runtime output "));
         assertEquals("not an authorable central descriptor", Files.readString(unrelatedConfig.resolve("private.json")));
-        assertEquals(replacement.length, Files.size(config.resolve("config.yaml")));
-        assertEquals("schemaVersion: att-config/v2.15\nenvironment: UAT\n", Files.readString(config.resolve("config.yaml")));
-        assertFalse(Files.exists(transaction.pin(domain, "central", root).resolve("config/custom/dependencies/db-discovery.yaml")),
-                "Removed Helper references are retired from the next immutable central revision");
+        assertEquals("schemaVersion: att-config/v2.15\nenvironment: SIT\n"
+                + "dbhelpers: [config/custom/dependencies/db-discovery.yaml]\n"
+                + "sutMetrics: {dataSources: [config/sut-metrics/prometheus.yaml]}\n",
+                Files.readString(config.resolve("config.yaml")));
     }
 
-    @Test void customRuntimeConfigPathIsCapturedAtTheStableWorkerPathAndExportedBack() throws Exception {
+    @Test void customRuntimeConfigPathIsCapturedAtStableWorkerPathForReadOnlyUse() throws Exception {
         String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
         Path root = Files.createDirectories(temp.resolve("custom-runtime-root")).toRealPath();
         Path configured = Files.writeString(root.resolve("runtime.yaml"),
@@ -247,13 +171,16 @@ class SourceFileTransactionTest {
         assertFalse(Files.exists(active.resolve("runtime.yaml")));
         assertFalse(Files.exists(active.resolve("node_modules")));
 
-        byte[] replacement = bytes("schemaVersion: att-config/v2.12\nenvironment: UAT\n");
-        Map<String, SourceFileTransaction.Write> writes = new LinkedHashMap<>();
-        writes.put("config/config.yaml", new SourceFileTransaction.Write("config/config.yaml", replacement,
-                digest(bytes("schemaVersion: att-config/v2.12\nenvironment: SIT\n"))));
-        transaction.commit(domain, "central-custom", active, "admin", BEFORE_REVISION, AFTER_REVISION, writes, () -> { });
-        assertEquals(new String(replacement, StandardCharsets.UTF_8), Files.readString(configured));
-        assertFalse(Files.exists(root.resolve("config/config.yaml")), "The stable revision path must map back to the configured filename");
+        Files.writeString(configured, "schemaVersion: att-config/v2.12\nenvironment: UAT\n");
+        assertFalse(transaction.configuredSourceMatchesActive(domain, "central-custom", root));
+        assertEquals(active, transaction.pin(domain, "central-custom", root),
+                "An external Config edit is visible as drift and is not promoted into an approved revision.");
+        Path execution = transaction.executionPin(domain, "central-custom", root);
+        assertEquals("schemaVersion: att-config/v2.12\nenvironment: SIT\n",
+                Files.readString(execution.resolve("config/config.yaml")));
+        assertEquals("schemaVersion: att-config/v2.12\nenvironment: UAT\n", Files.readString(configured));
+        assertFalse(Files.exists(root.resolve("config/config.yaml")),
+                "The stable worker path must map back to the configured filename.");
         assertEquals("unrelated", Files.readString(root.resolve("node_modules/.bin/yaml")));
     }
 
@@ -284,161 +211,6 @@ class SourceFileTransactionTest {
                 "The external mirror edit remains visible to deployment tooling until explicitly reviewed.");
     }
 
-    @Test void activationRollbackCrashRecoversTheLastKnownGoodPointerAndConfiguredMirror() throws Exception {
-        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
-        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
-        Path root = Files.createDirectories(temp.resolve("activation-rollback-home")).toRealPath();
-        Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
-        String before = "schemaVersion: att-config/v2.12\nenvironment: SIT\n";
-        String after = "schemaVersion: att-config/v2.12\nenvironment: UAT\n";
-        Files.writeString(configured, before, StandardCharsets.UTF_8);
-        Path data = Files.createDirectories(temp.resolve("activation-rollback-data"));
-        SourceFileTransaction.FaultInjector crashDuringRollback = new SourceFileTransaction.FaultInjector() {
-            @Override public void afterApply(int appliedCount) { }
-            @Override public void afterActivationRollbackPointerSwitch() throws java.io.IOException {
-                throw new SourceFileTransaction.SimulatedCrash();
-            }
-        };
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), crashDuringRollback);
-        transaction.registerRoot(domain, scope, root, configured);
-        Path activeBefore = transaction.pin(domain, scope, root);
-        String beforeId = activeBefore.getFileName().toString();
-        Map<String, SourceFileTransaction.Write> writes = Map.of("config/config.yaml",
-                new SourceFileTransaction.Write("config/config.yaml", bytes(after), digest(bytes(before))));
-
-        assertThrows(SourceActivationException.class, () -> transaction.commitWithAudit(domain, scope,
-                activeBefore, "admin", BEFORE_REVISION, AFTER_REVISION, writes, () -> { },
-                "request-activation-rollback", List.of("config/config.yaml"), "CONFIG_CHANGE_SET_PUBLISH", record -> {
-                    try { transaction.rollbackActivation(record, "FAILED"); }
-                    catch (SourceFileTransaction.SimulatedCrash interrupted) {
-                        throw new SourceActivationException("ATT-CONFIG-ACTIVATION-FAILED");
-                    }
-                }));
-
-        Path switchedBack = transaction.activeRevisionRoot(domain, scope, root);
-        assertEquals(beforeId, switchedBack.getFileName().toString());
-        assertEquals(after, Files.readString(configured), "The injected crash occurs before the mirror export step.");
-
-        AtomicReference<SourceFileTransaction.AuditRecord> recovered = new AtomicReference<>();
-        assertEquals(1, transaction.recover(Map.of(domain + ":" + scope, root), recovered::set));
-        assertEquals("ROLLED_BACK", recovered.get().outcome);
-        assertEquals(beforeId, transaction.activeRevisionRoot(domain, scope, root).getFileName().toString());
-        assertEquals(before, Files.readString(configured));
-        assertEquals(0, transaction.recover(Map.of(domain + ":" + scope, root), ignored -> fail("rollback audit replayed twice")));
-    }
-
-    @Test void activationRollbackIntentRecoversWhenTheProcessStopsBeforePointerSwitch() throws Exception {
-        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
-        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
-        Path root = Files.createDirectories(temp.resolve("activation-rollback-before-switch-home")).toRealPath();
-        Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
-        String before = "schemaVersion: att-config/v2.12\nenvironment: SIT\n";
-        String after = "schemaVersion: att-config/v2.12\nenvironment: UAT\n";
-        Files.writeString(configured, before, StandardCharsets.UTF_8);
-        Path data = Files.createDirectories(temp.resolve("activation-rollback-before-switch-data"));
-        SourceFileTransaction.FaultInjector crashBeforeSwitch = new SourceFileTransaction.FaultInjector() {
-            @Override public void afterApply(int appliedCount) { }
-            @Override public void beforeActivationRollbackPointerSwitch() throws java.io.IOException {
-                throw new SourceFileTransaction.SimulatedCrash();
-            }
-        };
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), crashBeforeSwitch);
-        transaction.registerRoot(domain, scope, root, configured);
-        Path activeBefore = transaction.pin(domain, scope, root);
-        String beforeId = activeBefore.getFileName().toString();
-        Map<String, SourceFileTransaction.Write> writes = Map.of("config/config.yaml",
-                new SourceFileTransaction.Write("config/config.yaml", bytes(after), digest(bytes(before))));
-
-        assertThrows(SourceActivationException.class, () -> transaction.commitWithAudit(domain, scope,
-                activeBefore, "admin", BEFORE_REVISION, AFTER_REVISION, writes, () -> { },
-                "request-activation-rollback-before-switch", List.of("config/config.yaml"),
-                "CONFIG_CHANGE_SET_PUBLISH", record -> {
-                    try { transaction.rollbackActivation(record, "FAILED"); }
-                    catch (SourceFileTransaction.SimulatedCrash interrupted) {
-                        throw new SourceActivationException("ATT-CONFIG-ACTIVATION-FAILED");
-                    }
-                }));
-        assertEquals(after, Files.readString(configured));
-        assertNotEquals(beforeId, transaction.activeRevisionRoot(domain, scope, root).getFileName().toString());
-
-        AtomicReference<SourceFileTransaction.AuditRecord> recovered = new AtomicReference<>();
-        assertEquals(1, transaction.recover(Map.of(domain + ":" + scope, root), recovered::set));
-        assertEquals("ROLLED_BACK", recovered.get().outcome);
-        assertEquals(beforeId, transaction.activeRevisionRoot(domain, scope, root).getFileName().toString());
-        assertEquals(before, Files.readString(configured));
-    }
-
-    @Test void failedActivationRollbackDeletesTheCandidateAndRestoresTheConfiguredMirror() throws Exception {
-        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
-        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
-        Path root = Files.createDirectories(temp.resolve("activation-rollback-success-home")).toRealPath();
-        Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
-        String before = "schemaVersion: att-config/v2.12\nenvironment: SIT\n";
-        String after = "schemaVersion: att-config/v2.12\nenvironment: UAT\n";
-        Files.writeString(configured, before, StandardCharsets.UTF_8);
-        Path data = Files.createDirectories(temp.resolve("activation-rollback-success-data"));
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
-        transaction.registerRoot(domain, scope, root, configured);
-        Path activeBefore = transaction.pin(domain, scope, root);
-        String beforeId = activeBefore.getFileName().toString();
-        AtomicReference<String> candidateId = new AtomicReference<>();
-        Map<String, SourceFileTransaction.Write> writes = Map.of("config/config.yaml",
-                new SourceFileTransaction.Write("config/config.yaml", bytes(after), digest(bytes(before))));
-
-        assertThrows(SourceActivationException.class, () -> transaction.commitWithAudit(domain, scope,
-                activeBefore, "admin", BEFORE_REVISION, AFTER_REVISION, writes, () -> { },
-                "request-activation-rollback-success", List.of("config/config.yaml"), "CONFIG_CHANGE_SET_PUBLISH", record -> {
-                    candidateId.set(record.afterSnapshotId);
-                    transaction.rollbackActivation(record, "FAILED");
-                    throw new SourceActivationException("ATT-CONFIG-ACTIVATION-FAILED");
-                }));
-
-        assertEquals(beforeId, transaction.activeRevisionRoot(domain, scope, root).getFileName().toString());
-        assertEquals(before, Files.readString(configured));
-        assertNotNull(candidateId.get());
-        assertThrows(java.io.IOException.class, () -> transaction.revisionRoot(domain, scope, root, candidateId.get()),
-                "A fully audited rollback must reclaim the unpublished candidate revision.");
-        assertEquals(0, transaction.recover(Map.of(domain + ":" + scope, root), ignored -> fail("completed rollback remained journaled")));
-    }
-
-    @Test void committedConfigCanRollBackAfterItsPublicationJournalWasCleaned() throws Exception {
-        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
-        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
-        Path root = Files.createDirectories(temp.resolve("post-commit-rollback-home")).toRealPath();
-        Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
-        String before = "schemaVersion: att-config/v2.12\nenvironment: SIT\n";
-        String after = "schemaVersion: att-config/v2.12\nenvironment: UAT\n";
-        Files.writeString(configured, before, StandardCharsets.UTF_8);
-        Path data = Files.createDirectories(temp.resolve("post-commit-rollback-data"));
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
-        transaction.registerRoot(domain, scope, root, configured);
-        Path activeBefore = transaction.pin(domain, scope, root);
-        String beforeId = activeBefore.getFileName().toString();
-        AtomicReference<SourceFileTransaction.AuditRecord> committed = new AtomicReference<>();
-        Map<String, SourceFileTransaction.Write> writes = Map.of("config/config.yaml",
-                new SourceFileTransaction.Write("config/config.yaml", bytes(after), digest(bytes(before))));
-
-        transaction.commitWithAudit(domain, scope, activeBefore, "admin", BEFORE_REVISION, AFTER_REVISION, writes,
-                () -> { }, "request-post-commit-rollback", List.of("config/config.yaml"),
-                "CONFIG_CHANGE_SET_PUBLISH", record -> committed.set(record));
-
-        assertNotNull(committed.get());
-        assertEquals(after, Files.readString(configured));
-        assertEquals(committed.get().afterSnapshotId,
-                transaction.activeRevisionRoot(domain, scope, root).getFileName().toString());
-        transaction.rollbackActivation(committed.get(), "FAILED");
-        assertEquals(beforeId, transaction.activeRevisionRoot(domain, scope, root).getFileName().toString());
-        assertEquals(before, Files.readString(configured));
-        assertTrue(Files.exists(transaction.revisionRoot(domain, scope, root, committed.get().afterSnapshotId)),
-                "The rejected candidate stays available until its rollback audit is durable.");
-
-        transaction.completeActivationRollback(committed.get());
-
-        assertThrows(java.io.IOException.class,
-                () -> transaction.revisionRoot(domain, scope, root, committed.get().afterSnapshotId));
-        assertEquals(0, transaction.recover(Map.of(domain + ":" + scope, root), ignored -> fail("completed rollback remained journaled")));
-    }
-
     @Test void executionSnapshotKeepsBothReadsOnTheAcceptedBytesWhenSameOwnerMutatesPinnedRevision() throws Exception {
         Path root = initialTree();
         Path data = Files.createDirectories(temp.resolve("execution-snapshot-data"));
@@ -464,30 +236,36 @@ class SourceFileTransactionTest {
     }
 
     @Test void historyRetentionKeepsCurrentAndReferencedRevisionsAndReclaimsOrphanCopies() throws Exception {
-        Path root=initialTree(),data=Files.createDirectories(temp.resolve("history-retention-data"));
-        SourceFileTransaction transaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
-        Path initial=transaction.pin(PACKAGE,SCOPE,root);String initialId=initial.getFileName().toString();
-        transaction.executionPin(PACKAGE,SCOPE,root);
-        transaction.commit(PACKAGE,SCOPE,initial,"owner",BEFORE_REVISION,AFTER_REVISION,
-                writes("old-a","old-b","first-a","first-b"),()->{});
-        Path first=transaction.pin(PACKAGE,SCOPE,root);String firstId=first.getFileName().toString();
-        transaction.executionPin(PACKAGE,SCOPE,root);
-        transaction.commit(PACKAGE,SCOPE,first,"owner",AFTER_REVISION,BEFORE_REVISION,
-                writes("first-a","first-b","second-a","second-b"),()->{});
-        Path active=transaction.pin(PACKAGE,SCOPE,root);String activeId=active.getFileName().toString();
-        transaction.executionPin(PACKAGE,SCOPE,root);
+        Path root = initialTree();
+        Path data = Files.createDirectories(temp.resolve("history-retention-data"));
+        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
+        Path initial = transaction.pin(PACKAGE, SCOPE, root);
+        String initialId = initial.getFileName().toString();
+        transaction.executionPin(PACKAGE, SCOPE, root);
 
-        Path store=active.getParent().getParent();
-        Path interruptedCopy=Files.createDirectories(store.resolve("executions/.copy-interrupted"));
-        Files.writeString(interruptedCopy.resolve("partial"),"partial");
-        // No concurrent publication is present in this fixture; the WriterLock is the cross-process GC fence.
-        try(SourceRevisionStore.WriterLock ignored=transaction.lock(PACKAGE,SCOPE,root)) {
-            transaction.pruneUnreferencedRevisions(PACKAGE,SCOPE,root,Set.of(firstId));
+        Files.writeString(root.resolve("templates/a.yaml"), "first-a", StandardCharsets.UTF_8);
+        Files.writeString(root.resolve("templates/b.yaml"), "first-b", StandardCharsets.UTF_8);
+        Path first = transaction.pin(PACKAGE, SCOPE, root);
+        String firstId = first.getFileName().toString();
+        transaction.executionPin(PACKAGE, SCOPE, root);
+
+        Files.writeString(root.resolve("templates/a.yaml"), "second-a", StandardCharsets.UTF_8);
+        Files.writeString(root.resolve("templates/b.yaml"), "second-b", StandardCharsets.UTF_8);
+        Path active = transaction.pin(PACKAGE, SCOPE, root);
+        String activeId = active.getFileName().toString();
+        transaction.executionPin(PACKAGE, SCOPE, root);
+
+        Path store = active.getParent().getParent();
+        Path interruptedCopy = Files.createDirectories(store.resolve("executions/.copy-interrupted"));
+        Files.writeString(interruptedCopy.resolve("partial"), "partial");
+        // The cross-process writer lock fences pruning against concurrent legacy source refresh.
+        try (SourceRevisionStore.WriterLock ignored = transaction.lock(PACKAGE, SCOPE, root)) {
+            transaction.pruneUnreferencedRevisions(PACKAGE, SCOPE, root, Set.of(firstId));
         }
 
-        assertTrue(Files.isDirectory(transaction.revisionRoot(PACKAGE,SCOPE,root,firstId)));
-        assertTrue(Files.isDirectory(transaction.revisionRoot(PACKAGE,SCOPE,root,activeId)));
-        assertThrows(java.io.IOException.class,()->transaction.revisionRoot(PACKAGE,SCOPE,root,initialId));
+        assertTrue(Files.isDirectory(transaction.revisionRoot(PACKAGE, SCOPE, root, firstId)));
+        assertTrue(Files.isDirectory(transaction.revisionRoot(PACKAGE, SCOPE, root, activeId)));
+        assertThrows(java.io.IOException.class, () -> transaction.revisionRoot(PACKAGE, SCOPE, root, initialId));
         assertFalse(Files.exists(store.resolve("executions").resolve(initialId)));
         assertTrue(Files.isDirectory(store.resolve("executions").resolve(firstId)));
         assertTrue(Files.isDirectory(store.resolve("executions").resolve(activeId)));
@@ -509,10 +287,11 @@ class SourceFileTransactionTest {
         }
         assertPair(delayedPin, "old-a", "old-b");
 
-        transaction.commit(PACKAGE, SCOPE, delayedPin, "owner", BEFORE_REVISION, AFTER_REVISION,
-                writes("old-a", "old-b", "new-a", "new-b"), () -> { });
+        Files.writeString(root.resolve("templates/a.yaml"), "new-a", StandardCharsets.UTF_8);
+        Files.writeString(root.resolve("templates/b.yaml"), "new-b", StandardCharsets.UTF_8);
+        Path refreshed = transaction.pin(PACKAGE, SCOPE, root);
         assertPair(delayedPin, "old-a", "old-b");
-        assertPair(transaction.pin(PACKAGE, SCOPE, root), "new-a", "new-b");
+        assertPair(refreshed, "new-a", "new-b");
     }
 
     @Test void sameOwnerRevisionMutationIsDetectedByTheNextContentVerifiedPin() throws Exception {
@@ -552,8 +331,10 @@ class SourceFileTransactionTest {
         assertTrue(rejected.getMessage().contains("integrity check"), rejected.getMessage());
     }
 
-    @Test void atomicSwitchKeepsDelayedWorkerPinnedAndSeparateProcessReadersCoherent() throws Exception {
-        Path root = initialTree();
+    @Test void atomicLiveRefreshKeepsDelayedWorkerPinnedAndProcessReadersCoherent() throws Exception {
+        Path root = Files.createDirectories(temp.resolve("atomic-refresh-package")).toRealPath();
+        Path templates = Files.createDirectories(root.resolve("templates"));
+        Path revisionFile = Files.writeString(templates.resolve("revision.yaml"), "old-a\nold-b\n");
         Path data = Files.createDirectories(temp.resolve("data"));
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
         Path delayedWorkerPin = transaction.pin(PACKAGE, SCOPE, root);
@@ -564,7 +345,7 @@ class SourceFileTransactionTest {
             try {
                 workerStarted.countDown();
                 assertTrue(allowWorkerExit.await(10, TimeUnit.SECONDS));
-                assertPair(delayedWorkerPin, "old-a", "old-b");
+                assertEquals("old-a\nold-b\n", Files.readString(delayedWorkerPin.resolve("templates/revision.yaml")));
             } catch (Throwable failure) { workerFailure.set(failure); }
         }, "delayed-source-worker-test");
         delayedWorker.start();
@@ -572,87 +353,76 @@ class SourceFileTransactionTest {
 
         Path done = temp.resolve("reader.done");
         Path result = temp.resolve("reader.result");
-        String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
-        Path java = Path.of(System.getProperty("java.home"), "bin", "java");
-        Process reader = new ProcessBuilder(java.toString(), "-cp", classpath,
-                "att.server.SourceRevisionProbe", data.toString(), root.toString(), done.toString(), result.toString())
-                .redirectErrorStream(true).start();
-        long readerStartDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
-        while(!Files.exists(result)&&System.nanoTime()<readerStartDeadline)Thread.sleep(10);
-        assertTrue(Files.exists(result),"separate reader process did not start");
+        Process reader = startProbe(data.toString(), root.toString(), done.toString(), result.toString());
+        awaitFile(result, "separate source reader did not start");
 
-        AtomicBoolean apiDone=new AtomicBoolean();
-        AtomicReference<Throwable> apiFailure=new AtomicReference<>();
-        Thread apiReader=new Thread(()->{
+        AtomicBoolean apiDone = new AtomicBoolean();
+        AtomicReference<Throwable> apiFailure = new AtomicReference<>();
+        Thread apiReader = new Thread(() -> {
             try {
-                while(!apiDone.get()) {
-                    Path pinned=transaction.pin(PACKAGE,SCOPE,root);
-                    String first=Files.readString(pinned.resolve("templates/a.yaml"));
-                    String second=Files.readString(pinned.resolve("templates/b.yaml"));
-                    boolean initial="old-a".equals(first)&&"old-b".equals(second);
-                    boolean published=first.equals(second)&&first.startsWith("pair-");
-                    if(!initial&&!published)throw new AssertionError("in-process API read observed a mixed source revision");
+                while (!apiDone.get()) {
+                    try {
+                        Path pinned = transaction.pin(PACKAGE, SCOPE, root);
+                        String contents = Files.readString(pinned.resolve("templates/revision.yaml"));
+                        if (!coherentSnapshot(contents))
+                            throw new AssertionError("in-process reader observed a partial live-source revision");
+                    } catch (java.io.IOException concurrentRefresh) {
+                        if (concurrentRefresh.getMessage() == null
+                                || !concurrentRefresh.getMessage().contains("changed while its revision was being imported"))
+                            throw concurrentRefresh;
+                    }
                 }
-            } catch(Throwable failure) { apiFailure.set(failure); }
-        },"pinned-source-api-reader-test");
-        apiReader.setDaemon(true);apiReader.start();
+            } catch (Throwable failure) { apiFailure.set(failure); }
+        }, "pinned-source-api-reader-test");
+        apiReader.setDaemon(true);
+        apiReader.start();
 
-        String beforeA="old-a",beforeB="old-b";
+        String latest = "old-a\nold-b\n";
         for (int index = 1; index <= 20; index++) {
-            Path active = transaction.pin(PACKAGE, SCOPE, root);
-            String suffix = Integer.toString(index);
-            transaction.commit(PACKAGE, SCOPE, active, "owner", BEFORE_REVISION, digest("revision-" + suffix),
-                    writes(beforeA,beforeB,"pair-"+suffix,"pair-"+suffix), () -> { });
-            beforeA="pair-"+suffix;beforeB=beforeA;
+            String version = "pair-" + index;
+            Path staged = Files.createTempFile(temp, "source-refresh-", ".yaml");
+            Files.writeString(staged, version + "\n" + version + "\n", StandardCharsets.UTF_8);
+            Files.move(staged, revisionFile, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Path refreshed = transaction.pin(PACKAGE, SCOPE, root);
+            latest = version + "\n" + version + "\n";
+            assertEquals(latest, Files.readString(refreshed.resolve("templates/revision.yaml")));
         }
-        apiDone.set(true);apiReader.join(5000);
+        apiDone.set(true);
+        apiReader.join(5000);
         assertFalse(apiReader.isAlive());
         assertNull(apiFailure.get());
         Files.writeString(done, "done", StandardCharsets.UTF_8);
-        assertTrue(reader.waitFor(20, TimeUnit.SECONDS), "separate reader process did not finish");
-        String processOutput = new String(reader.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertEquals(0, reader.exitValue(), processOutput);
-        assertTrue(Files.exists(result), processOutput);
+        assertProcessSuccess(reader, "separate source reader did not finish");
         assertEquals("coherent", Files.readString(result, StandardCharsets.UTF_8));
-        assertPair(transaction.pin(PACKAGE, SCOPE, root), "pair-20", "pair-20");
 
         allowWorkerExit.countDown();
         delayedWorker.join(5000);
         assertFalse(delayedWorker.isAlive());
         assertNull(workerFailure.get());
-        assertPair(delayedWorkerPin, "old-a", "old-b");
+        assertEquals("old-a\nold-b\n", Files.readString(delayedWorkerPin.resolve("templates/revision.yaml")));
+        assertEquals(latest, Files.readString(transaction.pin(PACKAGE, SCOPE, root)
+                .resolve("templates/revision.yaml")));
     }
 
-    @Test void staleFileHashesAreCheckedBeforeTheActivePointerMoves() throws Exception {
+    @Test void refreshedRevisionFilesKeepReaderModesWithoutWritePermissions() throws Exception {
         Path root = initialTree();
-        Path data = Files.createDirectories(temp.resolve("data"));
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
-        Path active = transaction.pin(PACKAGE, SCOPE, root);
-        Map<String, SourceFileTransaction.Write> writes = writes("old-a", "old-b", "changed-a", "changed-b");
-        writes.put("templates/b.yaml", new SourceFileTransaction.Write("templates/b.yaml", bytes("changed-b"), digest(bytes("stale"))));
-        assertThrows(SourceFileTransaction.RevisionConflict.class, () -> transaction.commit(
-                PACKAGE, SCOPE, active, "owner", BEFORE_REVISION, AFTER_REVISION, writes, () -> { }));
-        assertPair(transaction.pin(PACKAGE, SCOPE, root), "old-a", "old-b");
-    }
-
-    @Test void publishedRevisionFilesKeepReaderModesWithoutWritePermissions() throws Exception {
-        Path root=initialTree();
-        if(!Files.getFileStore(root).supportsFileAttributeView("posix"))return;
-        Path source=root.resolve("templates/a.yaml");
-        Set<PosixFilePermission> readable=EnumSet.of(PosixFilePermission.OWNER_READ,PosixFilePermission.OWNER_WRITE,
+        if (!Files.getFileStore(root).supportsFileAttributeView("posix")) return;
+        Path existing = root.resolve("templates/a.yaml");
+        Set<PosixFilePermission> readable = EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
                 PosixFilePermission.GROUP_READ);
-        Files.setPosixFilePermissions(source,readable);
-        SourceFileTransaction transaction=new SourceFileTransaction(Files.createDirectories(temp.resolve("data")),new SourcePublicationBarrier());
-        Path active=transaction.pin(PACKAGE,SCOPE,root);
-        Map<String,SourceFileTransaction.Write> writes=new LinkedHashMap<>();
-        writes.put("templates/a.yaml",new SourceFileTransaction.Write("templates/a.yaml",bytes("replacement"),digest(bytes("old-a"))));
-        writes.put("templates/new.yaml",new SourceFileTransaction.Write("templates/new.yaml",bytes("new"),null));
-        transaction.commit(PACKAGE,SCOPE,active,"owner",BEFORE_REVISION,AFTER_REVISION,writes,()->{});
-        Path published=transaction.pin(PACKAGE,SCOPE,root);
-        assertEquals(EnumSet.of(PosixFilePermission.OWNER_READ,PosixFilePermission.GROUP_READ),
-                Files.getPosixFilePermissions(published.resolve("templates/a.yaml")));
+        Files.setPosixFilePermissions(existing, readable);
+        Path created = Files.writeString(root.resolve("templates/new.yaml"), "new");
+        Files.setPosixFilePermissions(created,
+                EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+
+        SourceFileTransaction transaction = new SourceFileTransaction(
+                Files.createDirectories(temp.resolve("data")), new SourcePublicationBarrier());
+        Path refreshed = transaction.pin(PACKAGE, SCOPE, root);
+        assertEquals(EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.GROUP_READ),
+                Files.getPosixFilePermissions(refreshed.resolve("templates/a.yaml")));
         assertEquals(EnumSet.of(PosixFilePermission.OWNER_READ),
-                Files.getPosixFilePermissions(published.resolve("templates/new.yaml")));
+                Files.getPosixFilePermissions(refreshed.resolve("templates/new.yaml")));
     }
 
     @Test void ownerChmodMutationIsDetectedBeforeTheRevisionCanBePinnedAgain() throws Exception {
@@ -687,103 +457,165 @@ class SourceFileTransactionTest {
         assertEquals("new-a", Files.readString(pinnedAfter.resolve("templates/a.yaml"), StandardCharsets.UTF_8));
     }
 
-    @Test void auditFailureKeepsCommittedJournalForIdempotentRecoveryReplay() throws Exception {
+    @Test void committedRevisionJournalRetriesAuditReplayAndCleansOnce() throws Exception {
         Path root = initialTree();
-        Path data = Files.createDirectories(temp.resolve("data"));
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
-        Path active = transaction.pin(PACKAGE, SCOPE, root);
+        Path data = Files.createDirectories(temp.resolve("committed-recovery-data"));
         String validationRevision = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-        SourceFileTransaction.CommitResult committed = transaction.commitWithAudit(PACKAGE, SCOPE, active, "alice",
-                BEFORE_REVISION, AFTER_REVISION, writes("old-a", "old-b", "new-a", "new-b"), () -> { },
-                "request-252", List.of("templates/b.yaml", "templates/a.yaml"), "SOURCE_RESTORE_PUBLISH",
-                validationRevision, "NOT_APPLICABLE","R22222222222222222222222222222222",
-                record -> { throw new java.io.IOException("injected durable audit failure"); });
-        assertEquals(AFTER_REVISION, committed.revision);
-        assertFalse(committed.auditConfirmed);
-        assertPair(transaction.pin(PACKAGE, SCOPE, root), "new-a", "new-b");
-
-        Map<String, SourceFileTransaction.AuditRecord> events = new LinkedHashMap<>();
+        String restoredFromSnapshotId = "R22222222222222222222222222222222";
+        RevisionJournalFixture fixture = seedCommittedRevisionJournal(root, data, "v5",
+                "request-after-switch", validationRevision, restoredFromSnapshotId);
+        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
         Map<String, Path> trusted = Map.of(PACKAGE + ":" + SCOPE, root);
-        assertEquals(1, transaction.recover(trusted, record -> events.putIfAbsent(record.transactionId, record)));
-        assertEquals(0, transaction.recover(trusted, record -> events.putIfAbsent(record.transactionId, record)));
-        assertEquals(1, events.size());
-        SourceFileTransaction.AuditRecord record = events.values().iterator().next();
+
+        assertThrows(java.io.IOException.class, () -> transaction.recover(trusted, record -> {
+            throw new java.io.IOException("synthetic audit sink outage");
+        }));
+        assertTrue(Files.exists(fixture.journal), "An unconfirmed audit must retain the legacy journal for retry.");
+        assertPair(root, "new-a", "new-b");
+
+        AtomicReference<SourceFileTransaction.AuditRecord> recovered = new AtomicReference<>();
+        assertEquals(1, transaction.recover(trusted, recovered::set));
+        assertEquals(0, transaction.recover(trusted, ignored -> fail("completed revision recovery replayed twice")));
+        SourceFileTransaction.AuditRecord record = recovered.get();
+        assertEquals("COMMITTED", record.outcome);
         assertEquals("alice", record.actor);
         assertEquals(PACKAGE, record.domain);
         assertEquals(SCOPE, record.scopeId);
+        assertEquals("SOURCE_CHANGE_SET_PUBLISH", record.action);
         assertEquals(List.of("templates/a.yaml", "templates/b.yaml"), record.resources);
         assertEquals(BEFORE_REVISION, record.beforeRevision);
         assertEquals(AFTER_REVISION, record.afterRevision);
-        assertEquals("request-252", record.requestId);
-        assertTrue(record.beforeSnapshotId.matches("R[A-F0-9]{32}"));
-        assertTrue(record.afterSnapshotId.matches("R[A-F0-9]{32}"));
-        assertTrue(Files.isDirectory(transaction.revisionRoot(PACKAGE, SCOPE, root, record.afterSnapshotId)));
+        assertEquals("request-after-switch", record.requestId);
+        assertEquals(fixture.beforeSnapshotId, record.beforeSnapshotId);
+        assertEquals(fixture.afterSnapshotId, record.afterSnapshotId);
         assertEquals(validationRevision, record.validationRevision);
+        assertEquals(restoredFromSnapshotId, record.restoredFromSnapshotId);
         assertEquals("NOT_APPLICABLE", record.activationStatus);
-        assertEquals("R22222222222222222222222222222222",record.restoredFromSnapshotId);
         assertDoesNotThrow(() -> java.time.Instant.parse(record.createdAt));
-        assertEquals("COMMITTED", record.outcome);
-    }
-
-    @Test void crashImmediatelyAfterPointerSwitchRecoversTheCommittedAuditOutcome() throws Exception {
-        Path root = initialTree();
-        Path data = Files.createDirectories(temp.resolve("data"));
-        SourceFileTransaction.FaultInjector afterSwitch = new SourceFileTransaction.FaultInjector() {
-            @Override public void afterApply(int appliedCount) { }
-            @Override public void afterPointerSwitch() throws java.io.IOException { throw new SourceFileTransaction.SimulatedCrash(); }
-        };
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), afterSwitch);
-        Path active = transaction.pin(PACKAGE, SCOPE, root);
-        assertThrows(SourceFileTransaction.SimulatedCrash.class, () -> transaction.commitWithAudit(PACKAGE, SCOPE,
-                active, "alice", BEFORE_REVISION, AFTER_REVISION, writes("old-a", "old-b", "new-a", "new-b"),
-                () -> { }, "request-after-switch", List.of("templates/a.yaml", "templates/b.yaml"),
-                "SOURCE_CHANGE_SET_PUBLISH", record -> fail("audit must be replayed on recovery")));
-        assertPair(transaction.pin(PACKAGE, SCOPE, root), "new-a", "new-b");
-        AtomicReference<SourceFileTransaction.AuditRecord> recovered = new AtomicReference<>();
-        assertEquals(1, transaction.recover(Map.of(PACKAGE + ":" + SCOPE, root), recovered::set));
-        assertEquals("COMMITTED", recovered.get().outcome);
-        assertEquals("request-after-switch", recovered.get().requestId);
-        assertEquals(AFTER_REVISION, recovered.get().afterRevision);
-        assertTrue(recovered.get().beforeSnapshotId.matches("R[A-F0-9]{32}"));
-        assertTrue(recovered.get().afterSnapshotId.matches("R[A-F0-9]{32}"));
-        assertEquals("NOT_APPLICABLE", recovered.get().activationStatus);
-        assertDoesNotThrow(() -> java.time.Instant.parse(recovered.get().createdAt));
-        assertPair(transaction.pin(PACKAGE, SCOPE, root), "new-a", "new-b");
+        assertTrue(Files.isDirectory(transaction.revisionRoot(PACKAGE, SCOPE, root, record.afterSnapshotId)));
+        assertPair(root, "new-a", "new-b");
+        assertFalse(Files.exists(fixture.journal));
     }
 
     @Test void recoversExistingRevisionJournalV2WithoutInventingMissingMetadata() throws Exception {
         Path root = initialTree();
-        Path data = Files.createDirectories(temp.resolve("data"));
-        SourceFileTransaction.FaultInjector afterSwitch = new SourceFileTransaction.FaultInjector() {
-            @Override public void afterApply(int appliedCount) { }
-            @Override public void afterPointerSwitch() throws java.io.IOException { throw new SourceFileTransaction.SimulatedCrash(); }
-        };
-        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), afterSwitch);
-        Path active = transaction.pin(PACKAGE, SCOPE, root);
-        assertThrows(SourceFileTransaction.SimulatedCrash.class, () -> transaction.commitWithAudit(PACKAGE, SCOPE,
-                active, "alice", BEFORE_REVISION, AFTER_REVISION, writes("old-a", "old-b", "new-a", "new-b"),
-                () -> { }, "request-v2", List.of("templates/a.yaml"), "SOURCE_CHANGE_SET_PUBLISH",
-                record -> fail("audit must be replayed on recovery")));
-
-        Path transactionDirectory;
-        try (java.util.stream.Stream<Path> entries = Files.list(data.resolve("source-transactions"))) {
-            transactionDirectory = entries.findFirst().orElseThrow();
-        }
-        Path journal = transactionDirectory.resolve("journal");
-        List<String> lines = new java.util.ArrayList<>(Files.readAllLines(journal, StandardCharsets.UTF_8));
-        String[] header = lines.get(0).split("\\t", -1);
-        assertEquals(18, header.length);
-        header[0] = "att-source-revision-transaction-v2";
-        lines.set(0, String.join("\t", java.util.Arrays.copyOf(header, 13)));
-        Files.write(journal, lines, StandardCharsets.UTF_8);
-
+        Path data = Files.createDirectories(temp.resolve("legacy-revision-recovery-data"));
+        RevisionJournalFixture fixture = seedCommittedRevisionJournal(root, data, "v2", "request-v2", null, null);
+        SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
         AtomicReference<SourceFileTransaction.AuditRecord> recovered = new AtomicReference<>();
+
         assertEquals(1, transaction.recover(Map.of(PACKAGE + ":" + SCOPE, root), recovered::set));
         assertTrue(recovered.get().beforeSnapshotId.matches("R[A-F0-9]{32}"));
-        assertTrue(recovered.get().afterSnapshotId.matches("R[A-F0-9]{32}"));
+        assertEquals(fixture.beforeSnapshotId, recovered.get().beforeSnapshotId);
+        assertEquals(fixture.afterSnapshotId, recovered.get().afterSnapshotId);
         assertNull(recovered.get().validationRevision);
         assertEquals("NOT_APPLICABLE", recovered.get().activationStatus);
         assertEquals("UNKNOWN", recovered.get().createdAt);
+        assertPair(root, "new-a", "new-b");
+    }
+
+    private static final class RevisionJournalFixture {
+        final String beforeSnapshotId, afterSnapshotId;
+        final Path journal;
+        RevisionJournalFixture(String beforeSnapshotId, String afterSnapshotId, Path journal) {
+            this.beforeSnapshotId = beforeSnapshotId;
+            this.afterSnapshotId = afterSnapshotId;
+            this.journal = journal;
+        }
+    }
+
+    private RevisionJournalFixture seedCommittedRevisionJournal(Path root, Path data, String version, String requestId,
+                                                                  String validationRevision, String restoredFromSnapshotId)
+            throws Exception {
+        SourceRevisionStore store = new SourceRevisionStore();
+        store.register(PACKAGE, SCOPE, root);
+        SourceRevisionStore.Revision before = store.pin(PACKAGE, SCOPE, root);
+        store.switchTo(PACKAGE, SCOPE, root, before.id, BEFORE_REVISION, null);
+        before = store.readActive(PACKAGE, SCOPE, root);
+
+        String transactionId = "T11111111111111111111111111111111";
+        String afterId = "R11111111111111111111111111111111";
+        Path afterRoot = before.root.getParent().resolve(afterId);
+        copyRevisionTree(before.root, afterRoot);
+        writeReadonlyFixtureFile(afterRoot.resolve("templates/a.yaml"), "new-a");
+        writeReadonlyFixtureFile(afterRoot.resolve("templates/b.yaml"), "new-b");
+        String afterTreeDigest = SourceRevisionStore.treeDigest(PACKAGE, afterRoot);
+        store.switchTo(PACKAGE, SCOPE, root, afterId, AFTER_REVISION, transactionId);
+
+        Path transaction = Files.createDirectories(data.resolve("source-transactions").resolve(transactionId));
+        String revisionVersion = "v2".equals(version)
+                ? "att-source-revision-transaction-v2" : "att-source-revision-transaction-v5";
+        String[] fields = {
+            revisionVersion, encodeJournal(transactionId), encodeJournal(PACKAGE), encodeJournal(SCOPE),
+            encodeJournal(root.toRealPath().toString()), encodeJournal("alice"),
+            encodeJournal("SOURCE_CHANGE_SET_PUBLISH"), encodeJournal(BEFORE_REVISION), encodeJournal(AFTER_REVISION),
+            encodeJournal(before.id), encodeJournal(afterId), afterTreeDigest,
+            requestId == null ? "-" : encodeJournal(requestId),
+            validationRevision == null ? "-" : encodeJournal(validationRevision),
+            encodeJournal("NOT_APPLICABLE"), encodeJournal("2026-12-12T08:00:00Z"),
+            restoredFromSnapshotId == null ? "-" : encodeJournal(restoredFromSnapshotId), encodeJournal("COMMITTED")
+        };
+        int fieldCount = "v2".equals(version) ? 13 : fields.length;
+        String journalContents = String.join("\t", java.util.Arrays.copyOf(fields, fieldCount)) + "\n"
+                + "R\t" + encodeJournal("templates/a.yaml") + "\n"
+                + "R\t" + encodeJournal("templates/b.yaml") + "\n";
+        Path journal = transaction.resolve("journal");
+        Files.writeString(journal, journalContents, StandardCharsets.UTF_8);
+        Files.writeString(transaction.resolve("COMMITTED"), transactionId + "\n" + AFTER_REVISION + "\n",
+                StandardCharsets.UTF_8);
+        return new RevisionJournalFixture(before.id, afterId, journal);
+    }
+
+    private static String encodeJournal(String value) {
+        return java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void copyRevisionTree(Path source, Path destination) throws Exception {
+        Files.createDirectories(destination);
+        try (java.util.stream.Stream<Path> entries = Files.walk(source)) {
+            java.util.Iterator<Path> iterator = entries.iterator();
+            while (iterator.hasNext()) {
+                Path entry = iterator.next();
+                Path target = destination.resolve(source.relativize(entry));
+                if (Files.isDirectory(entry)) Files.createDirectories(target);
+                else Files.copy(entry, target, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+            }
+        }
+        if (Files.getFileStore(source).supportsFileAttributeView("posix")) {
+            try (java.util.stream.Stream<Path> entries = Files.walk(source)) {
+                java.util.Iterator<Path> iterator = entries.iterator();
+                while (iterator.hasNext()) {
+                    Path entry = iterator.next();
+                    if (Files.isDirectory(entry)) {
+                        Path target = destination.resolve(source.relativize(entry));
+                        Files.setPosixFilePermissions(target, Files.getPosixFilePermissions(entry));
+                    }
+                }
+            }
+        }
+    }
+
+    private static void writeReadonlyFixtureFile(Path file, String contents) throws Exception {
+        if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
+            Set<PosixFilePermission> original = Files.getPosixFilePermissions(file);
+            EnumSet<PosixFilePermission> writable = EnumSet.copyOf(original);
+            writable.add(PosixFilePermission.OWNER_WRITE);
+            Files.setPosixFilePermissions(file, writable);
+            try { Files.writeString(file, contents, StandardCharsets.UTF_8); }
+            finally { Files.setPosixFilePermissions(file, original); }
+            return;
+        }
+        if (!file.toFile().setWritable(true, true)) throw new java.io.IOException("Fixture revision file could not be made writable");
+        try { Files.writeString(file, contents, StandardCharsets.UTF_8); }
+        finally { file.toFile().setWritable(false, false); }
+    }
+
+    private static boolean coherentSnapshot(String contents) {
+        String[] lines = contents.strip().split("\\R", -1);
+        if (lines.length != 2) return false;
+        return "old-a".equals(lines[0]) && "old-b".equals(lines[1])
+                || lines[0].matches("pair-[0-9]+") && lines[0].equals(lines[1]);
     }
 
     private Path initialTree() throws Exception {
@@ -819,21 +651,10 @@ class SourceFileTransactionTest {
         assertEquals(0, process.exitValue(), message + ": " + output);
     }
 
-    private static Map<String, SourceFileTransaction.Write> writes(String oldA, String oldB, String newA, String newB) throws Exception {
-        Map<String, SourceFileTransaction.Write> writes = new LinkedHashMap<>();
-        writes.put("templates/a.yaml", new SourceFileTransaction.Write("templates/a.yaml", bytes(newA), digest(bytes(oldA))));
-        writes.put("templates/b.yaml", new SourceFileTransaction.Write("templates/b.yaml", bytes(newB), digest(bytes(oldB))));
-        return writes;
-    }
-
     private static void assertPair(Path root, String first, String second) throws Exception {
         assertEquals(first, Files.readString(root.resolve("templates/a.yaml"), StandardCharsets.UTF_8));
         assertEquals(second, Files.readString(root.resolve("templates/b.yaml"), StandardCharsets.UTF_8));
     }
 
     private static byte[] bytes(String text) { return text.getBytes(StandardCharsets.UTF_8); }
-    private static String digest(String value) throws Exception { return digest(bytes(value)); }
-    private static String digest(byte[] value) throws Exception {
-        return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
-    }
 }

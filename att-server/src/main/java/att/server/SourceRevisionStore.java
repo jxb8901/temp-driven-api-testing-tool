@@ -257,25 +257,6 @@ final class SourceRevisionStore {
         writeSharedAtomic(registration.active, pointer(active.id, active.sourceRevision, null, active.treeDigest), registration.sourceRoot);
     }
 
-    Path createCandidate(String domain, String scopeId, Path root, Revision from, String id,
-                         Map<String, SourceFileTransaction.Write> writes,
-                         SourceFileTransaction.FaultInjector faultInjector) throws Exception {
-        Registration registration = lookup(domain, scopeId, root);
-        if (id == null || !id.matches("R[A-F0-9]{32}")) throw new IOException("Prepared source revision identity is invalid");
-        Path candidate = registration.revisions.resolve(id);
-        copyTree(domain, from.root, candidate);
-        int applied = 0;
-        for (SourceFileTransaction.Write write : writes.values()) {
-            apply(candidate, write);
-            applied++;
-            if (faultInjector != null) faultInjector.afterApply(applied);
-        }
-        if (SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain)) pruneCentralSnapshot(candidate);
-        return candidate;
-    }
-
-    void freezeCandidate(Path candidate, Path originalRoot) throws IOException { restoreTreePermissions(candidate, originalRoot); }
-
     String activeId(String domain, String scopeId, Path root) throws Exception {
         return readActive(domain, scopeId, root).id;
     }
@@ -842,29 +823,6 @@ final class SourceRevisionStore {
         return false;
     }
 
-    private static void pruneCentralSnapshot(Path root) throws IOException {
-        Set<String> included = centralSnapshotFiles(root);
-        List<Path> remove = new ArrayList<>();
-        Path config = root.resolve("config");
-        if (!Files.isDirectory(config, LinkOption.NOFOLLOW_LINKS)) return;
-        Files.walkFileTree(config, new SimpleFileVisitor<>() {
-            @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
-                if (attributes.isSymbolicLink() || Files.isSymbolicLink(directory))
-                    throw new IOException("Central Config candidate contains an unsafe directory link");
-                return FileVisitResult.CONTINUE;
-            }
-            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                String relative = relativePath(root, file);
-                if (attributes.isSymbolicLink() || Files.isSymbolicLink(file))
-                    throw new IOException("Central Config candidate contains an unsafe file link");
-                if (!included.contains(relative)) remove.add(file);
-                return FileVisitResult.CONTINUE;
-            }
-            @Override public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException { throw failure; }
-        });
-        for (Path file : remove) Files.deleteIfExists(file);
-    }
-
     private static void exportRegularFile(Path source, Path target) throws IOException {
         boolean existingRegular = Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(target);
         Set<PosixFilePermission> permissions = existingRegular ? exactPermissions(target) : safeCreatePermissions();
@@ -941,43 +899,6 @@ final class SourceRevisionStore {
         Path real = absolute.toRealPath();
         if (!absolute.equals(real)) throw new IOException("Source root is unsafe");
         return real;
-    }
-
-    private static void apply(Path root, SourceFileTransaction.Write write) throws Exception {
-        String relative = safeRelative(write.logicalPath);
-        Path target = root.resolve(relative.replace('/', java.io.File.separatorChar)).normalize();
-        if (!target.startsWith(root) || target.equals(root)) throw new IOException("Source path is unsafe");
-        Path current = root;
-        for (Path part : root.relativize(target)) {
-            current = current.resolve(part);
-            if (Files.isSymbolicLink(current)) throw new IOException("Source path contains an unsafe symlink");
-        }
-        boolean exists = Files.exists(target, LinkOption.NOFOLLOW_LINKS);
-        if (write.expectedHash == null) {
-            if (exists) throw new SourceFileTransaction.RevisionConflict();
-        } else if (!exists || Files.isSymbolicLink(target) || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
-                || !write.expectedHash.equals(fileDigest(target))) throw new SourceFileTransaction.RevisionConflict();
-        if (write.bytes != null && write.bytes.length > SourceFileTransaction.MAX_FILE_BYTES)
-            throw new IOException("Source file exceeds its size limit");
-        Path parent = target.getParent();
-        createDirectories(root, parent);
-        if (write.bytes == null) {
-            Files.deleteIfExists(target);
-            forceDirectory(parent);
-            return;
-        }
-        Set<PosixFilePermission> permissions = exists ? exactPermissions(target) : safeCreatePermissions();
-        Path replacement = Files.createTempFile(parent, ".att-source-replacement-", ".tmp");
-        try {
-            try (FileChannel channel = FileChannel.open(replacement, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                ByteBuffer bytes = ByteBuffer.wrap(write.bytes);
-                while (bytes.hasRemaining()) channel.write(bytes);
-                channel.force(true);
-            }
-            setPermissions(replacement, permissions);
-            Files.move(replacement, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            forceDirectory(parent);
-        } finally { Files.deleteIfExists(replacement); }
     }
 
     private static void copyTree(String domain, Path source, Path destination) throws Exception {
