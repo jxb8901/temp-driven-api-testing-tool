@@ -367,7 +367,7 @@ jobs:
             -Datt.gitCommit="$(git rev-parse HEAD)" \
             -Datt.skipJava8ModuleTests=true -Datt.skipFrontendUnitTests=true -Datt.skipServerUnitTests=true \
             -Dtest=NoUnitTests -Dsurefire.failIfNoSpecifiedTests=false \
-            '-Dit.test=ServerWarUiIT#newLocalRunOwnsOneTreeAndCleansTerminalSource+packagedWarRunAndDebugKeepColdEquivalentResultsWhenLeasingOneShotWorkers+packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot+packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit+packagedWarPublishesRunAndMultiWorkloadLoadArchives+packagedWarExecutesScheduledLoadLifecycleAcrossRestartUnderNonRootContext+packagedWarUpgradesSyntheticV462HistoryAndKeepsItReadable' verify
+            '-Dit.test=ServerWarUiIT#newLocalRunOwnsOneTreeAndCleansTerminalSource+packagedWarSelectedClosureAndLocatorPinSurviveDraftAdmission+packagedWarRunAndDebugKeepColdEquivalentResultsWhenLeasingOneShotWorkers+packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot+packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit+packagedWarPublishesRunAndMultiWorkloadLoadArchives+packagedWarExecutesScheduledLoadLifecycleAcrossRestartUnderNonRootContext+packagedWarUpgradesSyntheticV462HistoryAndKeepsItReadable' verify
 
       - name: Upload packaged execution smoke reports
         if: always()
