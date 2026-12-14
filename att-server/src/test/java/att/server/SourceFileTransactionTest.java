@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class SourceFileTransactionTest {
     private static final String BEFORE_REVISION = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private static final String AFTER_REVISION = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    private static final String PACKAGE = ChangeSetPublisher.PACKAGE_SOURCE;
+    private static final String PACKAGE = SourceRevisionDomains.PACKAGE_SOURCE;
     private static final String SCOPE = "owner";
     @TempDir Path temp;
 
@@ -154,7 +154,7 @@ class SourceFileTransactionTest {
     }
 
     @Test void centralRevisionCapturesOnlyApprovedConfigSourcesAndPreservesUnrelatedInstallationFiles() throws Exception {
-        String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
+        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
         Path root = Files.createDirectories(temp.resolve("att-home-central")).toRealPath();
         Path config = Files.createDirectories(root.resolve("config"));
         Files.writeString(config.resolve("config.yaml"), "schemaVersion: att-config/v2.15\nenvironment: SIT\n"
@@ -190,7 +190,7 @@ class SourceFileTransactionTest {
                 "Runtime Config v2.15 Data Source descriptors are part of the immutable central snapshot");
         assertFalse(Files.exists(firstPin.resolve("config/not-referenced.yaml")),
                 "Unreferenced Config-root files are not captured");
-        assertFalse(ChangeSetPublisher.centralPath("config/source-references.yaml"),
+        assertFalse(CentralSourceSnapshotPolicy.centralPath("config/source-references.yaml"),
                 "Inspection metadata is retained without making it a central authoring path");
         assertFalse(Files.exists(firstPin.resolve("node_modules")));
         assertFalse(Files.exists(firstPin.resolve("output")));
@@ -231,7 +231,7 @@ class SourceFileTransactionTest {
     }
 
     @Test void customRuntimeConfigPathIsCapturedAtTheStableWorkerPathAndExportedBack() throws Exception {
-        String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
+        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
         Path root = Files.createDirectories(temp.resolve("custom-runtime-root")).toRealPath();
         Path configured = Files.writeString(root.resolve("runtime.yaml"),
                 "schemaVersion: att-config/v2.12\nenvironment: SIT\n");
@@ -258,8 +258,8 @@ class SourceFileTransactionTest {
     }
 
     @Test void centralExecutionPinDoesNotPromoteExternalMirrorEditsIntoTheActiveRevision() throws Exception {
-        String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
-        String scope = ChangeSetPublisher.CENTRAL_SCOPE_ID;
+        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
+        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
         Path root = Files.createDirectories(temp.resolve("central-external-edit-home")).toRealPath();
         Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
         Files.writeString(configured, "schemaVersion: att-config/v2.12\nenvironment: SIT\n", StandardCharsets.UTF_8);
@@ -285,8 +285,8 @@ class SourceFileTransactionTest {
     }
 
     @Test void activationRollbackCrashRecoversTheLastKnownGoodPointerAndConfiguredMirror() throws Exception {
-        String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
-        String scope = ChangeSetPublisher.CENTRAL_SCOPE_ID;
+        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
+        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
         Path root = Files.createDirectories(temp.resolve("activation-rollback-home")).toRealPath();
         Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
         String before = "schemaVersion: att-config/v2.12\nenvironment: SIT\n";
@@ -306,12 +306,12 @@ class SourceFileTransactionTest {
         Map<String, SourceFileTransaction.Write> writes = Map.of("config/config.yaml",
                 new SourceFileTransaction.Write("config/config.yaml", bytes(after), digest(bytes(before))));
 
-        assertThrows(ChangeSetPublisher.ValidationRejected.class, () -> transaction.commitWithAudit(domain, scope,
+        assertThrows(SourceActivationException.class, () -> transaction.commitWithAudit(domain, scope,
                 activeBefore, "admin", BEFORE_REVISION, AFTER_REVISION, writes, () -> { },
                 "request-activation-rollback", List.of("config/config.yaml"), "CONFIG_CHANGE_SET_PUBLISH", record -> {
                     try { transaction.rollbackActivation(record, "FAILED"); }
                     catch (SourceFileTransaction.SimulatedCrash interrupted) {
-                        throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIG-ACTIVATION-FAILED");
+                        throw new SourceActivationException("ATT-CONFIG-ACTIVATION-FAILED");
                     }
                 }));
 
@@ -328,8 +328,8 @@ class SourceFileTransactionTest {
     }
 
     @Test void activationRollbackIntentRecoversWhenTheProcessStopsBeforePointerSwitch() throws Exception {
-        String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
-        String scope = ChangeSetPublisher.CENTRAL_SCOPE_ID;
+        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
+        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
         Path root = Files.createDirectories(temp.resolve("activation-rollback-before-switch-home")).toRealPath();
         Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
         String before = "schemaVersion: att-config/v2.12\nenvironment: SIT\n";
@@ -349,13 +349,13 @@ class SourceFileTransactionTest {
         Map<String, SourceFileTransaction.Write> writes = Map.of("config/config.yaml",
                 new SourceFileTransaction.Write("config/config.yaml", bytes(after), digest(bytes(before))));
 
-        assertThrows(ChangeSetPublisher.ValidationRejected.class, () -> transaction.commitWithAudit(domain, scope,
+        assertThrows(SourceActivationException.class, () -> transaction.commitWithAudit(domain, scope,
                 activeBefore, "admin", BEFORE_REVISION, AFTER_REVISION, writes, () -> { },
                 "request-activation-rollback-before-switch", List.of("config/config.yaml"),
                 "CONFIG_CHANGE_SET_PUBLISH", record -> {
                     try { transaction.rollbackActivation(record, "FAILED"); }
                     catch (SourceFileTransaction.SimulatedCrash interrupted) {
-                        throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIG-ACTIVATION-FAILED");
+                        throw new SourceActivationException("ATT-CONFIG-ACTIVATION-FAILED");
                     }
                 }));
         assertEquals(after, Files.readString(configured));
@@ -369,8 +369,8 @@ class SourceFileTransactionTest {
     }
 
     @Test void failedActivationRollbackDeletesTheCandidateAndRestoresTheConfiguredMirror() throws Exception {
-        String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
-        String scope = ChangeSetPublisher.CENTRAL_SCOPE_ID;
+        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
+        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
         Path root = Files.createDirectories(temp.resolve("activation-rollback-success-home")).toRealPath();
         Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
         String before = "schemaVersion: att-config/v2.12\nenvironment: SIT\n";
@@ -385,12 +385,12 @@ class SourceFileTransactionTest {
         Map<String, SourceFileTransaction.Write> writes = Map.of("config/config.yaml",
                 new SourceFileTransaction.Write("config/config.yaml", bytes(after), digest(bytes(before))));
 
-        assertThrows(ChangeSetPublisher.ValidationRejected.class, () -> transaction.commitWithAudit(domain, scope,
+        assertThrows(SourceActivationException.class, () -> transaction.commitWithAudit(domain, scope,
                 activeBefore, "admin", BEFORE_REVISION, AFTER_REVISION, writes, () -> { },
                 "request-activation-rollback-success", List.of("config/config.yaml"), "CONFIG_CHANGE_SET_PUBLISH", record -> {
                     candidateId.set(record.afterSnapshotId);
                     transaction.rollbackActivation(record, "FAILED");
-                    throw new ChangeSetPublisher.ValidationRejected("ATT-CONFIG-ACTIVATION-FAILED");
+                    throw new SourceActivationException("ATT-CONFIG-ACTIVATION-FAILED");
                 }));
 
         assertEquals(beforeId, transaction.activeRevisionRoot(domain, scope, root).getFileName().toString());
@@ -402,8 +402,8 @@ class SourceFileTransactionTest {
     }
 
     @Test void committedConfigCanRollBackAfterItsPublicationJournalWasCleaned() throws Exception {
-        String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
-        String scope = ChangeSetPublisher.CENTRAL_SCOPE_ID;
+        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
+        String scope = SourceRevisionDomains.CENTRAL_SCOPE_ID;
         Path root = Files.createDirectories(temp.resolve("post-commit-rollback-home")).toRealPath();
         Path configured = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
         String before = "schemaVersion: att-config/v2.12\nenvironment: SIT\n";
@@ -532,7 +532,7 @@ class SourceFileTransactionTest {
     }
 
     @Test void sameOwnerCentralRevisionMutationIsRejectedAtDelayedUse() throws Exception {
-        String domain = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
+        String domain = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
         Path root = Files.createDirectories(temp.resolve("same-owner-central-tamper-home")).toRealPath();
         Path config = Files.createDirectories(root.resolve("config"));
         Files.writeString(config.resolve("config.yaml"), "schemaVersion: att-config/v2.12\nenvironment: SIT\n");

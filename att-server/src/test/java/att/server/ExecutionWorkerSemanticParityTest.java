@@ -488,7 +488,7 @@ class ExecutionWorkerSemanticParityTest {
         byte[] after=(new String(before,java.nio.charset.StandardCharsets.UTF_8)+marker).getBytes(java.nio.charset.StandardCharsets.UTF_8);
         Map<String,SourceFileTransaction.Write> writes=Map.of("templates/SIMPLE/template.yaml",
                 new SourceFileTransaction.Write("templates/SIMPLE/template.yaml",after,sha256(before)));
-        transaction.commit(ChangeSetPublisher.PACKAGE_SOURCE,"p",configuredRoot,"test-publisher",sha256(before),sha256(after),writes,()->{ });
+        transaction.commit(SourceRevisionDomains.PACKAGE_SOURCE,"p",configuredRoot,"test-publisher",sha256(before),sha256(after),writes,()->{ });
     }
 
     private static String workerDispatch(Map<String,Object> result) {

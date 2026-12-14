@@ -6,7 +6,7 @@ import java.util.Set;
 
 /**
  * Shared limits and path policy for the bounded central Config source snapshot.
- * Kept separate from ChangeSetPublisher because runtime stores also consume it.
+ * Shared by source revision capture, execution, and recovery.
  */
 final class CentralSourceSnapshotPolicy {
     static final int MAX_REVISION_FILES = 20000;

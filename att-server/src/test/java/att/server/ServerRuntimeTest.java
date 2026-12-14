@@ -211,7 +211,7 @@ class ServerRuntimeTest {
         Files.writeString(serverYaml,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)
                 +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaExecutable)
-                +"\n  centralConfigurationEditingEnabled: true\n  inspection:\n    enabled: true\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 15000\n    heapMaxMb: 256\n    warmup: {enabled: false}\nworkers: {maxConcurrent: 1, queuedLimit: 2, maxConcurrentLoad: 1}\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+                +"\n  inspection:\n    enabled: true\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 15000\n    heapMaxMb: 256\n    warmup: {enabled: false}\nworkers: {maxConcurrent: 1, queuedLimit: 2, maxConcurrentLoad: 1}\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
 
         Path ready=temp.resolve("config-fence-inspector.ready");
         Path release=temp.resolve("config-fence-inspector.go");
@@ -237,12 +237,12 @@ class ServerRuntimeTest {
             assertTrue(Files.isRegularFile(ready)&&Files.size(ready)>0,"configuration resolver did not publish its inspection fence");
             String resolvedAgainst=Files.readString(ready);
             SourceFileTransaction otherServer=new SourceFileTransaction(data,new SourcePublicationBarrier());
-            Path active=otherServer.pin(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,runtimeRoot.toRealPath());
+            Path active=otherServer.pin(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,runtimeRoot.toRealPath());
             Map<String,SourceFileTransaction.Write> writes=Map.of("config/config.yaml",
                     new SourceFileTransaction.Write("config/config.yaml",newConfig.getBytes(java.nio.charset.StandardCharsets.UTF_8),digest(oldConfig)));
-            otherServer.commit(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,active,"other-server",
+            otherServer.commit(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,active,"other-server",
                     digest(oldConfig),digest(newConfig),writes,()->{});
-            Path current=otherServer.pin(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,runtimeRoot.toRealPath())
+            Path current=otherServer.pin(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,runtimeRoot.toRealPath())
                     .resolve("config/config.yaml");
             assertNotEquals(current.toString(),resolvedAgainst,"central publication should advance the active pointer during resolution");
 
@@ -565,9 +565,9 @@ class ServerRuntimeTest {
             Path packageSnapshot=runtime.executionPackageRoot("p");
             Path centralSnapshot=runtime.executionCentralSourceRoot();
             job.request.packageRoot=packageSnapshot.toString();
-            job.acceptedPackageTreeDigest=SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,packageSnapshot);
+            job.acceptedPackageTreeDigest=SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,packageSnapshot);
             job.acceptedCentralSourceRoot=centralSnapshot;
-            job.acceptedCentralTreeDigest=SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,centralSnapshot);
+            job.acceptedCentralTreeDigest=SourceRevisionStore.treeDigest(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,centralSnapshot);
             long now=System.nanoTime();job.requestReceivedNanos=now-100_000_000L;job.admittedNanos=now-80_000_000L;
             job.workerStartedNanos=now-70_000_000L;job.workerSpawnStartedNanos=now-60_000_000L;job.workerSpawnedNanos=now-50_000_000L;
             job.status="PREPARING";runtime.store.insert(job,"{}");runtime.jobs.put(id,job);
@@ -606,8 +606,8 @@ class ServerRuntimeTest {
         try(ServerRuntime runtime=new ServerRuntime(ServerConfig.load(yaml),null)) {
             Path approvedSnapshot=runtime.executionCentralSourceRoot();
             Files.writeString(runtimeConfig,external);
-            runtime.notifySourcePublished(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,Map.of(),"post-publication-notification");
+            runtime.notifySourcePublished(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                    SourceRevisionDomains.CENTRAL_SCOPE_ID,Map.of(),"post-publication-notification");
 
             assertEquals(approved,Files.readString(approvedSnapshot.resolve("config/config.yaml")),
                     "The notification path must keep execution pinned to the approved revision.");

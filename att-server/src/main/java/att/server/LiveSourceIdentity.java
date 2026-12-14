@@ -269,7 +269,7 @@ final class LiveSourceIdentity {
                 || !approval.packageId().equals(registration.scopeId)
                 || !approval.packageId().equals(packageSource.scopeId)
                 || !approval.packageRegistryRevision().equals(registration.revision)
-                || !ChangeSetPublisher.CENTRAL_SCOPE_ID.equals(configSource.scopeId)
+                || !SourceRevisionDomains.CENTRAL_SCOPE_ID.equals(configSource.scopeId)
                 || !approval.globalConfigPath().equals(captured.configRelativePath)
                 || !approval.packageId().equals(environment.qualifier)
                 || !approval.environment().equals(normalizeEnvironment(environment.scopeId))

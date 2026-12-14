@@ -96,7 +96,7 @@ final class SourceFileTransaction {
                     validationRevision, activationStatus, createdAt,restoredFromSnapshotId);
         }
         private static String defaultActivationStatus(String domain) {
-            return ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain) ? "PENDING" : "NOT_APPLICABLE";
+            return SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain) ? "PENDING" : "NOT_APPLICABLE";
         }
         private static String validActivationStatus(String value) {
             if ("ACTIVE".equals(value) || "PENDING".equals(value) || "FAILED".equals(value)
@@ -168,7 +168,7 @@ final class SourceFileTransaction {
         Throwable operationFailure = null;
         try {
             for (Map.Entry<String, Path> entry : ordered)
-                held.add(revisions.lock(ChangeSetPublisher.PACKAGE_SOURCE, entry.getKey(), entry.getValue()));
+                held.add(revisions.lock(SourceRevisionDomains.PACKAGE_SOURCE, entry.getKey(), entry.getValue()));
             return operation.call();
         } catch (Exception | Error failure) {
             operationFailure = failure;
@@ -218,7 +218,7 @@ final class SourceFileTransaction {
 
     /** Restore the last-known-good pointer when a committed central Config cannot activate. */
     void rollbackActivation(AuditRecord record, String activationStatus) throws Exception {
-        if (record == null || !ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(record.domain)
+        if (record == null || !SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(record.domain)
                 || record.beforeSnapshotId == null || record.afterSnapshotId == null
                 || !Set.of("FAILED", "UNAVAILABLE").contains(activationStatus))
             throw new IOException("Central Config activation rollback request is invalid");
@@ -284,7 +284,7 @@ final class SourceFileTransaction {
 
     /** Finalizes a rollback only after its ROLLED_BACK audit row is durable. */
     void completeActivationRollback(AuditRecord record) throws Exception {
-        if (record == null || !ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(record.domain)
+        if (record == null || !SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(record.domain)
                 || record.beforeSnapshotId == null || record.afterSnapshotId == null)
             throw new IOException("Central Config activation rollback finalization is invalid");
         Path sourceRoot = revisions.registeredRoot(record.domain, record.scopeId);
@@ -398,7 +398,7 @@ final class SourceFileTransaction {
             if (audit != null) {
                 try { audit.record(record); }
                 catch (Exception auditFailure) {
-                    if (auditFailure instanceof ChangeSetPublisher.ValidationRejected
+                    if (auditFailure instanceof SourceActivationException
                             || auditFailure instanceof ActivationRollbackAuditPending) throw auditFailure;
                     auditConfirmed = false;
                 }
@@ -414,12 +414,12 @@ final class SourceFileTransaction {
         } catch (Exception failure) {
             if (pointerSwitched) {
                 if (failure instanceof ActivationRollbackAuditPending pending) {
-                    ChangeSetPublisher.ValidationRejected rejected =
-                            new ChangeSetPublisher.ValidationRejected("ATT-CONFIG-ACTIVATION-FAILED");
+                    SourceActivationException rejected =
+                            new SourceActivationException("ATT-CONFIG-ACTIVATION-FAILED");
                     rejected.addSuppressed(pending);
                     throw rejected;
                 }
-                if (failure instanceof ChangeSetPublisher.ValidationRejected) {
+                if (failure instanceof SourceActivationException) {
                     try {
                         SourceRevisionStore.Revision active = revisions.readActive(domain, scopeId, sourceRoot);
                         if (beforeId != null && beforeId.equals(active.id) && active.transactionId == null) {
@@ -472,7 +472,7 @@ final class SourceFileTransaction {
                     if(entries.findAny().isEmpty()) {
                         lockRoots=new java.util.LinkedHashMap<>(trustedRoots);
                         for(String id:liveOnlyPackages) {
-                            String key=ChangeSetPublisher.PACKAGE_SOURCE+":"+id;
+                            String key=SourceRevisionDomains.PACKAGE_SOURCE+":"+id;
                             Path root=trustedRoots.get(key);
                             if(root!=null&&packageStoreAbsent(id,root))lockRoots.remove(key);
                         }
@@ -515,7 +515,7 @@ final class SourceFileTransaction {
                 if (separator <= 0 || separator == trusted.getKey().length() - 1)
                     throw new IOException("Source recovery root registration is invalid");
                 String domain=trusted.getKey().substring(0,separator);
-                if(refreshConfiguredPackageSources||!ChangeSetPublisher.PACKAGE_SOURCE.equals(domain))
+                if(refreshConfiguredPackageSources||!SourceRevisionDomains.PACKAGE_SOURCE.equals(domain))
                     revisions.refreshConfiguredSource(domain,trusted.getKey().substring(separator+1),trusted.getValue(),true);
             }
             return recovered;

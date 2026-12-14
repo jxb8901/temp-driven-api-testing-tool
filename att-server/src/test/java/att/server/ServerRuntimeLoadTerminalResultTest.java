@@ -670,9 +670,9 @@ class ServerRuntimeLoadTerminalResultTest {
         Path packageSnapshot = runtime.executionPackageRoot("p");
         Path centralSnapshot = runtime.executionCentralSourceRoot();
         job.request.packageRoot = packageSnapshot.toString();
-        job.acceptedPackageTreeDigest = SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE, packageSnapshot);
+        job.acceptedPackageTreeDigest = SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE, packageSnapshot);
         job.acceptedCentralSourceRoot = centralSnapshot;
-        job.acceptedCentralTreeDigest = SourceRevisionStore.treeDigest(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG, centralSnapshot);
+        job.acceptedCentralTreeDigest = SourceRevisionStore.treeDigest(SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG, centralSnapshot);
         runtime.store.insert(job, "{}");
         return job;
     }

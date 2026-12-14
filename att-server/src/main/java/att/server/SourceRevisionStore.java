@@ -102,7 +102,7 @@ final class SourceRevisionStore {
     synchronized void register(String domain, String scopeId, Path root, Path configuredConfigFile) throws Exception {
         Path sourceRoot = canonicalRoot(root);
         String scopeKey = scopeKey(domain, scopeId);
-        String configPath = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)
+        String configPath = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain)
                 ? configuredConfigPath(sourceRoot, configuredConfigFile, configuredConfigPaths.get(scopeKey)) : null;
         Path previousRoot = rootsByScope.get(scopeKey);
         if (previousRoot != null && previousRoot.equals(sourceRoot)) {
@@ -157,7 +157,7 @@ final class SourceRevisionStore {
     Path executionPin(String domain, String scopeId, Path root) throws Exception {
         Registration registration = lookup(domain, scopeId, root);
         try (WriterLock ignored = acquire(registration)) {
-            Revision active = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)
+            Revision active = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain)
                     ? readActive(registration) : refreshConfiguredSource(registration, false);
             Path target = registration.executions.resolve(active.id);
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
@@ -211,7 +211,7 @@ final class SourceRevisionStore {
         Registration registration = lookup(domain, scopeId, root);
         Revision active = readActive(registration);
         if (!active.id.equals(id)) throw new IOException("Active source revision changed during configured-source export");
-        if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain))
+        if (SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain))
             exportCentralTree(active.root, registration.sourceRoot, registration.configuredConfigPath);
         else exportTree(active.root, registration.sourceRoot);
         if (!treeDigest(domain, active.root).equals(treeDigest(domain, registration.sourceRoot)))
@@ -233,7 +233,7 @@ final class SourceRevisionStore {
 
     private boolean configuredSourceMatchesActive(Registration registration) throws Exception {
         Revision active = readActive(registration);
-        String configuredDigest = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
+        String configuredDigest = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
                 ? treeDigestConfigured(registration.domain, registration.sourceRoot, registration.configuredConfigPath)
                 : treeDigest(registration.domain, registration.sourceRoot);
         return configuredDigest.equals(active.treeDigest);
@@ -270,7 +270,7 @@ final class SourceRevisionStore {
             applied++;
             if (faultInjector != null) faultInjector.afterApply(applied);
         }
-        if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)) pruneCentralSnapshot(candidate);
+        if (SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain)) pruneCentralSnapshot(candidate);
         return candidate;
     }
 
@@ -344,7 +344,7 @@ final class SourceRevisionStore {
 
     /** Probe without lookup(), which initializes a legacy store on first use. */
     boolean packageStoreAbsent(String scopeId,Path root) throws IOException {
-        Registration candidate=registration(ChangeSetPublisher.PACKAGE_SOURCE,scopeId,canonicalRoot(root),null);
+        Registration candidate=registration(SourceRevisionDomains.PACKAGE_SOURCE,scopeId,canonicalRoot(root),null);
         return Files.notExists(candidate.store,LinkOption.NOFOLLOW_LINKS);
     }
 
@@ -362,7 +362,7 @@ final class SourceRevisionStore {
         }
         Registration registration = registrations.get(scopeKey);
         if (registration == null) {
-            String configPath = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)
+            String configPath = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain)
                     ? configuredConfigPaths.getOrDefault(scopeKey, "config/config.yaml") : null;
             registration = registration(domain, scopeId, sourceRoot, configPath);
             createStoreDirectories(registration);
@@ -376,7 +376,7 @@ final class SourceRevisionStore {
                                       String configuredConfigPath) throws IOException {
         Path parent = sourceRoot.getParent();
         if (parent == null) throw new IOException("Source root has no parent directory");
-        String capturePolicy = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)
+        String capturePolicy = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain)
                 ? "central-approved-config-v1" : "package-source-v1";
         String suffix = digest((domain + "\n" + scopeId + "\n" + sourceRoot + "\n" + capturePolicy + "\n"
                 + String.valueOf(configuredConfigPath))
@@ -481,19 +481,19 @@ final class SourceRevisionStore {
     private Revision refreshConfiguredSource(Registration registration, boolean verifyContent) throws Exception {
         Revision active = readActive(registration);
         if (active.transactionId != null) return active;
-        String sourceDigest = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
+        String sourceDigest = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
                 ? treeDigestConfigured(registration.domain, registration.sourceRoot, registration.configuredConfigPath)
                 : treeDigest(registration.domain, registration.sourceRoot);
         if (sourceDigest.equals(active.treeDigest)) return active;
 
-        if (ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)) return active;
+        if (SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)) return active;
 
         String id = nextId();
         Path imported = checkedRevision(registration, id);
         try {
             copyTree(registration.domain, registration.sourceRoot, imported, registration.configuredConfigPath, true);
             String copiedDigest = treeDigest(registration.domain, imported);
-            String sourceDigestAfterCopy = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
+            String sourceDigestAfterCopy = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(registration.domain)
                     ? treeDigestConfigured(registration.domain, registration.sourceRoot, registration.configuredConfigPath)
                     : treeDigest(registration.domain, registration.sourceRoot);
             if (!sourceDigest.equals(copiedDigest) || !sourceDigest.equals(sourceDigestAfterCopy))
@@ -702,7 +702,7 @@ final class SourceRevisionStore {
         Files.walkFileTree(canonicalRoot, new SimpleFileVisitor<>() {
             @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
                 String relative = relativePath(canonicalRoot, directory);
-                if (!ChangeSetPublisher.centralSnapshotDirectory(relative)
+                if (!CentralSourceSnapshotPolicy.centralSnapshotDirectory(relative)
                         && !(configuredSource && pathAncestor(relative, physicalConfigPath))) return FileVisitResult.SKIP_SUBTREE;
                 if (attributes.isSymbolicLink() || Files.isSymbolicLink(directory))
                     throw new IOException("Central Config source contains an unsafe directory link");
@@ -711,14 +711,14 @@ final class SourceRevisionStore {
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
                 String relative = relativePath(canonicalRoot, file);
                 boolean selectedConfig = relative.equals(physicalConfigPath);
-                if (!selectedConfig && (!ChangeSetPublisher.centralSnapshotFile(relative)
+                if (!selectedConfig && (!CentralSourceSnapshotPolicy.centralSnapshotFile(relative)
                         || configuredSource && !"config/config.yaml".equals(physicalConfigPath)
                                 && "config/config.yaml".equals(relative))) return FileVisitResult.CONTINUE;
                 if (attributes.isSymbolicLink() || Files.isSymbolicLink(file) || !attributes.isRegularFile())
                     throw new IOException("Central Config source contains an unsafe file");
                 included.add(relative);
                 if (isYamlPath(relative)) yamlQueue.addLast(file);
-                if (included.size() > ChangeSetPublisher.MAX_REVISION_FILES)
+                if (included.size() > CentralSourceSnapshotPolicy.MAX_REVISION_FILES)
                     throw new IOException("Central Config exceeds its revision file limit");
                 return FileVisitResult.CONTINUE;
             }
@@ -758,9 +758,9 @@ final class SourceRevisionStore {
                 if (!canonical.startsWith(canonicalRoot.resolve("config"))
                         || !Files.isRegularFile(canonical, LinkOption.NOFOLLOW_LINKS)) continue;
                 String relative = relativePath(canonicalRoot, canonical);
-                if (!ChangeSetPublisher.centralSnapshotReferenceFile(relative)) continue;
+                if (!CentralSourceSnapshotPolicy.centralSnapshotReferenceFile(relative)) continue;
                 if (included.add(relative) && isYamlPath(relative)) yamlQueue.addLast(canonical);
-                if (included.size() > ChangeSetPublisher.MAX_REVISION_FILES)
+                if (included.size() > CentralSourceSnapshotPolicy.MAX_REVISION_FILES)
                     throw new IOException("Central Config exceeds its revision file limit");
             }
         }
@@ -773,7 +773,7 @@ final class SourceRevisionStore {
     }
 
     private static boolean centralSnapshotDirectory(String relative, Set<String> includedDirectories) {
-        if (ChangeSetPublisher.centralSnapshotDirectory(relative)) return true;
+        if (CentralSourceSnapshotPolicy.centralSnapshotDirectory(relative)) return true;
         return relative != null && includedDirectories.contains(relative);
     }
 
@@ -990,14 +990,14 @@ final class SourceRevisionStore {
         final List<Path> directories = new ArrayList<>();
         final long[] byteCount = {0L};
         final int[] fileCount = {0},entryCount = {0};
-        final boolean central = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain);
+        final boolean central = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain);
         final Set<String> centralFiles = central ? centralSnapshotFiles(source, configuredConfigPath, configuredSource) : Set.of();
         final Set<String> centralDirectories = central ? centralSnapshotDirectories(centralFiles) : Set.of();
         final String physicalConfigPath = configuredSource ? configuredConfigPath : "config/config.yaml";
-        final long byteLimit = central ? ChangeSetPublisher.MAX_REVISION_BYTES : MAX_TREE_BYTES;
-        final long fileByteLimit = central ? ChangeSetPublisher.MAX_REVISION_FILE_BYTES : MAX_TREE_BYTES;
-        final int fileLimit = central ? ChangeSetPublisher.MAX_REVISION_FILES : MAX_TREE_FILES;
-        final int entryLimit = central ? ChangeSetPublisher.MAX_REVISION_FILES * 3 : MAX_TREE_ENTRIES;
+        final long byteLimit = central ? CentralSourceSnapshotPolicy.MAX_REVISION_BYTES : MAX_TREE_BYTES;
+        final long fileByteLimit = central ? CentralSourceSnapshotPolicy.MAX_REVISION_FILE_BYTES : MAX_TREE_BYTES;
+        final int fileLimit = central ? CentralSourceSnapshotPolicy.MAX_REVISION_FILES : MAX_TREE_FILES;
+        final int entryLimit = central ? CentralSourceSnapshotPolicy.MAX_REVISION_FILES * 3 : MAX_TREE_ENTRIES;
         Files.walkFileTree(source, new SimpleFileVisitor<>() {
             @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
                 String relativeName = relativePath(source, directory);
@@ -1112,7 +1112,7 @@ final class SourceRevisionStore {
     static String treeDigest(String domain, Path root) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         List<Path> files = new ArrayList<>();
-        final boolean central = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain);
+        final boolean central = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain);
         final Set<String> centralFiles = central ? centralSnapshotFiles(root) : Set.of();
         final Set<String> centralDirectories = central ? centralSnapshotDirectories(centralFiles) : Set.of();
         final int[] fileCount = {0},entryCount = {0};
@@ -1121,7 +1121,7 @@ final class SourceRevisionStore {
             @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) throws IOException {
                 if (central && !centralSnapshotDirectory(relativePath(root, directory), centralDirectories))
                     return FileVisitResult.SKIP_SUBTREE;
-                if (central && ++entryCount[0] > ChangeSetPublisher.MAX_REVISION_FILES * 3)
+                if (central && ++entryCount[0] > CentralSourceSnapshotPolicy.MAX_REVISION_FILES * 3)
                     throw new IOException("Central Config exceeds its revision entry limit");
                 if (central && (attributes.isSymbolicLink() || Files.isSymbolicLink(directory)))
                     throw new IOException("Central Config source contains an unsafe directory link");
@@ -1130,13 +1130,13 @@ final class SourceRevisionStore {
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
                 String relativeName = relativePath(root, file);
                 if (central && !centralFiles.contains(relativeName)) return FileVisitResult.CONTINUE;
-                if (central && ++entryCount[0] > ChangeSetPublisher.MAX_REVISION_FILES * 3)
+                if (central && ++entryCount[0] > CentralSourceSnapshotPolicy.MAX_REVISION_FILES * 3)
                     throw new IOException("Central Config exceeds its revision entry limit");
                 if (central && (attributes.isSymbolicLink() || Files.isSymbolicLink(file)))
                     throw new IOException("Central Config source contains an unsafe file link");
-                if (central && (attributes.size() > ChangeSetPublisher.MAX_REVISION_FILE_BYTES
-                        || ++fileCount[0] > ChangeSetPublisher.MAX_REVISION_FILES
-                        || (byteCount[0] += attributes.size()) > ChangeSetPublisher.MAX_REVISION_BYTES))
+                if (central && (attributes.size() > CentralSourceSnapshotPolicy.MAX_REVISION_FILE_BYTES
+                        || ++fileCount[0] > CentralSourceSnapshotPolicy.MAX_REVISION_FILES
+                        || (byteCount[0] += attributes.size()) > CentralSourceSnapshotPolicy.MAX_REVISION_BYTES))
                     throw new IOException("Central Config exceeds its revision limit");
                 if (!attributes.isSymbolicLink() && !Files.isSymbolicLink(file) && !attributes.isRegularFile())
                     throw new IOException("Source tree contains an unsupported file");
@@ -1164,7 +1164,7 @@ final class SourceRevisionStore {
     }
 
     private static String treeDigestConfigured(String domain, Path root, String configuredConfigPath) throws Exception {
-        if (!ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG.equals(domain)) return treeDigest(domain, root);
+        if (!SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG.equals(domain)) return treeDigest(domain, root);
         Set<String> physicalFiles = centralSnapshotFiles(root, configuredConfigPath, true);
         TreeMap<String, Path> logicalFiles = new TreeMap<>();
         for (String physical : physicalFiles) {

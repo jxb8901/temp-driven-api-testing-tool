@@ -658,9 +658,9 @@ class ServerRuntimeUnifiedRunTest {
             }
             SourceFileTransaction mirrorTransaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
             Path registeredRoot=root.toRealPath();
-            mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);
+            mirrorTransaction.registerRoot(SourceRevisionDomains.PACKAGE_SOURCE,"p",registeredRoot);
             Map<String,Object> draft;
-            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot)) {
+            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(SourceRevisionDomains.PACKAGE_SOURCE,"p",registeredRoot)) {
                 writeCaseWorkbook(workbook,List.of("C2"));
                 assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")),
                         "The legacy revision remains pinned while the live registered source changes");

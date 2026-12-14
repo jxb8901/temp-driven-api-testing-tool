@@ -146,10 +146,10 @@ class ServerRuntimeQuickLoadTest {
             SourceFileTransaction mirrorTransaction=new SourceFileTransaction(temp.resolve("live-divergence-data"),
                     new SourcePublicationBarrier());
             Path registeredRoot=packageRoot.toRealPath();
-            mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);
+            mirrorTransaction.registerRoot(SourceRevisionDomains.PACKAGE_SOURCE,"p",registeredRoot);
             Map<String,Object> draft;
             try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(
-                    ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot)) {
+                    SourceRevisionDomains.PACKAGE_SOURCE,"p",registeredRoot)) {
                 Files.writeString(debugSidecar,"schemaVersion: att-debug/v1.2\ninputs: {value: default, password: fixture-secret-live}\nvars: {reference: '@{edda.live}'}\n");
                 assertTrue(Files.readString(legacyPin.resolve("templates/FORM/debug.yaml")).contains("fixture-secret-old"),
                         "The existing draftId path must remain tied to its legacy pinned source");
@@ -216,9 +216,9 @@ class ServerRuntimeQuickLoadTest {
             request.set("input",ServerRuntime.JSON.valueToTree(Map.of("inputs",Map.of("value","stable"))));
             SourceFileTransaction mirrorTransaction=new SourceFileTransaction(data,new SourcePublicationBarrier());
             Path registeredRoot=packageRoot.toRealPath();
-            mirrorTransaction.registerRoot(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot);
+            mirrorTransaction.registerRoot(SourceRevisionDomains.PACKAGE_SOURCE,"p",registeredRoot);
             Map<String,Object> draft;
-            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(ChangeSetPublisher.PACKAGE_SOURCE,"p",registeredRoot)) {
+            try(SourceRevisionStore.WriterLock ignored=mirrorTransaction.lock(SourceRevisionDomains.PACKAGE_SOURCE,"p",registeredRoot)) {
                 Files.writeString(policy,"schemaVersion: att-load/v1.6\nload: {users: 2, duration: 1s}\n");
                 assertTrue(Files.readString(legacyPin.resolve("load/load.visualuser.yaml")).contains("users: 1"));
                 draft=runtime.createQuickLoadDraft(request,"alice");

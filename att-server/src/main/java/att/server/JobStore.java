@@ -1131,7 +1131,7 @@ final class JobStore implements AutoCloseable {
                 if(!shouldWriteAudit)throw new java.sql.SQLException("Source publication audit outcome is inconsistent");
                 try(PreparedStatement p=c.prepareStatement("INSERT INTO audit(principal,action,job_id,package_id,created_at,outcome,detail) VALUES(?,?,NULL,?,?,?,?)")) {
                     p.setString(1,bounded(record.actor,256));p.setString(2,record.action);
-                    p.setString(3,ChangeSetPublisher.PACKAGE_SOURCE.equals(record.domain)?record.scopeId:null);
+                    p.setString(3,SourceRevisionDomains.PACKAGE_SOURCE.equals(record.domain)?record.scopeId:null);
                     p.setString(4,Instant.now().toString());p.setString(5,record.outcome);p.setString(6,detail);p.executeUpdate();
                 }
                 c.commit();
@@ -1162,10 +1162,10 @@ final class JobStore implements AutoCloseable {
             }
         }
     }
-    synchronized ChangeSetPublisher.HistoryBatch sourcePublicationHistory(String domain,String scopeId,
+    synchronized SourcePublicationHistory.Batch sourcePublicationHistory(String domain,String scopeId,
                                                                           int offset,int limit) throws Exception {
-        if(!Set.of(ChangeSetPublisher.PACKAGE_SOURCE,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG).contains(domain)
-                ||scopeId==null||scopeId.length()>128||offset<0||limit<1||limit>ChangeSetPublisher.MAX_HISTORY_PAGE_SIZE)
+        if(!Set.of(SourceRevisionDomains.PACKAGE_SOURCE,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG).contains(domain)
+                ||scopeId==null||scopeId.length()>128||offset<0||limit<1||limit>SourcePublicationHistory.MAX_PAGE_SIZE)
             throw new IllegalArgumentException("Source history query is invalid");
         long total;
         try(Connection c=connect();PreparedStatement p=c.prepareStatement(
@@ -1189,11 +1189,11 @@ final class JobStore implements AutoCloseable {
                         r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getString(11),r.getString(16)));
             }}
         }
-        return new ChangeSetPublisher.HistoryBatch(records,total);
+        return new SourcePublicationHistory.Batch(records,total);
     }
     synchronized Set<String> pruneSourcePublicationHistory(String domain,String scopeId,int maxRecords) throws Exception {
-        if(!Set.of(ChangeSetPublisher.PACKAGE_SOURCE,ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG).contains(domain)
-                ||scopeId==null||scopeId.length()>128||maxRecords<1||maxRecords>ChangeSetPublisher.MAX_HISTORY_RECORDS)
+        if(!Set.of(SourceRevisionDomains.PACKAGE_SOURCE,SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG).contains(domain)
+                ||scopeId==null||scopeId.length()>128||maxRecords<1||maxRecords>SourcePublicationHistory.MAX_RECORDS)
             throw new IllegalArgumentException("Source history retention query is invalid");
         Set<String> retainedSnapshots=new java.util.LinkedHashSet<>();
         try(Connection c=connect()) {

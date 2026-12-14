@@ -36,7 +36,7 @@ class LiveSourceReplayProvenanceTest {
         RevisionIdentity registration=RevisionIdentity.of(RevisionKind.PACKAGE_REGISTRATION,"p","registry-r1");
         RevisionIdentity packageSource=RevisionIdentity.of(RevisionKind.PACKAGE_SOURCE,"p","package-r1");
         RevisionIdentity configSource=RevisionIdentity.of(RevisionKind.CONFIG_SOURCE,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,"config-r1");
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,"config-r1");
         RevisionIdentity environment=new RevisionIdentity(RevisionKind.ENVIRONMENT,"SIT","p","environment-r1");
         RevisionSet revisions=new RevisionSet(registration,null,null,null,configSource,null,environment,null,null,
                 packageSource,null);

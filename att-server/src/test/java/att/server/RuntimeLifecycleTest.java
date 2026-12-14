@@ -107,7 +107,7 @@ class RuntimeLifecycleTest {
         }
 
         SourceFileTransaction.AuditRecord record=new SourceFileTransaction.AuditRecord(
-                "T11111111111111111111111111111111","alice",ChangeSetPublisher.PACKAGE_SOURCE,"p",
+                "T11111111111111111111111111111111","alice",SourceRevisionDomains.PACKAGE_SOURCE,"p",
                 "SOURCE_RESTORE_PUBLISH","COMMITTED",
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","request-256",
@@ -144,8 +144,8 @@ class RuntimeLifecycleTest {
     @Test void sourcePublicationAuditReplayReplacesCommittedOutcomeWithRollbackIdempotently() throws Exception {
         ServerConfig config=config();
         SourceFileTransaction.AuditRecord committed=new SourceFileTransaction.AuditRecord(
-                "T33333333333333333333333333333333","alice",ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                ChangeSetPublisher.CENTRAL_SCOPE_ID,"SOURCE_CHANGE_SET_PUBLISH","COMMITTED",
+                "T33333333333333333333333333333333","alice",SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,
+                SourceRevisionDomains.CENTRAL_SCOPE_ID,"SOURCE_CHANGE_SET_PUBLISH","COMMITTED",
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","request-rollback-audit",
                 List.of("config/config.yaml"),"R00000000000000000000000000000000",
@@ -170,9 +170,9 @@ class RuntimeLifecycleTest {
                     assertEquals("FAILED",row.getString(2));
                 }
             }
-            ChangeSetPublisher.HistoryBatch history=store.sourcePublicationHistory(
-                    ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,0,
-                    ChangeSetPublisher.MAX_HISTORY_PAGE_SIZE);
+            SourcePublicationHistory.Batch history=store.sourcePublicationHistory(
+                    SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,0,
+                    SourcePublicationHistory.MAX_PAGE_SIZE);
             assertEquals(0,history.total,"A rolled-back Runtime Config must not appear as a committed publication.");
         }
     }
@@ -184,17 +184,17 @@ class RuntimeLifecycleTest {
                 String after="R"+String.format(java.util.Locale.ROOT,"%032X",index+1);
                 store.persistSourcePublicationAudit(new SourceFileTransaction.AuditRecord(
                         "T"+String.format(java.util.Locale.ROOT,"%032X",index),"alice",
-                        ChangeSetPublisher.PACKAGE_SOURCE,"p","SOURCE_PUBLISH","COMMITTED",
+                        SourceRevisionDomains.PACKAGE_SOURCE,"p","SOURCE_PUBLISH","COMMITTED",
                         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                         null,List.of("templates/history.yaml"),before,after,null,"NOT_APPLICABLE",
                         Instant.ofEpochSecond(index).toString(),null));
             }
-            Set<String> retained=store.pruneSourcePublicationHistory(ChangeSetPublisher.PACKAGE_SOURCE,"p",
-                    ChangeSetPublisher.MAX_HISTORY_RECORDS);
-            ChangeSetPublisher.HistoryBatch batch=store.sourcePublicationHistory(ChangeSetPublisher.PACKAGE_SOURCE,"p",0,
-                    ChangeSetPublisher.MAX_HISTORY_PAGE_SIZE);
-            assertEquals(ChangeSetPublisher.MAX_HISTORY_RECORDS,batch.total);
+            Set<String> retained=store.pruneSourcePublicationHistory(SourceRevisionDomains.PACKAGE_SOURCE,"p",
+                    SourcePublicationHistory.MAX_RECORDS);
+            SourcePublicationHistory.Batch batch=store.sourcePublicationHistory(SourceRevisionDomains.PACKAGE_SOURCE,"p",0,
+                    SourcePublicationHistory.MAX_PAGE_SIZE);
+            assertEquals(SourcePublicationHistory.MAX_RECORDS,batch.total);
             assertFalse(retained.contains("R00000000000000000000000000000000"));
             assertFalse(retained.contains("R00000000000000000000000000000001"));
             assertTrue(retained.contains("R00000000000000000000000000000002"));

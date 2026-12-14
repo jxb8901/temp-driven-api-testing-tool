@@ -549,54 +549,45 @@ class ApiServletIntegratedLimitsTest {
         return new JobExecutionSpec(definition,"a".repeat(64),null).json();
     }
 
-    @Test void centralExternalConfigEditsStayUnreviewedAcrossRestartAndPauseNewJobs() throws Exception {
+    @Test void centralExternalConfigDriftRemainsUnacceptedAcrossRestartAndPausesNewJobs() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("external-config-packages"));
         createPackage(packages.resolve("p"));
         Path runtimeConfig=sharedRuntimeConfig();
+        Path configRoot=ServerConfig.runtimeConfigRoot(runtimeConfig);
         Path libs=workerLibraries("external-config-libs");
         String dataName="external-config-data";
         String original=Files.readString(runtimeConfig);
-        String baseRevision;
+        String persistedState;
+        long historyBefore;
         ServerRuntime first=runtime(packages,runtimeConfig,dataName,DEFAULT_INSPECTION_TIMEOUT_MS,null,libs,true,true);
         try {
-            baseRevision=first.changeSetPublisher.currentRevisions(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true).get("baseSourceRevision");
+            persistedState=revisionStoreState(configRoot);
+            historyBefore=first.store.sourcePublicationHistory(
+                    SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,0,20).total;
             Files.writeString(runtimeConfig,original+"# unreviewed deployment edit\n");
             var status=first.configurationActivationStatus();
             assertEquals(att.server.api.source.SourceManagementContracts.ActivationState.FAILED,status.state);
             assertEquals("ATT-CONFIG-EXTERNAL-SOURCE-DRIFT",status.failureCode);
-            assertEquals(baseRevision,first.changeSetPublisher.currentRevisions(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true).get("baseSourceRevision"),
-                    "An out-of-band edit must not become the Studio draft base revision.");
+            assertEquals(persistedState,revisionStoreState(configRoot),
+                    "Reading external drift must not import or rewrite a Central Config revision.");
             Captured blocked=invokeAs(servlet(first),"POST","/jobs/run",Map.of(),
                     ServerRuntime.JSON.writeValueAsBytes(Map.of("packageId","p")),"alice",
                     Set.of(first.config.authorization.userRole));
             assertEquals(409,blocked.status,new String(blocked.body(),StandardCharsets.UTF_8));
             assertEquals("ATT-CONFIG-ACTIVATION-FAILED",ServerRuntime.JSON.readTree(blocked.body()).path("error").path("code").asText());
+            assertEquals(persistedState,revisionStoreState(configRoot),
+                    "A blocked Job admission must not turn the unreviewed mirror into a source revision.");
         } finally { first.close(); }
 
         try(ServerRuntime restarted=runtime(packages,runtimeConfig,dataName,DEFAULT_INSPECTION_TIMEOUT_MS,null,libs,true,true)) {
             var status=restarted.configurationActivationStatus();
             assertEquals(att.server.api.source.SourceManagementContracts.ActivationState.FAILED,status.state);
             assertEquals("ATT-CONFIG-EXTERNAL-SOURCE-DRIFT",status.failureCode);
-            assertEquals(baseRevision,restarted.changeSetPublisher.currentRevisions(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true).get("baseSourceRevision"));
-
-            String domain=ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,scope=ChangeSetPublisher.CENTRAL_SCOPE_ID;
-            long historyBefore=restarted.store.sourcePublicationHistory(domain,scope,0,20).total;
-            Map<String,Object> pending=restarted.changeSetPublisher.stage(domain,scope,"alice",true,baseRevision,null,
-                    List.of(ChangeSetPublisher.OperationInput.replace("config/config.yaml",
-                            (original+"# pending legacy draft\n").getBytes(StandardCharsets.UTF_8))));
-            String draftId=(String)pending.get("changeSetId");
-            ApiServlet servlet=servlet(restarted);
-            for(String route:List.of("/configuration/change-sets","/configuration/change-sets/"+draftId+"/publish",
-                    "/configuration/change-sets/"+draftId+"/discard")) {
-                // The request proxy fails the test if the Servlet tries to open the body.
-                Captured retired=invokeAsAdmin(servlet,"alice","POST",route,Map.of(),null);
-                assertEquals(410,retired.status,retired.bodyText());
-            }
-            assertEquals(historyBefore,restarted.store.sourcePublicationHistory(domain,scope,0,20).total);
-            assertEquals(Boolean.TRUE,restarted.changeSetPublisher.discard(domain,scope,"alice",true,draftId).get("discarded"));
+            assertEquals(persistedState,revisionStoreState(configRoot),
+                    "Restart and status recovery must retain the last accepted Central Config revision.");
+            assertEquals(historyBefore,restarted.store.sourcePublicationHistory(
+                    SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG,SourceRevisionDomains.CENTRAL_SCOPE_ID,0,20).total,
+                    "External drift is not a publication-history event.");
             assertEquals(original+"# unreviewed deployment edit\n",Files.readString(runtimeConfig));
             assertEquals(att.server.api.source.SourceManagementContracts.ActivationState.FAILED,
                     restarted.configurationActivationStatus().state);
@@ -1045,47 +1036,6 @@ class ApiServletIntegratedLimitsTest {
                     "A live Package manifest edit after validation changes its source applicability");
             assertEquals(retainedPackageRevisionState,revisionStoreState(packageRoot),
                     "Reading validation applicability after a live Package edit must not import the Package into a new revision");
-
-            // Restore the configured mirror to the accepted bytes before staging an explicit,
-            // independently reviewed Config revision. Earlier edits were visible to live validation
-            // and did not import or move the retained source revision pointer.
-            Path activeRoot=runtime.executionCentralSourceRoot();
-            Path activeConfig=activeRoot.resolve("config/config.yaml");
-            Files.writeString(runtimeConfig,Files.readString(activeConfig));
-            Files.writeString(sharedHelper,Files.readString(activeRoot.resolve("config/dbhelpers/sit/orders.yaml")));
-            Map<String,String> revisions=runtime.changeSetPublisher.currentRevisions(
-                    ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true);
-            String candidate=Files.readString(activeConfig)+"\n# published validation source revision\n";
-            Map<String,Object> draft=runtime.changeSetPublisher.stage(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,revisions.get("baseSourceRevision"),null,
-                    List.of(ChangeSetPublisher.OperationInput.replace("config/config.yaml",candidate.getBytes(StandardCharsets.UTF_8))));
-            String changeSetId=String.valueOf(draft.get("changeSetId"));
-            try {
-                runtime.changeSetPublisher.validate(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                        ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,changeSetId);
-            } catch(ChangeSetPublisher.ValidationRejected rejected) {
-                throw new AssertionError("validation-source revision candidate rejected with "+rejected.code,rejected);
-            }
-            runtime.changeSetPublisher.review(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,changeSetId);
-            var impact=runtime.changeSetPublisher.impactReport(ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG,
-                    ChangeSetPublisher.CENTRAL_SCOPE_ID,"alice",true,changeSetId,null);
-            assertNotEquals(att.server.api.source.SourceManagementContracts.ImpactDecision.BLOCKED,impact.decision,
-                    "Impact provider="+impact.providerState+" code="+impact.unavailableCode+" coverage="+impact.coverage);
-            String freshness=ConfigImpactAnalyzer.freshnessFingerprint(impact.freshness);
-            att.server.api.source.SourceManagementContracts.ImpactAcknowledgement acknowledgement=
-                    new att.server.api.source.SourceManagementContracts.ImpactAcknowledgement(freshness,"alice",
-                            ConfigImpactAnalyzer.acknowledgementDigest(freshness,"alice"));
-            Map<String,Object> publication=runtime.publishConfigurationChangeSet("alice",changeSetId,
-                    "validation-source-revision-test",acknowledgement);
-            assertEquals(Boolean.TRUE,publication.get("published"));
-
-            Captured sharedConfigStale=invokeAs(servlet,"GET","/validations/"+id,Map.of(),new byte[0],"alice");
-            assertEquals("STALE",ServerRuntime.JSON.readTree(sharedConfigStale.body()).path("applicability").asText(),
-                    "Publishing a new active central Config revision stales the prior Shared Config validation");
-            Captured packageConfigStale=invokeAs(servlet,"GET","/validations/"+packageValidationId,Map.of(),new byte[0],"alice");
-            assertEquals("STALE",ServerRuntime.JSON.readTree(packageConfigStale.body()).path("applicability").asText(),
-                    "Publishing a new active central Config revision stales Package validation too");
 
             ReentrantLock workerLock=inspectionWorkerLock(runtime);workerLock.lock();
             java.util.concurrent.CountDownLatch blockerStarted=new java.util.concurrent.CountDownLatch(1);
@@ -2408,9 +2358,9 @@ class ApiServletIntegratedLimitsTest {
 
     private ServerRuntime runtime(Path packages,Path runtimeConfig,String dataName,int timeout,
                                   ServerRuntime.WorkerProcessLauncher launcher,Path libs,
-                                  boolean authenticationRequired,boolean centralConfigurationEditingEnabled) throws Exception {
+                                  boolean authenticationRequired,boolean retiredCentralEditingFlag) throws Exception {
         return runtime(packages,runtimeConfig,dataName,timeout,launcher,libs,authenticationRequired,0,
-                ref->System.getenv("ATT_SECRET_"+ref),centralConfigurationEditingEnabled);
+                ref->System.getenv("ATT_SECRET_"+ref),retiredCentralEditingFlag);
     }
 
     private ServerRuntime runtime(Path packages,Path runtimeConfig,String dataName,int timeout,
@@ -2423,25 +2373,26 @@ class ApiServletIntegratedLimitsTest {
     private ServerRuntime runtime(Path packages,Path runtimeConfig,String dataName,int timeout,
                                   ServerRuntime.WorkerProcessLauncher launcher,Path libs,boolean authenticationRequired,
                                   int inspectionQueuedLimit,java.util.function.Function<String,String> secretResolver,
-                                  boolean centralConfigurationEditingEnabled) throws Exception {
+                                  boolean retiredCentralEditingFlag) throws Exception {
         return runtime(packages,runtimeConfig,dataName,timeout,launcher,libs,authenticationRequired,
-                inspectionQueuedLimit,secretResolver,centralConfigurationEditingEnabled,"");
+                inspectionQueuedLimit,secretResolver,retiredCentralEditingFlag,"");
     }
 
     private ServerRuntime runtime(Path packages,Path runtimeConfig,String dataName,int timeout,
                                   ServerRuntime.WorkerProcessLauncher launcher,Path libs,boolean authenticationRequired,
                                   int inspectionQueuedLimit,java.util.function.Function<String,String> secretResolver,
-                                  boolean centralConfigurationEditingEnabled,String packageConfigurationPolicy) throws Exception {
+                                  boolean retiredCentralEditingFlag,String packageConfigurationPolicy) throws Exception {
         return runtime(packages,runtimeConfig,dataName,timeout,launcher,libs,authenticationRequired,inspectionQueuedLimit,
-                secretResolver,centralConfigurationEditingEnabled,packageConfigurationPolicy,List.of());
+                secretResolver,retiredCentralEditingFlag,packageConfigurationPolicy,List.of());
     }
 
     private ServerRuntime runtime(Path packages,Path runtimeConfig,String dataName,int timeout,
                                   ServerRuntime.WorkerProcessLauncher launcher,Path libs,boolean authenticationRequired,
                                   int inspectionQueuedLimit,java.util.function.Function<String,String> secretResolver,
-                                  boolean centralConfigurationEditingEnabled,String packageConfigurationPolicy,
+                                  boolean retiredCentralEditingFlag,String packageConfigurationPolicy,
                                   List<String> safePackageConfigPaths) throws Exception {
         Path yaml=temp.resolve(dataName+".yaml");
+        // Preserve the obsolete key in these fixtures so retired routes stay 410 with legacy settings.
         StringBuilder entries=new StringBuilder();
         try(java.util.stream.Stream<Path> children=Files.list(packages)) {
             children.filter(Files::isDirectory)
@@ -2452,7 +2403,7 @@ class ApiServletIntegratedLimitsTest {
         String config="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve(dataName))
                 +"\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  maxRequestBytes: 1024\n  authenticationRequired: "+authenticationRequired
-                +"\n  centralConfigurationEditingEnabled: "+centralConfigurationEditingEnabled
+                +"\n  centralConfigurationEditingEnabled: "+retiredCentralEditingFlag
                 +(packageConfigurationPolicy==null||packageConfigurationPolicy.isBlank()?"":"\n  packageConfiguration:\n"+packageConfigurationPolicy)
                 +"\n  authorization:\n    allowAnonymousOperations: "+(!authenticationRequired)+"\n"
                 +"  inspection:\n    enabled: true\n    maxConcurrent: 1\n    queuedLimit: "+inspectionQueuedLimit+"\n    timeoutMs: "+timeout
@@ -2513,8 +2464,8 @@ class ApiServletIntegratedLimitsTest {
         String[] pointer=Files.readString(store.resolve("active")).strip().split("\\t",-1);
         assertTrue(pointer.length>=2&&pointer[1].matches("R[A-F0-9]{32}"),"Active Package source pointer is malformed.");
         Path activeRoot=store.resolve("revisions").resolve(pointer[1]);
-        return SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,canonical)
-                .equals(SourceRevisionStore.treeDigest(ChangeSetPublisher.PACKAGE_SOURCE,activeRoot));
+        return SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,canonical)
+                .equals(SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,activeRoot));
     }
 
     private static Path activePackageRevisionRoot(Path sourceRoot) throws Exception {

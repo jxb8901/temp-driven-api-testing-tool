@@ -60,8 +60,8 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
     private static final long MAX_READ_BYTES = 64L * 1024L * 1024L;
     private static final long MAX_SNAPSHOT_BYTES = 512L * 1024L * 1024L;
     private static final String SNAPSHOT_VERSION = "att-worker-source-snapshot/v2";
-    private static final String PACKAGE_DOMAIN = ChangeSetPublisher.PACKAGE_SOURCE;
-    private static final String CONFIG_DOMAIN = ChangeSetPublisher.CENTRAL_RUNTIME_CONFIG;
+    private static final String PACKAGE_DOMAIN = SourceRevisionDomains.PACKAGE_SOURCE;
+    private static final String CONFIG_DOMAIN = SourceRevisionDomains.CENTRAL_RUNTIME_CONFIG;
 
     static final class SnapshotSizeLimitException extends IOException {
         final String code;

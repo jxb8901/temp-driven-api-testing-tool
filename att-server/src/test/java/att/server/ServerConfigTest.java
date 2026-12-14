@@ -38,18 +38,7 @@ class ServerConfigTest {
         }
     }
 
-    @Test void centralConfigurationSourceAuthoringIsAnIndependentOptIn() throws Exception {
-        Path pkg=Files.createDirectories(temp.resolve("central-config-package")),file=temp.resolve("central-config-server.yaml");
-        String tail="workers: {}\npackages:\n  allowedRoots: ["+yaml(pkg)+"]\n  entries: {p: "+yaml(pkg)+"}\n";
-        Files.writeString(file,"server:\n  dataDir: "+yaml(temp.resolve("central-config-data"))+"\n"+tail);
-        assertFalse(ServerConfig.load(file).centralConfigurationEditingEnabled);
-        Files.writeString(file,"server:\n  dataDir: "+yaml(temp.resolve("central-config-data"))+"\n  centralConfigurationEditingEnabled: true\n"+tail);
-        assertTrue(ServerConfig.load(file).centralConfigurationEditingEnabled);
-        Files.writeString(file,"server:\n  dataDir: "+yaml(temp.resolve("central-config-data"))+"\n  centralConfigurationEditingEnabled: 'true'\n"+tail);
-        assertThrows(IllegalArgumentException.class,()->ServerConfig.load(file));
-    }
-
-    @Test void legacySourceEditingFlagsAndEnvironmentPolicyRemainParsedAndEnforced() throws Exception {
+    @Test void packageSourceEditingAndEnvironmentPolicyRemainParsedAndEnforced() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("legacy-policy-packages"));
         Path shared=Files.createDirectory(allowed.resolve("shared"));
         Path file=temp.resolve("legacy-policy-server.yaml");
@@ -61,7 +50,6 @@ class ServerConfigTest {
                 +"      path: "+yaml(shared)+"\n      editors: [alice]\n");
 
         ServerConfig parsed=ServerConfig.load(file);
-        assertTrue(parsed.centralConfigurationEditingEnabled);
         assertTrue(parsed.packageConfiguration.sourceEditingEnabled);
         assertEquals(List.of("alice"),parsed.packageEditors.get("shared"));
         assertEquals(Set.of("sit","uat"),parsed.packageConfiguration.allowedEnvironments);

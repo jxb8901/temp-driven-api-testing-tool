@@ -25,7 +25,7 @@ public final class SourceRevisionProbe {
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
         while (!Files.exists(done) && System.nanoTime() < deadline) {
-            Path pinned = transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
+            Path pinned = transaction.pin(SourceRevisionDomains.PACKAGE_SOURCE, "owner", source);
             String a = Files.readString(pinned.resolve("templates/a.yaml"), StandardCharsets.UTF_8);
             String b = Files.readString(pinned.resolve("templates/b.yaml"), StandardCharsets.UTF_8);
             if (!coherent(a, b)) {
@@ -77,11 +77,11 @@ public final class SourceRevisionProbe {
             }
         };
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier(), injector);
-        Path active = transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
+        Path active = transaction.pin(SourceRevisionDomains.PACKAGE_SOURCE, "owner", source);
         Map<String, SourceFileTransaction.Write> writes = new LinkedHashMap<>();
         writes.put("templates/a.yaml", new SourceFileTransaction.Write("templates/a.yaml", bytes("new-a"), digest(bytes("old-a"))));
         writes.put("templates/b.yaml", new SourceFileTransaction.Write("templates/b.yaml", bytes("new-b"), digest(bytes("old-b"))));
-        transaction.commit(ChangeSetPublisher.PACKAGE_SOURCE, "owner", active, "publisher",
+        transaction.commit(SourceRevisionDomains.PACKAGE_SOURCE, "owner", active, "publisher",
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", writes, () -> { });
         Files.writeString(result, "published", StandardCharsets.UTF_8);
@@ -95,12 +95,12 @@ public final class SourceRevisionProbe {
         Path result = Path.of(args[5]);
         SourceFileTransaction transaction = new SourceFileTransaction(data, new SourcePublicationBarrier());
         // Prime this process's registration to cover recovery after normal server initialization.
-        transaction.pin(ChangeSetPublisher.PACKAGE_SOURCE, "owner", source);
+        transaction.pin(SourceRevisionDomains.PACKAGE_SOURCE, "owner", source);
         Files.writeString(started, "started", StandardCharsets.UTF_8);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         while (!Files.exists(proceed) && System.nanoTime() < deadline) Thread.sleep(10);
         if (!Files.exists(proceed)) throw new java.io.IOException("Recovery probe timed out before reconciliation");
-        int count = transaction.recover(Map.of(ChangeSetPublisher.PACKAGE_SOURCE + ":owner", source), ignored -> { });
+        int count = transaction.recover(Map.of(SourceRevisionDomains.PACKAGE_SOURCE + ":owner", source), ignored -> { });
         Files.writeString(result, "recovered:" + count, StandardCharsets.UTF_8);
     }
 
