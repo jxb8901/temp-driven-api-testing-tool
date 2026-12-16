@@ -67,6 +67,13 @@ class LiveSourceReplayProvenanceTest {
         assertTrue(mismatch.getMessage().startsWith("ATT-LIVE-PROVENANCE-PACKAGE-PATHS-MISMATCH"));
         assertFalse(mismatch.getMessage().contains("templates/OTHER/template.yaml"),
                 "Path diagnostics must not expose authored source paths");
+        java.io.IOException configMismatch=assertThrows(java.io.IOException.class,
+                ()->LiveSourceReplayProvenance.fromAcceptedCapture(currentContext,definition,"alice",accepted,
+                        acceptedPackagePaths,List.of("config/config.yaml","config/other.yaml"),clock,"c".repeat(64)),
+                "Provenance must reject Config paths outside the accepted closure");
+        assertTrue(configMismatch.getMessage().startsWith("ATT-LIVE-PROVENANCE-CONFIG-PATHS-MISMATCH"));
+        assertFalse(configMismatch.getMessage().contains("config/other.yaml"),
+                "Config path diagnostics must not expose authored path names");
 
         writeSource(livePackage,liveConfig,"live bytes changed after capture");
         LiveSourceReplayProvenance afterDivergence=LiveSourceReplayProvenance.fromAcceptedCapture(

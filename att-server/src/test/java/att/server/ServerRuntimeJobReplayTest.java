@@ -2440,15 +2440,18 @@ class ServerRuntimeJobReplayTest {
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
             original=submitSimpleRun(runtime,"alice");
+            assertEquals("PASS",runtime.jobRecord(original).get("status"),runtime.resultRecord(original).toString());
             JobExecutionSpec originalSpec=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec"));
             assertNotNull(originalSpec.liveSourceProvenance(),"The accepted synthetic RUN must persist provenance");
         }
         try(ServerRuntime runtime=fixture.open()) {
+            assertEquals("PASS",runtime.jobRecord(original).get("status"),runtime.resultRecord(original).toString());
             JobExecutionSpec originalSpec=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec"));
             assertNotNull(originalSpec.liveSourceProvenance(),"The accepted provenance must survive restart");
             Map<String,Object> review=runtime.createJobReplayDraft(original,"alice");
-            String rerun=String.valueOf(runtime.rerunJob(original,replayConfirmation(review,true,null),"alice").get("jobId"));
+            String rerun=String.valueOf(runtime.rerunJob(original,replayConfirmation(review,true,"strict"),"alice").get("jobId"));
             await(runtime,rerun);
+            assertEquals("PASS",runtime.jobRecord(rerun).get("status"),runtime.resultRecord(rerun).toString());
             JobExecutionSpec rerunSpec=JobExecutionSpec.parse(runtime.store.executionSpec(rerun).get("spec"));
             assertNotNull(rerunSpec.liveSourceProvenance(),"The synthetic Rerun must persist provenance");
             assertEquals(originalSpec.liveSourceProvenance().sourceDigest,rerunSpec.liveSourceProvenance().sourceDigest,
