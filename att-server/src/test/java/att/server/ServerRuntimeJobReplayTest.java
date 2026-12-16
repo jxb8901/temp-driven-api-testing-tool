@@ -2480,10 +2480,12 @@ class ServerRuntimeJobReplayTest {
             assertNotNull(stored.liveSourceProvenance);
             JobSourceClosureStore.SourceSnapshot accepted=runtime.sourceSnapshotForOwner(
                     JobSourceClosureStore.SCHEDULE_OWNER_PREFIX+stored.id+":"+stored.snapshotVersion);
-            String acceptedDigest=LiveSourceIdentity.sourceDigest("p",accepted.packageRoot,accepted.configRoot,
-                    accepted.workerConfigPath,accepted.packageLogicalPaths,accepted.configLogicalPaths);
-            assertEquals(acceptedDigest,stored.liveSourceProvenance.get("sourceDigest"),
-                    "Schedule replay provenance must identify the captured Schedule source bytes");
+            Path runtimeConfig=fixture.server.getParent().resolve("unified-runtime/config/config.yaml");
+            String approvedLiveDigest=LiveSourceIdentity.sourceDigest("p",fixture.root,
+                    ServerConfig.runtimeConfigRoot(runtimeConfig),runtimeConfig,
+                    accepted.packageLogicalPaths,accepted.configLogicalPaths);
+            assertEquals(approvedLiveDigest,stored.liveSourceProvenance.get("sourceDigest"),
+                    "Schedule replay provenance must preserve approved live modes after accepted bytes are captured");
             Map<String,Object> publicView=runtime.loadScheduleView(stored);
             assertFalse(publicView.containsKey("liveSourceProvenance"));
             assertFalse(publicView.containsKey("packageRootIdentity"));

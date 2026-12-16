@@ -307,15 +307,13 @@ class ServerRuntimeScheduleTest {
                     "id","mixed","mix",List.of(
                             Map.of("id","first","weight",40,"target",Map.of("type","template","id","SCHEDULED"),"vars",Map.of("reference","mix-private-value")),
                             Map.of("id","second","weight",60,"target",Map.of("type","template","id","SCHEDULED"))),
-                    "load",Map.of("users",1,"duration","1s"))));
+                    "load",Map.of("users",1,"duration","1s"))),
+                    "thresholds",Map.of("errorRate","<= 1%"),"evidence",Map.of("mode","failures"));
             var mixRequest=ServerRuntime.JSON.createObjectNode();mixRequest.put("packageId","p");mixRequest.set("scenario",ServerRuntime.JSON.valueToTree(mixScenario));
             Map<String,Object> mixDraft=setupRuntime.createAdvancedLoadDraft(mixRequest,"alice");
             JsonNode mixScheduleRequest=ServerRuntime.JSON.readTree("{\"name\":\"Mix snapshot\",\"packageId\":\"p\",\"draftId\":\""+mixDraft.get("draftId")+"\",\"timezone\":\"UTC\",\"cron\":\"0 2 * * *\"}");
             LoadSchedule mixSchedule=setupRuntime.createLoadSchedule(mixScheduleRequest,"alice");
             mixSchedule.listSummary=Map.of(); // Older stored schedules lack the new mix projection.
-            mixSchedule.inlineScenario=new LinkedHashMap<>(mixSchedule.inlineScenario);
-            mixSchedule.inlineScenario.put("thresholds",Map.of("errorRate","<= 1%"));
-            mixSchedule.inlineScenario.put("evidence",Map.of("mode","failures"));
             setupRuntime.store.saveSchedule(mixSchedule);
             assertFalse(setupRuntime.loadScheduleListView(mixSchedule,"alice").containsKey("executionSettings"),
                     "List responses must stay summary-only even for the schedule owner");
@@ -354,10 +352,22 @@ class ServerRuntimeScheduleTest {
             assertEquals(60,mixedResult.get(1).path("weight").asInt());assertEquals(mixSchedule.nextRunAt,mixedReplacement.nextRunAt);
             assertEquals("<= 1%",((Map<?,?>)mixedReplacement.inlineScenario.get("thresholds")).get("errorRate"));
             assertEquals("failures",((Map<?,?>)mixedReplacement.inlineScenario.get("evidence")).get("mode"));
-            LoadSchedule bare=mixedReplacement.copy();
-            bare.inlineScenario=new LinkedHashMap<>(bare.inlineScenario);
-            bare.inlineScenario.remove("thresholds");bare.inlineScenario.remove("evidence");
-            setupRuntime.store.saveSchedule(bare);
+            LiveSourceReplayProvenance originalMixIdentity=LiveSourceReplayProvenance.parse(mixSchedule.liveSourceProvenance);
+            LiveSourceReplayProvenance reviewedMixIdentity=LiveSourceReplayProvenance.parse(mixedReplacement.liveSourceProvenance);
+            if(originalMixIdentity!=null&&reviewedMixIdentity!=null) {
+                assertEquals(originalMixIdentity.sourceDigest,reviewedMixIdentity.sourceDigest);
+                assertNotEquals(originalMixIdentity.definitionDigest,reviewedMixIdentity.definitionDigest,
+                        "The replacement must persist the separately reviewed execution definition");
+            }
+            Map<String,Object> bareScenario=new LinkedHashMap<>(mixedReplacement.inlineScenario);
+            bareScenario.remove("thresholds");bareScenario.remove("evidence");
+            com.fasterxml.jackson.databind.node.ObjectNode bareDraftRequest=ServerRuntime.JSON.createObjectNode();
+            bareDraftRequest.put("packageId","p");bareDraftRequest.put("environment","SIT");
+            bareDraftRequest.set("scenario",ServerRuntime.JSON.valueToTree(bareScenario));
+            Map<String,Object> bareDraft=setupRuntime.createAdvancedLoadDraft(bareDraftRequest,"alice");
+            JsonNode bareScheduleRequest=ServerRuntime.JSON.readTree("{\"name\":\"Bare mix snapshot\",\"packageId\":\"p\",\"draftId\":\""
+                    +bareDraft.get("draftId")+"\",\"timezone\":\"UTC\",\"cron\":\"0 2 * * *\"}");
+            LoadSchedule bare=setupRuntime.createLoadSchedule(bareScheduleRequest,"alice");
             Map<String,Object> ownerEmpty=setupRuntime.loadScheduleView(bare,"alice");
             assertEquals(Boolean.TRUE,ownerEmpty.get("canEditAdvancedSettings"));
             assertTrue(ownerEmpty.containsKey("executionSettings"));
@@ -367,7 +377,7 @@ class ServerRuntimeScheduleTest {
             JsonNode ownerApply=ServerRuntime.JSON.readTree("{\"draftId\":\""+ownerReview.get("draftId")+"\",\"expectedDefinitionVersion\":"+bare.definitionVersion+",\"confirm\":true}");
             LoadSchedule ownerAdded=setupRuntime.replaceScheduleExecution(bare.id,ownerApply,"alice");
             assertEquals("<= 2%",((Map<?,?>)ownerAdded.inlineScenario.get("thresholds")).get("errorRate"));
-            setupRuntime.deleteLoadSchedule(mixSchedule.id,"alice");
+            setupRuntime.deleteLoadSchedule(bare.id,"alice");setupRuntime.deleteLoadSchedule(mixSchedule.id,"alice");
 
             LoadSchedule packageSchedule=setupRuntime.createLoadSchedule(request,"alice");
             JsonNode packageEdit=ServerRuntime.JSON.readTree("{\"expectedDefinitionVersion\":"+packageSchedule.definitionVersion+",\"packageEdit\":{\"load\":{\"duration\":\"2s\"}}}");
