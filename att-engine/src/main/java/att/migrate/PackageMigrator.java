@@ -1,6 +1,7 @@
 /* Author: Jeffrey + ChatGPT */
 package att.migrate;
 
+import att.config.ColumnSpecParser;
 import att.config.DataColumnConfig;
 import att.config.FrameworkConfig;
 import att.config.FrameworkConfigLoader;
@@ -436,7 +437,8 @@ public final class PackageMigrator {
         if (cases.size() > 1000) {
             details.put("caseCount", Integer.valueOf(cases.size()));
             reports.add(resource("suite-report", MigrationStatus.OUT_OF_SCOPE, workbookRel, null, resolved.workbookId(), null,
-                    "Source-workbook report supports at most 1000 selected Cases; migrated Definition exceeds that static limit", details));
+                    "Source-workbook report supports at most 1000 selected Cases; migrated Definition exceeds that static limit. "
+                            + "Select <=1000 Cases per report run", details));
         }
 
         String legacyOnly = legacyOnlyInputReferences(plannedTemplate.template, flows);
@@ -483,7 +485,7 @@ public final class PackageMigrator {
 
         try {
             assertNativeExcelCompatibility(workbook, resolved, details);
-            assertSourceWorkbookReportCompatibility(workbook, resolved, details);
+            assertSourceWorkbookReportCompatibility(workbook, resolved, dataColumnsSpec, details);
         } catch (IllegalArgumentException incompatible) {
             reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
                     incompatible.getMessage(), details));
@@ -510,7 +512,7 @@ public final class PackageMigrator {
         boolean published = false;
         try {
             writePackageInto(staging, plannedTemplates, plannedSuites, reports);
-            validateOutput(staging, plannedSuites, plannedTemplates, reports, outputRoot);
+            validateOutput(staging, plannedSuites, plannedTemplates, reports, outputRoot, false);
             publishStagedPackage(staging, outputRoot);
             published = true;
         } finally {
@@ -530,7 +532,7 @@ public final class PackageMigrator {
         try {
             List<MigrationResourceReport> throwaway = new ArrayList<MigrationResourceReport>();
             writePackageInto(staging, plannedTemplates, plannedSuites, throwaway);
-            validateOutput(staging, plannedSuites, plannedTemplates, reports, staging);
+            validateOutput(staging, plannedSuites, plannedTemplates, reports, null, true);
         } finally {
             deleteRecursively(staging);
         }
@@ -679,7 +681,8 @@ public final class PackageMigrator {
     private void validateOutput(Path destination, Map<String, PlannedSuite> plannedSuites,
                                 Map<String, PlannedTemplate> plannedTemplates,
                                 List<MigrationResourceReport> reports,
-                                Path reportedDestination) throws Exception {
+                                Path reportedDestination,
+                                boolean disposableValidation) throws Exception {
         Path effectiveConfig = configPath != null ? configPath : RuntimeConfigPath.resolve(null, packageRoot);
         FrameworkConfig outputConfig = new FrameworkConfigLoader().load(effectiveConfig, destination, destination, null);
         assertReportColumnsPreserved(outputConfig);
@@ -729,9 +732,17 @@ public final class PackageMigrator {
         details.put("errors", Long.valueOf(summary.errors()));
         details.put("warnings", Long.valueOf(summary.warnings()));
         details.put("configPath", effectiveConfig.toString());
-        String reported = reportedDestination == null ? destination.toString() : reportedDestination.toString();
-        reports.add(resource("package-validation", MigrationStatus.CONVERTED, packageRelative(packageRoot),
-                reported, null, null, "PackageValidator --package passed for migrated Package output", details));
+        if (disposableValidation) {
+            details.put("disposableStaging", Boolean.TRUE);
+            reports.add(resource("package-validation", MigrationStatus.CONVERTED, packageRelative(packageRoot),
+                    null, null, null,
+                    "PackageValidator --package passed disposable dry-run staging validation (temporary path deleted; not an output location)",
+                    details));
+        } else {
+            String reported = reportedDestination == null ? destination.toString() : reportedDestination.toString();
+            reports.add(resource("package-validation", MigrationStatus.CONVERTED, packageRelative(packageRoot),
+                    reported, null, null, "PackageValidator --package passed for migrated Package output", details));
+        }
     }
 
     /**
@@ -812,8 +823,10 @@ public final class PackageMigrator {
 
     /**
      * Mirror ExcelReportWriter sourceWorkbook reserved-header and formula-column guards before publication.
+     * Reserved data headers come from the merged Native dataColumnsSpec (Case + Stage), matching convertSuite.
      */
     private static void assertSourceWorkbookReportCompatibility(Path workbook, FrameworkConfig resolved,
+                                                                String dataColumnsSpec,
                                                                 Map<String, Object> details) throws IOException {
         Map<String, String> reportColumns = resolved.report() == null ? Collections.<String, String>emptyMap()
                 : resolved.report().columns();
@@ -821,6 +834,14 @@ public final class PackageMigrator {
         String sheetName = resolved.sheetGroups().get(0).sheetName();
         int headerRows = resolved.headerRows();
         String caseIdHeader = resolved.caseIdColumn();
+        List<DataColumnConfig> nativeDataColumns;
+        try {
+            nativeDataColumns = ColumnSpecParser.dataColumns(
+                    dataColumnsSpec == null || dataColumnsSpec.isEmpty() ? null : dataColumnsSpec);
+        } catch (RuntimeException failure) {
+            throw new IllegalArgumentException("Merged Native dataColumns are invalid for sourceWorkbook report preflight: "
+                    + failure.getMessage(), failure);
+        }
         try (InputStream stream = Files.newInputStream(workbook);
              Workbook book = WorkbookFactory.create(stream)) {
             Sheet sheet = book.getSheet(sheetName);
@@ -838,7 +859,7 @@ public final class PackageMigrator {
             reservedHeaders.add(headerMatchKey(caseIdHeader));
             if (resolved.tagsColumn() != null && !resolved.tagsColumn().trim().isEmpty())
                 reservedHeaders.add(headerMatchKey(resolved.tagsColumn()));
-            for (DataColumnConfig column : resolved.dataColumns()) {
+            for (DataColumnConfig column : nativeDataColumns) {
                 if (column.columnName() != null && !column.columnName().trim().isEmpty())
                     reservedHeaders.add(headerMatchKey(column.columnName()));
                 if (SecretProtection.sensitiveName(column.key()) || SecretProtection.sensitiveName(column.columnName()))
@@ -848,6 +869,8 @@ public final class PackageMigrator {
                 if (SecretProtection.sensitiveName(sourceHeader))
                     reservedHeaders.add(headerMatchKey(sourceHeader));
             }
+            details.put("workbook", details.get("workbook"));
+            details.put("dataColumnsSpec", dataColumnsSpec == null ? "" : dataColumnsSpec);
             Row headerRow = sheet.getRow(headerRows - 1);
             for (Map.Entry<String, String> mapping : reportColumns.entrySet()) {
                 String resultHeader = mapping.getValue();
@@ -857,8 +880,9 @@ public final class PackageMigrator {
                 details.put("reportHeader", resultHeader);
                 if (reservedHeaders.contains(headerMatchKey(resultHeader)))
                     throw new IllegalArgumentException("Configured result header '" + resultHeader
-                            + "' would overwrite Case ID/data/tags/sensitive source columns; "
-                            + "Native sourceWorkbook report rejects this layout");
+                            + "' would overwrite Case ID/data/tags/sensitive source columns on sheet '"
+                            + sheetName + "' (header '" + resultHeader
+                            + "'); Native sourceWorkbook report rejects this layout");
                 Integer resultColumn = sourceColumns.get(resultHeader);
                 if (resultColumn == null) continue;
                 int displayColumn = resultColumn.intValue() + 1;

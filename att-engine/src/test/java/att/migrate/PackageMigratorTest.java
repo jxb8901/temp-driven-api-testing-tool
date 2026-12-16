@@ -246,6 +246,62 @@ class PackageMigratorTest {
         }
     }
 
+    @Test void stageOnlyDataColumnOverlappingReportHeaderIsBlocked() throws Exception {
+        Path home = temp.resolve("att-home-stage-overlap");
+        Path pkg = home.resolve("packages/migrate_stage_overlap");
+        Path output = temp.resolve("out-stage-overlap");
+        writeMinimalConfig(home);
+        writeStageOnlyReportOverlapPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED
+                            && item.reason() != null
+                            && item.reason().contains("Amount")
+                            && item.reason().contains("sheet 'Cases'")
+                            && item.reason().contains("overwrite")), dry.toMap().toString());
+            assertFalse(Files.exists(output), "Dry-run must never publish --output");
+            MigrationResult write = new PackageMigrator(pkg, config, false, output).migrate();
+            assertFalse(write.success(), write.toMap().toString());
+            assertFalse(Files.exists(output), "Stage/report header overlap must not publish --output");
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void stageOnlyDataColumnsMigrateIntoNativeDefinition() throws Exception {
+        Path home = temp.resolve("att-home-stage-columns");
+        Path pkg = home.resolve("packages/migrate_stage_columns");
+        Path output = temp.resolve("out-stage-columns");
+        writeMinimalConfig(home);
+        writeStageOnlyDataColumnsPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertTrue(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    "package-validation".equals(item.kind())
+                            && item.reason() != null
+                            && item.reason().contains("disposable dry-run staging")), dry.toMap().toString());
+            MigrationResult write = new PackageMigrator(pkg, config, false, output).migrate();
+            assertTrue(write.success(), write.toMap().toString());
+            String definition = readUtf8(output.resolve("testcase/stageCols/testcase.yaml"));
+            assertTrue(definition.contains("amount=Amount"), definition);
+            assertTrue(definition.contains("template: sourceWorkbook"), definition);
+            assertTrue(Files.isRegularFile(output.resolve("flows/A/flow.yaml")));
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
     @Test void destinationCollisionIsBlockedBeforeWrite() throws Exception {
         Path home = temp.resolve("att-home-collide");
         Path pkg = home.resolve("packages/migrate_collide");
@@ -724,6 +780,43 @@ class PackageMigratorTest {
                 "schemaVersion: att-sidecar/v2.2\nid: collide\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeStageOnlyReportOverlapPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Stage Report Overlap\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\nactions:\n  log:\n    type: log\n    message: a\n");
+        writeWorkbook(pkg.resolve("testcase/stage_overlap.xlsx"), "Cases",
+                new String[]{"ID", "Tags", "Template", "Amount"},
+                new String[][]{{"S1", "s", "A", "10"}}, 1);
+        writeUtf8(pkg.resolve("testcase/stage_overlap.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: stageOverlap\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n"
+                        + "    dataColumns: amount=Amount\n"
+                        + "report:\n  columns:\n    result: Amount\n");
+    }
+
+    private static void writeStageOnlyDataColumnsPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Stage Data Columns\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\n"
+                        + "actions:\n  show:\n    type: log\n    message: \"amount=${EXEC.INPUT.amount}\"\n");
+        writeWorkbook(pkg.resolve("testcase/stage_cols.xlsx"), "Cases",
+                new String[]{"ID", "Tags", "Template", "Amount"},
+                new String[][]{{"S1", "s", "A", "42"}}, 1);
+        writeUtf8(pkg.resolve("testcase/stage_cols.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: stageCols\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n"
+                        + "    dataColumns: amount=Amount\n"
+                        + "report:\n  columns:\n    result: Test Result\n");
     }
 
     private static void writeNumericCaseIdPackage(Path pkg) throws Exception {
