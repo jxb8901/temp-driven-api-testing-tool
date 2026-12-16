@@ -370,21 +370,73 @@ class ServerRuntimeInspectionTest {
                     &&value.contains("commandRole=GROUP_DISPATCHER")
                     &&value.contains("resolvedExecutable="+dispatcherExecutablePath)));
 
+            Path ungroupedRevisionScript=ungroupedRevision.resolve("tools/loghelper.sh");
             byte[] ungroupedBytes=Files.readAllBytes(ungroupedScript);
+            byte[] ungroupedRevisionBytes=Files.readAllBytes(ungroupedRevisionScript);
             Map<String,Object> ungroupedFailure=runtime.validateVNext(ungroupedPlan,"alice");
+            String ungroupedRequestId=String.valueOf(ungroupedFailure.get("requestId"));
+            String ungroupedSourceRevision=String.valueOf(((Map<?,?>)ungroupedFailure.get("context")).get("sourceRevision"));
             String ungroupedFailureReport=ServerRuntime.JSON.writeValueAsString(ungroupedFailure);
             assertEquals("INVALID",ungroupedFailure.get("overallStatus"),ungroupedFailureReport);
+            assertTrue(ungroupedFailureReport.contains("ATT-TOOL-EXEC-005"),ungroupedFailureReport);
             assertTrue(ungroupedFailureReport.contains("commandRole=UNGROUPED_COMMAND"),ungroupedFailureReport);
+            assertTrue(ungroupedFailureReport.contains("resolvedPath=tools/loghelper.sh"),ungroupedFailureReport);
             assertTrue(ungroupedFailureReport.contains("sourceRole=LIVE"),ungroupedFailureReport);
+            assertTrue(ungroupedFailureReport.contains("effectiveExecutable=false"),ungroupedFailureReport);
+            assertFalse(ungroupedFailureReport.contains(ungroupedRoot.toRealPath().toString()),ungroupedFailureReport);
+            String ungroupedProtectedLog=protectedLogs.stream().filter(value->value.contains("requestId="+ungroupedRequestId))
+                    .findFirst().orElseThrow(()->new AssertionError("No protected log correlated to request "+ungroupedRequestId));
+            assertTrue(ungroupedProtectedLog.contains("stage=validation.executable.effective-executable"),ungroupedProtectedLog);
+            assertTrue(ungroupedProtectedLog.contains("sourceRole=LIVE"),ungroupedProtectedLog);
+            assertTrue(ungroupedProtectedLog.contains("packageRoot="+ungroupedRoot.toRealPath()),ungroupedProtectedLog);
+            assertTrue(ungroupedProtectedLog.contains("resolvedExecutable="+ungroupedScript.toRealPath()),ungroupedProtectedLog);
+            assertTrue(ungroupedProtectedLog.contains("commandRole=UNGROUPED_COMMAND"),ungroupedProtectedLog);
             Files.setPosixFilePermissions(ungroupedScript,executablePermissions);
             assertArrayEquals(ungroupedBytes,Files.readAllBytes(ungroupedScript),
                     "chmod must change executable metadata without changing the synthetic script bytes");
+            assertArrayEquals(ungroupedRevisionBytes,Files.readAllBytes(ungroupedRevisionScript));
             assertTrue(Files.isExecutable(ungroupedScript));
-            assertFalse(Files.isExecutable(ungroupedRevision.resolve("tools/loghelper.sh")),
+            assertFalse(Files.isExecutable(ungroupedRevisionScript),
                     "The retained legacy snapshot must remain unchanged after live chmod");
             Map<String,Object> ungroupedAfterChmod=runtime.validateVNext(ungroupedPlan,"alice");
             String ungroupedAfterChmodReport=ServerRuntime.JSON.writeValueAsString(ungroupedAfterChmod);
             assertEquals("PASS",ungroupedAfterChmod.get("overallStatus"),ungroupedAfterChmodReport);
+            assertEquals(ungroupedSourceRevision,
+                    String.valueOf(((Map<?,?>)ungroupedAfterChmod.get("context")).get("sourceRevision")));
+
+            Files.setPosixFilePermissions(ungroupedScript,nonExecutablePermissions);
+            assertArrayEquals(ungroupedBytes,Files.readAllBytes(ungroupedScript),
+                    "Removing the execute bit must not change the synthetic script bytes");
+            assertFalse(Files.isExecutable(ungroupedScript));
+            assertArrayEquals(ungroupedRevisionBytes,Files.readAllBytes(ungroupedRevisionScript));
+            assertFalse(Files.isExecutable(ungroupedRevisionScript),
+                    "The retained legacy snapshot must remain unchanged after live chmod");
+            Map<String,Object> ungroupedAfterRemoval=runtime.validateVNext(ungroupedPlan,"alice");
+            String ungroupedAfterRemovalRequestId=String.valueOf(ungroupedAfterRemoval.get("requestId"));
+            String ungroupedAfterRemovalReport=ServerRuntime.JSON.writeValueAsString(ungroupedAfterRemoval);
+            assertEquals("INVALID",ungroupedAfterRemoval.get("overallStatus"),ungroupedAfterRemovalReport);
+            assertTrue(ungroupedAfterRemovalReport.contains("ATT-TOOL-EXEC-005"),ungroupedAfterRemovalReport);
+            assertTrue(ungroupedAfterRemovalReport.contains("commandRole=UNGROUPED_COMMAND"),ungroupedAfterRemovalReport);
+            assertTrue(ungroupedAfterRemovalReport.contains("resolvedPath=tools/loghelper.sh"),ungroupedAfterRemovalReport);
+            assertTrue(ungroupedAfterRemovalReport.contains("sourceRole=LIVE"),ungroupedAfterRemovalReport);
+            assertTrue(ungroupedAfterRemovalReport.contains("effectiveExecutable=false"),ungroupedAfterRemovalReport);
+            assertFalse(ungroupedAfterRemovalReport.contains(ungroupedRoot.toRealPath().toString()),ungroupedAfterRemovalReport);
+            String ungroupedAfterRemovalProtectedLog=protectedLogs.stream()
+                    .filter(value->value.contains("requestId="+ungroupedAfterRemovalRequestId))
+                    .findFirst().orElseThrow(()->new AssertionError(
+                            "No protected log correlated to request "+ungroupedAfterRemovalRequestId));
+            assertTrue(ungroupedAfterRemovalProtectedLog.contains("stage=validation.executable.effective-executable"),
+                    ungroupedAfterRemovalProtectedLog);
+            assertTrue(ungroupedAfterRemovalProtectedLog.contains("sourceRole=LIVE"),
+                    ungroupedAfterRemovalProtectedLog);
+            assertTrue(ungroupedAfterRemovalProtectedLog.contains("packageRoot="+ungroupedRoot.toRealPath()),
+                    ungroupedAfterRemovalProtectedLog);
+            assertTrue(ungroupedAfterRemovalProtectedLog.contains("resolvedExecutable="+ungroupedScript.toRealPath()),
+                    ungroupedAfterRemovalProtectedLog);
+            assertTrue(ungroupedAfterRemovalProtectedLog.contains("commandRole=UNGROUPED_COMMAND"),
+                    ungroupedAfterRemovalProtectedLog);
+            assertEquals(ungroupedSourceRevision,
+                    String.valueOf(((Map<?,?>)ungroupedAfterRemoval.get("context")).get("sourceRevision")));
 
             // Standalone Validate reads effective live permissions, while the retained legacy snapshot stays isolated.
             Files.setPosixFilePermissions(executable,nonExecutablePermissions);
