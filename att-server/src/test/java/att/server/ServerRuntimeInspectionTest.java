@@ -259,9 +259,11 @@ class ServerRuntimeInspectionTest {
         Path executableRoot=createExecutableToolPackage(allowed,"executable",true,true);
         Path nonExecutableRoot=createExecutableToolPackage(allowed,"non-executable-member",false,true);
         Path nonExecutableDispatcherRoot=createExecutableToolPackage(allowed,"non-executable-dispatcher",true,false);
+        Path ungroupedRoot=createUngroupedExecutableToolPackage(allowed,"ungrouped",false);
         Path executable=executableRoot.resolve("tools/exehelper.sh");
         Path nonExecutable=nonExecutableRoot.resolve("tools/exehelper.sh");
         Path nonExecutableDispatcher=nonExecutableDispatcherRoot.resolve("tools/dispatcher.sh");
+        Path ungroupedScript=ungroupedRoot.resolve("tools/loghelper.sh");
         Path decoy=Files.createDirectories(temp.resolve("other-package/tools")).resolve("exehelper.sh");
         Files.writeString(decoy,"#!/bin/sh\nexit 0\n");
         org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(executable).supportsFileAttributeView("posix"),
@@ -285,7 +287,8 @@ class ServerRuntimeInspectionTest {
                 +"\n  inspection:\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 30000\n    heapMaxMb: 256\nworkers: {}\npackages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(allowed)
                 +"\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(executableRoot)
                 +"\n    n: "+ServerRuntimeTestSupport.yaml(nonExecutableRoot)
-                +"\n    g: "+ServerRuntimeTestSupport.yaml(nonExecutableDispatcherRoot)+"\n");
+                +"\n    g: "+ServerRuntimeTestSupport.yaml(nonExecutableDispatcherRoot)
+                +"\n    u: "+ServerRuntimeTestSupport.yaml(ungroupedRoot)+"\n");
         Path libs=Files.createDirectory(temp.resolve("tool-validation-WEB-INF-lib"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));
         ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
@@ -308,15 +311,19 @@ class ServerRuntimeInspectionTest {
             String executableTarget=toolResourceId(runtime,"p");
             String nonExecutableTarget=toolResourceId(runtime,"n");
             String nonExecutableDispatcherTarget=toolResourceId(runtime,"g");
+            String ungroupedTarget=toolResourceId(runtime,"u","fpp.loghelper");
             com.fasterxml.jackson.databind.JsonNode executablePlan=toolValidationPlan("p",executableTarget);
             com.fasterxml.jackson.databind.JsonNode nonExecutablePlan=toolValidationPlan("n",nonExecutableTarget);
             com.fasterxml.jackson.databind.JsonNode nonExecutableDispatcherPlan=toolValidationPlan("g",nonExecutableDispatcherTarget);
+            com.fasterxml.jackson.databind.JsonNode ungroupedPlan=toolValidationPlan("u",ungroupedTarget);
             Path executableRevision=runtime.packageRoot("p");
             Path nonExecutableRevision=runtime.packageRoot("n");
             Path nonExecutableDispatcherRevision=runtime.packageRoot("g");
+            Path ungroupedRevision=runtime.packageRoot("u");
             assertTrue(Files.isExecutable(executableRevision.resolve("tools/exehelper.sh")));
             assertFalse(Files.isExecutable(nonExecutableRevision.resolve("tools/exehelper.sh")));
             assertFalse(Files.isExecutable(nonExecutableDispatcherRevision.resolve("tools/dispatcher.sh")));
+            assertFalse(Files.isExecutable(ungroupedRevision.resolve("tools/loghelper.sh")));
 
             Map<String,Object> valid=runtime.validateVNext(executablePlan,"alice");
             assertEquals("PASS",valid.get("overallStatus"),valid.toString());
@@ -363,6 +370,22 @@ class ServerRuntimeInspectionTest {
                     &&value.contains("commandRole=GROUP_DISPATCHER")
                     &&value.contains("resolvedExecutable="+dispatcherExecutablePath)));
 
+            byte[] ungroupedBytes=Files.readAllBytes(ungroupedScript);
+            Map<String,Object> ungroupedFailure=runtime.validateVNext(ungroupedPlan,"alice");
+            String ungroupedFailureReport=ServerRuntime.JSON.writeValueAsString(ungroupedFailure);
+            assertEquals("INVALID",ungroupedFailure.get("overallStatus"),ungroupedFailureReport);
+            assertTrue(ungroupedFailureReport.contains("commandRole=UNGROUPED_COMMAND"),ungroupedFailureReport);
+            assertTrue(ungroupedFailureReport.contains("sourceRole=LIVE"),ungroupedFailureReport);
+            Files.setPosixFilePermissions(ungroupedScript,executablePermissions);
+            assertArrayEquals(ungroupedBytes,Files.readAllBytes(ungroupedScript),
+                    "chmod must change executable metadata without changing the synthetic script bytes");
+            assertTrue(Files.isExecutable(ungroupedScript));
+            assertFalse(Files.isExecutable(ungroupedRevision.resolve("tools/loghelper.sh")),
+                    "The retained legacy snapshot must remain unchanged after live chmod");
+            Map<String,Object> ungroupedAfterChmod=runtime.validateVNext(ungroupedPlan,"alice");
+            String ungroupedAfterChmodReport=ServerRuntime.JSON.writeValueAsString(ungroupedAfterChmod);
+            assertEquals("PASS",ungroupedAfterChmod.get("overallStatus"),ungroupedAfterChmodReport);
+
             // Standalone Validate reads effective live permissions, while the retained legacy snapshot stays isolated.
             Files.setPosixFilePermissions(executable,nonExecutablePermissions);
             assertFalse(Files.isExecutable(executable));
@@ -408,11 +431,28 @@ class ServerRuntimeInspectionTest {
         return packageRoot;
     }
 
+    private Path createUngroupedExecutableToolPackage(Path allowed,String id,boolean executable) throws Exception {
+        Path packageRoot=Files.createDirectories(allowed.resolve(id));
+        Path tools=Files.createDirectories(packageRoot.resolve("tools"));
+        Files.writeString(packageRoot.resolve("package.yaml"),"schemaVersion: att-package/v1\nmetadata:\n  name: Ungrouped executable validation "+id+"\n");
+        Files.writeString(tools.resolve("loghelper.sh"),"#!/bin/sh\nexit 0\n");
+        Files.writeString(tools.resolve("loghelper.yaml"),"schemaVersion: att-tool/v1\nid: fpp.loghelper\nname: Log helper\n"
+                +"description: Synthetic ungrouped executable Tool\ncommand: [./tools/loghelper.sh]\nstdoutFormat: text\n");
+        Files.setPosixFilePermissions(tools.resolve("loghelper.sh"),java.nio.file.attribute.PosixFilePermissions.fromString(
+                executable?"rwxr-xr-x":"rw-r--r--"));
+        ServerRuntimeTestSupport.copySchemas(packageRoot);
+        return packageRoot;
+    }
+
     private static String toolResourceId(ServerRuntime runtime,String packageId) throws Exception {
+        return toolResourceId(runtime,packageId,"sample.member");
+    }
+
+    private static String toolResourceId(ServerRuntime runtime,String packageId,String expectedLogicalId) throws Exception {
         Map<String,Object> page=runtime.inspectResource(packageId,"list","tool",null,null,25,null,"name","asc",null,"alice");
         @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)page.get("items");
         assertEquals(1,items.size(),items.toString());
-        assertEquals("sample.member",items.get(0).get("logicalId"),items.toString());
+        assertEquals(expectedLogicalId,items.get(0).get("logicalId"),items.toString());
         return String.valueOf(items.get(0).get("resourceId"));
     }
 
