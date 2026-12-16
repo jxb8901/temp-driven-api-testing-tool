@@ -256,6 +256,8 @@ class ServerRuntimeInspectionTest {
 
     @Test void reportsExecutableFailureFromTheInspectionWorkerWithSafeApiDetailsAndCorrelatedProtectedLog() throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("tool-validation-packages"));
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(allowed).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
         Path executableRoot=createExecutableToolPackage(allowed,"executable",true,true);
         Path nonExecutableRoot=createExecutableToolPackage(allowed,"non-executable-member",false,true);
         Path nonExecutableDispatcherRoot=createExecutableToolPackage(allowed,"non-executable-dispatcher",true,false);
@@ -266,8 +268,6 @@ class ServerRuntimeInspectionTest {
         Path ungroupedScript=ungroupedRoot.resolve("tools/loghelper.sh");
         Path decoy=Files.createDirectories(temp.resolve("other-package/tools")).resolve("exehelper.sh");
         Files.writeString(decoy,"#!/bin/sh\nexit 0\n");
-        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(executable).supportsFileAttributeView("posix"),
-                "This regression requires POSIX execute permissions");
         java.util.Set<java.nio.file.attribute.PosixFilePermission> executablePermissions=
                 java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
         java.util.Set<java.nio.file.attribute.PosixFilePermission> nonExecutablePermissions=
