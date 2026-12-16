@@ -1,0 +1,7 @@
+schemaVersion: att-template/v3.6
+name: PAYMENT
+description: Synthetic fresh-start characterization
+actions:
+  note:
+    type: log
+    message: fresh-start-fixture

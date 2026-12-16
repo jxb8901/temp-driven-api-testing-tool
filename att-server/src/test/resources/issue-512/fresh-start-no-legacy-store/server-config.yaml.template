@@ -1,0 +1,19 @@
+server:
+  runtimeConfigPath: @RUNTIME_CONFIG_PATH@
+  dataDir: @EMPTY_DATA_DIR@
+  javaExecutable: @JAVA_EXECUTABLE@
+  inspection:
+    maxConcurrent: 1
+    queuedLimit: 2
+    timeoutMs: 30000
+    heapMaxMb: 256
+    redaction:
+      enabled: true
+  security:
+    checkCrossOrigin: true
+workers: {}
+packages:
+  allowedRoots:
+    - @PACKAGE_ALLOWED_ROOT@
+  entries:
+    synthetic: @PACKAGE_ROOT@
