@@ -216,6 +216,108 @@ class PackageMigratorTest {
         }
     }
 
+    @Test void sharedTemplateAcrossTwoWorkbooksMigratesOnce() throws Exception {
+        Path home = temp.resolve("att-home-shared-template");
+        Path pkg = home.resolve("packages/migrate_shared");
+        Path output = temp.resolve("out-shared");
+        writeMinimalConfig(home);
+        writeSharedTemplatePackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertTrue(dry.success(), dry.toMap().toString());
+            MigrationResult write = new PackageMigrator(pkg, config, false, output).migrate();
+            assertTrue(write.success(), write.toMap().toString());
+            assertTrue(Files.isRegularFile(output.resolve("flows/SHARED/flow.yaml")));
+            assertTrue(Files.isRegularFile(output.resolve("testcase/suiteOne/testcase.yaml")));
+            assertTrue(Files.isRegularFile(output.resolve("testcase/suiteTwo/testcase.yaml")));
+            long sharedFlowCount = java.nio.file.Files.walk(output.resolve("flows"))
+                    .filter(path -> path.endsWith("SHARED/flow.yaml")).count();
+            assertEquals(1L, sharedFlowCount);
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void nestedFlowLegacyInputReferenceIsBlocked() throws Exception {
+        Path home = temp.resolve("att-home-nested-legacy");
+        Path pkg = home.resolve("packages/migrate_nested_legacy");
+        writeMinimalConfig(home);
+        writeNestedLegacyInputPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED && item.reason() != null
+                            && item.reason().contains("EXEC.INPUT.name")), dry.toMap().toString());
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void customReportOverrideBlockedWhenNativeDefinitionExists() throws Exception {
+        Path home = temp.resolve("att-home-report-native");
+        Path pkg = home.resolve("packages/migrate_report_native");
+        writeMinimalConfig(home);
+        writeGoldenPackage(pkg);
+        Files.createDirectories(pkg.resolve("testcase/existing"));
+        writeUtf8(pkg.resolve("testcase/existing/testcase.yaml"),
+                "schemaVersion: att-testcase/v1\nid: existing.native\nflow: common.compose.v1\n"
+                        + "inputs: {value: 1}\n");
+        writeUtf8(pkg.resolve("testcase/quick_start.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: quickStart\nexcel:\n  sheet: QuickStart\n  headerRows: 2\n"
+                        + "  caseId: Case ID\n  tags: Tags\n"
+                        + "  dataColumns: name=Name, amount=Amount, expected=Expected\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n    onFailure: stop\n    runWhen: normal\n"
+                        + "report:\n  columns:\n    result: 測試結果\n");
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED && item.reason() != null
+                            && item.reason().contains("retained consumers")), dry.toMap().toString());
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void blockedSuiteReportMappingDoesNotLeakIntoEligiblePlan() throws Exception {
+        Path home = temp.resolve("att-home-report-leak");
+        Path pkg = home.resolve("packages/migrate_report_leak");
+        writeMinimalConfig(home);
+        writeReportLeakPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED && item.reason() != null
+                            && item.reason().contains("exactly one Stage")), dry.toMap().toString());
+            assertFalse(dry.resources().stream().anyMatch(item ->
+                    item.reason() != null && item.reason().contains("Conflicting Legacy report column")),
+                    dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED && item.reason() != null
+                            && item.reason().contains("retained consumers")), dry.toMap().toString());
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
     @Test void loadTargetKeepsTemplateAndDoesNotMisparseInlineMaps() throws Exception {
         Path home = temp.resolve("att-home-load");
         Path pkg = home.resolve("packages/migrate_load");
@@ -467,6 +569,88 @@ class PackageMigratorTest {
                 "schemaVersion: att-sidecar/v2.2\nid: nested\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeSharedTemplatePackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/SHARED"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate Shared Template\n");
+        writeUtf8(pkg.resolve("templates/SHARED/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SHARED\ndescription: Shared by two suites.\n"
+                        + "actions:\n  show:\n    type: log\n    message: \"ok\"\n");
+        writeWorkbook(pkg.resolve("testcase/one.xlsx"), "Cases",
+                new String[]{"ID", "Tags", "Template"},
+                new String[][]{{"A1", "a", "SHARED"}}, 1);
+        writeUtf8(pkg.resolve("testcase/one.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: suiteOne\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+        writeWorkbook(pkg.resolve("testcase/two.xlsx"), "Cases",
+                new String[]{"ID", "Tags", "Template"},
+                new String[][]{{"B1", "b", "SHARED"}}, 1);
+        writeUtf8(pkg.resolve("testcase/two.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: suiteTwo\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeNestedLegacyInputPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/OUTER"));
+        Files.createDirectories(pkg.resolve("flows/common/legacy_name"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Nested Legacy Input\n");
+        writeUtf8(pkg.resolve("templates/OUTER/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: OUTER\ndescription: Calls nested Flow.\n"
+                        + "actions:\n  nested:\n    type: flow\n    use: common.legacy_name.v1\n");
+        writeUtf8(pkg.resolve("flows/common/legacy_name/flow.yaml"),
+                "schemaVersion: att-flow/v3.6\nid: common.legacy_name.v1\nname: LegacyName\n"
+                        + "description: Uses selector name.\n"
+                        + "actions:\n  show:\n    type: log\n    message: \"${EXEC.INPUT['name']}\"\n");
+        writeWorkbook(pkg.resolve("testcase/outer.xlsx"), "Cases",
+                new String[]{"ID", "Tags", "Template"},
+                new String[][]{{"O1", "o", "OUTER"}}, 1);
+        writeUtf8(pkg.resolve("testcase/outer.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: outer\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeReportLeakPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("templates/B"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Report Leak\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\nactions:\n  log:\n    type: log\n    message: a\n");
+        writeUtf8(pkg.resolve("templates/B/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: B\ndescription: B\nactions:\n  log:\n    type: log\n    message: b\n");
+        writeWorkbook(pkg.resolve("testcase/ok.xlsx"), "Cases",
+                new String[]{"ID", "Tags", "Template"},
+                new String[][]{{"OK1", "ok", "A"}}, 1);
+        writeUtf8(pkg.resolve("testcase/ok.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: okSuite\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n"
+                        + "report:\n  columns:\n    result: 測試結果\n");
+        writeWorkbook(pkg.resolve("testcase/blocked.xlsx"), "Cases",
+                new String[]{"ID", "Tags", "Stage1", "Stage2"},
+                new String[][]{{"B1", "bad", "A", "B"}}, 1);
+        writeUtf8(pkg.resolve("testcase/blocked.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: blockedSuite\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: one\n    template: Stage1\n    required: true\n"
+                        + "  - key: two\n    template: Stage2\n    required: true\n"
+                        + "report:\n  columns:\n    result: Other Result\n");
+    }
+
+    private static long countFilesNamed(Path root, String name) throws Exception {
+        if (!Files.exists(root)) return 0L;
+        try (java.util.stream.Stream<Path> walk = Files.walk(root)) {
+            return walk.filter(path -> name.equals(path.getFileName().toString())).count();
+        }
     }
 
     private static void writeCollisionPackage(Path pkg) throws Exception {

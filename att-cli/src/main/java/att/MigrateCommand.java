@@ -30,7 +30,8 @@ public final class MigrateCommand {
             Path configPath = RuntimeConfigPath.resolve(options.configPath, packageRoot);
             FrameworkConfig config = new FrameworkConfigLoader().load(configPath, packageRoot, packageRoot, null);
             if (!options.dryRun) PackageMigrator.rejectUnsafeOutput(packageRoot, options.output);
-            MigrationResult result = new PackageMigrator(packageRoot, config, options.dryRun, options.output).migrate();
+            MigrationResult result = new PackageMigrator(packageRoot, config, options.dryRun, options.output, configPath)
+                    .migrate();
             print(result, options);
             return result.success() ? 0 : 1;
         } catch (IllegalArgumentException invalid) {

@@ -47,6 +47,33 @@ class MigrateCommandTest {
         }
     }
 
+    @Test void explicitConfigPathIsHonored() throws Exception {
+        Path home = temp.resolve("att-home-config");
+        Path pkg = home.resolve("packages/cli_config");
+        Path output = temp.resolve("migrated-config");
+        Path customConfig = temp.resolve("custom-config/config.yaml");
+        writeFixture(home, pkg);
+        Files.createDirectories(customConfig.getParent());
+        writeUtf8(customConfig,
+                "schemaVersion: att-config/v2.13\noutputDirectory: output\nenvironment: SIT\ntimeoutMs: 12345\n"
+                        + "templates: {root: templates}\ntestcase: {root: testcase}\n");
+        TestSchemas.install(home);
+        TestSchemas.install(pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            Captured write = capture(() -> MigrateCommand.run(new String[]{
+                    "--package", "cli_config", "--output", output.toString(),
+                    "--config", customConfig.toString(), "--format", "json"}));
+            assertEquals(0, write.exitCode, write.stdout + write.stderr);
+            assertTrue(write.stdout.contains("package-validation") || write.stdout.contains("CONVERTED"), write.stdout);
+            assertTrue(Files.isRegularFile(output.resolve("testcase/simple/testcase.yaml")));
+        } finally {
+            if (previousHome == null) System.clearProperty("att.home");
+            else System.setProperty("att.home", previousHome);
+        }
+    }
+
     @Test void rejectsMissingPackageAndOverlappingOutput() throws Exception {
         Captured missing = capture(() -> MigrateCommand.run(new String[]{"--dry-run"}));
         assertEquals(2, missing.exitCode);
