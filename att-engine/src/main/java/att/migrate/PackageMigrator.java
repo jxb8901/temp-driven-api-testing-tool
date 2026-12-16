@@ -15,18 +15,20 @@ import att.flow.FlowRegistry;
 import att.template.StageTemplate;
 import att.template.StageTemplateLoader;
 import att.template.TemplateAction;
+import att.testcase.ResolvedTestCase;
 import att.testcase.TestCaseDefinitionResolver;
+import att.testcase.TestCaseResolutionResult;
 import att.validation.JsonSchemaVerifier;
 import att.validation.SchemaFiles;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -35,6 +37,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -45,13 +48,18 @@ import java.util.regex.Pattern;
  */
 public final class PackageMigrator {
     private static final Set<String> SUPPORTED_REPORT_KEYS = supportedReportKeys();
+    /** Keys expressible in package.yaml defaults.report.columns (att-package schema). */
+    private static final Set<String> PACKAGE_REPORT_KEYS = packageReportKeys();
     private static final Pattern TEMPLATE_REF = Pattern.compile("&\\{(templates/[^}]+)\\}");
-    private static final Pattern LOAD_TEMPLATE = Pattern.compile("(?s)type\\s*:\\s*template\\b.*?\\bid\\s*:\\s*([^\\s#]+)");
+    private static final Pattern LEGACY_INPUT_NAME = Pattern.compile("EXEC\\.INPUT\\.name\\b");
+    private static final Pattern LEGACY_INPUT_WORKBOOK = Pattern.compile("EXEC\\.INPUT\\.workbook\\b");
 
     private final Path packageRoot;
     private final FrameworkConfig global;
     private final boolean dryRun;
     private final Path outputRoot;
+    private final Map<String, String> preservedReportColumns = new LinkedHashMap<String, String>();
+    private boolean reportColumnsRequirePackageOverride;
 
     public PackageMigrator(Path packageRoot, FrameworkConfig global, boolean dryRun, Path outputRoot) {
         this.packageRoot = packageRoot.toAbsolutePath().normalize();
@@ -164,6 +172,14 @@ public final class PackageMigrator {
         for (PlannedSuite suite : plannedSuites.values()) {
             if (!suite.blocked) { hasEligible = true; break; }
         }
+        boolean collisionBlocked = false;
+        try {
+            preflightCollisions(plannedTemplates, plannedSuites, reports);
+        } catch (IllegalArgumentException collision) {
+            reports.add(resource("package", MigrationStatus.BLOCKED, packageRelative(packageRoot), null,
+                    null, null, collision.getMessage(), null));
+            collisionBlocked = true;
+        }
         boolean hasBlocked = hasBlockedAttempt(reports, plannedSuites);
 
         if (!dryRun) {
@@ -171,11 +187,14 @@ public final class PackageMigrator {
             if (!hasEligible) {
                 reports.add(resource("package", MigrationStatus.BLOCKED, packageRelative(packageRoot), null,
                         null, null, "No eligible single-stage suites were found to migrate", null));
+            } else if (collisionBlocked) {
+                reports.add(resource("package", MigrationStatus.BLOCKED, packageRelative(packageRoot), null,
+                        null, null, "Refusing to write because the output plan collides with existing Package resources", null));
             } else {
                 writePackage(plannedTemplates, plannedSuites, reports, caseIdMappings);
                 if (hasBlocked) {
                     reports.add(resource("package", MigrationStatus.BLOCKED, packageRelative(packageRoot),
-                            packageRelative(outputRoot), null, null,
+                            outputRoot.toString(), null, null,
                             "Output Package was written for eligible resources only; blocked resources remain unmigrated", null));
                 }
             }
@@ -239,6 +258,13 @@ public final class PackageMigrator {
                     "MVP migrate requires exactly one Stage; found " + stages.size(), details));
             PlannedSuite blocked = PlannedSuite.blocked(workbook, sidecar, resolved);
             plannedSuites.put(workbookRel, blocked);
+            return;
+        }
+        if (resolved.sheetGroups().size() != 1) {
+            details.put("sheetGroupCount", Integer.valueOf(resolved.sheetGroups().size()));
+            reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
+                    "MVP migrate requires exactly one Excel sheet group; multiple sheets would silently lose Cases", details));
+            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
             return;
         }
         StageConfig stage = stages.get(0);
@@ -375,10 +401,31 @@ public final class PackageMigrator {
             reports.add(resource("suite-report", MigrationStatus.OUT_OF_SCOPE, sidecarRel, null, resolved.workbookId(), null,
                     warning, reportDetails));
         }
+        try {
+            rememberReportColumns(resolved.report().columns(), sidecarRel);
+        } catch (IllegalArgumentException conflict) {
+            details.put("field", "report.columns");
+            reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
+                    conflict.getMessage(), details));
+            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
+            return;
+        }
         if (cases.size() > 1000) {
             details.put("caseCount", Integer.valueOf(cases.size()));
             reports.add(resource("suite-report", MigrationStatus.OUT_OF_SCOPE, workbookRel, null, resolved.workbookId(), null,
                     "Source-workbook report supports at most 1000 selected Cases; migrated Definition exceeds that static limit", details));
+        }
+
+        String legacyOnly = legacyOnlyInputReferences(plannedTemplate.template);
+        if (legacyOnly != null) {
+            details.put("field", "actions");
+            details.put("reference", legacyOnly);
+            reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
+                    "Template references " + legacyOnly
+                            + " which Native Excel Definitions do not publish in EXEC.INPUT; refusing silent semantics change",
+                    details));
+            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
+            return;
         }
 
         String definitionId = MigrateIds.definitionIdFromWorkbookId(resolved.workbookId());
@@ -433,6 +480,12 @@ public final class PackageMigrator {
         for (String templatePath : templatesToConvert) {
             PlannedTemplate template = plannedTemplates.get(templatePath);
             convertTemplate(template, reports);
+            Map<String, Object> details = new LinkedHashMap<String, Object>();
+            details.put("templatePath", "templates/" + template.path);
+            reports.add(resource("template", MigrationStatus.OUT_OF_SCOPE, "templates/" + template.path, null,
+                    template.displayName, template.flowId,
+                    "Converted Flow was written; original Template retained conservatively (LOAD/Debug/shared consumers not migrated)",
+                    details));
         }
 
         for (PlannedSuite suite : plannedSuites.values()) {
@@ -440,24 +493,14 @@ public final class PackageMigrator {
             convertSuite(suite, reports);
         }
 
-        for (String templatePath : templatesToConvert) {
-            PlannedTemplate template = plannedTemplates.get(templatePath);
-            boolean retain = shouldRetainTemplate(template, plannedSuites, reports);
-            if (!retain) removeTemplateFromOutput(template, reports);
-            else {
-                Map<String, Object> details = new LinkedHashMap<String, Object>();
-                details.put("templatePath", "templates/" + template.path);
-                reports.add(resource("template", MigrationStatus.OUT_OF_SCOPE, "templates/" + template.path, null,
-                        template.displayName, template.flowId,
-                        "Converted Flow was written but original Template was retained for excluded consumers", details));
-            }
-        }
-
+        preserveReportColumnsInPackageManifest(reports);
         validateOutput(plannedSuites, templatesToConvert, plannedTemplates, reports);
     }
 
     private void convertTemplate(PlannedTemplate template, List<MigrationResourceReport> reports) throws Exception {
         Path flowYaml = outputRoot.resolve(template.flowDir).resolve("flow.yaml");
+        if (Files.exists(flowYaml, LinkOption.NOFOLLOW_LINKS))
+            throw new FileAlreadyExistsException(flowYaml.toString());
         Files.createDirectories(flowYaml.getParent());
         Map<String, Object> document = new LinkedHashMap<String, Object>();
         document.put("schemaVersion", att.Version.FLOW_SCHEMA);
@@ -484,8 +527,10 @@ public final class PackageMigrator {
                     if ("template.yaml".equals(name) || "debug.yaml".equals(name)) continue;
                     if (Files.isSymbolicLink(child)) continue;
                     Path target = flowYaml.getParent().resolve(name);
+                    if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
+                        throw new FileAlreadyExistsException("Flow dependency already exists at " + target);
                     if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) copyPackageTree(child, target);
-                    else Files.copy(child, target, StandardCopyOption.REPLACE_EXISTING);
+                    else Files.copy(child, target);
                 }
             }
         }
@@ -499,8 +544,10 @@ public final class PackageMigrator {
 
     private void convertSuite(PlannedSuite suite, List<MigrationResourceReport> reports) throws Exception {
         Path workbookTarget = outputRoot.resolve(suite.dataPath);
+        if (Files.exists(workbookTarget, LinkOption.NOFOLLOW_LINKS))
+            throw new FileAlreadyExistsException("Migrated workbook destination already exists: " + suite.dataPath);
         Files.createDirectories(workbookTarget.getParent());
-        Files.copy(suite.workbook, workbookTarget, StandardCopyOption.REPLACE_EXISTING);
+        Files.copy(suite.workbook, workbookTarget);
 
         Map<String, Object> dataSource = new LinkedHashMap<String, Object>();
         dataSource.put("type", "excel");
@@ -525,6 +572,8 @@ public final class PackageMigrator {
         document.put("report", report);
 
         Path definitionFile = outputRoot.resolve(suite.definitionPath);
+        if (Files.exists(definitionFile, LinkOption.NOFOLLOW_LINKS))
+            throw new FileAlreadyExistsException("Migrated Definition already exists: " + suite.definitionPath);
         MigrateYaml.write(definitionFile, document);
 
         Path schema = SchemaFiles.resolve(outputRoot, "att-testcase-v1.schema.json");
@@ -545,6 +594,7 @@ public final class PackageMigrator {
                                 List<MigrationResourceReport> reports) throws Exception {
         FrameworkConfig outputConfig = new FrameworkConfigLoader().load(
                 RuntimeConfigPath.resolve(null, outputRoot), outputRoot, outputRoot, null);
+        assertReportColumnsPreserved(outputConfig);
         FlowRegistry outputFlows = new FlowRegistry(outputRoot, outputConfig, true);
         TestCaseDefinitionResolver resolver = new TestCaseDefinitionResolver(
                 SchemaFiles.resolveVersion(outputRoot, "att-testcase/v1"));
@@ -552,10 +602,11 @@ public final class PackageMigrator {
             if (suite.blocked) continue;
             if (!outputFlows.ids().contains(suite.template.flowId))
                 throw new IllegalStateException("Migrated Flow is missing from output registry: " + suite.template.flowId);
-            resolver.resolve(outputRoot.resolve(suite.definitionPath), outputRoot.getFileName().toString(), outputRoot,
-                    outputConfig.templatesRoot(),
+            TestCaseResolutionResult resolution = resolver.resolve(outputRoot.resolve(suite.definitionPath),
+                    outputRoot.getFileName().toString(), outputRoot, outputConfig.templatesRoot(),
                     new TestCaseDefinitionResolver.Options(TestCaseDefinitionResolver.MAX_RECORDS,
                             TestCaseDefinitionResolver.MAX_PREVIEW_CASES, null, () -> false));
+            assertCaseParity(suite, resolution);
         }
         for (String templatePath : templatesToConvert) {
             PlannedTemplate template = plannedTemplates.get(templatePath);
@@ -564,41 +615,10 @@ public final class PackageMigrator {
         }
     }
 
-    private boolean shouldRetainTemplate(PlannedTemplate template, Map<String, PlannedSuite> plannedSuites,
-                                         List<MigrationResourceReport> reports) {
-        for (MigrationResourceReport report : reports) {
-            if (report.status() != MigrationStatus.OUT_OF_SCOPE) continue;
-            if (("templates/" + template.path).equals(report.sourcePath())
-                    || (report.sourcePath() != null && report.sourcePath().startsWith("templates/" + template.path + "/"))
-                    || template.displayName.equals(report.sourceId()))
-                return true;
-        }
-        for (PlannedSuite suite : plannedSuites.values()) {
-            if (suite.blocked) return true; // keep templates while blocked Legacy suites remain in the output tree
-        }
-        return false;
-    }
-
     private static Path sidecarPath(Path workbook) {
         String file = workbook.getFileName().toString();
         String yaml = file.replaceFirst("(?i)\\.xlsx$", ".yaml");
         return workbook.resolveSibling(yaml);
-    }
-
-    private void removeTemplateFromOutput(PlannedTemplate template, List<MigrationResourceReport> reports) throws IOException {
-        Path dir = outputRoot.resolve("templates").resolve(template.path);
-        if (!Files.exists(dir)) return;
-        deleteRecursively(dir);
-        // Clean empty parents under templates/
-        Path cursor = dir.getParent();
-        Path templatesRoot = outputRoot.resolve("templates");
-        while (cursor != null && cursor.startsWith(templatesRoot) && !cursor.equals(templatesRoot)) {
-            try (java.util.stream.Stream<Path> stream = Files.list(cursor)) {
-                if (stream.findAny().isPresent()) break;
-            }
-            Files.deleteIfExists(cursor);
-            cursor = cursor.getParent();
-        }
     }
 
     private static void copyPackageTree(Path source, Path destination) throws IOException {
@@ -620,12 +640,224 @@ public final class PackageMigrator {
                 Path relative = source.relativize(file);
                 Path target = destination.resolve(relative);
                 Files.createDirectories(target.getParent());
-                Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING);
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
+                    throw new FileAlreadyExistsException("Package copy destination already exists: " + relative);
+                Files.copy(file, target);
                 return FileVisitResult.CONTINUE;
             }
         });
     }
 
+    private void preflightCollisions(Map<String, PlannedTemplate> plannedTemplates, Map<String, PlannedSuite> plannedSuites,
+                                     List<MigrationResourceReport> reports) throws IOException {
+        Set<String> claimed = new LinkedHashSet<String>();
+        Set<String> claimedFolded = new LinkedHashSet<String>();
+        Set<String> claimedDefinitionIds = new LinkedHashSet<String>();
+        Set<String> claimedFlowIds = new LinkedHashSet<String>();
+        Map<String, String> existingFolded = indexExistingRelativePaths();
+        for (PlannedSuite suite : plannedSuites.values()) {
+            if (suite.blocked) continue;
+            claimPath(claimed, claimedFolded, suite.dataPath, "Migrated workbook destination");
+            claimPath(claimed, claimedFolded, suite.definitionPath, "Migrated Definition destination");
+            if (!claimedDefinitionIds.add(suite.definitionId.toLowerCase(Locale.ROOT)))
+                throw new IllegalArgumentException("Migrated Definition ID collides with another planned Definition: "
+                        + suite.definitionId);
+            rejectExistingAlias(existingFolded, suite.dataPath, "Migrated workbook destination");
+            rejectExistingAlias(existingFolded, suite.definitionPath, "Migrated Definition destination");
+        }
+        for (PlannedSuite suite : plannedSuites.values()) {
+            if (suite.blocked) continue;
+            PlannedTemplate template = plannedTemplates.get(suite.template.path);
+            if (template == null) continue;
+            String flowPath = template.flowDir + "/flow.yaml";
+            claimPath(claimed, claimedFolded, flowPath, "Migrated Flow destination");
+            if (!claimedFlowIds.add(template.flowId.toLowerCase(Locale.ROOT)))
+                throw new IllegalArgumentException("Migrated Flow ID collides with another planned Flow: "
+                        + template.flowId);
+            rejectExistingAlias(existingFolded, flowPath, "Migrated Flow destination");
+        }
+    }
+
+    private Map<String, String> indexExistingRelativePaths() throws IOException {
+        Map<String, String> folded = new LinkedHashMap<String, String>();
+        try (java.util.stream.Stream<Path> walk = Files.walk(packageRoot)) {
+            for (Path path : walk.filter(candidate -> !Files.isSymbolicLink(candidate))
+                    .collect(java.util.stream.Collectors.toList())) {
+                if (path.equals(packageRoot)) continue;
+                String relative = packageRoot.relativize(path).toString().replace('\\', '/');
+                String name = path.getFileName() == null ? "" : path.getFileName().toString();
+                if ("output".equals(name) || ".git".equals(name)) continue;
+                if (relative.startsWith("output/") || relative.startsWith(".git/")) continue;
+                folded.putIfAbsent(relative.toLowerCase(Locale.ROOT), relative);
+            }
+        }
+        return folded;
+    }
+
+    private static void rejectExistingAlias(Map<String, String> existingFolded, String relative, String owner) {
+        String normalized = relative.replace('\\', '/');
+        String existing = existingFolded.get(normalized.toLowerCase(Locale.ROOT));
+        if (existing != null)
+            throw new IllegalArgumentException(owner + " collides with existing Package path '"
+                    + existing + "' (planned: " + normalized + ")");
+    }
+
+    private static void claimPath(Set<String> claimed, Set<String> claimedFolded, String relative, String owner) {
+        String normalized = relative.replace('\\', '/');
+        String folded = normalized.toLowerCase(Locale.ROOT);
+        if (!claimed.add(normalized) || !claimedFolded.add(folded))
+            throw new IllegalArgumentException(owner + " collides with another planned migration path: " + relative);
+    }
+
+    private void rememberReportColumns(Map<String, String> columns, String sidecarRel) {
+        if (columns == null || columns.isEmpty()) return;
+        Map<String, String> globalColumns = global.report().columns();
+        for (Map.Entry<String, String> entry : columns.entrySet()) {
+            String key = entry.getKey();
+            String header = entry.getValue();
+            if (!SUPPORTED_REPORT_KEYS.contains(key)) continue;
+            if (!PACKAGE_REPORT_KEYS.contains(key)) {
+                String globalHeader = globalColumns.get(key);
+                if (globalHeader == null || !globalHeader.equals(header))
+                    throw new IllegalArgumentException("Legacy report column '" + key
+                            + "' cannot be expressed in package.yaml defaults.report.columns (including "
+                            + sidecarRel + "); refusing silent mapping loss");
+                continue;
+            }
+            String previous = preservedReportColumns.get(key);
+            if (previous != null && !previous.equals(header))
+                throw new IllegalArgumentException("Conflicting Legacy report column mapping for key '"
+                        + key + "' across sidecars (including " + sidecarRel + ")");
+            preservedReportColumns.put(key, header);
+            String globalHeader = globalColumns.get(key);
+            if (globalHeader == null || !globalHeader.equals(header))
+                reportColumnsRequirePackageOverride = true;
+        }
+        for (String key : PACKAGE_REPORT_KEYS) {
+            if (!columns.containsKey(key)) continue;
+            if (!preservedReportColumns.containsKey(key))
+                preservedReportColumns.put(key, columns.get(key));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void preserveReportColumnsInPackageManifest(List<MigrationResourceReport> reports) throws Exception {
+        if (!reportColumnsRequirePackageOverride || preservedReportColumns.isEmpty()) return;
+        Path manifest = outputRoot.resolve("package.yaml");
+        Map<String, Object> document;
+        if (Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) {
+            Object loaded = YamlSupport.load(manifest);
+            if (!(loaded instanceof Map)) throw new IllegalStateException("package.yaml must be a YAML map");
+            document = new LinkedHashMap<String, Object>((Map<String, Object>) loaded);
+        } else {
+            document = new LinkedHashMap<String, Object>();
+            document.put("schemaVersion", "att-package/v1");
+        }
+        Map<String, Object> defaults = mapChild(document, "defaults");
+        Map<String, Object> report = mapChild(defaults, "report");
+        Map<String, Object> columns = mapChild(report, "columns");
+        for (String key : PACKAGE_REPORT_KEYS) {
+            String header = preservedReportColumns.get(key);
+            if (header == null) continue;
+            Object existing = columns.get(key);
+            if (existing != null && !String.valueOf(existing).equals(header))
+                throw new IllegalStateException("package.yaml defaults.report.columns." + key
+                        + " conflicts with migrated Sidecar mapping");
+            columns.put(key, header);
+        }
+        MigrateYaml.write(manifest, document);
+        Map<String, Object> details = new LinkedHashMap<String, Object>();
+        details.put("columns", new LinkedHashMap<String, String>(preservedReportColumns));
+        reports.add(resource("package-report", MigrationStatus.CONVERTED, "package.yaml", "package.yaml",
+                null, null, "Preserved supported Legacy report.columns into package.yaml defaults.report.columns", details));
+    }
+
+    private void assertReportColumnsPreserved(FrameworkConfig outputConfig) {
+        if (!reportColumnsRequirePackageOverride) return;
+        Map<String, String> effective = outputConfig.report().columns();
+        for (String key : PACKAGE_REPORT_KEYS) {
+            String expected = preservedReportColumns.get(key);
+            if (expected == null) continue;
+            if (!expected.equals(effective.get(key)))
+                throw new IllegalStateException("Migrated Package report column '" + key
+                        + "' was not preserved in effective FrameworkConfig.report().columns()");
+        }
+    }
+
+    private static String legacyOnlyInputReferences(StageTemplate template) {
+        for (TemplateAction action : template.actions()) {
+            String hit = scanLegacyInput(action.raw());
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String scanLegacyInput(Object node) {
+        if (node instanceof String) {
+            String text = (String) node;
+            if (LEGACY_INPUT_NAME.matcher(text).find()) return "EXEC.INPUT.name";
+            if (LEGACY_INPUT_WORKBOOK.matcher(text).find()) return "EXEC.INPUT.workbook";
+            return null;
+        }
+        if (node instanceof Map) {
+            for (Object value : ((Map<?, ?>) node).values()) {
+                String hit = scanLegacyInput(value);
+                if (hit != null) return hit;
+            }
+        } else if (node instanceof List) {
+            for (Object value : (List<?>) node) {
+                String hit = scanLegacyInput(value);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    private static void assertCaseParity(PlannedSuite suite, TestCaseResolutionResult resolution) {
+        List<ResolvedTestCase> nativeCases = resolution.selectedCases();
+        if (nativeCases.size() != suite.cases.size())
+            throw new IllegalStateException("Migrated Case count mismatch for " + suite.definitionId
+                    + ": legacy=" + suite.cases.size() + " native=" + nativeCases.size());
+        for (int i = 0; i < suite.cases.size(); i++) {
+            TestCase legacy = suite.cases.get(i);
+            ResolvedTestCase nativeCase = nativeCases.get(i);
+            if (!legacy.rowCaseId().equals(nativeCase.caseId()))
+                throw new IllegalStateException("Migrated Case order/ID mismatch at index " + i
+                        + ": legacy rowCaseId=" + legacy.rowCaseId() + " native=" + nativeCase.caseId());
+            String expectedQualified = suite.definitionId + "." + legacy.rowCaseId();
+            if (!expectedQualified.equals(nativeCase.qualifiedCaseId()))
+                throw new IllegalStateException("Migrated qualified Case ID mismatch: expected "
+                        + expectedQualified + " found " + nativeCase.qualifiedCaseId());
+            if (!legacy.tags().equals(nativeCase.tags()))
+                throw new IllegalStateException("Migrated tags mismatch for " + expectedQualified);
+            if (nativeCase.sourceProvenance().row() == null
+                    || nativeCase.sourceProvenance().row().intValue() != legacy.rowNumber())
+                throw new IllegalStateException("Migrated physical row mismatch for " + expectedQualified);
+            Map<String, Object> expectedInputs = expectedNativeInputs(legacy, suite.resolved.stages().get(0));
+            if (!Objects.equals(expectedInputs, nativeCase.inputs()))
+                throw new IllegalStateException("Migrated effective inputs mismatch for " + expectedQualified
+                        + ": expected=" + expectedInputs + " native=" + nativeCase.inputs());
+        }
+    }
+
+    private static Map<String, Object> expectedNativeInputs(TestCase legacy, StageConfig stage) {
+        Map<String, Object> expected = new LinkedHashMap<String, Object>();
+        for (Map.Entry<String, Object> entry : legacy.caseData().entrySet()) {
+            if ("workbook".equals(entry.getKey())) continue;
+            expected.put(entry.getKey(), entry.getValue());
+        }
+        StageCaseData stageData = legacy.stage(stage.key());
+        if (stageData != null) {
+            for (Map.Entry<String, Object> entry : stageData.values().entrySet()) {
+                if ("name".equals(entry.getKey())) continue;
+                expected.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return expected;
+    }
+
+    @SuppressWarnings("unchecked")
     private Set<String> discoverLoadTemplateRefs() throws IOException {
         Set<String> refs = new LinkedHashSet<String>();
         Path loadRoot = packageRoot.resolve("load");
@@ -633,12 +865,51 @@ public final class PackageMigrator {
         try (java.util.stream.Stream<Path> walk = Files.walk(loadRoot)) {
             for (Path file : walk.filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(".yaml"))
                     .collect(java.util.stream.Collectors.toList())) {
-                String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
-                Matcher matcher = LOAD_TEMPLATE.matcher(text);
-                while (matcher.find()) refs.add(matcher.group(1).trim().replace("\"", "").replace("'", ""));
+                Object loaded;
+                try {
+                    loaded = YamlSupport.load(file);
+                } catch (Exception ignored) {
+                    continue;
+                }
+                collectLoadTemplateRefs(loaded, refs);
             }
         }
         return refs;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void collectLoadTemplateRefs(Object node, Set<String> refs) {
+        if (node instanceof Map) {
+            Map<?, ?> map = (Map<?, ?>) node;
+            Object type = map.get("type");
+            Object id = map.get("id");
+            if (type != null && id != null && "template".equals(String.valueOf(type).trim()))
+                refs.add(String.valueOf(id).trim());
+            Object target = map.get("target");
+            if (target instanceof Map) {
+                Map<?, ?> targetMap = (Map<?, ?>) target;
+                if ("template".equals(String.valueOf(targetMap.get("type")).trim()) && targetMap.get("id") != null)
+                    refs.add(String.valueOf(targetMap.get("id")).trim());
+            }
+            for (Object value : map.values()) collectLoadTemplateRefs(value, refs);
+        } else if (node instanceof List) {
+            for (Object value : (List<?>) node) collectLoadTemplateRefs(value, refs);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> mapChild(Map<String, Object> parent, String key) {
+        Object existing = parent.get(key);
+        if (existing instanceof Map) {
+            Map<String, Object> copy = new LinkedHashMap<String, Object>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) existing).entrySet())
+                copy.put(String.valueOf(entry.getKey()), entry.getValue());
+            parent.put(key, copy);
+            return copy;
+        }
+        Map<String, Object> created = new LinkedHashMap<String, Object>();
+        parent.put(key, created);
+        return created;
     }
 
     private Set<String> discoverDebugTemplates(StageTemplateLoader templates) throws IOException {
@@ -692,6 +963,16 @@ public final class PackageMigrator {
         keys.add("reportLink");
         keys.add("runTime");
         keys.add("execId");
+        return Collections.unmodifiableSet(keys);
+    }
+
+    private static Set<String> packageReportKeys() {
+        Set<String> keys = new LinkedHashSet<String>();
+        keys.add("result");
+        keys.add("durationMs");
+        keys.add("expectedResult");
+        keys.add("actualResult");
+        keys.add("caseLog");
         return Collections.unmodifiableSet(keys);
     }
 

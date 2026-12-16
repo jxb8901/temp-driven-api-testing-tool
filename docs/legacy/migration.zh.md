@@ -24,9 +24,12 @@ report:
 ### MVP 限制
 
 - 恰好一個 Stage；所有 Case 必須解析到同一個 Template（允許名稱/路徑別名）。
+- 恰好一個 Excel sheet group；多 sheet sidecar 會被阻擋，避免只選第一個 sheet 而靜默遺失 Cases。
 - 不轉換 LOAD、Template Debug、多 Stage，或同一 Definition 內混用不同 Template。
 - Stage selector 超出 `name` 的 YAML overlay、不相容的 Native Case ID、以及 Flow ID 碰撞會被阻擋並給出診斷（不會靜默改名或覆寫）。
-- 支援的 Legacy report column key 會盡量保留；不支援的 key 會標示。
+- 目的地碰撞（testdata workbook 檔名、既有 Flow/Definition 路徑、重複 ID、大小寫不敏感路徑別名）會在寫入前拒絕。
+- 轉換後仍保守保留 Template；LOAD/Template Debug consumer 以 out-of-scope 診斷回報，不會刪除。
+- 支援的 Legacy report column key 會保留到 `package.yaml` 的 `defaults.report.columns`；不支援的 key 會標示。
 - 整體成功需要有可轉換項且沒有被阻擋的嘗試；被阻擋的 suite 會分開報告。若仍寫出 output，未遷移資源會以舊式形式留在副本中。
 
 ## 使用隔離的 Package

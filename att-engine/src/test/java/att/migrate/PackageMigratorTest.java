@@ -44,7 +44,8 @@ class PackageMigratorTest {
             assertTrue(Files.isRegularFile(output.resolve("testdata/quick_start.xlsx")));
             assertFalse(Files.exists(output.resolve("testcase/quick_start.xlsx")));
             assertFalse(Files.exists(output.resolve("testcase/quick_start.yaml")));
-            assertFalse(Files.exists(output.resolve("templates/QUICK_START/template.yaml")));
+            assertTrue(Files.isRegularFile(output.resolve("templates/QUICK_START/template.yaml")),
+                    "Templates are retained conservatively");
 
             String definition = readUtf8(output.resolve("testcase/quickStart/testcase.yaml"));
             assertTrue(definition.contains("schemaVersion: att-testcase/v1"));
@@ -63,6 +64,9 @@ class PackageMigratorTest {
             assertEquals("quickStart.QS-1", result.caseIdMappings().get("quickStart.default.QS-1"));
 
             FrameworkConfig outputConfig = loadConfig(home, output);
+            assertEquals("Test Result", outputConfig.report().columns().get("result"));
+            assertEquals("Duration(ms)", outputConfig.report().columns().get("durationMs"));
+            assertEquals("Run Time", outputConfig.report().columns().get("runTime"));
             FlowRegistry flows = new FlowRegistry(output, outputConfig, true);
             assertTrue(flows.ids().contains("QUICK_START.v1"));
             assertTrue(flows.ids().contains("common.compose.v1"));
@@ -168,6 +172,209 @@ class PackageMigratorTest {
         }
     }
 
+    @Test void multiSheetSuiteIsBlocked() throws Exception {
+        Path home = temp.resolve("att-home-multisheet");
+        Path pkg = home.resolve("packages/migrate_multisheet");
+        writeMinimalConfig(home);
+        writeMultiSheetPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED && item.reason() != null
+                            && item.reason().contains("exactly one Excel sheet group")), dry.toMap().toString());
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void destinationCollisionIsBlockedBeforeWrite() throws Exception {
+        Path home = temp.resolve("att-home-collide");
+        Path pkg = home.resolve("packages/migrate_collide");
+        Path output = temp.resolve("out-collide");
+        writeMinimalConfig(home);
+        writeCollisionPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED && item.reason() != null
+                            && item.reason().toLowerCase(java.util.Locale.ROOT).contains("collid")), dry.toMap().toString());
+            MigrationResult write = new PackageMigrator(pkg, config, false, output).migrate();
+            assertFalse(write.success());
+            assertFalse(Files.exists(output), "Collision must refuse writing the output Package");
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void loadTargetKeepsTemplateAndDoesNotMisparseInlineMaps() throws Exception {
+        Path home = temp.resolve("att-home-load");
+        Path pkg = home.resolve("packages/migrate_load");
+        Path output = temp.resolve("out-load");
+        writeMinimalConfig(home);
+        writeGoldenPackage(pkg);
+        Files.createDirectories(pkg.resolve("load"));
+        writeUtf8(pkg.resolve("load/scenario.yaml"),
+                "schemaVersion: att-load/v1.6\nworkloads:\n"
+                        + "- id: w1\n  target: {type: template, id: QUICK_START}\n"
+                        + "  load: {users: 1, duration: 20ms}\n");
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult result = new PackageMigrator(pkg, config, false, output).migrate();
+            assertTrue(result.success(), result.toMap().toString());
+            assertTrue(Files.isRegularFile(output.resolve("templates/QUICK_START/template.yaml")));
+            assertTrue(result.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.OUT_OF_SCOPE && item.reason() != null
+                            && item.reason().contains("LOAD")), result.toMap().toString());
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void pairedOfflineExecutionWritesSourceWorkbookReport() throws Exception {
+        Path home = temp.resolve("att-home-e2e");
+        Path pkg = home.resolve("packages/migrate_e2e");
+        Path output = temp.resolve("out-e2e");
+        writeMinimalConfig(home);
+        writeGoldenPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        byte[] originalWorkbook = Files.readAllBytes(pkg.resolve("testcase/quick_start.xlsx"));
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult migrated = new PackageMigrator(pkg, config, false, output).migrate();
+            assertTrue(migrated.success(), migrated.toMap().toString());
+
+            String flow = readUtf8(output.resolve("flows/QUICK_START/flow.yaml"));
+            assertTrue(flow.indexOf("nested:") < flow.indexOf("capture:"), flow);
+            assertTrue(flow.indexOf("capture:") < flow.indexOf("verify:"), flow);
+            assertTrue(flow.contains("use: common.compose.v1"), flow);
+
+            FrameworkConfig suite = new att.config.SuiteConfigResolver(pkg, config)
+                    .resolve(pkg.resolve("testcase/quick_start.xlsx"));
+            new att.snapshot.TestcaseSnapshotService().write(pkg.resolve("testcase/quick_start.xlsx"), suite,
+                    new att.excel.ExcelTestSuiteLoader(suite).load(pkg.resolve("testcase/quick_start.xlsx")));
+
+            att.core.RunSummary legacy = new att.core.FrameworkEngine(pkg, config).run(
+                    att.core.ExecutionOptionsTestSupport.parse(new String[]{
+                            "run", "--suite", "testcase/quick_start.xlsx", "--run-id", "LEGACY-MIGRATE-E2E"}));
+            assertEquals(2, legacy.passed() + legacy.failed());
+            assertEquals(1, legacy.passed());
+            assertEquals(1, legacy.failed());
+
+            FrameworkConfig outputConfig = loadConfig(home, output);
+            assertEquals("Test Result", outputConfig.report().columns().get("result"));
+            assertEquals("Duration(ms)", outputConfig.report().columns().get("durationMs"));
+            att.testcase.TestCaseDefinitionResolver resolver = new TestCaseDefinitionResolver(
+                    SchemaFiles.resolveVersion(output, "att-testcase/v1"));
+            att.testcase.TestCaseResolutionResult resolution = resolver.resolve(
+                    output.resolve("testcase/quickStart/testcase.yaml"), "migrate_e2e", output,
+                    outputConfig.templatesRoot(), new TestCaseDefinitionResolver.Options());
+            assertEquals(2, resolution.selectedCases().size());
+            att.core.RunSummary nativeRun = new att.core.FrameworkEngine(output, outputConfig)
+                    .runNativeCases(resolution, "NATIVE-MIGRATE-E2E", null, false, false, null);
+            assertEquals(1, nativeRun.passed());
+            assertEquals(1, nativeRun.failed());
+            assertEquals(legacy.passed(), nativeRun.passed());
+            assertEquals(legacy.failed(), nativeRun.failed());
+
+            Path report = output.resolve("output/NATIVE-MIGRATE-E2E/workbooks/native-cases.source-workbook.xlsx");
+            assertTrue(Files.isRegularFile(report), "source-workbook report must be written");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> manifest = (Map<String, Object>) new org.yaml.snakeyaml.Yaml().load(
+                    readUtf8(output.resolve("output/NATIVE-MIGRATE-E2E/run.yaml")));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> run = (Map<String, Object>) manifest.get("run");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> sourceReport = (Map<String, Object>) run.get("sourceWorkbookReport");
+            assertEquals("written", sourceReport.get("status"),
+                    "source-workbook report is required; standard XLSX fallback alone is not enough");
+            assertArrayEquals(originalWorkbook, Files.readAllBytes(pkg.resolve("testcase/quick_start.xlsx")));
+            assertArrayEquals(originalWorkbook, Files.readAllBytes(output.resolve("testdata/quick_start.xlsx")));
+            try (java.io.InputStream input = Files.newInputStream(report);
+                 org.apache.poi.xssf.usermodel.XSSFWorkbook book = new org.apache.poi.xssf.usermodel.XSSFWorkbook(input)) {
+                org.apache.poi.ss.usermodel.Sheet sheet = book.getSheet("QuickStart");
+                assertNotNull(sheet);
+                assertEquals("A3&\"-calc\"", sheet.getRow(2).getCell(6).getCellFormula());
+                assertEquals("Test Result", sheet.getRow(1).getCell(7).getStringCellValue());
+                assertEquals("Duration(ms)", sheet.getRow(1).getCell(8).getStringCellValue());
+                assertEquals("PASS", sheet.getRow(2).getCell(7).getStringCellValue());
+                assertEquals("FAIL", sheet.getRow(3).getCell(7).getStringCellValue());
+            }
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void customReportColumnHeaderIsPreservedInPackageManifest() throws Exception {
+        Path home = temp.resolve("att-home-report-cols");
+        Path pkg = home.resolve("packages/migrate_report_cols");
+        Path output = temp.resolve("out-report-cols");
+        writeMinimalConfig(home);
+        writeGoldenPackage(pkg);
+        writeUtf8(pkg.resolve("testcase/quick_start.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: quickStart\nexcel:\n  sheet: QuickStart\n  headerRows: 2\n"
+                        + "  caseId: Case ID\n  tags: Tags\n"
+                        + "  dataColumns: name=Name, amount=Amount, expected=Expected\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n    onFailure: stop\n    runWhen: normal\n"
+                        + "report:\n  columns:\n    result: 測試結果\n    durationMs: Duration(ms)\n"
+                        + "    expectedResult: Expected Result\n    actualResult: Actual Result\n");
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult result = new PackageMigrator(pkg, config, false, output).migrate();
+            assertTrue(result.success(), result.toMap().toString());
+            String packageYaml = readUtf8(output.resolve("package.yaml"));
+            assertTrue(packageYaml.contains("defaults:"), packageYaml);
+            assertTrue(packageYaml.contains("測試結果"), packageYaml);
+            FrameworkConfig outputConfig = loadConfig(home, output);
+            assertEquals("測試結果", outputConfig.report().columns().get("result"));
+            assertEquals("Duration(ms)", outputConfig.report().columns().get("durationMs"));
+            assertEquals("Case Log", outputConfig.report().columns().get("caseLog"));
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void legacyInputNameReferenceIsBlocked() throws Exception {
+        Path home = temp.resolve("att-home-input-name");
+        Path pkg = home.resolve("packages/migrate_input_name");
+        writeMinimalConfig(home);
+        writeGoldenPackage(pkg);
+        writeUtf8(pkg.resolve("templates/QUICK_START/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: QUICK_START\n"
+                        + "description: Uses legacy selector name.\n"
+                        + "actions:\n  show:\n    type: log\n    message: \"${EXEC.INPUT.name}\"\n");
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED && item.reason() != null
+                            && item.reason().contains("EXEC.INPUT.name")), dry.toMap().toString());
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
     private static FrameworkConfig loadConfig(Path home, Path pkg) throws Exception {
         return new FrameworkConfigLoader().load(home.resolve("config/config.yaml"), pkg, pkg, null);
     }
@@ -188,7 +395,8 @@ class PackageMigratorTest {
         writeUtf8(pkg.resolve("templates/QUICK_START/template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: QUICK_START\n"
                         + "description: Offline migrate golden fixture.\n"
-                        + "actions:\n  capture:\n    type: assign\n    name: amount\n"
+                        + "actions:\n  nested:\n    type: flow\n    use: common.compose.v1\n"
+                        + "  capture:\n    type: assign\n    name: amount\n"
                         + "    expression: \"${EXEC.INPUT.amount}\"\n"
                         + "  verify:\n    type: assert\n"
                         + "    assert: \"#{${EXEC.VARS.amount} == ${EXEC.INPUT.expected}}\"\n"
@@ -198,12 +406,7 @@ class PackageMigratorTest {
                 "schemaVersion: att-flow/v3.6\nid: common.compose.v1\nname: Compose\n"
                         + "description: Nested dependency retained by copy.\n"
                         + "actions:\n  mark:\n    type: assign\n    name: nested\n    expression: \"ok\"\n");
-        writeWorkbook(pkg.resolve("testcase/quick_start.xlsx"), "QuickStart",
-                new String[]{"Case ID", "Tags", "Name", "Amount", "Expected", "Template"},
-                new String[][]{
-                        {"QS-1", "smoke", "One", "10", "10", "QUICK_START"},
-                        {"QS-2", "smoke", "Two", "20", "20", "QUICK_START"}
-                }, 2);
+        writeGoldenWorkbook(pkg.resolve("testcase/quick_start.xlsx"));
         writeUtf8(pkg.resolve("testcase/quick_start.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: quickStart\nexcel:\n  sheet: QuickStart\n  headerRows: 2\n"
                         + "  caseId: Case ID\n  tags: Tags\n"
@@ -211,6 +414,35 @@ class PackageMigratorTest {
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n    onFailure: stop\n    runWhen: normal\n"
                         + "report:\n  columns:\n    result: Test Result\n    durationMs: Duration(ms)\n"
                         + "    expectedResult: Expected Result\n    actualResult: Actual Result\n    runTime: Run Time\n");
+    }
+
+    private static void writeGoldenWorkbook(Path path) throws Exception {
+        Files.createDirectories(path.getParent());
+        try (XSSFWorkbook workbook = new XSSFWorkbook(); OutputStream output = Files.newOutputStream(path)) {
+            Sheet sheet = workbook.createSheet("QuickStart");
+            Row title = sheet.createRow(0);
+            title.createCell(0).setCellValue("H0");
+            Row header = sheet.createRow(1);
+            String[] headers = {"Case ID", "Tags", "Name", "Amount", "Expected", "Template", "Calculated"};
+            for (int col = 0; col < headers.length; col++) header.createCell(col).setCellValue(headers[col]);
+            Row pass = sheet.createRow(2);
+            pass.createCell(0).setCellValue("QS-1");
+            pass.createCell(1).setCellValue("smoke");
+            pass.createCell(2).setCellValue("One");
+            pass.createCell(3).setCellValue("10");
+            pass.createCell(4).setCellValue("10");
+            pass.createCell(5).setCellValue("QUICK_START");
+            pass.createCell(6).setCellFormula("A3&\"-calc\"");
+            Row fail = sheet.createRow(3);
+            fail.createCell(0).setCellValue("QS-2");
+            fail.createCell(1).setCellValue("smoke");
+            fail.createCell(2).setCellValue("Two");
+            fail.createCell(3).setCellValue("20");
+            fail.createCell(4).setCellValue("99");
+            fail.createCell(5).setCellValue("QUICK_START");
+            fail.createCell(6).setCellFormula("A4&\"-calc\"");
+            workbook.write(output);
+        }
     }
 
     private static void writeUnicodeNestedPackage(Path pkg) throws Exception {
@@ -233,6 +465,52 @@ class PackageMigratorTest {
                 new String[][]{{"N1", "nested", "中文嵌套示例"}}, 1);
         writeUtf8(pkg.resolve("testcase/nested.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: nested\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeCollisionPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testdata"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate Collision\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\nactions:\n  log:\n    type: log\n    message: a\n");
+        writeWorkbook(pkg.resolve("testdata/collide.xlsx"), "Keep",
+                new String[]{"ID"}, new String[][]{{"K1"}}, 1);
+        writeWorkbook(pkg.resolve("testcase/collide.xlsx"), "Cases",
+                new String[]{"ID", "Tags", "Template"},
+                new String[][]{{"C1", "c", "A"}}, 1);
+        writeUtf8(pkg.resolve("testcase/collide.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: collide\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeMultiSheetPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate MultiSheet\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\nactions:\n  log:\n    type: log\n    message: a\n");
+        try (XSSFWorkbook workbook = new XSSFWorkbook(); OutputStream output = Files.newOutputStream(pkg.resolve("testcase/multi_sheet.xlsx"))) {
+            for (String sheetName : new String[]{"Cases", "Extra"}) {
+                Sheet sheet = workbook.createSheet(sheetName);
+                Row header = sheet.createRow(0);
+                header.createCell(0).setCellValue("ID");
+                header.createCell(1).setCellValue("Tags");
+                header.createCell(2).setCellValue("Template");
+                Row row = sheet.createRow(1);
+                row.createCell(0).setCellValue(sheetName + "1");
+                row.createCell(1).setCellValue("t");
+                row.createCell(2).setCellValue("A");
+            }
+            workbook.write(output);
+        }
+        writeUtf8(pkg.resolve("testcase/multi_sheet.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: multiSheet\nexcel:\n  sheet: one=Cases, two=Extra\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n");
     }

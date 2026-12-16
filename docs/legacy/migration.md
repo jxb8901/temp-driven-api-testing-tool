@@ -24,9 +24,12 @@ report:
 ### MVP restrictions
 
 - Exactly one Stage; every Case must resolve to the same Template (name/path aliases OK).
+- Exactly one Excel sheet group; multi-sheet sidecars are blocked so Cases cannot be silently dropped by selecting only the first sheet.
 - No LOAD migration, Template Debug migration, multi-stage suites, or mixed per-row Template selection.
 - Stage selector YAML overlays beyond `name`, incompatible Native Case IDs, and Flow ID collisions are blocked with diagnostics (no silent rename/overwrite).
-- Supported Legacy report column keys are preserved where Native source-workbook reporting allows them; unsupported keys are flagged.
+- Destination collisions (testdata workbook basenames, existing Flow/Definition paths, duplicate IDs, case-insensitive path aliases) are rejected before any write.
+- Converted Templates are retained conservatively; LOAD/Template Debug consumers are reported as out of scope rather than deleted.
+- Supported Legacy report column keys are preserved into `package.yaml` `defaults.report.columns` where Native source-workbook reporting allows them; unsupported keys are flagged.
 - Overall migrate success requires eligible conversions with no blocked attempted resources; blocked suites are reported separately and left as Legacy in the output copy when a write proceeds for other eligible suites.
 
 ## Use the isolated Package
