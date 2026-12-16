@@ -13,7 +13,7 @@ Issue [#511](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/511)
 
 可選參數：`--format human|json`、`--config`、`--quiet`、`--verbose`。
 
-`--package <id>` 解析為 `ATT_HOME/packages/<id>`。Dry-run 只讀；實際寫入僅到新的 `--output`（不可與來源重疊）。符合條件的 suite 會轉成 `att-flow/v3.6` Flow 與 `att-testcase/v1` Definition，並保留原 workbook 作為 Excel Data Source，且設定：
+`--package <id>` 解析為 `ATT_HOME/packages/<id>`。Dry-run 只讀，但仍會阻擋可靜態偵測的 Native Excel / sourceWorkbook 不相容（例如數值型 Case ID 儲存格，或結果欄含公式）。實際寫入僅到尚不存在的 `--output`，並以同父目錄的 staged directory move 發佈（不可與來源重疊）。符合條件的 suite 會轉成 `att-flow/v3.6` Flow 與 `att-testcase/v1` Definition，並保留原 workbook 作為 Excel Data Source，且設定：
 
 ```yaml
 report:

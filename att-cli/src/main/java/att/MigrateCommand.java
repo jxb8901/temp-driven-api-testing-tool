@@ -101,7 +101,7 @@ public final class MigrateCommand {
         System.out.println("Required:");
         System.out.println("  --package <id>          Logical Package ID under ATT_HOME/packages");
         System.out.println("  --dry-run               Inventory and plan only; never writes");
-        System.out.println("  --output <dir>          Empty destination Package root (required unless --dry-run)");
+        System.out.println("  --output <dir>          Nonexistent destination Package root (required unless --dry-run)");
         System.out.println();
         System.out.println("Optional:");
         System.out.println("  --config <file>         Runtime config path");

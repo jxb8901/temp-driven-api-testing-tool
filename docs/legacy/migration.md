@@ -13,7 +13,7 @@ Issue [#511](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/511)
 
 Optional flags: `--format human|json`, `--config`, `--quiet`, `--verbose`.
 
-`--package <id>` resolves `ATT_HOME/packages/<id>`. Dry-run is read-only. Writes go only to a new `--output` directory (must not overlap the source). Eligible suites become `att-flow/v3.6` Flows plus `att-testcase/v1` Definitions that keep the original workbook as the Excel Data Source and set:
+`--package <id>` resolves `ATT_HOME/packages/<id>`. Dry-run is read-only and still blocks on statically detectable Native Excel / sourceWorkbook incompatibilities (for example numeric Case ID cells or formula-bearing result columns). Writes go only to a nonexistent `--output` directory via a same-parent staged directory move (must not overlap the source). Eligible suites become `att-flow/v3.6` Flows plus `att-testcase/v1` Definitions that keep the original workbook as the Excel Data Source and set:
 
 ```yaml
 report:

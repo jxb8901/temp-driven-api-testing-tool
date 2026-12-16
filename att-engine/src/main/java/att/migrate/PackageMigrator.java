@@ -8,10 +8,14 @@ import att.config.RuntimeConfigPath;
 import att.config.StageConfig;
 import att.config.SuiteConfigResolver;
 import att.config.YamlSupport;
+import att.core.IdentifierValidator;
 import att.core.StageCaseData;
 import att.core.TestCase;
+import att.core.ValueNormalizer;
+import att.excel.ExcelHeaderResolver;
 import att.excel.ExcelTestSuiteLoader;
 import att.flow.FlowRegistry;
+import att.security.SecretProtection;
 import att.template.StageTemplate;
 import att.template.StageTemplateLoader;
 import att.template.TemplateAction;
@@ -20,15 +24,25 @@ import att.testcase.TestCaseDefinitionResolver;
 import att.testcase.TestCaseResolutionResult;
 import att.validation.JsonSchemaVerifier;
 import att.validation.SchemaFiles;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -55,6 +69,7 @@ public final class PackageMigrator {
             "EXEC\\.INPUT(?:\\.name|\\[\\s*['\"]name['\"]\\s*\\])");
     private static final Pattern LEGACY_INPUT_WORKBOOK = Pattern.compile(
             "EXEC\\.INPUT(?:\\.workbook|\\[\\s*['\"]workbook['\"]\\s*\\])");
+    private static final Pattern NATIVE_CASE_ID = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
 
     private final Path packageRoot;
     private final FrameworkConfig global;
@@ -100,16 +115,8 @@ public final class PackageMigrator {
         if (output == null) throw new IllegalArgumentException("--output is required unless --dry-run is set");
         Path source = sourceRoot.toRealPath();
         Path destination = output.toAbsolutePath().normalize();
-        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-            if (Files.isSymbolicLink(destination))
-                throw new IllegalArgumentException("--output must not be a symbolic link");
-            if (!Files.isDirectory(destination, LinkOption.NOFOLLOW_LINKS))
-                throw new IllegalArgumentException("--output must be a directory");
-            try (java.util.stream.Stream<Path> stream = Files.list(destination)) {
-                if (stream.findAny().isPresent())
-                    throw new IllegalArgumentException("--output must be empty when it already exists");
-            }
-        }
+        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalArgumentException("--output must not already exist; refuse publishing into an existing path");
         Path destinationParent = destination.getParent();
         if (destinationParent == null || !Files.isDirectory(destinationParent))
             throw new IllegalArgumentException("--output parent directory must exist");
@@ -224,6 +231,14 @@ public final class PackageMigrator {
                 if (!isTemplateNeeded(template.path, plannedSuites)) continue;
                 markConvertedPreview(reports, "template", "templates/" + template.path, template.flowDir + "/flow.yaml",
                         template.displayName, template.flowId, "Dry-run: would convert Template to Flow");
+            }
+            if (hasEligible && !collisionBlocked && !reportPlanBlocked) {
+                try {
+                    validatePlanInDisposableStaging(plannedTemplates, plannedSuites, reports);
+                } catch (Exception validationFailure) {
+                    reports.add(resource("package", MigrationStatus.BLOCKED, packageRelative(packageRoot), null,
+                            null, null, "Dry-run staging validation failed: " + safe(validationFailure), null));
+                }
             }
         }
 
@@ -466,6 +481,16 @@ public final class PackageMigrator {
             suiteMappings.put(testCase.caseId(), nativeQualified);
         }
 
+        try {
+            assertNativeExcelCompatibility(workbook, resolved, details);
+            assertSourceWorkbookReportCompatibility(workbook, resolved, details);
+        } catch (IllegalArgumentException incompatible) {
+            reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
+                    incompatible.getMessage(), details));
+            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
+            return;
+        }
+
         PlannedSuite planned = PlannedSuite.ready(workbook, sidecar, resolved, plannedTemplate, definitionId,
                 definitionPath, dataPath, dataColumnsSpec, suiteMappings, cases, resolved.report().columns());
         plannedSuites.put(workbookRel, planned);
@@ -476,20 +501,38 @@ public final class PackageMigrator {
 
     private void writePackageStaged(Map<String, PlannedTemplate> plannedTemplates, Map<String, PlannedSuite> plannedSuites,
                                     List<MigrationResourceReport> reports, Map<String, String> caseIdMappings) throws Exception {
-        Path stagingParent = outputRoot.getParent() == null ? packageRoot.getParent() : outputRoot.getParent();
+        Path stagingParent = outputRoot.getParent();
+        if (stagingParent == null || !Files.isDirectory(stagingParent, LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalArgumentException("--output parent directory must exist");
+        if (Files.exists(outputRoot, LinkOption.NOFOLLOW_LINKS))
+            throw new FileAlreadyExistsException("--output must not already exist: " + outputRoot);
         Path staging = Files.createTempDirectory(stagingParent, "att-migrate-stage-");
         boolean published = false;
         try {
             writePackageInto(staging, plannedTemplates, plannedSuites, reports);
-            validateOutput(staging, plannedSuites, plannedTemplates, reports);
+            validateOutput(staging, plannedSuites, plannedTemplates, reports, outputRoot);
             publishStagedPackage(staging, outputRoot);
             published = true;
         } finally {
             if (!published) {
                 try { deleteRecursively(staging); } catch (IOException ignored) { }
-            } else {
-                try { deleteRecursively(staging); } catch (IOException ignored) { }
             }
+        }
+    }
+
+    private void validatePlanInDisposableStaging(Map<String, PlannedTemplate> plannedTemplates,
+                                                 Map<String, PlannedSuite> plannedSuites,
+                                                 List<MigrationResourceReport> reports) throws Exception {
+        Path stagingParent = packageRoot.getParent() == null
+                ? java.nio.file.Paths.get(System.getProperty("java.io.tmpdir"))
+                : packageRoot.getParent();
+        Path staging = Files.createTempDirectory(stagingParent, "att-migrate-dryrun-");
+        try {
+            List<MigrationResourceReport> throwaway = new ArrayList<MigrationResourceReport>();
+            writePackageInto(staging, plannedTemplates, plannedSuites, throwaway);
+            validateOutput(staging, plannedSuites, plannedTemplates, reports, staging);
+        } finally {
+            deleteRecursively(staging);
         }
     }
 
@@ -525,21 +568,17 @@ public final class PackageMigrator {
     }
 
     private static void publishStagedPackage(Path staging, Path destination) throws IOException {
-        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-            try (java.util.stream.Stream<Path> stream = Files.list(destination)) {
-                if (stream.findAny().isPresent())
-                    throw new FileAlreadyExistsException("Destination Package is no longer empty: " + destination);
-            }
-        } else {
-            Files.createDirectories(destination);
-        }
-        try (java.util.stream.Stream<Path> children = Files.list(staging)) {
-            for (Path child : children.collect(java.util.stream.Collectors.toList())) {
-                Path target = destination.resolve(child.getFileName().toString());
-                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
-                    throw new FileAlreadyExistsException("Cannot publish over existing path: " + target);
-                Files.move(child, target);
-            }
+        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS))
+            throw new FileAlreadyExistsException("--output must not already exist: " + destination);
+        Path stagingParent = staging.getParent();
+        Path destinationParent = destination.getParent();
+        if (stagingParent == null || destinationParent == null
+                || !Files.isSameFile(stagingParent, destinationParent))
+            throw new IllegalStateException("Staged Package and --output must share the same parent for atomic publication");
+        try {
+            Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException unsupported) {
+            Files.move(staging, destination);
         }
     }
 
@@ -639,7 +678,8 @@ public final class PackageMigrator {
 
     private void validateOutput(Path destination, Map<String, PlannedSuite> plannedSuites,
                                 Map<String, PlannedTemplate> plannedTemplates,
-                                List<MigrationResourceReport> reports) throws Exception {
+                                List<MigrationResourceReport> reports,
+                                Path reportedDestination) throws Exception {
         Path effectiveConfig = configPath != null ? configPath : RuntimeConfigPath.resolve(null, packageRoot);
         FrameworkConfig outputConfig = new FrameworkConfigLoader().load(effectiveConfig, destination, destination, null);
         assertReportColumnsPreserved(outputConfig);
@@ -689,8 +729,191 @@ public final class PackageMigrator {
         details.put("errors", Long.valueOf(summary.errors()));
         details.put("warnings", Long.valueOf(summary.warnings()));
         details.put("configPath", effectiveConfig.toString());
+        String reported = reportedDestination == null ? destination.toString() : reportedDestination.toString();
         reports.add(resource("package-validation", MigrationStatus.CONVERTED, packageRelative(packageRoot),
-                destination.toString(), null, null, "PackageValidator --package passed for staged migration output", details));
+                reported, null, null, "PackageValidator --package passed for migrated Package output", details));
+    }
+
+    /**
+     * Statically detect Native Excel Data Source restrictions that Legacy loaders accept
+     * (numeric Case ID cells, case-folded collisions, non-path-safe IDs).
+     */
+    private static void assertNativeExcelCompatibility(Path workbook, FrameworkConfig resolved,
+                                                       Map<String, Object> details) throws IOException {
+        String sheetName = resolved.sheetGroups().get(0).sheetName();
+        int headerRows = resolved.headerRows();
+        String caseIdHeader = resolved.caseIdColumn();
+        try (InputStream stream = Files.newInputStream(workbook);
+             Workbook book = WorkbookFactory.create(stream)) {
+            Sheet sheet = book.getSheet(sheetName);
+            if (sheet == null)
+                throw new IllegalArgumentException("Configured Excel sheet does not exist: " + sheetName);
+            DataFormatter formatter = new DataFormatter(Locale.ROOT);
+            Map<String, Integer> columns;
+            try {
+                columns = ExcelHeaderResolver.columns(sheet, headerRows, formatter);
+            } catch (IllegalArgumentException headers) {
+                throw new IllegalArgumentException("Excel headers are invalid for Native Data Source: " + headers.getMessage(),
+                        headers);
+            }
+            Integer caseColumn = columns.get(caseIdHeader);
+            if (caseColumn == null)
+                throw new IllegalArgumentException("Configured Case ID header '" + caseIdHeader
+                        + "' is missing from workbook sheet '" + sheetName + "'");
+            Integer tagsColumn = resolved.tagsColumn() == null ? null : columns.get(resolved.tagsColumn());
+            Set<Integer> configured = new LinkedHashSet<Integer>();
+            configured.add(caseColumn);
+            if (tagsColumn != null) configured.add(tagsColumn);
+            for (DataColumnConfig column : resolved.dataColumns()) {
+                Integer index = columns.get(column.columnName());
+                if (index != null) configured.add(index);
+            }
+            Set<String> foldedIds = new LinkedHashSet<String>();
+            for (int rowIndex = headerRows; rowIndex <= sheet.getLastRowNum(); rowIndex++) {
+                Row row = sheet.getRow(rowIndex);
+                if (row == null || blankConfiguredRow(row, configured, formatter)) continue;
+                Cell cell = row.getCell(caseColumn.intValue());
+                int displayRow = rowIndex + 1;
+                int displayColumn = caseColumn.intValue() + 1;
+                details.put("workbook", details.get("workbook"));
+                details.put("sheet", sheetName);
+                details.put("row", Integer.valueOf(displayRow));
+                details.put("column", Integer.valueOf(displayColumn));
+                details.put("caseIdHeader", caseIdHeader);
+                if (cell == null || cell.getCellType() == CellType.BLANK)
+                    throw new IllegalArgumentException("Excel Case ID cell is blank at sheet '" + sheetName
+                            + "' row " + displayRow + " column " + displayColumn);
+                if (cell.getCellType() != CellType.STRING)
+                    throw new IllegalArgumentException("Excel Case ID must be a literal string cell (Native Excel Data Source); found "
+                            + cell.getCellType() + " at sheet '" + sheetName + "' row " + displayRow
+                            + " column " + displayColumn + " (header '" + caseIdHeader + "')");
+                String value = cell.getStringCellValue();
+                if (ValueNormalizer.normalize(value).isEmpty())
+                    throw new IllegalArgumentException("Excel Case ID cell is blank after blank-marker normalization at sheet '"
+                            + sheetName + "' row " + displayRow + " column " + displayColumn);
+                if (!value.equals(value.trim()) || !NATIVE_CASE_ID.matcher(value).matches())
+                    throw new IllegalArgumentException("Excel Case ID must match [A-Za-z0-9_-]{1,128} without surrounding whitespace at sheet '"
+                            + sheetName + "' row " + displayRow + " column " + displayColumn);
+                try {
+                    IdentifierValidator.caseId("excel", value);
+                } catch (RuntimeException failure) {
+                    throw new IllegalArgumentException("Excel Case ID is not a path-safe identifier at sheet '"
+                            + sheetName + "' row " + displayRow + " column " + displayColumn
+                            + ": " + failure.getMessage(), failure);
+                }
+                String folded = asciiFold(value);
+                if (!foldedIds.add(folded))
+                    throw new IllegalArgumentException("Excel Case IDs collide under ASCII case folding at sheet '"
+                            + sheetName + "' row " + displayRow + " column " + displayColumn
+                            + " (value '" + value + "')");
+            }
+        }
+    }
+
+    /**
+     * Mirror ExcelReportWriter sourceWorkbook reserved-header and formula-column guards before publication.
+     */
+    private static void assertSourceWorkbookReportCompatibility(Path workbook, FrameworkConfig resolved,
+                                                                Map<String, Object> details) throws IOException {
+        Map<String, String> reportColumns = resolved.report() == null ? Collections.<String, String>emptyMap()
+                : resolved.report().columns();
+        if (reportColumns == null || reportColumns.isEmpty()) return;
+        String sheetName = resolved.sheetGroups().get(0).sheetName();
+        int headerRows = resolved.headerRows();
+        String caseIdHeader = resolved.caseIdColumn();
+        try (InputStream stream = Files.newInputStream(workbook);
+             Workbook book = WorkbookFactory.create(stream)) {
+            Sheet sheet = book.getSheet(sheetName);
+            if (sheet == null)
+                throw new IllegalArgumentException("Configured Excel sheet does not exist: " + sheetName);
+            DataFormatter formatter = new DataFormatter(Locale.ROOT);
+            Map<String, Integer> sourceColumns;
+            try {
+                sourceColumns = ExcelHeaderResolver.columns(sheet, headerRows, formatter);
+            } catch (IllegalArgumentException headers) {
+                throw new IllegalArgumentException("Excel headers are invalid for Native sourceWorkbook report: "
+                        + headers.getMessage(), headers);
+            }
+            Set<String> reservedHeaders = new LinkedHashSet<String>();
+            reservedHeaders.add(headerMatchKey(caseIdHeader));
+            if (resolved.tagsColumn() != null && !resolved.tagsColumn().trim().isEmpty())
+                reservedHeaders.add(headerMatchKey(resolved.tagsColumn()));
+            for (DataColumnConfig column : resolved.dataColumns()) {
+                if (column.columnName() != null && !column.columnName().trim().isEmpty())
+                    reservedHeaders.add(headerMatchKey(column.columnName()));
+                if (SecretProtection.sensitiveName(column.key()) || SecretProtection.sensitiveName(column.columnName()))
+                    reservedHeaders.add(headerMatchKey(column.columnName()));
+            }
+            for (String sourceHeader : sourceColumns.keySet()) {
+                if (SecretProtection.sensitiveName(sourceHeader))
+                    reservedHeaders.add(headerMatchKey(sourceHeader));
+            }
+            Row headerRow = sheet.getRow(headerRows - 1);
+            for (Map.Entry<String, String> mapping : reportColumns.entrySet()) {
+                String resultHeader = mapping.getValue();
+                if (resultHeader == null || resultHeader.trim().isEmpty()) continue;
+                details.put("sheet", sheetName);
+                details.put("reportKey", mapping.getKey());
+                details.put("reportHeader", resultHeader);
+                if (reservedHeaders.contains(headerMatchKey(resultHeader)))
+                    throw new IllegalArgumentException("Configured result header '" + resultHeader
+                            + "' would overwrite Case ID/data/tags/sensitive source columns; "
+                            + "Native sourceWorkbook report rejects this layout");
+                Integer resultColumn = sourceColumns.get(resultHeader);
+                if (resultColumn == null) continue;
+                int displayColumn = resultColumn.intValue() + 1;
+                details.put("column", Integer.valueOf(displayColumn));
+                Cell headerCell = headerRow == null ? null : headerRow.getCell(resultColumn.intValue());
+                if (headerCell != null && headerCell.getCellType() == CellType.FORMULA) {
+                    details.put("row", Integer.valueOf(headerRows));
+                    throw new IllegalArgumentException("Configured result header '" + resultHeader
+                            + "' is a formula cell at sheet '" + sheetName + "' row " + headerRows
+                            + " column " + displayColumn
+                            + "; Native sourceWorkbook report cannot overwrite a formula header");
+                }
+                for (int rowIndex = headerRows; rowIndex <= sheet.getLastRowNum(); rowIndex++) {
+                    Row row = sheet.getRow(rowIndex);
+                    if (row == null) continue;
+                    Cell existing = row.getCell(resultColumn.intValue());
+                    if (existing != null && existing.getCellType() == CellType.FORMULA) {
+                        details.put("row", Integer.valueOf(rowIndex + 1));
+                        throw new IllegalArgumentException("Configured result header '" + resultHeader
+                                + "' has a formula at sheet '" + sheetName + "' row " + (rowIndex + 1)
+                                + " column " + displayColumn
+                                + "; Native sourceWorkbook report cannot overwrite a formula result column");
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean blankConfiguredRow(Row row, Set<Integer> columns, DataFormatter formatter) {
+        for (Integer column : columns) {
+            Cell cell = row.getCell(column.intValue());
+            String text = ValueNormalizer.normalize(cell == null ? "" : formatter.formatCellValue(cell));
+            if (!text.isEmpty()) return false;
+        }
+        return true;
+    }
+
+    /** Match ExcelHeaderResolver.matchKey without relying on its package-private visibility. */
+    private static String headerMatchKey(String value) {
+        String normalized = ValueNormalizer.normalize(value);
+        StringBuilder key = new StringBuilder(normalized.length());
+        for (int index = 0; index < normalized.length(); index++) {
+            char character = normalized.charAt(index);
+            if (!Character.isWhitespace(character) && !Character.isSpaceChar(character)) key.append(character);
+        }
+        return key.toString();
+    }
+
+    private static String asciiFold(String value) {
+        StringBuilder folded = new StringBuilder(value.length());
+        for (int index = 0; index < value.length(); index++) {
+            char current = value.charAt(index);
+            folded.append(current >= 'A' && current <= 'Z' ? (char) (current + ('a' - 'A')) : current);
+        }
+        return folded.toString();
     }
 
     private static Path sidecarPath(Path workbook) {

@@ -192,6 +192,60 @@ class PackageMigratorTest {
         }
     }
 
+    @Test void dryRunBlocksNumericCaseIdWithoutWritingOutput() throws Exception {
+        Path home = temp.resolve("att-home-numeric-id");
+        Path pkg = home.resolve("packages/migrate_numeric_id");
+        Path output = temp.resolve("out-numeric-id");
+        writeMinimalConfig(home);
+        writeNumericCaseIdPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED
+                            && item.reason() != null
+                            && item.reason().contains("literal string cell")
+                            && item.reason().contains("sheet 'Cases'")
+                            && item.reason().contains("row 2")
+                            && item.reason().contains("column 1")), dry.toMap().toString());
+            assertFalse(Files.exists(output), "Dry-run must never publish --output");
+            MigrationResult write = new PackageMigrator(pkg, config, false, output).migrate();
+            assertFalse(write.success(), write.toMap().toString());
+            assertFalse(Files.exists(output), "Blocked numeric Case ID must not publish --output");
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void dryRunBlocksFormulaResultHeaderForSourceWorkbook() throws Exception {
+        Path home = temp.resolve("att-home-formula-report");
+        Path pkg = home.resolve("packages/migrate_formula_report");
+        Path output = temp.resolve("out-formula-report");
+        writeMinimalConfig(home);
+        writeFormulaResultHeaderPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(dry.success(), dry.toMap().toString());
+            assertTrue(dry.resources().stream().anyMatch(item ->
+                    item.status() == MigrationStatus.BLOCKED
+                            && item.reason() != null
+                            && item.reason().contains("formula")
+                            && item.reason().contains("Test Result")
+                            && item.reason().contains("sheet 'Cases'")), dry.toMap().toString());
+            assertFalse(Files.exists(output), "Dry-run must never publish --output");
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
     @Test void destinationCollisionIsBlockedBeforeWrite() throws Exception {
         Path home = temp.resolve("att-home-collide");
         Path pkg = home.resolve("packages/migrate_collide");
@@ -670,6 +724,61 @@ class PackageMigratorTest {
                 "schemaVersion: att-sidecar/v2.2\nid: collide\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeNumericCaseIdPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Numeric Case ID\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\nactions:\n  log:\n    type: log\n    message: a\n");
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             OutputStream output = Files.newOutputStream(pkg.resolve("testcase/numeric.xlsx"))) {
+            Sheet sheet = workbook.createSheet("Cases");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("ID");
+            header.createCell(1).setCellValue("Tags");
+            header.createCell(2).setCellValue("Template");
+            Row row = sheet.createRow(1);
+            row.createCell(0).setCellValue(123); // numeric cell: Legacy displays "123", Native requires STRING
+            row.createCell(1).setCellValue("n");
+            row.createCell(2).setCellValue("A");
+            workbook.write(output);
+        }
+        writeUtf8(pkg.resolve("testcase/numeric.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: numericId\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeFormulaResultHeaderPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Formula Report Header\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\nactions:\n  log:\n    type: log\n    message: a\n");
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             OutputStream output = Files.newOutputStream(pkg.resolve("testcase/formula_report.xlsx"))) {
+            Sheet sheet = workbook.createSheet("Cases");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("ID");
+            header.createCell(1).setCellValue("Tags");
+            header.createCell(2).setCellValue("Template");
+            header.createCell(3).setCellValue("Test Result");
+            Row row = sheet.createRow(1);
+            row.createCell(0).setCellValue("F1");
+            row.createCell(1).setCellValue("f");
+            row.createCell(2).setCellValue("A");
+            row.createCell(3).setCellFormula("A2");
+            workbook.write(output);
+        }
+        writeUtf8(pkg.resolve("testcase/formula_report.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: formulaReport\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n"
+                        + "report:\n  columns:\n    result: Test Result\n");
     }
 
     private static void writeMultiSheetPackage(Path pkg) throws Exception {
