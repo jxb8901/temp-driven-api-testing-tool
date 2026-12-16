@@ -243,8 +243,6 @@ final class ServerRuntime implements AutoCloseable {
     private final SecureRandom cursorRandom=new SecureRandom();
     private final Path workerLibs;
     private final String workerSchemaRegistryDigest;
-    private final Object sourceSnapshotIsolationLock=new Object();
-    private volatile boolean sourceSnapshotIsolationVerified;
     ExecutionWorkerPool executionWorkers;
     ServerRuntime(ServerConfig config,String workerLibs) throws Exception {
         this(config,workerLibs,ProcessBuilder::start);
@@ -1138,11 +1136,8 @@ final class ServerRuntime implements AutoCloseable {
                 &&scheduleOccurrenceId==null&&!scheduleIssued&&rerunOfJobId==null&&!fileBackedReplay;
         if(managedCaseAdmission) {
             if(managedSources==null)
-                throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                throw new JobConflictException("ATT-MANAGED-SOURCE-UNAVAILABLE",
                         "The configured managed source store is unavailable; no Job was accepted.");
-            if(!System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux"))
-                throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
-                        "Managed Case RUN requires the supported Linux Worker isolation boundary; no Job was accepted.");
         }
         LoadSchedule scheduledSource=null;String scheduledSourceOwner=null;JobSourceClosureStore.SourceSnapshot scheduledSnapshot=null;
         ScheduleSourceOverride sourceOverride=scheduleOccurrenceId==null?null:scheduledSourceOverrides.remove(scheduleOccurrenceId);
@@ -1480,7 +1475,7 @@ final class ServerRuntime implements AutoCloseable {
                     if(validatedCase!=null) {
                         if(!validatedCase.plans().equals(CasePlans.from(sourceProvenance.compiledFilePlans)))
                             throw new JobConflictException("ATT-SOURCE-REVISION-STALE","Validated Case file plans changed.");
-                        if(managedSources==null)throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
+                        if(managedSources==null)throw new JobConflictException("ATT-MANAGED-SOURCE-UNAVAILABLE",
                                 "The protected Case staging directory is unavailable.");
                         try(var staged=JobSourceClosureStore.stageApprovedSourceForVerification(validatedCase.approval(),
                                 validatedCase.context(),managedSources.stagingParent(),sourceProvenance.compiledFilePlans,clock)) {
@@ -1506,12 +1501,6 @@ final class ServerRuntime implements AutoCloseable {
                 } catch(Exception failure) {
                     throw sourceSnapshotAdmissionFailure(requestId,failure);
                 }
-                try { verifySourceSnapshotIsolation(workerSnapshot); }
-                catch(java.io.IOException unavailable) {
-                    logSubmissionFailure(requestId,"source-snapshot.isolation",unavailable);
-                    throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
-                            "The OS-enforced Worker source boundary is unavailable; no Job was accepted.",unavailable);
-                }
                 if(executionSpec!=null) {
                     JobExecutionSpec captured=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view());
                     String environment=configuration.get("environment") instanceof String?(String)configuration.get("environment"):request.environment;
@@ -1522,6 +1511,7 @@ final class ServerRuntime implements AutoCloseable {
                 }
             }
             jobPath=config.dataDir.resolve("jobs").resolve(id);Files.createDirectories(jobPath.resolve("output"));final Path activeJobPath=jobPath;
+            request.outputDirectory=jobPath.resolve("output").toRealPath().toString();
             if(sutSnapshot!=null)sutMetrics.writeSnapshot(id,sutSnapshot);
             JobEvents events=new JobEvents(jobPath.resolve("events.jsonl"),config.maxEventsPerJob,config.maxEventJournalBytes,
                     config.maxEventJournalMemoryBytes,eventCompactions,eventNotifications,this::recordCompactionFailure);
@@ -1572,13 +1562,6 @@ final class ServerRuntime implements AutoCloseable {
                             ||validatedCase.plans().size()!=candidate.filePlansSize()) {
                         managedSources.quarantine(candidate);
                         throw new StaleDraftException();
-                    }
-                    Path output=jobPath.resolve("output").toRealPath();
-                    try {verifyManagedWorkerIsolation(candidate,output);}
-                    catch(Exception unavailable) {
-                        managedSources.quarantine(candidate);
-                        throw new JobConflictException("ATT-SOURCE-ISOLATION-UNAVAILABLE",
-                                "The managed Linux Worker boundary could not be verified; no Job was accepted.",unavailable);
                     }
                     managedOwnershipBinding=new JobSourceSnapshotOwnership.Binding(id,
                             new JobSourceSnapshotOwnership.FinalizedManagedSource(candidate.handle(),candidate.sourceDigest(),
@@ -1695,28 +1678,12 @@ final class ServerRuntime implements AutoCloseable {
     }
     private void startStderrDrainer(Process process,String name) {
         Thread thread=new Thread(()->{
-            boolean captureSandboxDiagnostics="true".equalsIgnoreCase(System.getenv("ATT_CAPTURE_BWRAP_DIAGNOSTICS"));
-            byte[] capturedBytes=captureSandboxDiagnostics?new byte[2048]:null;int capturedLength=0;
             try(var input=process.getErrorStream()){
                 byte[] buffer=new byte[8192];int count;
-                while((count=input.read(buffer))>=0) {
-                    if(capturedBytes!=null&&capturedLength<capturedBytes.length) {
-                        int copy=Math.min(count,capturedBytes.length-capturedLength);
-                        System.arraycopy(buffer,0,capturedBytes,capturedLength,copy);capturedLength+=copy;
-                    }
-                }
+                while((count=input.read(buffer))>=0) { }
             }
             catch(Exception ignored){}
             finally {
-                if(capturedLength>0) {
-                    String text=new String(capturedBytes,0,capturedLength,java.nio.charset.StandardCharsets.UTF_8);
-                    for(String line:text.split("\\R")) {
-                        if(line.startsWith("bwrap:")) {
-                            String safe=line.replaceAll("/[^\\s]+","<path>");
-                            System.err.println("ATT Worker sandbox diagnostic: "+safe.substring(0,Math.min(512,safe.length())));
-                        }
-                    }
-                }
                 stderrDrainers.remove(Thread.currentThread());
             }
         },name);
@@ -1767,9 +1734,8 @@ final class ServerRuntime implements AutoCloseable {
                         verifyAcceptedCentralSource(job.acceptedCentralSourceRoot,job.acceptedCentralTreeDigest);
                     }
                     job.request.outputDirectory=jobPath.resolve("output").toRealPath().toString();
-                    // Accepted source closures must enter a cold OS-sandboxed Worker. READY
-                    // prewarmed JVMs were started before the snapshot was known, so they cannot
-                    // safely inherit the required read-only mount/policy.
+                    // Accepted source closures use a cold Worker so its request and working
+                    // directory stay bound to this Job's retained source snapshot.
                     if(warmRevision!=null&&job.sourceLeaseId==null&&!managedDispatch) {
                         Path selectedRoot=executionPackageRoot(job.packageId);
                         if(selectedRoot==null||!selectedRoot.equals(approvedRoot)) {
@@ -1790,10 +1756,10 @@ final class ServerRuntime implements AutoCloseable {
                                 managedSources.dispatchIdentity(job.request.managedSourceHandle);
                         var prepared=ManagedWorkerSourceResolver.prepareDispatch(managedSources,identity.handoff(),
                                 identity.approval(),identity.admissionIntentDigest(),
-                                new ManagedSourceStartupOwnership(store,managedSources),job.request,workerCommand(false),output,
-                                managedWorkerProtectedRoots());
-                        coldBuilder=new ProcessBuilder(prepared.command());
-                        coldBuilder.environment().put("TMPDIR","/tmp");coldBuilder.environment().put("TMP","/tmp");coldBuilder.environment().put("TEMP","/tmp");
+                                new ManagedSourceStartupOwnership(store,managedSources),job.request,
+                                workerCommand(false),output);
+                        coldBuilder=new ProcessBuilder(prepared.command())
+                                .directory(prepared.resolved().packageRoot().toFile());
                     } else if(warm==null) {
                         coldBuilder=workerBuilder(false,job.packageId,
                                 job.sourceLeaseId==null?approvedRoot:config.dataDir,
@@ -2003,22 +1969,6 @@ final class ServerRuntime implements AutoCloseable {
     private List<String> workerClasspath() {
         return WorkerRuntimeClasspath.entries(workerLibs,config.workerLibraryDirs);
     }
-    private void verifySourceSnapshotIsolation(JobSourceClosureStore.SourceSnapshot snapshot) throws java.io.IOException {
-        if(sourceSnapshotIsolationVerified)return;
-        synchronized(sourceSnapshotIsolationLock) {
-            if(sourceSnapshotIsolationVerified)return;
-            Path output=config.dataDir.resolve(".source-isolation-probe").resolve(UUID.randomUUID().toString());
-            try {
-                Files.createDirectories(output);
-                withPlatformContextClassLoader(()->{
-                    att.exec.SourceSnapshotIsolation.verifyAvailable(config.javaExecutable,snapshot.directory,
-                            snapshot.archivePath,output);
-                    return null;
-                });
-                sourceSnapshotIsolationVerified=true;
-            } finally { deleteTree(output); }
-        }
-    }
     private ProcessBuilder workerBuilder(boolean prewarm,String packageId) {
         return workerBuilder(prewarm,packageId,executionPackageRoot(packageId));
     }
@@ -2032,21 +1982,11 @@ final class ServerRuntime implements AutoCloseable {
         if(packageRoot==null)throw new NotFoundException();
         if(sourceSnapshotDirectory!=null) {
             if(prewarm||sourceSnapshotArchivePath==null||outputDirectory==null)
-                throw new IllegalStateException("An accepted source snapshot requires a cold, isolated Worker");
-            try {
-                command=att.exec.SourceSnapshotIsolation.wrap(command,Path.of(sourceSnapshotDirectory),
-                        Path.of(sourceSnapshotArchivePath),Path.of(outputDirectory));
-            } catch(java.io.IOException unavailable) {
-                throw new IllegalStateException("Accepted source execution is unavailable because OS-enforced Worker isolation could not be established",unavailable);
-            }
+                throw new IllegalStateException("An accepted source snapshot requires a cold Worker and complete request paths");
         }
         Path workerDirectory=packageRoot;
         if(sourceSnapshotDirectory!=null)workerDirectory=Path.of(sourceSnapshotDirectory).resolve("package");
-        ProcessBuilder builder=new ProcessBuilder(command).directory(workerDirectory.toFile());
-        if(sourceSnapshotDirectory!=null&&System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux")) {
-            builder.environment().put("TMPDIR","/tmp");builder.environment().put("TMP","/tmp");builder.environment().put("TEMP","/tmp");
-        }
-        return builder;
+        return new ProcessBuilder(command).directory(workerDirectory.toFile());
     }
     private List<String> workerCommand(boolean prewarm) {
         List<String> command=new ArrayList<>();command.add(config.javaExecutable.toString());
@@ -2055,43 +1995,6 @@ final class ServerRuntime implements AutoCloseable {
         command.add("-cp");command.add(String.join(java.io.File.pathSeparator,workerClasspath()));command.add("att.worker.WorkerMain");
         if(prewarm)command.add("--prewarmed-one-shot");
         return command;
-    }
-    private att.exec.SourceSnapshotIsolation.ProtectedRoots managedWorkerProtectedRoots() throws IOException {
-        String home=System.getProperty("user.home");
-        if(home==null||home.isBlank())throw new IOException("The Worker home root is unavailable");
-        Path configRoot=config.runtimeConfigPath.getParent();
-        if(configRoot==null)throw new IOException("The registered Config root is unavailable");
-        return new att.exec.SourceSnapshotIsolation.ProtectedRoots(config.dataDir,
-                new ArrayList<>(config.packages.values()),configRoot,Path.of(home));
-    }
-    /** Exercise the exact managed mount policy with a harmless JVM version probe before H2 admission. */
-    private void verifyManagedWorkerIsolation(ManagedSourcePromotionStore.FinalizedCandidate candidate,
-                                               Path output) throws IOException {
-        Path tree=managedSources.candidateTreeForIsolationProbe(candidate);
-        List<String> probe=workerCommand(false);
-        if(probe.isEmpty()||!"att.worker.WorkerMain".equals(probe.get(probe.size()-1)))
-            throw new IOException("The packaged Worker command is unavailable for the managed isolation probe");
-        probe.set(probe.size()-1,"-version");
-        List<String> command=att.exec.SourceSnapshotIsolation.wrapManaged(probe,tree,output,managedWorkerProtectedRoots());
-        ProcessBuilder builder=new ProcessBuilder(command).redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD);
-        builder.environment().put("TMPDIR","/tmp");builder.environment().put("TMP","/tmp");builder.environment().put("TEMP","/tmp");
-        Process process=null;
-        try {
-            process=startWorkerProcess(builder);
-            if(!process.waitFor(10,TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                if(!process.waitFor(2,TimeUnit.SECONDS))throw new IOException("The managed Worker isolation probe did not stop");
-                throw new IOException("The managed Worker isolation probe timed out");
-            }
-            if(process.exitValue()!=0)throw new IOException("The managed Worker isolation probe failed");
-        } catch(InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            if(process!=null&&process.isAlive())process.destroyForcibly();
-            throw new IOException("The managed Worker isolation probe was interrupted",interrupted);
-        } finally {
-            if(process!=null&&process.isAlive())process.destroyForcibly();
-        }
     }
     private boolean environmentFitsPrewarm() {
         // JVM bootstrap options cannot be applied after READY. Keep those
@@ -4611,6 +4514,9 @@ final class ServerRuntime implements AutoCloseable {
         fields.remove("packageId");
         var request=JSON.treeToValue(fields,WorkerRequest.class);
         request.command="run";request.jobId=id;
+        Path jobOutput=config.dataDir.resolve("jobs").resolve(id).resolve("output");
+        Files.createDirectories(jobOutput);
+        request.outputDirectory=jobOutput.toRealPath().toString();
         Job job=new Job(id,"run",approval.packageId(),principal,request,
                 new JobEvents(config.dataDir.resolve("jobs").resolve(id).resolve("events.jsonl"),config.maxEventsPerJob));
         job.executionSpec=input.spec().json();
@@ -6151,11 +6057,9 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     private void verifyAcceptedExecutionSources(Job job) throws Exception {
-        // Managed v3 rewrites packageRoot/config to the Worker-visible mount paths.
-        // Those paths exist only inside bubblewrap, so comparing packageRoot with
-        // the legacy registered-package digest would reject a valid managed RUN.
-        // Revalidate the exact durable owner instead: that fence checks the bound
-        // H2 row, approval, manifest, file-plan identity, and owned-tree digest.
+        // Managed v3 uses direct host paths resolved from the exact durable owner.
+        // Revalidate the bound H2 row, approval, manifest, file-plan identity, and
+        // owned-tree digest instead of consulting mutable live Package roots.
         if(ManagedWorkerSourceResolver.requested(job.request)) {
             if(!sourceDispatchValid(job))
                 throw new java.io.IOException("Accepted managed source ownership or tree changed");

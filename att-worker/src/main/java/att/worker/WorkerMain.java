@@ -167,8 +167,6 @@ public final class WorkerMain {
             return fail("WORKER_MANAGED_SOURCE_INVALID",MANAGED_SOURCE_PROTOCOL+" requires a complete managed source request");
         if(managedFields&&!MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion))
             return fail("WORKER_MANAGED_SOURCE_PROTOCOL_REQUIRED","Managed source requests require protocolVersion "+MANAGED_SOURCE_PROTOCOL);
-        if(MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)&&!att.exec.SourceSnapshotIsolation.managedWorkerBoundaryDeclared())
-            return fail("WORKER_MANAGED_SOURCE_UNAVAILABLE","Managed source execution requires a Server-mounted OS isolation boundary");
         if(SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion)&&!snapshotFields)
             return fail("WORKER_SOURCE_SNAPSHOT_INVALID",SOURCE_SNAPSHOT_PROTOCOL+" requires a complete accepted source snapshot request");
         if(PROTOCOL.equals(request.protocolVersion)&&snapshotFields)

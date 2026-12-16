@@ -101,11 +101,9 @@ class ManagedSourceFilePlansOwnershipTest {
         request.jobId = candidate.jobId();
         // For managed v3 the execution revision is the approved mounted source digest.
         request.setExpectedExecutionRevisionDigest(candidate.sourceDigest());
-        var protectedRoots = new att.exec.SourceSnapshotIsolation.ProtectedRoots(
-                temp, List.of(fixture.packageRoot.getParent()), fixture.context.globalConfigRoot(), temp);
         assertThrows(IOException.class, () -> ManagedWorkerSourceResolver.prepareDispatch(
                 store, ManagedWorkerSourceHandoff.from(candidate), approval, intentDigest, h2,
-                request, List.of("/bin/echo"), output, protectedRoots));
+                request, List.of("/bin/echo"), output));
     }
 
     @Test void frozenApprovalRetainsOnlyResolvedCasesAndRejectsConflictingScope() throws Exception {
@@ -143,7 +141,7 @@ class ManagedSourceFilePlansOwnershipTest {
         }
     }
 
-    @Test void manualCaseRunBuildsMountedRequestOnlyAfterDurableAcknowledgement() throws Exception {
+    @Test void manualCaseRunBuildsOwnedPathRequestOnlyAfterDurableAcknowledgement() throws Exception {
         Fixture fixture = fixture(temp.resolve("manual-run"));
         var input = ServerRuntime.JSON.createObjectNode();
         input.put("environment", "SIT").put("all", true);
@@ -168,9 +166,9 @@ class ManagedSourceFilePlansOwnershipTest {
             assertEquals("att-worker/v3", wire.protocolVersion);
             assertEquals(JOB_ID, wire.jobId);
             assertEquals(List.of("suite.C1"), wire.caseIds);
-            assertEquals("/att-managed-source/package", wire.packageRoot);
-            assertEquals("/att-managed-source/config/config.yaml", wire.config);
-            assertEquals("/att-output", wire.outputDirectory);
+            assertEquals(store.ownedManagedTree(candidate.handle()).resolve("package").toRealPath().toString(), wire.packageRoot);
+            assertEquals(store.ownedManagedTree(candidate.handle()).resolve("config/config.yaml").toRealPath().toString(), wire.config);
+            assertEquals(job.request.outputDirectory, wire.outputDirectory);
             assertEquals(candidate.handle(), wire.managedSourceHandle);
             assertEquals(approval.sourceDigest(), wire.managedSourceDigest);
             assertEquals(sha256(plans), wire.managedFilePlansSha256);
@@ -380,6 +378,9 @@ class ManagedSourceFilePlansOwnershipTest {
         request.command = "run";
         request.environment = "SIT";
         request.caseIds = List.of("suite.C1");
+        Path output=config.dataDir.resolve("jobs").resolve(JOB_ID).resolve("output");
+        Files.createDirectories(output);
+        request.outputDirectory=output.toRealPath().toString();
         Job job = new Job(JOB_ID, "run", "pkg", "operator", request,
                 new JobEvents(config.dataDir.resolve("jobs").resolve(JOB_ID).resolve("events.jsonl"), 100));
         job.executionSpec = new JobExecutionSpec(definition, "a".repeat(64), null).json();

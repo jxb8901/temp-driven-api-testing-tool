@@ -1,10 +1,10 @@
-<!-- att-doc-status: current release=4.6.2 legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.7.0 legacy-code-line=4.3.1 -->
 
 # RUN 與 LOAD API
 
 ## Native Test Case 和 Suite RUN（att-execution/v2）
 
-此 contract 納入 ATT 4.6.2。[#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) 的 Native RUN 驗收已完成。只應在 Server 宣告支援 `att-execution/v2` 時使用。Native inline Test Case 使用明確的 `nativeCase` target。`definitionId` 指向 Package 已設定的 Test Case root（預設為 `testcase/`）內的 Definition；`resolvedCaseIds` 則包含一個或多個不重複的 local Case ID（最多 1,000 個）。Server 會在 draft 中解析並驗證精確選取結果。不要把 Native Case 欄位直接提交至 `/jobs/run`，也不要將 local ID 轉成舊 Workbook `caseIds`。
+此 contract 納入 ATT 4.7.0。[#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) 的 Native RUN 驗收已完成。只應在 Server 宣告支援 `att-execution/v2` 時使用。Native inline Test Case 使用明確的 `nativeCase` target。`definitionId` 指向 Package 已設定的 Test Case root（預設為 `testcase/`）內的 Definition；`resolvedCaseIds` 則包含一個或多個不重複的 local Case ID（最多 1,000 個）。Server 會在 draft 中解析並驗證精確選取結果。不要把 Native Case 欄位直接提交至 `/jobs/run`，也不要將 local ID 轉成舊 Workbook `caseIds`。
 
 建立已驗證的 draft：
 
@@ -74,7 +74,7 @@ Content-Type: application/json
 
 Server 會在提交時及 Worker 啟動前重新檢查 package revision。若在提交時發現變更，會回傳 `409 ATT-SERVER-DRAFT-STALE`；若工作已接受後才發現變更，工作會以該 diagnostic 標記為 `INVALID`。驗證失敗會在頂層 `diagnostics` array 回傳安全的 `code`、`summary`、`field` 及邏輯 `resourceId`；不會包含 source path 或 parser snippet。Worker 會收到與預覽驗證相同的不可變 typed values；inline input 留在記憶體，不會在 package root 下建立檔案。舊有以路徑提交的 Debug request 仍可供相容用戶端使用。
 
-Source-pinned Job 需要 OS 強制的唯讀 Worker 邊界。Server 在啟動後第一次接納此類工作前，會針對已接受的 Package 及 Config snapshot 探測隔離功能。若 sandbox 不可用，會在建立 Job record 或排入佇列前回傳 `409 ATT-SOURCE-ISOLATION-UNAVAILABLE`。支援主機及安裝要求見 [Server 部署需求](../../operations/server-deployment.zh.md)。
+Source-pinned Job 會透過已解析的 host path 使用已接受的 Package 及 Config snapshot，並取得每個 Job 專用的 output directory。Admission 和 Worker staging 仍會檢查 source identity、ownership、digest 及 path containment。Worker 和 Helper 程式會以 Server service account 的一般檔案系統權限執行；此契約只適用於可信任程式，不提供 OS security boundary 或惡意程式隔離。詳見 [Server 部署需求](../../operations/server-deployment.zh.md)。
 
 ## 目標範圍內的 Quick Load
 

@@ -1,6 +1,5 @@
 package att.worker;
 
-import att.exec.SourceSnapshotIsolation;
 import att.exec.ManagedSourceDigest;
 import att.resource.PackageResourceInspector;
 import att.server.api.WorkerRequest;
@@ -23,10 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
-/** Pins the managed Worker request's required protocol and Server-mounted isolation boundary. */
+/** Pins the managed Worker request's owned source identity and direct host paths. */
 class WorkerManagedSourceHandoffGapTest {
     @TempDir Path temp;
-    private WorkerRequest prepareWorkbook(Path tree) throws Exception {
+    private WorkerRequest prepareWorkbook(Path tree,Path output) throws Exception {
         Path pkg=Files.createDirectory(tree.resolve("package"));
         Path config=Files.createDirectory(tree.resolve("config"));
         Files.write(config.resolve("config.yaml"),("schemaVersion: att-config/v2.12\nenvironment: SIT\n"
@@ -62,9 +61,10 @@ class WorkerManagedSourceHandoffGapTest {
         request.runId="managed-case";
         request.environment="SIT";
         request.caseIds=Collections.singletonList("cases.default.C1");
-        request.packageRoot=SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT+"/package";
-        request.config=SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT+"/config/config.yaml";
-        request.outputDirectory=SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT;
+        request.packageRoot=pkg.toRealPath().toString();
+        request.config=config.resolve("config.yaml").toRealPath().toString();
+        Files.createDirectories(output);
+        request.outputDirectory=output.toRealPath().toString();
         request.managedSourceHandle="M0123456789abcdef0123456789abcdef";
         request.managedSourceDigest=sourceDigest("fixture",pkg,config,"config.yaml");
         request.setExpectedExecutionRevisionDigest(request.managedSourceDigest);
@@ -75,7 +75,7 @@ class WorkerManagedSourceHandoffGapTest {
 
     @Test void workbookFixtureHasVerifiedSourceAndReadablePlans() throws Exception {
         Path tree=Files.createDirectory(temp.resolve("fixture"));
-        WorkerRequest request=prepareWorkbook(tree);
+        WorkerRequest request=prepareWorkbook(tree,Files.createDirectories(temp.resolve("fixture-output")));
         ManagedSourceDigest.verify("fixture",tree.resolve("package"),tree.resolve("config"),
                 tree.resolve("config/config.yaml"),request.managedSourceDigest);
         assertEquals(0,att.template.FileExpressionResolver.FileExpressionSnapshot.open(
@@ -83,16 +83,16 @@ class WorkerManagedSourceHandoffGapTest {
     }
 
     @Test void packagedManagedWorkerRunsSelectedWorkbookAndExits() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue("1".equals(System.getenv("ATT_TEST_MANAGED_MOUNT")));
         Path data=Files.createDirectory(temp.resolve("data"));
-        Path tree=Files.createDirectories(data.resolve("sources/one"));
+        String handle="M0123456789abcdef0123456789abcdef";
+        Path tree=Files.createDirectories(data.resolve("sources").resolve(handle));
         Path output=Files.createDirectories(data.resolve("jobs/one/output"));
         Path live=Files.createDirectory(temp.resolve("live"));
         Path global=Files.createDirectory(temp.resolve("global"));
         Path home=Files.createDirectory(temp.resolve("home"));
         Files.write(Files.createDirectories(live.resolve("templates/UNRELATED")).resolve("template.yaml"),
                 "name: UNRELATED\n".getBytes(StandardCharsets.UTF_8));
-        WorkerRequest request=prepareWorkbook(tree);
+        WorkerRequest request=prepareWorkbook(tree,output);
         Path pkg=tree.resolve("package"),config=tree.resolve("config");
 
         // CI packages the reactor before verify. Use the packaged Worker, excluding test/classes directories.
@@ -111,7 +111,7 @@ class WorkerManagedSourceHandoffGapTest {
         List<String> worker=java.util.Arrays.asList(java.nio.file.Paths.get(System.getProperty("java.home"),"bin","java").toString(),
                 "-cp",String.join(java.io.File.pathSeparator,jars),WorkerMain.class.getName());
         Path stdout=temp.resolve("events"),stderr=temp.resolve("errors");
-        Process process=new ProcessBuilder(att.exec.ManagedWorkerFixture.command(worker,tree,output,data,live,global,home))
+        Process process=new ProcessBuilder(worker).directory(pkg.toFile())
                 .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
         ObjectMapper mapper=new ObjectMapper();
         try {
@@ -239,60 +239,35 @@ class WorkerManagedSourceHandoffGapTest {
         assertTrue(Files.isRegularFile(config));
     }
 
-    @Test void completeArchiveEnvelopeRequiresTheDeclaredWorkerIsolationBoundaryBeforePathReads() {
-        String prior = System.getProperty(SourceSnapshotIsolation.WORKER_PROPERTY);
-        System.clearProperty(SourceSnapshotIsolation.WORKER_PROPERTY);
-        try {
-            WorkerRequest request = new WorkerRequest();
-            request.protocolVersion = WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL;
-            request.jobId = "J0123456789ABCDEF";
-            request.packageRoot = "/mutable/live-package";
-            request.registeredPackageId = "R0123456789ABCDEF0123456789ABCDEF";
-            request.sourceSnapshotArchivePath = "/not-opened/snapshot.zip";
-            request.sourceSnapshotArchiveSha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-            request.sourceSnapshotDirectory = "/not-opened/snapshot-tree";
-            request.sourceSnapshotConfigPath = "config/config.yaml";
+    @Test void completeArchiveEnvelopeNeedsValidAcceptedPathsButNoIsolationMarker() {
+        WorkerRequest request = new WorkerRequest();
+        request.protocolVersion = WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL;
+        request.jobId = "J0123456789ABCDEF";
+        request.packageRoot = "/mutable/live-package";
+        request.registeredPackageId = "R0123456789ABCDEF0123456789ABCDEF";
+        request.sourceSnapshotArchivePath = "/not-opened/snapshot.zip";
+        request.sourceSnapshotArchiveSha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        request.sourceSnapshotDirectory = "/not-opened/snapshot-tree";
+        request.sourceSnapshotConfigPath = "config/config.yaml";
 
-            IOException failure = assertThrows(IOException.class, () -> WorkerSourceSnapshot.stage(request));
+        IOException failure = assertThrows(IOException.class, () -> WorkerSourceSnapshot.stage(request));
 
-            assertEquals("Accepted source execution requires an OS-enforced Worker sandbox", failure.getMessage());
-        } finally {
-            if (prior == null) System.clearProperty(SourceSnapshotIsolation.WORKER_PROPERTY);
-            else System.setProperty(SourceSnapshotIsolation.WORKER_PROPERTY, prior);
-        }
+        assertEquals("The accepted source snapshot archive is unavailable", failure.getMessage());
     }
 
-    @Test void managedEnvelopeRequiresTheDeclaredServerIsolationBoundaryBeforePathReads() {
-        String priorWorker=System.getProperty(SourceSnapshotIsolation.WORKER_PROPERTY);
-        String priorManaged=System.getProperty(SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY);
-        String priorRoot=System.getProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY);
-        System.clearProperty(SourceSnapshotIsolation.WORKER_PROPERTY);
-        System.clearProperty(SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY);
-        System.clearProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY);
-        try {
-            WorkerRequest request=new WorkerRequest();
-            request.protocolVersion=WorkerRequest.MANAGED_SOURCE_PROTOCOL;
-            request.jobId="J0123456789ABCDEF";
-            request.packageRoot="/mutable/live-package";
-            request.registeredPackageId="R0123456789ABCDEF0123456789ABCDEF";
-            request.config="/mutable/live-config/config.yaml";
-            request.managedSourceHandle="M0123456789abcdef0123456789abcdef";
-            request.managedSourceDigest=repeatedHex('a');
-            request.managedFilePlansSha256=repeatedHex('b');
-            IOException missing=assertThrows(IOException.class,()->WorkerSourceSnapshot.stage(request));
-            assertEquals("Managed source execution requires an approved execution revision",missing.getMessage());
-            request.expectedExecutionRevisionDigest=repeatedHex('c');
+    @Test void managedEnvelopeUsesAcceptedHostPathsWithoutIsolationMarkers() throws Exception {
+        String handle="M0123456789abcdef0123456789abcdef";
+        Path tree=Files.createDirectories(temp.resolve(handle));
+        Path output=Files.createDirectories(temp.resolve("managed-output"));
+        WorkerRequest request=prepareWorkbook(tree,output);
 
-            IOException failure=assertThrows(IOException.class,()->WorkerSourceSnapshot.stage(request));
-
-            assertEquals("Managed source execution requires a Server-mounted OS isolation boundary",failure.getMessage());
-            assertEquals("/mutable/live-package",request.packageRoot,
-                    "Rejected managed requests must not replace or fall back to a mutable root");
-            assertEquals("/mutable/live-config/config.yaml",request.config);
-        } finally {
-            restoreProperty(SourceSnapshotIsolation.WORKER_PROPERTY,priorWorker);
-            restoreProperty(SourceSnapshotIsolation.MANAGED_WORKER_PROPERTY,priorManaged);
-            restoreProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY,priorRoot);
+        try(WorkerSourceSnapshot snapshot=WorkerSourceSnapshot.stage(request)) {
+            assertEquals(request.registeredPackageId,snapshot.packageId);
+            assertEquals(handle,snapshot.directory.getFileName().toString());
+            assertEquals(tree.resolve("package").toRealPath(),snapshot.packageRoot);
+            assertEquals(tree.resolve("config/config.yaml").toRealPath(),snapshot.configPath);
+            assertTrue(snapshot.verifyExecutionRevision(request.managedSourceDigest));
+            snapshot.verifyUnchanged();
         }
     }
 
@@ -349,7 +324,4 @@ class WorkerManagedSourceHandoffGapTest {
         }
     }
 
-    private static void restoreProperty(String name,String value) {
-        if(value==null)System.clearProperty(name);else System.setProperty(name,value);
-    }
 }

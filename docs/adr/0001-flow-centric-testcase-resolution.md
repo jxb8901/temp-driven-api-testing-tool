@@ -4,7 +4,7 @@
 - **Approved:** 2026-12-04 by Jeffrey JIANG (@jxb8901)
 - **Date:** 2026-11-20
 - **Scope:** Flow-centric Native Case authoring, resolution, RUN, and legacy compatibility
-- **Native Case status:** ATT 4.6.2 ships inline and Excel resolution, Studio authoring through Package Change Sets, Native Case RUN and Suite selection, and reports for Native Cases.
+- **Native Case status:** ATT 4.7.0 ships inline and Excel resolution, Studio authoring through Package Change Sets, Native Case RUN and Suite selection, and reports for Native Cases.
 - **Related:** [Issue #388](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/388), [#233](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/233), [PR #386](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/386)
 - **Translation:** [繁體中文版](0001-flow-centric-testcase-resolution.zh.md)
 - **S10 compatibility evidence:** [Template–Flow–Stage matrix and golden fixture](../system-design/template-flow-stage-compatibility.md)
@@ -194,7 +194,7 @@ Legacy path **must remain operational**: XLSX + att-sidecar/v2.2 + canonical XML
 
 Reuse the existing Package Source / Change Sets / Validate / Review / Publish / Revision / History / Restore workflow and immutable Job source closure. Do not create a second authoring/publishing subsystem.
 
-ATT 4.6.2 includes the scoped S03–S07 and S12 implementation. The staged compatibility plan retains the supported legacy execution paths.
+ATT 4.7.0 includes the scoped S03–S07 and S12 implementation. The staged compatibility plan retains the supported legacy execution paths.
 
 ## Follow-up design questions
 

@@ -2,7 +2,6 @@ package att.worker;
 
 import att.server.api.WorkerRequest;
 import att.server.api.source.SourceSnapshotLimits;
-import att.exec.SourceSnapshotIsolation;
 import att.template.FileExpressionResolver;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,7 +31,7 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-/** Verifies an acceptance-time archive and opens the Server-materialized tree inside an isolated Worker. */
+/** Verifies an acceptance-time archive and opens the Server-materialized source tree. */
 final class WorkerSourceSnapshot implements AutoCloseable {
     static final String VERSION = "att-worker-source-snapshot/v2";
     private static final long MAX_ARCHIVE_BYTES = 512L * 1024L * 1024L;
@@ -79,8 +78,6 @@ final class WorkerSourceSnapshot implements AutoCloseable {
                 ||request.sourceSnapshotDirectory==null||request.sourceSnapshotConfigPath==null
                 ||!request.sourceSnapshotArchiveSha256.matches("[a-f0-9]{64}"))
             throw new IOException("The accepted source snapshot request is incomplete");
-        if(!SourceSnapshotIsolation.workerBoundaryDeclared())
-            throw new IOException("Accepted source execution requires an OS-enforced Worker sandbox");
         Path archive=Paths.get(request.sourceSnapshotArchivePath).toAbsolutePath().normalize();
         if(Files.isSymbolicLink(archive)||!Files.isRegularFile(archive,LinkOption.NOFOLLOW_LINKS)
                 ||Files.size(archive)>MAX_ARCHIVE_BYTES)throw new IOException("The accepted source snapshot archive is unavailable");
@@ -139,7 +136,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         }
     }
 
-    /** Opens the exact read-only tree mounted by the Server; it never copies or extracts source. */
+    /** Opens the exact durably owned tree selected by the Server; it never copies or extracts source. */
     private static WorkerSourceSnapshot stageManaged(WorkerRequest request) throws IOException {
         if (request.managedSourceHandle == null || !request.managedSourceHandle.matches("M[a-f0-9]{32}")
                 || request.managedSourceDigest == null || !request.managedSourceDigest.matches("[a-f0-9]{64}")
@@ -148,20 +145,24 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         if (request.expectedExecutionRevisionDigest == null
                 || !request.expectedExecutionRevisionDigest.matches("[a-f0-9]{64}"))
             throw new IOException("Managed source execution requires an approved execution revision");
-        if (!SourceSnapshotIsolation.workerBoundaryDeclared()
-                || !SourceSnapshotIsolation.managedWorkerBoundaryDeclared())
-            throw new IOException("Managed source execution requires a Server-mounted OS isolation boundary");
-        String rootProperty=System.getProperty(SourceSnapshotIsolation.MANAGED_SOURCE_ROOT_PROPERTY);
-        if (!SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT.equals(rootProperty))
-            throw new IOException("The managed Worker source root was not mounted by the Server");
-        Path directory=Paths.get(rootProperty).toAbsolutePath().normalize();
+        if (request.packageRoot == null || request.config == null)
+            throw new IOException("The managed Worker Package and Config paths are unavailable");
+        Path suppliedPackage=Paths.get(request.packageRoot).toAbsolutePath().normalize();
+        if (!"package".equals(String.valueOf(suppliedPackage.getFileName())))
+            throw new IOException("The Worker Package root is not the owned managed Package directory");
+        Path directory=suppliedPackage.getParent();
+        if (directory == null || !request.managedSourceHandle.equals(String.valueOf(directory.getFileName())))
+            throw new IOException("The Worker source path does not match its managed source handle");
+        directory=directory.toRealPath();
         if (Files.isSymbolicLink(directory)||!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS))
-            throw new IOException("The mounted managed-source tree is unavailable");
+            throw new IOException("The owned managed-source tree is unavailable");
         Path packageRoot=directory.resolve("package"),configRoot=directory.resolve("config");
         if (Files.isSymbolicLink(packageRoot)||Files.isSymbolicLink(configRoot)
                 ||!Files.isDirectory(packageRoot,LinkOption.NOFOLLOW_LINKS)
                 ||!Files.isDirectory(configRoot,LinkOption.NOFOLLOW_LINKS))
-            throw new IOException("The mounted managed Package or Config tree is unavailable");
+            throw new IOException("The owned managed Package or Config tree is unavailable");
+        if (!suppliedPackage.toRealPath().equals(packageRoot.toRealPath()))
+            throw new IOException("The Worker Package root does not match the owned managed tree");
         Path plans=directory.resolve("file-plans.bin");
         if (Files.isSymbolicLink(plans)||!Files.isRegularFile(plans,LinkOption.NOFOLLOW_LINKS)
                 ||Files.size(plans)<=0||Files.size(plans)>128L*1024L*1024L)
@@ -172,7 +173,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         }
         Collections.sort(names);
         if (!java.util.Arrays.asList("config","file-plans.bin","package").equals(names))
-            throw new IOException("The mounted managed-source tree contains an unexpected entry");
+            throw new IOException("The owned managed-source tree contains an unexpected entry");
         byte[] compiledPlans;
         try(InputStream input=Files.newInputStream(plans,LinkOption.NOFOLLOW_LINKS)) {
             compiledPlans=readBounded(input,128L*1024L*1024L);
@@ -183,13 +184,15 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         String packageId=request.registeredPackageId;
         if (packageId==null||packageId.trim().isEmpty())
             throw new IOException("The managed Worker source has no trusted Package identity");
-        Path suppliedPackage=request.packageRoot==null?null:Paths.get(request.packageRoot).toAbsolutePath().normalize();
-        if (suppliedPackage!=null&&!suppliedPackage.equals(packageRoot.toAbsolutePath().normalize()))
-            throw new IOException("The Worker Package root does not match the mounted managed tree");
         Path configPath=request.config==null?null:Paths.get(request.config).toAbsolutePath().normalize();
         if (configPath==null||!configPath.startsWith(configRoot.toAbsolutePath().normalize())
                 ||Files.isSymbolicLink(configPath)||!Files.isRegularFile(configPath,LinkOption.NOFOLLOW_LINKS))
             throw new IOException("The Worker Config file is unavailable in the managed tree");
+        Path outputDirectory=request.outputDirectory==null?null:Paths.get(request.outputDirectory).toAbsolutePath().normalize();
+        if (outputDirectory==null||Files.isSymbolicLink(outputDirectory)
+                ||!Files.isDirectory(outputDirectory,LinkOption.NOFOLLOW_LINKS)
+                ||overlaps(directory.toRealPath(),outputDirectory.toRealPath()))
+            throw new IOException("The Worker output directory is unavailable or overlaps its owned source tree");
         att.exec.ManagedSourceDigest.verify(packageId,packageRoot,configRoot,configPath,request.managedSourceDigest);
         AutoCloseable planRegistration=null;
         try {
@@ -475,6 +478,10 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         if(path.isAbsolute()||path.startsWith("..")||path.toString().length()==0
                 ||!path.toString().replace(java.io.File.separatorChar,'/').equals(value))throw new IOException("The source snapshot contains an invalid logical path");
         return value;
+    }
+
+    private static boolean overlaps(Path left,Path right) {
+        return left.startsWith(right)||right.startsWith(left);
     }
 
     private static byte[] readBounded(InputStream input,long limit) throws IOException {

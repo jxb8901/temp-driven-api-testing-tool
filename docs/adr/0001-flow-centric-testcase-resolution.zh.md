@@ -4,7 +4,7 @@
 - **核准：** 2026-12-04，Jeffrey JIANG（@jxb8901）
 - **日期：** 2026-11-20
 - **適用範圍：** 以 Flow 為核心的 Native Case 編寫、解析、RUN 與 Legacy 相容性
-- **Native Case 狀態：** ATT 4.6.2 已發布 Inline 與 Excel 解析、Studio 的 Package Change Set 編輯流程、Native Case RUN 與 Suite 選取，以及 Native Case 報表。
+- **Native Case 狀態：** ATT 4.7.0 已發布 Inline 與 Excel 解析、Studio 的 Package Change Set 編輯流程、Native Case RUN 與 Suite 選取，以及 Native Case 報表。
 - **相關工作：** [Issue #388](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/388)、[Source Management #233](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/233)、[PR #386](https://github.com/jxb8901/temp-driven-api-testing-tool/pull/386)
 - **英文主文件：** [ADR-0001](0001-flow-centric-testcase-resolution.md)
 - **S10 相容性證據：** [Template–Flow–Stage 矩陣及 golden fixture](../system-design/template-flow-stage-compatibility.zh.md)
@@ -194,7 +194,7 @@ View／Validate／Preview 不可改動 Source、產生有副作用的 Legacy Sna
 
 必須重用現有 Package Source／Change Sets／Validate／Review／Publish／Revision／History／Restore 流程及不可變 Job Source Snapshot，不另建平行發佈系統。
 
-ATT 4.6.2 包含 S03–S07 與 S12 約定範圍的實作。分階段相容性方案保留受支援的 Legacy 執行路徑。
+ATT 4.7.0 包含 S03–S07 與 S12 約定範圍的實作。分階段相容性方案保留受支援的 Legacy 執行路徑。
 
 ## 後續設計問題
 

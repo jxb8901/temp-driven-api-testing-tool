@@ -1,4 +1,4 @@
-<!-- att-doc-status: current release=4.3.0 -->
+<!-- att-doc-status: current release=4.7.0 -->
 
 # ATT Server 部署
 
@@ -8,11 +8,11 @@
 2. 將 package root 設於 allowed root 之下，並確保 Tomcat 服務帳戶可讀取。解壓後的 `$ATT_HOME/packages/default` 可直接註冊為 package root。
 3. 啟動前先建立 `server.dataDir`，並只允許 Tomcat 服務帳戶寫入。範例使用 `$ATT_HOME/data`；只要它與所有已註冊 package root 不相等、互不包含，即可使用。亦可使用 `/var/lib/att-server`。Server data 不可放入 package 內容。
 4. 將 `$ATT_HOME/config/att-server.example.yaml` 複製至 `$ATT_HOME/config/att-server.yaml` 或受保護的外部路徑，更新絕對路徑，並勿將憑證放入 package。升級時不可覆寫既有的 active config。
-5. 將 `att-server-4.3.0.war` 部署至 Tomcat 10.1+。Tomcat 可直接部署 packed WAR；隔離的 Worker 會從 `$ATT_HOME/lib` 載入版本相符的 `att-local-4.3.0.jar`。
+5. 將 `att-server-4.7.0.war` 部署至 Tomcat 10.1+。Tomcat 可直接部署 packed WAR；Worker 會從 `$ATT_HOME/lib` 載入版本相符的 `att-local-4.7.0.jar`。
 
-Local archive 解壓後的目錄就是共享安裝及部署根目錄 `ATT_HOME`。此目錄包含 launcher 及 `lib/att-local-4.3.0.jar` 中共用的 Worker/Engine runtime；升級或 rollback 時，必須同時部署配套的 Local archive 與 Server WAR。Startup 會驗證 Worker JAR 版本、build commit 及內嵌 Schema Registry；每個 Worker 處理請求前也會確認 Registry identity 與 Server 驗證過的 runtime 相符。每個 `ATT_HOME/lib` 只保留一個有版本號的 `att-local-<version>.jar`。不要混合升級 Server 與 Worker：Local runtime 的產品版本或 build commit 不相符時，Server 會拒絕啟動；舊 Worker 亦會拒絕不可變 source snapshot dispatch。可執行的 package 內容位於 `packages/<id>/`；Server state 位於另外設定的 `server.dataDir`。Archive 只包含 `config/att-server.example.yaml` 範本，不會包含 active 的 `config/att-server.yaml` 或 `data/` 目錄。
+Local archive 解壓後的目錄就是共享安裝及部署根目錄 `ATT_HOME`。此目錄包含 launcher 及 `lib/att-local-4.7.0.jar` 中共用的 Worker/Engine runtime；升級或 rollback 時，必須同時部署配套的 Local archive 與 Server WAR。Startup 會驗證 Worker JAR 版本、build commit 及內嵌 Schema Registry；每個 Worker 處理請求前也會確認 Registry identity 與 Server 驗證過的 runtime 相符。每個 `ATT_HOME/lib` 只保留一個有版本號的 `att-local-<version>.jar`。不要混合升級 Server 與 Worker：Local runtime 的產品版本或 build commit 不相符時，Server 會拒絕啟動；舊 Worker 亦會拒絕不可變 source snapshot dispatch。可執行的 package 內容位於 `packages/<id>/`；Server state 位於另外設定的 `server.dataDir`。Archive 只包含 `config/att-server.example.yaml` 範本，不會包含 active 的 `config/att-server.yaml` 或 `data/` 目錄。
 
-Source-pinned Job 需要 OS 強制的 Worker 邊界：Linux deployment 必須安裝可使用 user/PID namespace 的 `bwrap`（bubblewrap）；macOS 使用 `/usr/bin/sandbox-exec`。Server 在啟動後第一次接納 source-pinned Job 前，會針對已接受的 Package 及 Config snapshot 執行有界 sandbox probe。若無法建立隔離，request 會回傳 `409 ATT-SOURCE-ISOLATION-UNAVAILABLE`，不會排入可能讀取可變 source 的工作。其他作業系統不支援 source-pinned Worker execution。
+Source-pinned Job 會以已解析路徑，把已接受的 Package、Config 和每個 Job 專用的 output directory 傳給冷啟動的 Worker；不需要 OS sandbox 工具或 namespace 設定。Worker 和 Helper 程式會以 Tomcat service account 的檔案系統權限執行，並可存取該帳戶有權限的路徑，包括 accepted source 和其他 Job data。此執行模式只適用於可信任程式；應用層 source check 不是 OS security boundary，也不提供惡意程式或 multi-tenant 隔離。請使用專用的 least-privilege service account，並維持 executable source 可信。
 
 從 Worker source-snapshot v1 升級後，缺少 executable metadata 的歷史 Job lease 會標記為 **UNAVAILABLE**，不可 dispatch。Job record 及不含值的 provenance 仍可讀取。若要再次執行，請先針對目前 Package review 及驗證，再確認 rerun；Server 會建立有 v2 source snapshot 的新 Job，不會從目前 Package 推測舊 bytes，也不會改寫歷史 Job。
 

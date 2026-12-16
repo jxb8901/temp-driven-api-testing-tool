@@ -1,6 +1,5 @@
 package att.server;
 
-import att.exec.SourceSnapshotIsolation;
 import att.server.api.WorkerRequest;
 
 import java.io.IOException;
@@ -12,7 +11,7 @@ import java.util.Objects;
 
 /**
  * Resolves canonical Package and Config roots only from a durable {@code OWNED} managed source
- * and prepares the isolated Worker dispatch for it. This component does not enqueue Jobs or
+ * and prepares the Worker dispatch from those host paths. This component does not enqueue Jobs or
  * start a Worker; {@code ServerRuntime} owns the default-off, package-allowlisted manual Case
  * RUN route and the surrounding admission, queue, process-fence and terminal cleanup lifecycle.
  */
@@ -74,20 +73,18 @@ final class ManagedWorkerSourceResolver {
                 handoff.filePlansSha256(), handoff.filePlansSize());
     }
 
-    /** A verified managed dispatch: the isolated command plus the resolution it was built from. */
+    /** A verified managed dispatch: the command plus the resolution it was built from. */
     record PreparedManagedDispatch(List<String> command, ResolvedManagedWorkerSource resolved) { }
 
     /**
      * Prepares one managed Worker launch from durable ownership: resolves and re-verifies the
-     * owned tree (including the durable file-plan identity), builds the OS-isolated command
-     * mounting that tree read-only at {@code /att-managed-source} and the Job output at
-     * {@code /att-output}, and only then populates {@code request} as a v3 managed envelope
-     * from the durable identity — never from a checksum recomputed over the payload.
+     * owned tree (including the durable file-plan identity), and only then populates
+     * {@code request} as a v3 managed envelope using the resolved host paths and durable
+     * identity — never a checksum recomputed over the payload.
      *
      * <p>Fail-closed boundaries: recorded-absent file plans are rejected because the Worker
      * managed stage requires the approved {@code file-plans.bin}; output overlapping the store
-     * is rejected; non-Linux platforms and a missing bubblewrap are rejected by the isolation
-     * layer. For managed v3 the execution revision is the approved mounted source digest, so
+     * is rejected. For managed v3 the execution revision is the approved source digest, so
      * a request already carrying a different revision (for example the legacy Package index
      * revision, in either revision field) is rejected rather than overwritten, and an absent
      * revision is populated from the durable source digest. {@code expectedSchemaRegistryDigest}
@@ -98,10 +95,8 @@ final class ManagedWorkerSourceResolver {
     static PreparedManagedDispatch prepareDispatch(ManagedSourcePromotionStore store,
             ManagedWorkerSourceHandoff handoff, LiveSourceIdentity.ValidatedExecutionIdentity approval,
             String admissionIntentDigest, ManagedSourcePromotionStore.DurableOwnershipPort h2,
-            WorkerRequest request, List<String> workerCommand, Path outputDirectory,
-            SourceSnapshotIsolation.ProtectedRoots protectedRoots) throws IOException {
+            WorkerRequest request, List<String> workerCommand, Path outputDirectory) throws IOException {
         Objects.requireNonNull(request, "Worker request");
-        Objects.requireNonNull(protectedRoots, "protected Worker roots");
         ResolvedManagedWorkerSource resolved = resolve(store, handoff, approval, admissionIntentDigest, h2);
         if (workerCommand == null || workerCommand.isEmpty())
             throw new IllegalArgumentException("A Worker command is required");
@@ -129,21 +124,18 @@ final class ManagedWorkerSourceResolver {
         if (overlaps(resolved.storeRoot(), output) || overlaps(resolved.managedTree(), output))
             throw new IOException("Worker output overlaps the managed store or owned source tree");
 
-        List<String> command = SourceSnapshotIsolation.wrapManaged(
-                workerCommand, resolved.managedTree(), output, protectedRoots);
+        List<String> command = List.copyOf(workerCommand);
 
-        Path relativeConfig = resolved.configRoot().relativize(resolved.configPath());
         request.protocolVersion = WorkerRequest.MANAGED_SOURCE_PROTOCOL;
         request.managedSourceHandle = handoff.handle();
         request.managedSourceDigest = handoff.sourceDigest();
         request.managedFilePlansSha256 = resolved.filePlansSha256();
-        // v3 Workers verify the selected mounted closure digest. The legacy Package index
+        // v3 Workers verify the selected owned closure digest. The legacy Package index
         // revision can include unrelated resources that were intentionally not captured.
         request.setExpectedExecutionRevisionDigest(handoff.sourceDigest());
-        request.packageRoot = SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT + "/package";
-        request.config = SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT + "/config/"
-                + relativeConfig.toString().replace('\\', '/');
-        request.outputDirectory = SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT;
+        request.packageRoot = resolved.packageRoot().toString();
+        request.config = resolved.configPath().toString();
+        request.outputDirectory = output.toString();
         request.registeredPackageId = approval.packageId();
         request.environment = approval.environment();
         request.sourceSnapshotArchivePath = null;

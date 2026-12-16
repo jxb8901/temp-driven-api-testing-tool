@@ -1,5 +1,7 @@
 # Phase 4D test plan and Phase 5 migration handoff
 
+Historical checkpoint from before #498. Its bubblewrap, `ATT_TEST_MANAGED_MOUNT`, and sandbox-boundary setup describe the earlier #489 test model and are not current 4.7.0 deployment or CI requirements on this branch. #498 removes the OS-enforced Worker source boundary; see [source change contracts](../system-design/source-change-contracts.md) for the updated trusted-code model.
+
 Draft #489 integrates outstanding Phase 1–4 work under #453. Formal acceptance remains NOT_RUN. No migration or release is authorized.
 
 ## Latest candidate checkpoint

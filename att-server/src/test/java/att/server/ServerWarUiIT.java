@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.catalina.core.StandardHost;
 import org.apache.catalina.realm.MemoryRealm;
 import org.apache.catalina.startup.Tomcat;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -110,8 +109,6 @@ class ServerWarUiIT {
     }
 
     @Test void packagedWarRunAndDebugKeepColdEquivalentResultsWhenLeasingOneShotWorkers() throws Exception {
-        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
-                "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -184,7 +181,7 @@ class ServerWarUiIT {
             assertPackagedTimeout(cold.timedOutDebug(),"cold DEBUG");
             assertPackagedTimeout(warm.timedOutDebug(),"warm DEBUG");
             assertEquals("cold",cold.run().dispatch());assertEquals("cold",cold.debug().dispatch());
-            assertEquals("cold",warm.run().dispatch(),"Source-pinned RUN must use the isolated cold Worker");assertEquals("cold",warm.debug().dispatch(),"Source-pinned DEBUG must use the isolated cold Worker");
+            assertEquals("cold",warm.run().dispatch(),"Source-pinned RUN must use the cold Worker");assertEquals("cold",warm.debug().dispatch(),"Source-pinned DEBUG must use the cold Worker");
         } finally {
             if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
             if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
@@ -192,8 +189,6 @@ class ServerWarUiIT {
     }
 
     @Test void packagedWarSelectedClosureAndLocatorPinSurviveDraftAdmission() throws Exception {
-        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
-                "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -336,8 +331,6 @@ class ServerWarUiIT {
     }
 
     @Test void packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot() throws Exception {
-        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
-                "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -365,7 +358,7 @@ class ServerWarUiIT {
         Files.writeString(tools.resolve("pause.yaml"),
                 "schemaVersion: att-tool/v1\nid: pause\nname: Pause\n"
                         +"description: Short local Quick Load lifecycle hold\n"
-                        +"command: [/usr/bin/sleep, '5']\n"
+                        +"command: "+lifecycleToolCommand(5)+"\n"
                         +"stdoutFormat: text\narguments: {}\n");
         copySchemas(pkg);
 
@@ -448,11 +441,12 @@ class ServerWarUiIT {
             JsonNode acceptedLease=sourceLeaseForOwner(leases,"job:"+jobId);
             assertNotNull(acceptedLease,"The accepted Quick Load must retain an exact durable source lease");
             Path acceptedSnapshot=Path.of(acceptedLease.path("snapshotArchivePath").asText()).toAbsolutePath().normalize();
-            assertTrue(acceptedSnapshot.startsWith(snapshots.toAbsolutePath().normalize()),acceptedSnapshot.toString());
+            Path realSnapshots=snapshots.toRealPath(),realAcceptedSnapshot=acceptedSnapshot.toRealPath();
+            assertTrue(realAcceptedSnapshot.startsWith(realSnapshots),realAcceptedSnapshot.toString());
             assertEquals(acceptedLease.path("snapshotArchiveSha256").asText(),
-                    sha256(Files.readAllBytes(acceptedSnapshot)),
+                    sha256(Files.readAllBytes(realAcceptedSnapshot)),
                     "The accepted source archive must match its durable lease identity");
-            try(var snapshot=new java.util.zip.ZipFile(acceptedSnapshot.toFile())) {
+            try(var snapshot=new java.util.zip.ZipFile(realAcceptedSnapshot.toFile())) {
                 var entry=snapshot.getEntry("package/templates/QUICK_SOURCE/template.yaml");
                 assertNotNull(entry,"The accepted source archive must retain the selected template");
                 String captured;
@@ -495,6 +489,24 @@ class ServerWarUiIT {
                     "Quick Load must not create a managed source tree");
             assertEquals(0,countMatchingFiles(data.resolve("managed-sources/metadata"),"*.json"),
                     "Quick Load must not create managed ownership metadata");
+
+            JsonNode replay = getJson(port, api + "/jobs/" + jobId + "/replay", auth);
+            assertTrue(replay.path("available").asBoolean(), replay.toString());
+            JsonNode strictReplay = apiJsonResponse(port, "POST", api + "/jobs/" + jobId + "/replay-draft",
+                    auth, origin, Map.of(), 409);
+            assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",
+                    strictReplay.path("error").path("code").asText(), strictReplay.toString());
+            // Explicit-current replay uses a known passing synthetic revision after strict correctly rejects staleness.
+            Files.writeString(template, templateBText);
+            JsonNode replayDraft = apiJsonResponse(port, "POST", api + "/jobs/" + jobId + "/replay-draft",
+                    auth, origin, Map.of("sourcePolicy", "current"), 201);
+            assertEquals("att-job-replay-draft/v1", replayDraft.path("schemaVersion").asText(), replayDraft.toString());
+            String replayJobId = apiJsonResponse(port, "POST", api + "/jobs/" + jobId + "/rerun", auth, origin,
+                    Map.of("intentId", replayDraft.path("intentId").asText(), "confirm", true,
+                            "sourcePolicy", "current"), 202)
+                    .path("jobId").asText();
+            JsonNode replayTerminal = awaitTerminalJobStatus(port, api + "/jobs/" + replayJobId, auth);
+            assertEquals("PASS", replayTerminal.path("status").asText(), replayTerminal.toString());
         } finally {
             if(tomcat!=null)try{tomcat.stop();}finally{tomcat.destroy();}
             if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
@@ -503,8 +515,6 @@ class ServerWarUiIT {
     }
 
     @Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
-        Assumptions.assumeTrue(sourceSnapshotSandboxAvailable(),
-                "OS-enforced source snapshot sandbox is unavailable on this host");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -524,7 +534,7 @@ class ServerWarUiIT {
         Path tools=Files.createDirectories(pkg.resolve("tools"));
         Files.writeString(tools.resolve("pause.yaml"),
                 "schemaVersion: att-tool/v1\nid: pause\nname: Pause\n"
-                        +"description: Short local DEBUG source-pin hold\ncommand: [/usr/bin/sleep, '5']\n"
+                        +"description: Short local DEBUG source-pin hold\ncommand: "+lifecycleToolCommand(5)+"\n"
                         +"stdoutFormat: text\narguments: {}\n");
         copySchemas(pkg);
 
@@ -628,9 +638,96 @@ class ServerWarUiIT {
         }
     }
 
+    @Test void packagedWarUpgradesSyntheticV462HistoryAndKeepsItReadable() throws Exception {
+        Path war = Path.of(System.getProperty("att.server.war"));
+        assertTrue(Files.isRegularFile(war), "Packaged 4.7.0 Server WAR must exist: " + war);
+        Path localHome = createScheduledLocalRuntime();
+        Path runtimeConfig = Files.writeString(Files.createDirectories(localHome.resolve("config"))
+                        .resolve("config.yaml"),
+                "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}}\n"
+                        + "testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path data = temp.resolve("v462-history-data");
+        Path allowed = Files.createDirectories(temp.resolve("v462-history-packages"));
+        Path packageRoot = Files.createDirectories(allowed.resolve("payments"));
+        Path javaBin = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")
+                        ? "java.exe" : "java");
+        Path serverConfig = Files.writeString(temp.resolve("v462-history-server.yaml"),
+                "server:\n  runtimeConfigPath: " + yaml(runtimeConfig) + "\n  dataDir: " + yaml(data)
+                        + "\n  javaExecutable: " + yaml(javaBin) + "\n  authenticationRequired: true\n"
+                        + "workers: {maxConcurrent: 1, queuedLimit: 1}\npackages:\n  allowedRoots: ["
+                        + yaml(allowed) + "]\n  entries: {payments: " + yaml(packageRoot) + "}\n");
+        Path users = Files.writeString(temp.resolve("v462-history-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+
+        // Seed synthetic v4.6.2 history and output under the historical Job directory layout.
+        Files.createDirectories(data.resolve("db"));
+        String databaseUrl = "jdbc:h2:file:" + data.resolve("db/att-server").toString().replace('\\', '/')
+                + ";DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=FALSE;WRITE_DELAY=0";
+        java.sql.Driver driver = org.h2.Driver.load();
+        java.util.Properties credentials = new java.util.Properties();
+        credentials.setProperty("user", "sa");
+        credentials.setProperty("password", "");
+        String jobId = "J0000000000000462";
+        Path historicalOutput = Files.createDirectories(data.resolve("jobs").resolve(jobId).resolve("output"));
+        Files.writeString(historicalOutput.resolve("case.log"), "synthetic 4.6.2 historical output\n");
+        try (java.sql.Connection connection = driver.connect(databaseUrl, credentials);
+             java.sql.Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE jobs (job_id VARCHAR(80) PRIMARY KEY, command VARCHAR(16) NOT NULL, "
+                    + "package_id VARCHAR(64) NOT NULL, principal VARCHAR(256) NOT NULL, status VARCHAR(24) NOT NULL, "
+                    + "created_at VARCHAR(40) NOT NULL, started_at VARCHAR(40), finished_at VARCHAR(40), worker_pid BIGINT, "
+                    + "worker_start_time VARCHAR(40), att_version VARCHAR(32) NOT NULL, exit_code INT, result_json CLOB, "
+                    + "diagnostic_json CLOB, performance_json CLOB, request_summary CLOB NOT NULL)");
+            try (java.sql.PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO jobs(job_id,command,package_id,principal,status,created_at,started_at,finished_at,"
+                            + "worker_pid,worker_start_time,att_version,exit_code,result_json,diagnostic_json,performance_json,request_summary) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                insert.setString(1, jobId);
+                insert.setString(2, "run");
+                insert.setString(3, "payments");
+                insert.setString(4, "att");
+                insert.setString(5, "PASS");
+                insert.setString(6, "2026-11-14T10:00:00Z");
+                insert.setString(7, "2026-11-14T10:00:01Z");
+                insert.setString(8, "2026-11-14T10:00:02Z");
+                insert.setNull(9, java.sql.Types.BIGINT);
+                insert.setNull(10, java.sql.Types.VARCHAR);
+                insert.setString(11, "4.6.2");
+                insert.setInt(12, 0);
+                insert.setString(13, "{\"status\":\"PASS\",\"exitCode\":0,\"message\":\"synthetic 4.6.2 history\"}");
+                insert.setString(14, "[]");
+                insert.setString(15, "{}");
+                insert.setString(16, "{\"command\":\"run\",\"target\":\"synthetic-462\"}");
+                assertEquals(1, insert.executeUpdate());
+            }
+        }
+
+        String oldConfig = System.getProperty("att.server.config");
+        String oldHome = System.getProperty("att.home");
+        System.setProperty("att.server.config", serverConfig.toString());
+        System.setProperty("att.home", localHome.toString());
+        Tomcat tomcat = null;
+        try {
+            tomcat = startManagedWar(war, users);
+            int port = tomcat.getConnector().getLocalPort();
+            String api = "/tools/att/api/v1";
+            JsonNode historical = getJson(port, api + "/jobs/" + jobId, basic("att"));
+            assertEquals(jobId, historical.path("jobId").asText(), historical.toString());
+            assertEquals("4.6.2", historical.path("attVersion").asText(), historical.toString());
+            assertEquals("PASS", historical.path("status").asText(), historical.toString());
+            JsonNode result = getJson(port, api + "/jobs/" + jobId + "/result", basic("att"));
+            assertEquals("PASS", result.path("job").path("status").asText(), result.toString());
+            assertEquals("synthetic 4.6.2 history", result.path("result").path("message").asText(), result.toString());
+        } finally {
+            if (tomcat != null) try { tomcat.stop(); } finally { tomcat.destroy(); }
+            if (oldConfig == null) System.clearProperty("att.server.config");
+            else System.setProperty("att.server.config", oldConfig);
+            if (oldHome == null) System.clearProperty("att.home");
+            else System.setProperty("att.home", oldHome);
+        }
+    }
+
     @Test void newLocalRunOwnsOneTreeAndCleansTerminalSource() throws Exception {
-        Assumptions.assumeTrue(System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "Managed source dispatch requires the supported Linux Worker boundary");
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -658,10 +755,10 @@ class ServerWarUiIT {
                 +"  fail: {type: assert, assert: '#{1 == 2}'}\n");
         Path tools=Files.createDirectories(pkg.resolve("tools"));
         Files.writeString(tools.resolve("wait.yaml"),"schemaVersion: att-tool/v1\nid: wait\nname: Wait\n"
-                +"description: Short local Worker lifecycle hold\ncommand: [/usr/bin/sleep, '5']\n"
+                +"description: Short local Worker lifecycle hold\ncommand: "+lifecycleToolCommand(5)+"\n"
                 +"stdoutFormat: text\narguments: {}\n");
         Files.writeString(tools.resolve("hold.yaml"),"schemaVersion: att-tool/v1\nid: hold\nname: Hold\n"
-                +"description: Long-enough local Worker lifecycle hold for cancellation\ncommand: [/usr/bin/sleep, '20']\n"
+                +"description: Long-enough local Worker lifecycle hold for cancellation\ncommand: "+lifecycleToolCommand(20)+"\n"
                 +"stdoutFormat: text\narguments: {}\n");
         Files.createDirectories(pkg.resolve("testcase"));
         Path workbook=pkg.resolve("testcase/cases.xlsx");
@@ -892,10 +989,11 @@ class ServerWarUiIT {
             assertEquals(cancelBinding.path("sourceDigest").asText(),cancelManifestJson.path("sourceDigest").asText());
             assertEquals(cancelBinding.path("filePlansSha256").asText(),cancelManifestJson.path("filePlansSha256").asText());
             assertEquals(cancelBinding.path("filePlansSize").asLong(),cancelManifestJson.path("filePlansSize").asLong());
-            ProcessHandle toolDescendant=awaitManagedToolDescendant(cancelActive.workerPid(),"/sleep",
+            ProcessHandle toolDescendant=awaitManagedToolDescendant(cancelActive.workerPid(),
+                    WorkerLifecycleToolFixture.class.getName(),
                     System.nanoTime()+TimeUnit.SECONDS.toNanos(5));
             assertNotNull(toolDescendant,
-                    "The running packaged Worker must expose its synthetic /usr/bin/sleep tool descendant");
+                    "The running packaged Worker must expose its synthetic tool process descendant");
             long toolDescendantPid=toolDescendant.pid();
             var toolDescendantStart=toolDescendant.info().startInstant().orElseThrow(
                     ()->new AssertionError("The synthetic tool process must have a verifiable start identity"));
@@ -1172,13 +1270,13 @@ class ServerWarUiIT {
         return total;
     }
 
-    private static ProcessHandle awaitManagedToolDescendant(long workerPid,String commandSuffix,long deadlineNanos)
+    private static ProcessHandle awaitManagedToolDescendant(long workerPid,String commandLineMarker,long deadlineNanos)
             throws Exception {
         do {
             ProcessHandle worker=ProcessHandle.of(workerPid).orElse(null);
             if(worker!=null)try(var descendants=worker.descendants()) {
                 ProcessHandle tool=descendants.filter(ProcessHandle::isAlive)
-                        .filter(handle->handle.info().command().map(command->command.endsWith(commandSuffix)).orElse(false))
+                        .filter(handle->handle.info().commandLine().map(command->command.contains(commandLineMarker)).orElse(false))
                         .findFirst().orElse(null);
                 if(tool!=null)return tool;
             }
@@ -1217,25 +1315,6 @@ class ServerWarUiIT {
             sites.add(dependency.path("callSite").asText());
         }
         return sites;
-    }
-
-    private boolean sourceSnapshotSandboxAvailable() throws Exception {
-        Path source=Files.createDirectories(temp.resolve("sandbox-probe/source/package"));
-        Path snapshot=source.getParent();
-        Path archive=Files.write(temp.resolve("sandbox-probe/source.tar"),new byte[]{1});
-        Path output=Files.createDirectories(temp.resolve("sandbox-probe/output"));
-        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
-                System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("win")?"java.exe":"java");
-        final List<String> command;
-        try {
-            command=att.exec.SourceSnapshotIsolation.wrap(List.of(javaBin.toString(),"-version"),snapshot,archive,output);
-        } catch(java.io.IOException unavailable) {
-            return false;
-        }
-        Process probe=new ProcessBuilder(command).redirectErrorStream(true)
-                .redirectOutput(temp.resolve("sandbox-probe.log").toFile()).start();
-        if(!probe.waitFor(10,TimeUnit.SECONDS)) { probe.destroyForcibly(); return false; }
-        return probe.exitValue()==0;
     }
 
     private PackagedWarModeCapture exercisePackagedWarMode(Path war,Path home,Path allowed,Path pkg,Path users,
@@ -3187,5 +3266,15 @@ class ServerWarUiIT {
 
     private static String yaml(Path path) {
         return "'" + path.toAbsolutePath().toString().replace("'", "''") + "'";
+    }
+
+    private static String lifecycleToolCommand(int durationSeconds) throws Exception {
+        String javaName=System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("win")
+                ?"java.exe":"java";
+        Path javaExecutable=Path.of(System.getProperty("java.home"),"bin",javaName).toRealPath();
+        Path testClasses=Path.of(WorkerLifecycleToolFixture.class.getProtectionDomain().getCodeSource()
+                .getLocation().toURI()).toRealPath();
+        return "["+yaml(javaExecutable)+", '-cp', "+yaml(testClasses)+", '"
+                +WorkerLifecycleToolFixture.class.getName()+"', '"+durationSeconds+"']";
     }
 }

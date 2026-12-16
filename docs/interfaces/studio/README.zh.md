@@ -1,4 +1,4 @@
-<!-- att-doc-status: current release=4.6.2 status=current legacy-code-line=4.3.1 -->
+<!-- att-doc-status: current release=4.7.0 status=current legacy-code-line=4.3.1 -->
 
 # ATT Studio 介面
 

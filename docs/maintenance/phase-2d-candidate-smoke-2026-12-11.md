@@ -1,5 +1,7 @@
 # #468 isolated candidate runtime checkpoint — 2026-12-11
 
+Historical checkpoint from before #498. Bubblewrap and `ATT_TEST_MANAGED_MOUNT` references below record the former Worker source sandbox setup; they are not current 4.7.0 deployment or CI requirements on this branch. #498 removes that OS-enforced boundary; see [source change contracts](../system-design/source-change-contracts.md) for the updated trusted-code model.
+
 This records a preliminary local runtime attempt for the #468 review plan. It
 is not Phase 2 acceptance, a comparison result, or release/cutover approval.
 The local Studio UI rejected authentication before any API request, so no

@@ -1,6 +1,5 @@
 package att.server;
 
-import att.exec.SourceSnapshotIsolation;
 import att.server.api.WorkerRequest;
 import java.io.IOException;
 import java.time.Clock;
@@ -90,7 +89,7 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         }
     }
 
-    /** Construct an isolated manual Case RUN envelope only after durable readback.
+    /** Construct a direct-path manual Case RUN envelope only after durable readback.
      * The original admission request stays unchanged for recovery and intent verification.
      * This method does not grant dispatch permission.
      */
@@ -125,14 +124,16 @@ final class ManagedSourceOwnershipPort implements JobSourceOwnershipHandoffCoord
         wire.jobId = job.id;
         wire.registeredPackageId = approval.packageId();
         wire.environment = approval.environment();
-        wire.packageRoot = SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT + "/package";
-        wire.config = SourceSnapshotIsolation.MANAGED_SOURCE_MOUNT + "/config/" + approval.globalConfigPath();
-        wire.outputDirectory = SourceSnapshotIsolation.MANAGED_OUTPUT_MOUNT;
+        if (job.request.outputDirectory == null || job.request.outputDirectory.isBlank())
+            throw new IOException("The Job output directory is unavailable");
+        wire.packageRoot = owned.packageRoot().toString();
+        wire.config = owned.configPath().toString();
+        wire.outputDirectory = job.request.outputDirectory;
         wire.managedSourceHandle = source.handle();
         wire.managedSourceDigest = source.sourceDigest();
         wire.managedFilePlansSha256 = owned.filePlansSha256();
         wire.expectedSchemaRegistryDigest = approval.workerSchemaRegistryDigest();
-        // v3 Workers verify the selected mounted closure digest. The legacy Package index
+        // v3 Workers verify the selected owned closure digest. The legacy Package index
         // revision can include unrelated resources that were intentionally not captured.
         wire.setExpectedExecutionRevisionDigest(source.sourceDigest());
         if (!"QUEUED".equals(jobs.get(job.id).get("status"))

@@ -1,10 +1,10 @@
-# ATT v4.6.2 快速入門
+# ATT v4.7.0 快速入門
 
 [English Quick Start](quick-start.md) · [Reference Manual](reference.zh.md) · [遷移矩陣](maintenance/native-case-default-package-migration-s12.md)
 
 維護以較早模型編寫的 Package？請使用[舊版文件](legacy/README.zh.md)。
 
-本指南示範 ATT 4.6.2 的 Native Case 流程。inline 和 Excel Native RUN 均受支援。Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) 的 Native RUN 驗收已完成。Default Package 採納驗收由 [#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413) 跟進；報告驗收由 [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397) 跟進。共享編輯器部署驗收由獨立的 [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387) 跟進。
+本指南示範 ATT 4.7.0 的 Native Case 流程。inline 和 Excel Native RUN 均受支援。Issue [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) 的 Native RUN 驗收已完成。Default Package 採納驗收由 [#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413) 跟進；報告驗收由 [#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397) 跟進。共享編輯器部署驗收由獨立的 [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387) 跟進。
 
 Native LOAD Case target（[#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)）、進階 Testdata／generator（[#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)）及 Debug interoperability（[#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)）仍然延後；現有直接 LOAD 和 Debug 路徑仍受支援。
 

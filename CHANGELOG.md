@@ -1,6 +1,15 @@
 Warning: truncated output (original token count: 13174)
 Total output lines: 396
 
+# ATT 4.7.0 — release train (2026-12-15; review pending)
+
+## Trusted Worker execution
+
+- Remove the OS-enforced Worker source sandbox, its admission probe and runtime marker; managed Workers now receive the accepted Package, Config and per-Job output through resolved host paths, preserving source identity, ownership, digest and containment checks (#498).
+- Remove mandatory bubblewrap/AppArmor setup from CI and allow managed source execution on supported JVM hosts without requiring an OS sandbox tool (#498).
+- Document the trusted-code security model: Worker and Helper code runs with the Server service account's filesystem permissions, so deployment must use trusted executable sources and a dedicated least-privilege account. Application integrity checks do not provide adversarial or multi-tenant OS isolation (#498).
+- Keep the separate Managed Source and Ownership/Lease design assessment as follow-up work after review of #498.
+
 # ATT 4.6.2 — patch release
 
 ## Validation and Server packaging

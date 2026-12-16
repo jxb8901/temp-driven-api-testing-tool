@@ -1,6 +1,6 @@
-# ATT 4.6.2 — API and integration testing
+# ATT 4.7.0 — API and integration testing
 
-ATT 4.6.2 includes the integrated Native Case implementation and Server WAR packaging updates. The 4.3.1 version identifies an earlier CLI code line and is not a verified GitHub Release.
+ATT 4.7.0 continues the Native Case implementation and Server packaging work, and removes the OS-enforced Worker source sandbox in favor of trusted-code execution with application-level source integrity checks (#498). See the [4.7.0 changelog](CHANGELOG.md) for this release train's scope.
 
 Native RUN acceptance for [#393](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/393) is complete. Report acceptance ([#397](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/397)) and remaining Default Package adoption ([#413](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/413)) remain separately tracked. Shared-editor deployment evidence is tracked in [#387](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/387). Native LOAD Case targets ([#418](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/418)), advanced Testdata and generators ([#419](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/419)), and Debug interoperability ([#420](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/420)) stay deferred.
 
@@ -12,7 +12,7 @@ ATT supports Local execution, an optional ATT Server control plane, a browser St
 
 *Illustrative Studio UI-shell baseline with sample Package and Job data; the version badge belongs to that screenshot baseline.*
 
-## Quick Start: Native Case (4.6.2)
+## Quick Start: Native Case (4.7.0)
 
 Primary Native Case workflow:
 
@@ -41,7 +41,7 @@ Open [Quick Start](docs/quick-start.md) for the offline Native fixtures (single 
 - [Concepts](docs/concepts/): Package, authoring, execution, configuration and Server lifecycle.
 - [Guides](docs/guides/): task-oriented RUN, LOAD and validation procedures.
 - [Current CLI Reference](docs/reference/cli.md) and [ATT Remote compatibility guide](docs/remote-client.md).
-- [Proposed CLI vNext](docs/interfaces/cli/vnext-proposed.md) is a plan for a later release and is not part of the 4.6.2 target.
+- [Proposed CLI vNext](docs/interfaces/cli/vnext-proposed.md) is a plan for a later release and is not part of the 4.7.0 target.
 - [Generated Reference Manual](docs/reference.md) and [繁體中文 Reference](docs/reference.zh.md).
 - [Server deployment](docs/operations/server-deployment.md), [Studio interfaces](docs/interfaces/studio/), and [Server API v1](docs/interfaces/server-api/).
 - [Documentation architecture and inventory](docs/system-design/documentation-architecture.md); [history archive](docs/history/README.md).

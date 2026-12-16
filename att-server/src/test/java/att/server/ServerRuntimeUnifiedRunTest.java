@@ -24,9 +24,6 @@ class ServerRuntimeUnifiedRunTest {
     @TempDir Path temp;
 
     @Test void unifiedRunExecutesAllTargetsAndFreezesCaseSelectionsAcrossEnvironments() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "This end-to-end test needs the supported Linux Worker isolation boundary");
         Path root=Files.createDirectories(temp.resolve("unified-package"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));Files.createDirectories(root.resolve("templates/BAD"));Files.createDirectories(root.resolve("templates/flows/simple"));
@@ -155,51 +152,26 @@ class ServerRuntimeUnifiedRunTest {
     }
 
     @Test void managedAllowlistedCaseRunUsesDurableOwnerAndCleansAfterVerifiedPass() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "This end-to-end test needs the supported Linux Worker isolation boundary");
         workbookApproval(false,true,true);
     }
 
     @Test void managedAllowlistedQueuedCancelReleasesWithoutStartingAWorker() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "This end-to-end test needs the supported Linux Worker isolation boundary");
         workbookApproval(false,true,true,true);
     }
 
-    @Test void managedAllowlistedCaseRunFailsClosedWithoutLegacyFallbackOnUnsupportedPlatform() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeFalse(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "Linux coverage exercises the supported managed Worker path");
-        workbookApproval(false,true,true,false,true);
-    }
-
     @Test void managedCaseSubmitRetriesLostAcknowledgementAfterH2Commit() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "This admission recovery test needs the supported Linux Worker isolation boundary");
-        workbookApproval(false,true,true,false,false,"after-h2-commit-before-ack");
+        workbookApproval(false,true,true,false,"after-h2-commit-before-ack");
     }
 
     @Test void managedCaseSubmitTerminalizesAfterOwnedH2BeforeWorkerEnvelopeFailure() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "This admission recovery test needs the supported Linux Worker isolation boundary");
-        workbookApproval(false,true,true,false,false,"before-worker-envelope");
+        workbookApproval(false,true,true,false,"before-worker-envelope");
     }
 
     @Test void managedCaseSubmitTerminalizesAfterOwnedH2BeforeEnqueueFailure() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "This admission recovery test needs the supported Linux Worker isolation boundary");
-        workbookApproval(false,true,true,false,false,"before-worker-enqueue");
+        workbookApproval(false,true,true,false,"before-worker-enqueue");
     }
 
     @Test void managedCaseSubmitKeepsPendingTreeWhenPeriodicCleanupRunsBeforeH2() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "This admission race test needs the supported Linux Worker isolation boundary");
         Path allowed=Files.createDirectories(temp.resolve("admission-race-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));
@@ -294,17 +266,11 @@ class ServerRuntimeUnifiedRunTest {
 
     private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
                                   boolean queuedCancellation) throws Exception {
-        workbookApproval(admit,submit,managedDispatch,queuedCancellation,false);
+        workbookApproval(admit,submit,managedDispatch,queuedCancellation,null);
     }
 
     private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
-                                  boolean queuedCancellation,boolean expectUnsupportedPlatform) throws Exception {
-        workbookApproval(admit,submit,managedDispatch,queuedCancellation,expectUnsupportedPlatform,null);
-    }
-
-    private void workbookApproval(boolean admit,boolean submit,boolean managedDispatch,
-                                  boolean queuedCancellation,boolean expectUnsupportedPlatform,
-                                  String managedSubmitFaultStage) throws Exception {
+                                  boolean queuedCancellation,String managedSubmitFaultStage) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve("run-divergence-packages"));
         Path root=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(root.resolve("testcase"));Files.createDirectories(root.resolve("templates/SIMPLE"));
@@ -357,9 +323,7 @@ class ServerRuntimeUnifiedRunTest {
         AtomicBoolean managedSubmitFaultInjected=new AtomicBoolean();
         AtomicInteger artifactPublishAttempts=new AtomicInteger();
         ServerRuntime.WorkerProcessLauncher processLauncher=(queuedCancellation||managedSubmitFaultStage!=null)?builder->{
-            // Managed admission runs a harmless `java -version` isolation probe.
-            // Count only actual WorkerMain launches so the queue-cancel assertion
-            // measures dispatch, not the pre-admission boundary probe.
+            // Count actual WorkerMain launches so the queue-cancel assertion measures dispatch.
             boolean workerMain=builder.command().stream().anyMatch("att.worker.WorkerMain"::equals);
             int fixtureAttempt=countFixtureLaunches.get()&&workerMain?workerLaunchAttempts.incrementAndGet():0;
             if(queuedCancellation&&fixtureAttempt==1) {
@@ -454,27 +418,6 @@ class ServerRuntimeUnifiedRunTest {
                         assertEquals(acceptedInput.plans(),ServerRuntime.CasePlans.from(proof.compiledFilePlans));
                     }
                     assertEquals(beforeValidation,Files.readString(pointer));
-                    if(expectUnsupportedPlatform) {
-                        ServerRuntime.JobConflictException blocked=assertThrows(
-                                ServerRuntime.JobConflictException.class,
-                                ()->runtime.submitRunDraft(body,"alice","alice"));
-                        assertEquals("ATT-SOURCE-ISOLATION-UNAVAILABLE",blocked.code);
-                        assertTrue(runtime.store.jobIds(10).isEmpty(),
-                                "An explicitly managed RUN must not be persisted when its platform boundary is unsupported");
-                        assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"),
-                                "Unsupported isolation must not fall back to a legacy Worker ZIP");
-                        assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"),
-                                "Unsupported isolation must not fall back to a legacy source lease");
-                        assertEquals(legacyExecutionSnapshotCount,countMatchingFiles(packageExecutions,"R*"),
-                                "Unsupported isolation must not create a legacy Package execution snapshot");
-                        Path stagingDirectory=data.resolve("managed-sources/staging");
-                        if(Files.isDirectory(stagingDirectory))try(var staging=Files.list(stagingDirectory)) {
-                            assertEquals(0,staging.count(),"Failed managed admission must discard its staging tree");
-                        }
-                        else assertFalse(Files.exists(stagingDirectory),
-                                "Failed managed admission must not leave a staging path");
-                        return;
-                    }
                     assertTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
                             "The managed admission identity must contain the exact tested build commit");
                     if(managedSubmitFaultStage!=null) {
@@ -733,6 +676,8 @@ class ServerRuntimeUnifiedRunTest {
                 var wire=captured.get();
                 assertNotNull(wire);
                 assertEquals(List.of("cases.default.C1"),wire.caseIds);
+                assertEquals(data.resolve("jobs").resolve(wire.jobId).resolve("output").toRealPath().toString(),
+                        wire.outputDirectory);
                 assertEquals(approval.sourceDigest(),wire.managedSourceDigest);
                 assertEquals(prepared.plans().sha256(),wire.managedFilePlansSha256);
                 assertEquals(approval.sourceDigest(),wire.expectedExecutionRevisionDigest);
@@ -818,9 +763,6 @@ class ServerRuntimeUnifiedRunTest {
     }
 
     @Test void caseRunScheduleProjectsTopLevelFailFastAndAllowsDisable() throws Exception {
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-                "Scheduled Worker submission requires the supported Linux isolation boundary");
         Path root=Files.createDirectories(temp.resolve("failfast-package"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/SIMPLE"));
