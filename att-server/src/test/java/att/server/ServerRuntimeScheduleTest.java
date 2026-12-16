@@ -67,6 +67,75 @@ class ServerRuntimeScheduleTest {
         }
     }
 
+    @Test void pausedScheduleCanRunOnlyAfterFreshlyReviewedReplacement() throws Exception {
+        for(boolean packageBacked:List.of(false,true)) {
+            ScheduleRaceFixture fixture=scheduleRaceFixture("reviewed-config-replacement-"+packageBacked);
+            try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs)) {
+                runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+                LoadSchedule original;
+                if(packageBacked)original=fixture.createSchedule(runtime,false);
+                else {
+                    Map<String,Object> scenario=Map.of("schemaVersion","att-load/v1.6","workloads",List.of(Map.of(
+                            "id","reviewed","target",Map.of("type","template","id","RACE"),
+                            "load",Map.of("users",1,"duration","1s"))));
+                    var draftRequest=ServerRuntime.JSON.createObjectNode();
+                    draftRequest.put("packageId","p");draftRequest.put("environment","SIT");
+                    draftRequest.set("scenario",ServerRuntime.JSON.valueToTree(scenario));
+                    Map<String,Object> loadDraft=runtime.createAdvancedLoadDraft(draftRequest,"alice");
+                    JsonNode scheduleRequest=ServerRuntime.JSON.readTree("{\"name\":\"Reviewed config replacement\",\"packageId\":\"p\",\"draftId\":\""
+                            +loadDraft.get("draftId")+"\",\"timezone\":\"UTC\",\"cron\":\"0 2 * * *\"}");
+                    original=runtime.createLoadSchedule(scheduleRequest,"alice");
+                }
+
+                runtime.invalidateEffectiveConfiguration("p","SIT");
+                LoadSchedule paused=runtime.loadSchedule(original.id);
+                assertFalse(paused.enabled);
+                assertEquals("configuration-revision-changed",paused.configurationStatus);
+                ServerRuntime.JobConflictException staleTrigger=assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.triggerLoadSchedule(original.id,"alice"));
+                assertEquals("ATT-SCHEDULE-CONFIG-REVIEW-REQUIRED",staleTrigger.code,
+                        "The old snapshot must remain blocked until a reviewed replacement is saved");
+
+                var edit=ServerRuntime.JSON.createObjectNode();
+                edit.put("expectedDefinitionVersion",paused.definitionVersion);
+                if(packageBacked)edit.set("packageEdit",ServerRuntime.JSON.valueToTree(Map.of(
+                        "load",Map.of("duration","2s"))));
+                else edit.set("overrides",ServerRuntime.JSON.valueToTree(Map.of("workloads",List.of(
+                        Map.of("id","reviewed","load",Map.of("duration","2s"))))));
+                Map<String,Object> review=runtime.createScheduleExecutionDraft(original.id,edit,"alice");
+                assertEquals(paused.definitionVersion,((Number)review.get("definitionVersion")).longValue());
+                ServerRuntime.JobConflictException stillStale=assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.triggerLoadSchedule(original.id,"alice"));
+                assertEquals("ATT-SCHEDULE-CONFIG-REVIEW-REQUIRED",stillStale.code);
+
+                JsonNode apply=ServerRuntime.JSON.readTree("{\"draftId\":\""+review.get("draftId")
+                        +"\",\"expectedDefinitionVersion\":"+paused.definitionVersion+",\"confirm\":true}");
+                LoadSchedule replacement=runtime.replaceScheduleExecution(original.id,apply,"alice");
+                assertEquals("alice",replacement.executionPrincipal,"A review must preserve the original execution principal");
+                assertEquals(paused.snapshotVersion+1,replacement.snapshotVersion);
+                assertNull(replacement.configurationStatus,"The approved replacement must clear the stale Config marker");
+                if(packageBacked) {
+                    assertNull(replacement.inlineScenario);
+                    assertEquals("2s",replacement.load.get("duration"));
+                } else {
+                    assertEquals("2s",((Map<?,?>)((Map<?,?>)((List<?>)replacement.inlineScenario.get("workloads")).get(0)).get("load")).get("duration"));
+                }
+                LoadSchedule resumed=runtime.setLoadScheduleEnabled(original.id,true,"alice");
+                assertTrue(resumed.enabled,"A reviewed replacement can resume recurring execution");
+                assertNull(resumed.configurationStatus);
+
+                Map<String,Object> occurrence=runtime.triggerLoadSchedule(original.id,"alice");
+                assertEquals("submitted",occurrence.get("status"),occurrence.toString());
+                String jobId=String.valueOf(occurrence.get("jobId"));
+                ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
+                assertEquals("PASS",runtime.jobRecord(jobId).get("status"),String.valueOf(runtime.resultRecord(jobId)));
+                String spec=runtime.store.executionSpec(jobId).get("spec");
+                assertTrue(spec.contains("2s"),"The admitted occurrence must use the reviewed execution settings");
+                runtime.deleteLoadSchedule(original.id,"alice");
+            }
+        }
+    }
+
     @Test void automaticOccurrenceReloadsConfigReviewAfterClaimForOrdinaryAndChangedPackages() throws Exception {
         for(boolean packageChanged:List.of(false,true)) {
             ScheduleRaceFixture fixture=scheduleRaceFixture("claim-review-"+packageChanged);

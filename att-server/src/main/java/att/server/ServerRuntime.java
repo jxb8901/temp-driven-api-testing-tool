@@ -8325,6 +8325,13 @@ final class ServerRuntime implements AutoCloseable {
             throw new IllegalArgumentException("The proposed execution settings could not be validated. Check the edited fields and package configuration.");
         }
     }
+    private static LoadSchedule scheduleReplacementValidationBase(LoadSchedule source) {
+        LoadSchedule candidate=source.copy();
+        candidate.sourceLeaseId=null;candidate.sourceProvenance=null;candidate.liveSourceProvenance=null;
+        candidate.configuration=null;candidate.configurationStatus=null;
+        return candidate;
+    }
+
     private Map<String,Object> createScheduleExecutionDraftForSource(String id,JsonNode input,String principal,long expected,LoadSchedule source,boolean shared) throws Exception {
         String registryRevision=packageRegistry.snapshot().revision;
         if(source.definitionVersion!=expected)throw new ScheduleConflictException();
@@ -8333,7 +8340,7 @@ final class ServerRuntime implements AutoCloseable {
             if(input.has("overrides"))throw new IllegalArgumentException("Package-backed schedules use packageEdit, not snapshot overrides");
             JsonNode edit=input.get("packageEdit");requireObject(edit,"packageEdit must contain the package scenario settings");
             requireOnlyFields(edit,"scenario","load","environment");
-            LoadSchedule candidate=buildLoadSchedule(edit,source,principal);
+            LoadSchedule candidate=buildLoadSchedule(edit,scheduleReplacementValidationBase(source),principal);
             String revision=candidate.expectedRevisionDigest;
             if(revision==null)throw new IllegalArgumentException("A legacy package-backed schedule must first establish a package revision");
             verifyPackageRevision(source.packageId,candidate.environment,revision);
@@ -8448,11 +8455,12 @@ final class ServerRuntime implements AutoCloseable {
             LoadSchedule prior=store.schedule(id);if(prior==null)throw new NotFoundException();
             if(expected!=review.definitionVersion()||prior.definitionVersion!=review.definitionVersion()||!java.util.Objects.equals(prior.updatedAt,review.updatedAt()))throw new ScheduleConflictException();
             if(review.packageEdit()!=null) {
-                LoadSchedule replacement=buildLoadSchedule(review.packageEdit(),prior,principal);
-                if(replacement.inlineScenario!=null||!review.revision().equals(replacement.expectedRevisionDigest))throw new StaleDraftException();
                 String executionPrincipal=prior.executionPrincipal==null||prior.executionPrincipal.isBlank()?prior.createdBy:prior.executionPrincipal;
-                validateScheduleForActivation(prior,executionPrincipal);
-                replacement.liveSourceProvenance=null;
+                validateScheduleOwnerAndRegistration(prior,executionPrincipal);
+                LoadSchedule replacement=buildLoadSchedule(review.packageEdit(),scheduleReplacementValidationBase(prior),principal);
+                if(replacement.inlineScenario!=null||!review.revision().equals(replacement.expectedRevisionDigest))throw new StaleDraftException();
+                replacement.sourceLeaseId=null;replacement.sourceProvenance=null;
+                replacement.liveSourceProvenance=null;replacement.configurationStatus=null;
                 validateScheduleForActivation(replacement,principal);
                 verifyPackageRevision(review.packageId(),replacement.environment,review.revision());
                 replacement.snapshotVersion=prior.snapshotVersion+1;replacement.updatedAt=clock.instant().toString();replacement.updatedBy=principal;
@@ -8481,8 +8489,8 @@ final class ServerRuntime implements AutoCloseable {
             replacement.expectedRevisionDigest=execution.expectedRevisionDigest;replacement.configuration=execution.configuration;replacement.environment=execution.environment;replacement.config=execution.config;
             replacement.savedScenarioId=null;replacement.savedScenarioRevision=null;replacement.sourceJobId=null;
             String executionPrincipal=prior.executionPrincipal==null||prior.executionPrincipal.isBlank()?prior.createdBy:prior.executionPrincipal;
-            validateScheduleForActivation(prior,executionPrincipal);
-            replacement.liveSourceProvenance=null;
+            validateScheduleOwnerAndRegistration(prior,executionPrincipal);
+            replacement.sourceLeaseId=null;replacement.sourceProvenance=null;replacement.liveSourceProvenance=null;replacement.configurationStatus=null;
             validateScheduleForActivation(replacement,principal);
             replacement.snapshotVersion=prior.snapshotVersion+1;replacement.updatedAt=clock.instant().toString();replacement.updatedBy=principal;
             List<Map<String,Object>> history=new ArrayList<>(prior.snapshotHistory==null?List.of():prior.snapshotHistory);
@@ -8747,29 +8755,35 @@ final class ServerRuntime implements AutoCloseable {
     }
     private void validateScheduleForActivation(LoadSchedule schedule,String principal) throws Exception {LoadSchedule checked=prepareScheduledExecution(schedule,principal);schedule.listSummary=checked.listSummary;}
 
-    /** Returns an execution-only copy. Stored inputs and their original revision remain immutable. */
-    LoadSchedule prepareScheduledExecution(LoadSchedule original,String principal) throws Exception {
-        sourcePublicationBarrier.readLock().lock();
-        try {
-        requireScheduleConfigurationReview(original);
+    /** Preserve the saved owner and registration checks without requiring the superseded snapshot to remain executable. */
+    private Path validateScheduleOwnerAndRegistration(LoadSchedule schedule,String principal) throws Exception {
         if("local".equals(config.authMode)) {
             if(!store.isActiveUser(principal))throw new IllegalArgumentException("Schedule owner is no longer authorized");
-            String automaticPrincipal=original.executionPrincipal==null||original.executionPrincipal.isBlank()?original.createdBy:original.executionPrincipal;
+            String automaticPrincipal=schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()?schedule.createdBy:schedule.executionPrincipal;
             if(!store.isActiveUser(automaticPrincipal))
                 throw new IllegalArgumentException("Schedule owner is no longer authorized");
-            if(original.executionIdentityMigratedFrom==null&&!store.isActiveUser(original.createdBy))
+            if(schedule.executionIdentityMigratedFrom==null&&!store.isActiveUser(schedule.createdBy))
                 throw new IllegalArgumentException("Schedule owner is no longer authorized");
         }
         Path root;
-        try { root=packageRoot(original.packageId); }
+        try { root=packageRoot(schedule.packageId); }
         catch(IllegalArgumentException|IllegalStateException unavailable) {
             throw new IllegalArgumentException("Configured schedule package is no longer available",unavailable);
         }
         if(root==null||!Files.isDirectory(root,java.nio.file.LinkOption.NOFOLLOW_LINKS))throw new IllegalArgumentException("Configured schedule package is no longer available");
         validatePackageRoot(root);
-        Path configuredPackageRoot=packageRegistry.snapshot().packages.get(original.packageId);
-        if(original.packageRootIdentity!=null&&(configuredPackageRoot==null||!original.packageRootIdentity.equals(packageRootIdentity(configuredPackageRoot))))
+        Path configuredPackageRoot=packageRegistry.snapshot().packages.get(schedule.packageId);
+        if(schedule.packageRootIdentity!=null&&(configuredPackageRoot==null||!schedule.packageRootIdentity.equals(packageRootIdentity(configuredPackageRoot))))
             throw new IllegalArgumentException("Schedule package registration changed; review a replacement schedule");
+        return root;
+    }
+
+    /** Returns an execution-only copy. Stored inputs and their original revision remain immutable. */
+    LoadSchedule prepareScheduledExecution(LoadSchedule original,String principal) throws Exception {
+        sourcePublicationBarrier.readLock().lock();
+        try {
+        requireScheduleConfigurationReview(original);
+        Path root=validateScheduleOwnerAndRegistration(original,principal);
         Path approvedConfigPath=approvedScheduleConfigPath(original);
         LoadSchedule execution=original.copy();
         String snapshotValidationRevision=null;
