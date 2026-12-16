@@ -6665,7 +6665,14 @@ final class ServerRuntime implements AutoCloseable {
         if(draft.workerInput.path("nativeCaseDefinitionId").isTextual())request.inspectionAction="native-run-input";
         else if(draft.workerInput.path("nativeSuiteDefinitionIds").isArray())request.inspectionAction="native-suite-input";
         else request.inspectionAction="run-input";
-        return liveApprovalValidation(request,normalizedField,null,draft.preview);
+        Map<String,Object> visiblePreview=draft.preview;
+        if(draft.workerInput.path("nativeSuiteRetry").isObject()) {
+            // Retry lineage is server-derived from the owned completed Job. Native Suite
+            // inspection returns the selected Cases and their source identities, not this metadata.
+            visiblePreview=new LinkedHashMap<>(draft.preview);
+            visiblePreview.remove("retryLineage");visiblePreview.remove("retrySourcePolicy");
+        }
+        return liveApprovalValidation(request,normalizedField,null,visiblePreview);
     }
 
     private static String liveApprovalRequestDigest(WorkerRequest request) throws IOException {
