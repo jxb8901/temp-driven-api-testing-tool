@@ -39,9 +39,7 @@ class PackageResourceInspectionPerformanceBenchmark {
 
         Path runtimeConfig = Files.createDirectories(temp.resolve("runtime-home/config")).resolve("config.yaml");
         writeUtf8(runtimeConfig, "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments:\n  SIT: {}\n  UAT: {}\n"
-                + "testcase: {root: testcase}\ntemplates: {root: templates}\ntools:\n  benchmarkEcho:\n"
-                + "    name: Benchmark Echo\n    description: Resource source benchmark\n    command: [./tools/benchmark.sh]\n"
-                + "    stdoutFormat: text\n    arguments: {}\n");
+                + "testcase: {root: testcase}\ntemplates: {root: templates}\n");
         Path packageRoot = createRepresentativePackage(temp.resolve("large-package"),
                 workbookCount, casesPerWorkbook, templateCount);
         int packageCount=integerProperty("att.server.inspection.benchmark.packages", 3, 1);
@@ -159,7 +157,7 @@ class PackageResourceInspectionPerformanceBenchmark {
 
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("schemaVersion", "att-package-resource-discovery-benchmark/v3");
-        report.put("version", "4.3.0");
+        report.put("version", ServerBuildInfo.PRODUCT);
         report.put("workerStartups", startups.get());
         report.put("telemetry",telemetry);
         report.put("sourceRevision", System.getProperty("att.server.inspection.benchmark.revision", "unknown"));
@@ -231,6 +229,9 @@ class PackageResourceInspectionPerformanceBenchmark {
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates"));
         writeUtf8(root.resolve("tools/benchmark.sh"), "#!/bin/sh\nprintf '%s\\n' benchmark\n");
+        writeUtf8(root.resolve("tools/benchmarkEcho.yaml"), "schemaVersion: att-tool/v1\nid: benchmarkEcho\n"
+                + "name: Benchmark Echo\ndescription: Resource source benchmark\n"
+                + "command: [./tools/benchmark.sh]\nstdoutFormat: text\narguments: {}\n");
         for (int i = 0; i < templateCount; i++) {
             String name = String.format(java.util.Locale.ROOT, "TARGET_%03d", i);
             Path descriptor = Files.createDirectories(root.resolve("templates").resolve(name)).resolve("template.yaml");
