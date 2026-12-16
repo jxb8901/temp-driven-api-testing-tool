@@ -391,6 +391,63 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void explorerRunDraftValidatesAndExecutesGroupedPackageToolFromFlowAndStandalone() throws Exception {
+        Fixture fixture=fixture();
+        Path group=Files.createDirectories(fixture.root.resolve("tools/fppdb"));
+        Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: fppdb\n"
+                +"name: Synthetic FPP database tools\ndescription: Controlled Package Tool registry fixture\ntools: [getAcDate.yaml]\n");
+        Files.writeString(group.resolve("getAcDate.yaml"),"schemaVersion: att-tool/v1\nid: getAcDate\n"
+                +"name: Synthetic account date\ndescription: Side-effect-free Package Tool fixture\n"
+                +"call: \"#{upper(value='SYNTHETIC_DATE')}\"\narguments: {}\n");
+        Path flow=Files.createDirectories(fixture.root.resolve("templates/flows/fppdb")).resolve("flow.yaml");
+        Files.writeString(flow,"schemaVersion: att-flow/v3.6\nid: fppdb.normal.v1\nname: Synthetic Package Tool Flow\n"
+                +"description: Explorer Run Draft dependency fixture\nactions:\n"
+                +"  query:\n    type: tool\n    call: \"#{fppdb.getAcDate()}\"\n");
+        Path missingFlow=Files.createDirectories(fixture.root.resolve("templates/flows/missing-tool")).resolve("flow.yaml");
+        Files.writeString(missingFlow,"schemaVersion: att-flow/v3.6\nid: missing.package.tool.v1\nname: Missing Tool Flow\n"
+                +"description: Negative selected dependency fixture\nactions:\n"
+                +"  query:\n    type: tool\n    call: \"#{fppdb.missing()}\"\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            String flowJobId=null;
+            for(String targetType:List.of("tool","flow")) {
+                String targetId="tool".equals(targetType)?"fppdb.getAcDate":"fppdb.normal.v1";
+                Map<String,Object> draft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                        "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                        "target",Map.of("type",targetType,"id",targetId),"input",Map.of(),"options",Map.of("debug",false))),"alice");
+                @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+                assertNotNull(approval,"Explorer Validate must return the scoped source approval for "+targetType);
+                assertEquals("validated",approval.get("status"),approval.toString());
+                Map<String,Object> accepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                        "packageId","p","draftId",draft.get("draftId"))),"alice","alice");
+                String jobId=String.valueOf(accepted.get("jobId"));
+                await(runtime,jobId);
+                assertEquals("PASS",runtime.jobRecord(jobId).get("status"),
+                        "The same validated Package Tool must execute when target="+targetType+": "+runtime.resultRecord(jobId));
+                if("flow".equals(targetType)) flowJobId=jobId;
+            }
+            assertNotNull(flowJobId);
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+flowJobId);
+            assertNotNull(snapshot,"The Flow execution must retain its accepted source closure");
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/templates/flows/fppdb/flow.yaml"));
+                assertNotNull(archive.getEntry("package/tools/fppdb/tool-group.yaml"));
+                assertNotNull(archive.getEntry("package/tools/fppdb/getAcDate.yaml"));
+            }
+            List<String> jobsBeforeMissingTool=runtime.store.jobIds(20);
+            ServerRuntime.DraftValidationException missing=assertThrows(ServerRuntime.DraftValidationException.class,
+                    ()->runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                            "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                            "target",Map.of("type","flow","id","missing.package.tool.v1"),"input",Map.of(),
+                            "options",Map.of("debug",false))),"alice"));
+            assertTrue(missing.diagnostics.toString().contains("fppdb.missing"),missing.diagnostics.toString());
+            assertEquals(jobsBeforeMissingTool,runtime.store.jobIds(20),
+                    "An unresolved selected Package Tool must be rejected before Job admission");
+        }
+    }
+
     @Test void scheduledDebugIgnoresUnrelatedMissingFileExpression() throws Exception {
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("flows/broken"));
