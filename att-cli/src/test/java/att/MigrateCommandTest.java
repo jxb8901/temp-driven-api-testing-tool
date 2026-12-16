@@ -40,7 +40,7 @@ class MigrateCommandTest {
                     "--package", "cli_migrate", "--output", output.toString(), "--format", "json"}));
             assertEquals(0, write.exitCode, write.stdout + write.stderr);
             assertTrue(Files.isRegularFile(output.resolve("testcase/simple/testcase.yaml")));
-            assertTrue(Files.readString(output.resolve("testcase/simple/testcase.yaml")).contains("sourceWorkbook"));
+            assertTrue(readUtf8(output.resolve("testcase/simple/testcase.yaml")).contains("sourceWorkbook"));
         } finally {
             if (previousHome == null) System.clearProperty("att.home");
             else System.setProperty("att.home", previousHome);
@@ -74,16 +74,14 @@ class MigrateCommandTest {
         Files.createDirectories(home.resolve("config"));
         Files.createDirectories(pkg.resolve("templates/SIMPLE"));
         Files.createDirectories(pkg.resolve("testcase"));
-        Files.writeString(home.resolve("config/config.yaml"),
+        writeUtf8(home.resolve("config/config.yaml"),
                 "schemaVersion: att-config/v2.13\noutputDirectory: output\nenvironment: SIT\n"
-                        + "templates: {root: templates}\ntestcase: {root: testcase}\n",
-                StandardCharsets.UTF_8);
-        Files.writeString(pkg.resolve("package.yaml"),
-                "schemaVersion: att-package/v1\nmetadata:\n  name: CLI Migrate\n", StandardCharsets.UTF_8);
-        Files.writeString(pkg.resolve("templates/SIMPLE/template.yaml"),
+                        + "templates: {root: templates}\ntestcase: {root: testcase}\n");
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: CLI Migrate\n");
+        writeUtf8(pkg.resolve("templates/SIMPLE/template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: CLI fixture\n"
-                        + "actions:\n  show:\n    type: log\n    message: \"ok\"\n",
-                StandardCharsets.UTF_8);
+                        + "actions:\n  show:\n    type: log\n    message: \"ok\"\n");
         try (XSSFWorkbook workbook = new XSSFWorkbook(); OutputStream out = Files.newOutputStream(pkg.resolve("testcase/simple.xlsx"))) {
             Sheet sheet = workbook.createSheet("Cases");
             Row header = sheet.createRow(0);
@@ -96,11 +94,18 @@ class MigrateCommandTest {
             row.createCell(2).setCellValue("SIMPLE");
             workbook.write(out);
         }
-        Files.writeString(pkg.resolve("testcase/simple.yaml"),
+        writeUtf8(pkg.resolve("testcase/simple.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: simple\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
-                        + "stages:\n  - key: main\n    template: Template\n    required: true\n",
-                StandardCharsets.UTF_8);
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static String readUtf8(Path path) throws Exception {
+        return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+    }
+
+    private static void writeUtf8(Path path, String text) throws Exception {
+        Files.write(path, text.getBytes(StandardCharsets.UTF_8));
     }
 
     private static Captured capture(Action action) throws Exception {

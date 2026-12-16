@@ -46,7 +46,7 @@ class PackageMigratorTest {
             assertFalse(Files.exists(output.resolve("testcase/quick_start.yaml")));
             assertFalse(Files.exists(output.resolve("templates/QUICK_START/template.yaml")));
 
-            String definition = Files.readString(output.resolve("testcase/quickStart/testcase.yaml"));
+            String definition = readUtf8(output.resolve("testcase/quickStart/testcase.yaml"));
             assertTrue(definition.contains("schemaVersion: att-testcase/v1"));
             assertTrue(definition.contains("template: sourceWorkbook"));
             assertTrue(definition.contains("flow: QUICK_START.v1"));
@@ -54,7 +54,7 @@ class PackageMigratorTest {
             assertArrayEquals(sourceBytes, Files.readAllBytes(pkg.resolve("testcase/quick_start.xlsx")),
                     "Source workbook bytes must remain unchanged");
 
-            String flow = Files.readString(output.resolve("flows/QUICK_START/flow.yaml"));
+            String flow = readUtf8(output.resolve("flows/QUICK_START/flow.yaml"));
             assertTrue(flow.contains("schemaVersion: att-flow/v3.6"));
             assertTrue(flow.contains("id: QUICK_START.v1"));
             assertTrue(flow.contains("name: QUICK_START"));
@@ -87,7 +87,7 @@ class PackageMigratorTest {
             System.setProperty("att.home", home.toString());
             MigrationResult result = new PackageMigrator(pkg, config, false, output).migrate();
             assertTrue(result.success(), result.toMap().toString());
-            String flow = Files.readString(output.resolve("flows/DEMO/NESTED/flow.yaml"));
+            String flow = readUtf8(output.resolve("flows/DEMO/NESTED/flow.yaml"));
             assertTrue(flow.contains("name: 中文嵌套示例"));
             assertTrue(flow.contains("use: common.identity.v1"));
             assertTrue(Files.isRegularFile(output.resolve("flows/common/identity/flow.yaml")));
@@ -143,10 +143,10 @@ class PackageMigratorTest {
             assertTrue(first.success());
             assertTrue(second.success());
             assertEquals(first.caseIdMappings(), second.caseIdMappings());
-            assertEquals(Files.readString(out1.resolve("flows/QUICK_START/flow.yaml")),
-                    Files.readString(out2.resolve("flows/QUICK_START/flow.yaml")));
-            assertEquals(Files.readString(out1.resolve("testcase/quickStart/testcase.yaml")),
-                    Files.readString(out2.resolve("testcase/quickStart/testcase.yaml")));
+            assertEquals(readUtf8(out1.resolve("flows/QUICK_START/flow.yaml")),
+                    readUtf8(out2.resolve("flows/QUICK_START/flow.yaml")));
+            assertEquals(readUtf8(out1.resolve("testcase/quickStart/testcase.yaml")),
+                    readUtf8(out2.resolve("testcase/quickStart/testcase.yaml")));
             assertEquals(fingerprint, fingerprint(pkg), "Write migrate must not mutate the source Package");
         } finally {
             restoreHome(previousHome);
@@ -157,7 +157,7 @@ class PackageMigratorTest {
         Path home = temp.resolve("att-home-resolve");
         Path pkg = home.resolve("packages/demo");
         Files.createDirectories(pkg);
-        Files.writeString(pkg.resolve("package.yaml"), "schemaVersion: att-package/v1\n");
+        writeUtf8(pkg.resolve("package.yaml"), "schemaVersion: att-package/v1\n");
         String previousHome = System.getProperty("att.home");
         try {
             System.setProperty("att.home", home.toString());
@@ -174,19 +174,18 @@ class PackageMigratorTest {
 
     private static void writeMinimalConfig(Path home) throws Exception {
         Files.createDirectories(home.resolve("config"));
-        Files.writeString(home.resolve("config/config.yaml"),
+        writeUtf8(home.resolve("config/config.yaml"),
                 "schemaVersion: att-config/v2.13\noutputDirectory: output\nenvironment: SIT\n"
-                        + "templates: {root: templates}\ntestcase: {root: testcase}\n",
-                StandardCharsets.UTF_8);
+                        + "templates: {root: templates}\ntestcase: {root: testcase}\n");
     }
 
     private static void writeGoldenPackage(Path pkg) throws Exception {
         Files.createDirectories(pkg.resolve("templates/QUICK_START"));
         Files.createDirectories(pkg.resolve("flows/common/compose"));
         Files.createDirectories(pkg.resolve("testcase"));
-        Files.writeString(pkg.resolve("package.yaml"),
-                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate Golden\n", StandardCharsets.UTF_8);
-        Files.writeString(pkg.resolve("templates/QUICK_START/template.yaml"),
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate Golden\n");
+        writeUtf8(pkg.resolve("templates/QUICK_START/template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: QUICK_START\n"
                         + "description: Offline migrate golden fixture.\n"
                         + "actions:\n  capture:\n    type: assign\n    name: amount\n"
@@ -194,83 +193,75 @@ class PackageMigratorTest {
                         + "  verify:\n    type: assert\n"
                         + "    assert: \"#{${EXEC.VARS.amount} == ${EXEC.INPUT.expected}}\"\n"
                         + "    expected: \"${EXEC.INPUT.expected}\"\n"
-                        + "    actual: \"${EXEC.VARS.amount}\"\n", StandardCharsets.UTF_8);
-        Files.writeString(pkg.resolve("flows/common/compose/flow.yaml"),
+                        + "    actual: \"${EXEC.VARS.amount}\"\n");
+        writeUtf8(pkg.resolve("flows/common/compose/flow.yaml"),
                 "schemaVersion: att-flow/v3.6\nid: common.compose.v1\nname: Compose\n"
                         + "description: Nested dependency retained by copy.\n"
-                        + "actions:\n  mark:\n    type: assign\n    name: nested\n    expression: \"ok\"\n",
-                StandardCharsets.UTF_8);
+                        + "actions:\n  mark:\n    type: assign\n    name: nested\n    expression: \"ok\"\n");
         writeWorkbook(pkg.resolve("testcase/quick_start.xlsx"), "QuickStart",
                 new String[]{"Case ID", "Tags", "Name", "Amount", "Expected", "Template"},
                 new String[][]{
                         {"QS-1", "smoke", "One", "10", "10", "QUICK_START"},
                         {"QS-2", "smoke", "Two", "20", "20", "QUICK_START"}
                 }, 2);
-        Files.writeString(pkg.resolve("testcase/quick_start.yaml"),
+        writeUtf8(pkg.resolve("testcase/quick_start.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: quickStart\nexcel:\n  sheet: QuickStart\n  headerRows: 2\n"
                         + "  caseId: Case ID\n  tags: Tags\n"
                         + "  dataColumns: name=Name, amount=Amount, expected=Expected\n"
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n    onFailure: stop\n    runWhen: normal\n"
                         + "report:\n  columns:\n    result: Test Result\n    durationMs: Duration(ms)\n"
-                        + "    expectedResult: Expected Result\n    actualResult: Actual Result\n    runTime: Run Time\n",
-                StandardCharsets.UTF_8);
+                        + "    expectedResult: Expected Result\n    actualResult: Actual Result\n    runTime: Run Time\n");
     }
 
     private static void writeUnicodeNestedPackage(Path pkg) throws Exception {
         Files.createDirectories(pkg.resolve("templates/DEMO/NESTED"));
         Files.createDirectories(pkg.resolve("flows/common/identity"));
         Files.createDirectories(pkg.resolve("testcase"));
-        Files.writeString(pkg.resolve("package.yaml"),
-                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate Unicode\n", StandardCharsets.UTF_8);
-        Files.writeString(pkg.resolve("templates/DEMO/NESTED/template.yaml"),
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate Unicode\n");
+        writeUtf8(pkg.resolve("templates/DEMO/NESTED/template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: 中文嵌套示例\n"
                         + "description: Unicode display name with nested Flow.\n"
                         + "actions:\n  nested:\n    type: flow\n    use: common.identity.v1\n"
-                        + "  done:\n    type: log\n    message: \"case=${EXEC.ID}\"\n", StandardCharsets.UTF_8);
-        Files.writeString(pkg.resolve("flows/common/identity/flow.yaml"),
+                        + "  done:\n    type: log\n    message: \"case=${EXEC.ID}\"\n");
+        writeUtf8(pkg.resolve("flows/common/identity/flow.yaml"),
                 "schemaVersion: att-flow/v3.6\nid: common.identity.v1\nname: Identity\n"
                         + "description: Nested dependency.\n"
-                        + "actions:\n  echo:\n    type: assign\n    name: identity\n    expression: \"${EXEC.ID}\"\n",
-                StandardCharsets.UTF_8);
+                        + "actions:\n  echo:\n    type: assign\n    name: identity\n    expression: \"${EXEC.ID}\"\n");
         writeWorkbook(pkg.resolve("testcase/nested.xlsx"), "Cases",
                 new String[]{"ID", "Tags", "Template"},
                 new String[][]{{"N1", "nested", "中文嵌套示例"}}, 1);
-        Files.writeString(pkg.resolve("testcase/nested.yaml"),
+        writeUtf8(pkg.resolve("testcase/nested.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: nested\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
-                        + "stages:\n  - key: main\n    template: Template\n    required: true\n",
-                StandardCharsets.UTF_8);
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
     }
 
     private static void writeNegativePackage(Path pkg) throws Exception {
         Files.createDirectories(pkg.resolve("templates/A"));
         Files.createDirectories(pkg.resolve("templates/B"));
         Files.createDirectories(pkg.resolve("testcase"));
-        Files.writeString(pkg.resolve("package.yaml"),
-                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate Negative\n", StandardCharsets.UTF_8);
-        Files.writeString(pkg.resolve("templates/A/template.yaml"),
-                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\nactions:\n  log:\n    type: log\n    message: a\n",
-                StandardCharsets.UTF_8);
-        Files.writeString(pkg.resolve("templates/B/template.yaml"),
-                "schemaVersion: att-template/v3.6\nname: B\ndescription: B\nactions:\n  log:\n    type: log\n    message: b\n",
-                StandardCharsets.UTF_8);
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Migrate Negative\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: A\nactions:\n  log:\n    type: log\n    message: a\n");
+        writeUtf8(pkg.resolve("templates/B/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: B\ndescription: B\nactions:\n  log:\n    type: log\n    message: b\n");
         writeWorkbook(pkg.resolve("testcase/multi.xlsx"), "Cases",
                 new String[]{"ID", "Tags", "Stage1", "Stage2"},
                 new String[][]{{"M1", "multi", "A", "B"}}, 1);
-        Files.writeString(pkg.resolve("testcase/multi.yaml"),
+        writeUtf8(pkg.resolve("testcase/multi.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: multi\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
                         + "stages:\n  - key: one\n    template: Stage1\n    required: true\n"
-                        + "  - key: two\n    template: Stage2\n    required: true\n",
-                StandardCharsets.UTF_8);
+                        + "  - key: two\n    template: Stage2\n    required: true\n");
         writeWorkbook(pkg.resolve("testcase/mixed.xlsx"), "Cases",
                 new String[]{"ID", "Tags", "Template"},
                 new String[][]{{"X1", "mixed", "A"}, {"X2", "mixed", "B"}}, 1);
-        Files.writeString(pkg.resolve("testcase/mixed.yaml"),
+        writeUtf8(pkg.resolve("testcase/mixed.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: mixed\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
-                        + "stages:\n  - key: main\n    template: Template\n    required: true\n",
-                StandardCharsets.UTF_8);
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
     }
 
     private static void writeWorkbook(Path path, String sheetName, String[] headers, String[][] rows, int headerRows)
@@ -311,6 +302,14 @@ class PackageMigratorTest {
 
     private static String firstKey(Map<String, String> map) {
         return map.keySet().iterator().next();
+    }
+
+    private static String readUtf8(Path path) throws Exception {
+        return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+    }
+
+    private static void writeUtf8(Path path, String text) throws Exception {
+        Files.write(path, text.getBytes(StandardCharsets.UTF_8));
     }
 
     private static void restoreHome(String previousHome) {

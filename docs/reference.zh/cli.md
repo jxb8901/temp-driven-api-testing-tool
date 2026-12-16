@@ -26,6 +26,7 @@ macOS/Linux 使用 `./att.sh`，Windows 使用 `att.bat`。Packaged release 內�
 | 診斷 Tool | `./att.sh debug tool <id>` |
 | 執行 Flow 或 Tool workload | `./att.sh load --debug flow <id> --load-template builtin:single-vu --preview` |
 | 執行已聲明的 Load scenario | `./att.sh load examples/load/closed-smoke.yaml` |
+| 離線遷移單一 Stage 的舊式 Package | `./att.sh migrate --package <id> --dry-run` |
 | 重建已完成 Run 的報表 | `./att.sh report --run-id <id>` |
 | 產生本地文件 | `./att.sh docs` |
 | 封存最近完成的 Run | `./att.sh build` |
@@ -72,6 +73,17 @@ Direct Load workload 以 Flow 或 Tool 為 target。已聲明的 scenario 可包
 
 List 和 preview 不會啟動 traffic。[Load 模式](execution-modes/load.md)說明 pacing、Testdata、evidence、threshold 和 scenario composition。
 
+## 離線遷移舊式 Package（MVP）
+
+將符合條件的單一 Stage Legacy Excel Testcase 與 Template 轉成 Native Flow + Definition。Dry-run 只盤點不寫入；`--output` 寫入新的 Package 根目錄，且不會修改來源。
+
+~~~sh
+./att.sh migrate --package <id> --dry-run
+./att.sh migrate --package <id> --output /tmp/<id>-migrated
+~~~
+
+`--package <id>` 解析為 `ATT_HOME/packages/<id>`。MVP 資格、診斷與限制見[舊式 Package 遷移](../legacy/migration.zh.md)。
+
 ## 執行 Server 命令
 
 本機命令在目前機器執行。加入 `remote` 將支援的操作提交至 ATT Server：
@@ -94,6 +106,7 @@ Options 只適用於支援該 option 的 command。
 | `--config <file>`、`--env <name>` | 選擇共用 Runtime Configuration 和 Environment |
 | `--run-id <id>`、`--debug-id <id>` | 設定 Run 或 Debug output identity |
 | `--output-dir <dir>` | 為支援的本機命令選擇 output root |
+| `--output <dir>` | `migrate` 的目的 Package 根目錄（除非使用 `--dry-run`，否則必填） |
 | `--format human` 或 `--format json` | 選擇 terminal output |
 | `--quiet`、`--verbose` | 控制 progress detail |
 | `--profile` | 寫入支援的 phase timing 和 counters |

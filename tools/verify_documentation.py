@@ -390,8 +390,10 @@ def check_cli_documentation():
     native_case_options = set(("--local", "--resolved-case-id"))
     documented_command_options = set(supported_options)
     documented_command_options.update(native_case_options)
+    # migrate is early-dispatched beside remote and is not part of CliOptions.
+    documented_command_options.update(("--output",))
     public_commands = set(("run", "validate", "snapshot", "docs", "report",
-                           "build", "clean", "version", "debug", "load", "help", "remote"))
+                           "build", "clean", "version", "debug", "load", "help", "remote", "migrate"))
 
     for rel, legacy_rel in (("reference/cli.md", "legacy/cli.md"),
                             ("reference.zh/cli.md", "legacy/cli.zh.md")):
