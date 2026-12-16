@@ -31,6 +31,11 @@ public final class FrameworkRunner {
             if (remoteExit != 0) System.exit(remoteExit);
             return;
         }
+        if (args.length > 0 && "migrate".equals(args[0])) {
+            int migrateExit = MigrateCommand.run(java.util.Arrays.copyOfRange(args, 1, args.length));
+            if (migrateExit != 0) System.exit(migrateExit);
+            return;
+        }
         if (VNextOptions.isVNextRequest(args)) {
             int vNextExit = VNextCommand.run(args);
             if (vNextExit != 0) System.exit(vNextExit);
@@ -397,6 +402,7 @@ public final class FrameworkRunner {
     }
 
     private static void help() {
+        System.out.println("Migrate: ./att.sh migrate --package <id> (--dry-run | --output <dir>) [--config <file>] [--format human|json] [--quiet|--verbose]");
         System.out.println("Debug: ./att.sh debug [template|flow|tool <id>] [--config <file>] [--env <name>] [--debug-id <id>] [--input <debug.yaml>] [--set <input|arg|vars>.<path>=<yaml-value>] [--unsafe-failure-details] [--output-dir <dir>] [--profile] [--format human|json] [--quiet|--verbose]");
         System.out.println("Debug discovery: ./att.sh debug [--format human|json] lists runnable targets and existing sidecars; discovery does not execute targets.");
         System.out.println("Load: ./att.sh load [<scenario.yaml> | --debug template|flow|tool <id>] [--input <debug.yaml>] [--set <input|arg|vars>.<path>=<yaml-value>] [--config <file>] [--env <name>] [--run-id <id>] [--users <n>|--arrival-rate <n/s>] [--duration <duration>] [--max-concurrent <n>] [--format human|json]");
@@ -409,7 +415,7 @@ public final class FrameworkRunner {
         System.out.println("Load output: <output-dir>/load/<runId>/load-summary.json|yaml and report/index.html; exit codes PASS=0, threshold FAIL=1, validation=2, runtime=3");
         System.out.println("Environment profiles: use --env <name> with run, validate, debug, or load; --config selects the common config.");
         System.out.println("Profile output: run/load write runtime diagnostics; debug <type> <id> --profile records startup and Debug phases.");
-        System.out.println(Version.DISPLAY + "\nUsage: ./att.sh <command> [options] (Windows: att.bat)\n\nCommands:\n  run       Validate and execute cases\n  validate  Validate package or selected dependencies\n  snapshot  Generate canonical testcase snapshots\n  debug     Execute one Template, Flow, or Tool\n  load      Execute a closed or fixed-arrival-rate load scenario\n  remote    Submit and manage jobs through ATT Server\n  docs      Generate one self-contained HTML reference\n  report    Regenerate a persisted report\n  build     Archive the latest completed run\n  clean     Delete generated ATT output\n  version   Print version\n  help      Show this help\n\nSelection:\n  --suite <xlsx> | --all | --case <workbookId.groupId.rowCaseId> | --tag <tag>\n  --exclude-tag <tag> --rerun-failed --dry-run --fail-fast --run-id <id> --output-dir <dir>\n  run, debug, and load stream bounded progress by default; --quiet keeps the final summary; --verbose remains accepted\n  run may use --update-snapshot to explicitly refresh changed selected snapshots before validation\n  snapshot defaults to --all when no selector is supplied; --all remains accepted\n  --format human|json --ci-output junit,json [--queue|--allow-parallel-runs] [--profile] --quiet --verbose\n  --parallel remains a deprecated alias for --allow-parallel-runs");
+        System.out.println(Version.DISPLAY + "\nUsage: ./att.sh <command> [options] (Windows: att.bat)\n\nCommands:\n  run       Validate and execute cases\n  validate  Validate package or selected dependencies\n  snapshot  Generate canonical testcase snapshots\n  debug     Execute one Template, Flow, or Tool\n  load      Execute a closed or fixed-arrival-rate load scenario\n  migrate   Offline Legacy→Native Package migration (single-stage MVP)\n  remote    Submit and manage jobs through ATT Server\n  docs      Generate one self-contained HTML reference\n  report    Regenerate a persisted report\n  build     Archive the latest completed run\n  clean     Delete generated ATT output\n  version   Print version\n  help      Show this help\n\nSelection:\n  --suite <xlsx> | --all | --case <workbookId.groupId.rowCaseId> | --tag <tag>\n  --exclude-tag <tag> --rerun-failed --dry-run --fail-fast --run-id <id> --output-dir <dir>\n  run, debug, and load stream bounded progress by default; --quiet keeps the final summary; --verbose remains accepted\n  run may use --update-snapshot to explicitly refresh changed selected snapshots before validation\n  snapshot defaults to --all when no selector is supplied; --all remains accepted\n  --format human|json --ci-output junit,json [--queue|--allow-parallel-runs] [--profile] --quiet --verbose\n  --parallel remains a deprecated alias for --allow-parallel-runs");
     }
 
     private static void printDiagnostics(PackageValidator.ValidationSummary validation, CliOptions options) {
