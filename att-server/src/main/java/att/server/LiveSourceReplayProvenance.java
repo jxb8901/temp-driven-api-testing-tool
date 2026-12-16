@@ -3,9 +3,13 @@ package att.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,22 +72,34 @@ final class LiveSourceReplayProvenance {
             List<String> requestedPackagePaths, List<String> requestedConfigPaths,
             Clock clock, String packageRootIdentity) throws java.io.IOException {
         if (registryContext == null || registryContext.packageId() == null || accepted == null || clock == null)
-            throw new java.io.IOException("Accepted source replay context is unavailable");
+            throw new java.io.IOException("ATT-LIVE-PROVENANCE-CONTEXT-UNAVAILABLE");
         if (accepted.revisions == null || accepted.revisions.packageRegistration == null)
-            throw new java.io.IOException("Accepted source registration identity is unavailable");
-        List<String> requestedPackages = LiveSourceIdentity.validateLogicalPaths(requestedPackagePaths, false);
-        List<String> requestedConfigs = LiveSourceIdentity.validateLogicalPaths(requestedConfigPaths, false);
-        List<String> packagePaths = LiveSourceIdentity.validateLogicalPaths(accepted.packageLogicalPaths, false);
-        List<String> configPaths = LiveSourceIdentity.validateLogicalPaths(accepted.configLogicalPaths, false);
-        if (!requestedPackages.equals(packagePaths) || !requestedConfigs.equals(configPaths)
-                || accepted.packageRoot == null || accepted.configRoot == null || accepted.workerConfigPath == null
-                || accepted.configRelativePath == null || !packagePaths.equals(accepted.packageLogicalPaths)
-                || !configPaths.equals(accepted.configLogicalPaths)
-                || !registryContext.packageId().equals(accepted.revisions.packageRegistration.scopeId)
-                || !registryContext.packageRegistryRevision().equals(accepted.revisions.packageRegistration.revision)
-                || !LiveSourceIdentity.logicalConfigPath(registryContext.globalConfigRoot(),
-                        registryContext.globalConfigPath()).equals(accepted.configRelativePath))
-            throw new java.io.IOException("Accepted source does not match the trusted Package/Config context");
+            throw new java.io.IOException("ATT-LIVE-PROVENANCE-REGISTRATION-UNAVAILABLE");
+        List<String> requestedPackages = canonicalPaths(requestedPackagePaths, "REQUESTED-PACKAGE");
+        List<String> requestedConfigs = canonicalPaths(requestedConfigPaths, "REQUESTED-CONFIG");
+        List<String> packagePaths = canonicalPaths(accepted.packageLogicalPaths, "ACCEPTED-PACKAGE");
+        List<String> configPaths = canonicalPaths(accepted.configLogicalPaths, "ACCEPTED-CONFIG");
+        // Worker discovery order is not part of source identity; compare the validated canonical sets.
+        if (!requestedPackages.equals(packagePaths))
+            throw mismatch("ATT-LIVE-PROVENANCE-PACKAGE-PATHS-MISMATCH",
+                    pathSetIdentity(requestedPackages), pathSetIdentity(packagePaths));
+        if (!requestedConfigs.equals(configPaths))
+            throw mismatch("ATT-LIVE-PROVENANCE-CONFIG-PATHS-MISMATCH",
+                    pathSetIdentity(requestedConfigs), pathSetIdentity(configPaths));
+        if (accepted.packageRoot == null || accepted.configRoot == null || accepted.workerConfigPath == null
+                || accepted.configRelativePath == null)
+            throw new java.io.IOException("ATT-LIVE-PROVENANCE-ACCEPTED-SNAPSHOT-INCOMPLETE");
+        if (!registryContext.packageId().equals(accepted.revisions.packageRegistration.scopeId))
+            throw mismatch("ATT-LIVE-PROVENANCE-PACKAGE-SCOPE-MISMATCH", registryContext.packageId(),
+                    accepted.revisions.packageRegistration.scopeId);
+        if (!registryContext.packageRegistryRevision().equals(accepted.revisions.packageRegistration.revision))
+            throw mismatch("ATT-LIVE-PROVENANCE-REGISTRY-REVISION-MISMATCH",
+                    registryContext.packageRegistryRevision(), accepted.revisions.packageRegistration.revision);
+        String configuredConfigPath = LiveSourceIdentity.logicalConfigPath(registryContext.globalConfigRoot(),
+                registryContext.globalConfigPath());
+        if (!configuredConfigPath.equals(accepted.configRelativePath))
+            throw mismatch("ATT-LIVE-PROVENANCE-GLOBAL-CONFIG-PATH-MISMATCH",
+                    configuredConfigPath, accepted.configRelativePath);
 
         ResolvedLiveSourceContext acceptedContext = new ResolvedLiveSourceContext(registryContext.packageId(),
                 accepted.packageRoot, registryContext.packageRegistryRevision(), registryContext.packageRegistryGeneration(),
@@ -95,6 +111,41 @@ final class LiveSourceReplayProvenance {
                 normalizedDefinition, clock.instant().plusSeconds(60), packagePaths, configPaths, digest, digest);
         LiveSourceIdentity.verifyCaptured(identity, accepted, clock.instant());
         return from(identity, packageRootIdentity);
+    }
+
+    private static List<String> canonicalPaths(List<String> paths, String role) throws java.io.IOException {
+        try { return LiveSourceIdentity.validateLogicalPaths(paths, false); }
+        catch (java.io.IOException invalid) {
+            throw new java.io.IOException("ATT-LIVE-PROVENANCE-" + role + "-PATHS-INVALID");
+        }
+    }
+
+    private static java.io.IOException mismatch(String code, String expected, String actual) {
+        return new java.io.IOException(code + " expected=" + safeIdentity(expected) + " actual=" + safeIdentity(actual));
+    }
+
+    private static String safeIdentity(String value) {
+        if (value == null) return "missing";
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return "length=" + bytes.length + ",sha256=" + HexFormat.of().formatHex(digest.digest(bytes));
+        } catch (NoSuchAlgorithmException unavailable) {
+            return "length=" + bytes.length + ",sha256=unavailable";
+        }
+    }
+
+    private static String pathSetIdentity(List<String> paths) throws java.io.IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (String path : paths) {
+                digest.update(path.getBytes(StandardCharsets.UTF_8));
+                digest.update((byte) '\n');
+            }
+            return "count=" + paths.size() + ",sha256=" + HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new java.io.IOException("ATT-LIVE-PROVENANCE-DIGEST-UNAVAILABLE");
+        }
     }
 
     static LiveSourceReplayProvenance parse(JsonNode node) {
