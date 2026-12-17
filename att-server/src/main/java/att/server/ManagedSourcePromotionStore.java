@@ -1778,9 +1778,10 @@ final class ManagedSourcePromotionStore {
     }
 
     /**
-     * Initialization-only migration for the four known store directories. The parent and
-     * each existing directory must be canonical and owned by the current service account
-     * before an overly broad legacy mode is restricted. Runtime verification remains read-only.
+     * Initialization-only migration for the four known store directories. Each target
+     * directory must be canonical and owned by the current service account before an overly
+     * broad legacy mode is restricted; the containing data directory is not modified.
+     * Runtime verification remains read-only.
      */
     private static void initializeStoreDirectory(Path path, UserPrincipal serviceOwner) throws IOException {
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
