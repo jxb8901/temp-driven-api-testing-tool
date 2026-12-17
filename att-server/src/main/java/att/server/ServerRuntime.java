@@ -8420,8 +8420,6 @@ final class ServerRuntime implements AutoCloseable {
                 timedOut.set(true);
                 kill();
             },config.inspection.timeoutMs,TimeUnit.MILLISECONDS);
-            ProcessStderrRouter activeStderr=stderrRouter;
-            if(activeStderr!=null)activeStderr.beginInspectorRequest(request);
             try {
                 writer.write(workerRequestBytes(request));
                 writer.write('\n');
@@ -8511,7 +8509,7 @@ final class ServerRuntime implements AutoCloseable {
             } finally {
                 watchdog.cancel(false);
                 ProcessStderrRouter stderr=stderrRouter;
-                if(stderr!=null)stderr.flushInspectorTail(request);
+                if(stderr!=null)stderr.flushInspectorProcessTail();
             }
         }
 

@@ -31,6 +31,7 @@ class BoundedProtectedProcessLogTest {
         String input = "ATT-WORKER-DIAG/1 type=protected-failure requestId=req-other jobId=J-OTHER"
                 + " packageId=other environment=UAT stage=worker.failure cause=java.lang.IllegalStateException bytes=0\n"
                 + "ordinary worker startup diagnostic token=visible-canary\n"
+                + "opaqueJobSyntheticMarker\n"
                 + "java.lang.IllegalStateException: token=visible-canary\n"
                 + "\tat att.worker.Runner.run(Runner.java:42)\n"
                 + "Caused by: java.io.IOException: source path /private/tmp/private-package/config/config.yaml\n";
@@ -45,11 +46,13 @@ class BoundedProtectedProcessLogTest {
         assertPrivateDirectory(job.resolve("logs"));
         String content = new String(Files.readAllBytes(stored), StandardCharsets.UTF_8);
         assertTrue(content.contains("requestId=req-synthetic jobId=J-SYNTHETIC pid=123 packageId=synthetic environment=SIT"), content);
-        assertTrue(content.contains("ATT-WORKER-DIAG/1 type=protected-failure stage=worker.failure"), content);
+        assertTrue(content.contains("ATT-WORKER-DIAG/1 type=protected-failure stage=worker.failure"
+                + " cause=java.lang.IllegalStateException bytes=0"), content);
         assertFalse(content.contains("J-OTHER"), "Worker supplied correlation fields cannot change the owning Job");
-        assertTrue(content.contains("exception type=java.lang.IllegalStateException message=omitted"), content);
-        assertTrue(content.contains("stack at att.worker.Runner.run(Runner.java:42)"), content);
-        assertTrue(content.contains("exception type=java.io.IOException message=omitted"), content);
+        assertFalse(content.contains("exception type=java.lang.IllegalStateException"), content);
+        assertFalse(content.contains("stack at att.worker.Runner.run(Runner.java:42)"), content);
+        assertFalse(content.contains("exception type=java.io.IOException"), content);
+        assertFalse(content.contains("opaqueJobSyntheticMarker"), content);
         assertFalse(content.contains("visible-canary"), content);
         assertFalse(content.contains("/private/tmp/private-package"), content);
         assertTrue(log.droppedBytes() > 0, "Unclassifiable input is counted and omitted rather than persisted");

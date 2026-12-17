@@ -27,10 +27,6 @@ final class ProcessStderrRouter implements AutoCloseable {
     private String requestId = "unavailable";
     private String jobId = "unavailable";
     private String environment = "unavailable";
-    private String inspectorRequestId = "unavailable";
-    private String inspectorPackageId = "unavailable";
-    private String inspectorEnvironment = "unavailable";
-    private boolean inspectorRequestActive;
     private BoundedProtectedProcessLog jobLog;
     private volatile IOException failure;
     private volatile boolean closed;
@@ -41,7 +37,7 @@ final class ProcessStderrRouter implements AutoCloseable {
     }
 
     static ProcessStderrRouter inspector(InputStream input, long pid) {
-        return new ProcessStderrRouter(input, "per-line", pid, true);
+        return new ProcessStderrRouter(input, "unavailable", pid, true);
     }
 
     private ProcessStderrRouter(InputStream input, String packageId, long pid, boolean inspector) {
@@ -69,22 +65,10 @@ final class ProcessStderrRouter implements AutoCloseable {
 
     IOException failure() { return failure; }
 
-    synchronized void flushInspectorTail(att.server.api.WorkerRequest request) {
+    synchronized void flushInspectorProcessTail() {
         if (!inspector || closed) return;
         flushStartupLine();
-        publishTail("inspector.request-window.stderr", false, request);
-        inspectorRequestActive = false;
-        inspectorRequestId = "unavailable";
-        inspectorPackageId = "unavailable";
-        inspectorEnvironment = "unavailable";
-    }
-
-    synchronized void beginInspectorRequest(att.server.api.WorkerRequest request) {
-        if (!inspector || closed) return;
-        inspectorRequestId = safeCorrelation(request == null ? null : request.requestId);
-        inspectorPackageId = safeCorrelation(request == null ? null : request.registeredPackageId);
-        inspectorEnvironment = safeCorrelation(request == null ? null : request.environment);
-        inspectorRequestActive = true;
+        publishTail("inspector.process.stderr", false);
     }
 
     @Override public void close() {
@@ -114,7 +98,8 @@ final class ProcessStderrRouter implements AutoCloseable {
             synchronized (this) {
                 if (jobLog == null) {
                     flushStartupLine();
-                    publishTail(assigned ? "worker.stderr-fallback" : inspector ? "inspector.exit" : "prewarm.exit", assigned, null);
+                    publishTail(assigned ? "worker.stderr-fallback"
+                            : inspector ? "inspector.process.exit" : "prewarm.exit", assigned);
                 } else if (line.size() > 0 || droppingLongLine) {
                     deliverJobLine();
                 }
@@ -201,27 +186,21 @@ final class ProcessStderrRouter implements AutoCloseable {
     }
 
     private void publishTail(String stage, boolean jobAssigned) {
-        publishTail(stage, jobAssigned, null);
-    }
-
-    private void publishTail(String stage, boolean jobAssigned, att.server.api.WorkerRequest request) {
         if (tailSize == 0 && startupDroppedBytes == 0) return;
         byte[] retained = new byte[tailSize];
         for (int index = 0; index < tailSize; index++)
             retained[index] = startupTail[(tailStart + index) % startupTail.length];
         String trace = new String(retained, StandardCharsets.UTF_8);
         if (startupDroppedBytes > 0)
-            trace = "[prewarm stderr truncated; " + startupDroppedBytes + " bytes not retained]\n" + trace;
-        String requestCorrelation = inspector && request != null
-                ? safeCorrelation(request.requestId) : jobAssigned ? requestId : "unavailable";
-        String packageCorrelation = inspector && request != null
-                ? safeCorrelation(request.registeredPackageId) : packageId;
-        String environment = inspector && request != null
-                ? safeCorrelation(request.environment) : jobAssigned ? this.environment : "unavailable";
+            trace = "[process stderr omitted; " + startupDroppedBytes + " bytes not retained]\n" + trace;
+        String requestCorrelation = !inspector && jobAssigned ? requestId : "unavailable";
+        String jobCorrelation = !inspector && jobAssigned ? jobId : "unavailable";
+        String packageCorrelation = inspector ? "unavailable" : packageId;
+        String environmentCorrelation = !inspector && jobAssigned ? environment : "unavailable";
         Logger.getLogger(ExecutionWorkerPool.class.getName()).warning(
                 "ATT protected process stderr requestId=" + requestCorrelation
-                        + " jobId=" + (jobAssigned ? jobId : "unavailable") + " pid=" + pid
-                        + " packageId=" + packageCorrelation + " environment=" + environment + " component="
+                        + " jobId=" + jobCorrelation + " pid=" + pid
+                        + " packageId=" + packageCorrelation + " environment=" + environmentCorrelation + " component="
                         + (inspector ? "inspector" : jobAssigned ? "worker" : "prewarm")
                         + " stage=" + stage + "\n" + trace);
         tailStart = 0;
@@ -235,12 +214,10 @@ final class ProcessStderrRouter implements AutoCloseable {
         String correlationPackage;
         String correlationEnvironment;
         synchronized (this) {
-            correlationRequest = inspector ? inspectorRequestActive ? inspectorRequestId : "unavailable"
-                    : jobAssigned ? requestId : "unavailable";
-            correlationJob = jobAssigned ? jobId : "unavailable";
-            correlationPackage = inspector ? inspectorRequestActive ? inspectorPackageId : "unavailable" : packageId;
-            correlationEnvironment = inspector ? inspectorRequestActive ? inspectorEnvironment : "unavailable"
-                    : jobAssigned ? environment : "unavailable";
+            correlationRequest = !inspector && jobAssigned ? requestId : "unavailable";
+            correlationJob = !inspector && jobAssigned ? jobId : "unavailable";
+            correlationPackage = inspector ? "unavailable" : packageId;
+            correlationEnvironment = !inspector && jobAssigned ? environment : "unavailable";
         }
         String protectedTrace = protectedThrowableChain(error);
         Logger.getLogger(ExecutionWorkerPool.class.getName()).warning(
