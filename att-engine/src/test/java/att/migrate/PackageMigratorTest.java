@@ -17,6 +17,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -172,9 +173,10 @@ class PackageMigratorTest {
         }
     }
 
-    @Test void multiSheetSuiteIsBlocked() throws Exception {
+    @Test void multiSheetSuitePlansOneDefinitionPerGroup() throws Exception {
         Path home = temp.resolve("att-home-multisheet");
         Path pkg = home.resolve("packages/migrate_multisheet");
+        Path output = temp.resolve("out-multisheet");
         writeMinimalConfig(home);
         writeMultiSheetPackage(pkg);
         TestSchemas.install(pkg);
@@ -183,10 +185,150 @@ class PackageMigratorTest {
         try {
             System.setProperty("att.home", home.toString());
             MigrationResult dry = new PackageMigrator(pkg, config, true, null).migrate();
-            assertFalse(dry.success(), dry.toMap().toString());
-            assertTrue(dry.resources().stream().anyMatch(item ->
-                    item.status() == MigrationStatus.BLOCKED && item.reason() != null
-                            && item.reason().contains("exactly one Excel sheet group")), dry.toMap().toString());
+            assertTrue(dry.success(), dry.toMap().toString());
+            MigrationResult result = new PackageMigrator(pkg, config, false, output).migrate();
+            assertTrue(result.success(), result.toMap().toString());
+            assertTrue(Files.isRegularFile(output.resolve("testdata/multi_sheet.xlsx")));
+            assertTrue(Files.isRegularFile(output.resolve(MigrateIds.definitionDirectory(
+                    MigrateIds.definitionIdFromWorkbookIdAndGroup("multiSheet", "one"))).resolve("testcase.yaml")));
+            assertTrue(Files.isRegularFile(output.resolve(MigrateIds.definitionDirectory(
+                    MigrateIds.definitionIdFromWorkbookIdAndGroup("multiSheet", "two"))).resolve("testcase.yaml")));
+            assertEquals(2, result.caseIdMappings().size(), result.caseIdMappings().toString());
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void multiSheetYamlOverlaysKeepLegacyInputsAndSourceWorkbookReports() throws Exception {
+        Path home = temp.resolve("att-home-multisheet-overlay");
+        Path pkg = home.resolve("packages/migrate_multisheet_overlay");
+        Path output = temp.resolve("out-multisheet-overlay");
+        writeMinimalConfig(home);
+        writeMultiSheetOverlayPackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        byte[] originalWorkbook = Files.readAllBytes(pkg.resolve("testcase/grouped.xlsx"));
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            FrameworkConfig legacySuite = new att.config.SuiteConfigResolver(pkg, config)
+                    .resolve(pkg.resolve("testcase/grouped.xlsx"));
+            List<att.core.TestCase> legacyCases = new att.excel.ExcelTestSuiteLoader(legacySuite)
+                    .load(pkg.resolve("testcase/grouped.xlsx"));
+            assertEquals("101", legacyCases.get(0).caseData().get("amount"),
+                    "The fixture gives the base Excel input a conflicting value.");
+            assertEquals(Integer.valueOf(7), legacyCases.get(0).stage("main").values().get("amount"),
+                    "Legacy Stage selector YAML must take precedence over the base Excel input.");
+            new att.snapshot.TestcaseSnapshotService().write(pkg.resolve("testcase/grouped.xlsx"), legacySuite, legacyCases);
+            att.core.RunSummary legacy = new att.core.FrameworkEngine(pkg, config).run(
+                    att.core.ExecutionOptionsTestSupport.parse(new String[]{
+                            "run", "--suite", "testcase/grouped.xlsx", "--run-id", "LEGACY-GROUPED-MIGRATE"}));
+            assertEquals(2, legacy.passed() + legacy.failed());
+            assertEquals(2, legacy.passed());
+            assertEquals(0, legacy.failed());
+
+            MigrationResult migrated = new PackageMigrator(pkg, config, false, output).migrate();
+            assertTrue(migrated.success(), migrated.toMap().toString());
+            assertEquals(2, migrated.caseIdMappings().size(), migrated.caseIdMappings().toString());
+            String oneDefinitionId = MigrateIds.definitionIdFromWorkbookIdAndGroup("grouped", "one");
+            String twoDefinitionId = MigrateIds.definitionIdFromWorkbookIdAndGroup("grouped", "two");
+            assertEquals(oneDefinitionId + ".A1",
+                    migrated.caseIdMappings().get("grouped.one.A1"));
+            assertEquals(twoDefinitionId + ".B1",
+                    migrated.caseIdMappings().get("grouped.two.B1"));
+            assertArrayEquals(originalWorkbook, Files.readAllBytes(pkg.resolve("testcase/grouped.xlsx")),
+                    "Migration must preserve the original workbook bytes.");
+
+            FrameworkConfig outputConfig = loadConfig(home, output);
+            Map<String, String> runIdsBySheet = new java.util.LinkedHashMap<String, String>();
+            runIdsBySheet.put("Cases", "NATIVE-GROUPED-ONE");
+            runIdsBySheet.put("Extra", "NATIVE-GROUPED-TWO");
+            for (Map.Entry<String, String> group : runIdsBySheet.entrySet()) {
+                String definitionId = "Cases".equals(group.getKey()) ? oneDefinitionId : twoDefinitionId;
+                Path definition = output.resolve(MigrateIds.definitionDirectory(definitionId)).resolve("testcase.yaml");
+                att.testcase.TestCaseResolutionResult resolution = new att.testcase.TestCaseDefinitionResolver(
+                        SchemaFiles.resolveVersion(output, "att-testcase/v1")).resolve(definition, "grouped", output,
+                        outputConfig.templatesRoot(), new att.testcase.TestCaseDefinitionResolver.Options());
+                assertEquals(1, resolution.selectedCases().size());
+                Map<String, Object> inputs = resolution.selectedCases().get(0).inputs();
+                assertEquals("Cases".equals(group.getKey()) ? Integer.valueOf(7) : Integer.valueOf(9), inputs.get("amount"));
+                if ("Cases".equals(group.getKey())) assertTrue(inputs.get("payload") instanceof Map, String.valueOf(inputs.get("payload")));
+                else assertTrue(inputs.get("payload") instanceof List, String.valueOf(inputs.get("payload")));
+                assertTrue(inputs.containsKey("nullable"));
+                assertNull(inputs.get("nullable"));
+                assertEquals("Cases".equals(group.getKey()) ? "two: # tag" : "ready #2", inputs.get("note"));
+                assertEquals("PASS", inputs.get("ExpectedCtStus"));
+                assertEquals("Cases".equals(group.getKey()) ? Integer.valueOf(5678) : Integer.valueOf(9876),
+                        inputs.get("cinNo"));
+                assertTrue(inputs.get("ExpectedResult") instanceof Map, String.valueOf(inputs.get("ExpectedResult")));
+                assertEquals(Integer.valueOf("Cases".equals(group.getKey()) ? 0 : 1),
+                        ((Map<?, ?>) inputs.get("ExpectedResult")).get("code"));
+                assertEquals(2, resolution.selectedCases().get(0).sourceProvenance().row().intValue());
+                @SuppressWarnings("unchecked")
+                Map<String, Object> flow = (Map<String, Object>) att.config.YamlSupport.load(output.resolve(
+                        MigrateIds.flowDirectoryFromId(MigrateIds.flowIdFromTemplatePath(
+                                "Cases".equals(group.getKey()) ? "A" : "B")))
+                        .resolve("flow.yaml"));
+                @SuppressWarnings("unchecked")
+                Map<String, Object> actions = (Map<String, Object>) flow.get("actions");
+                assertEquals(java.util.Arrays.asList("before", "show", "after"),
+                        new java.util.ArrayList<String>(actions.keySet()), "Flow action order must match the Legacy Template.");
+                att.core.RunSummary nativeRun = new att.core.FrameworkEngine(output, outputConfig)
+                        .runNativeCases(resolution, group.getValue(), null, false, false, null);
+                assertEquals(1, nativeRun.passed());
+                assertEquals(0, nativeRun.failed());
+                Path report = output.resolve("output").resolve(group.getValue())
+                        .resolve("workbooks/native-cases.source-workbook.xlsx");
+                assertTrue(Files.isRegularFile(report), "sourceWorkbook XLSX report must be written for " + group.getKey());
+                @SuppressWarnings("unchecked")
+                Map<String, Object> manifest = (Map<String, Object>) new org.yaml.snakeyaml.Yaml().load(
+                        readUtf8(output.resolve("output").resolve(group.getValue()).resolve("run.yaml")));
+                @SuppressWarnings("unchecked")
+                Map<String, Object> run = (Map<String, Object>) manifest.get("run");
+                @SuppressWarnings("unchecked")
+                Map<String, Object> sourceReport = (Map<String, Object>) run.get("sourceWorkbookReport");
+                assertEquals("written", sourceReport.get("status"));
+                try (java.io.InputStream input = Files.newInputStream(report);
+                     XSSFWorkbook workbook = new XSSFWorkbook(input)) {
+                    Sheet sheet = workbook.getSheet(group.getKey());
+                    assertNotNull(sheet);
+                    assertEquals("A2&\"-calc\"", sheet.getRow(1).getCell(3).getCellFormula());
+                    assertEquals("Cases".equals(group.getKey()) ? "A1" : "B1",
+                            sheet.getRow(1).getCell(0).getStringCellValue());
+                    boolean hasResult = false;
+                    Row header = sheet.getRow(0);
+                    for (int column = 0; column < header.getLastCellNum(); column++) {
+                        if ("Test Result".equals(header.getCell(column) == null ? null : header.getCell(column).getStringCellValue())) {
+                            assertEquals("PASS", sheet.getRow(1).getCell(column).getStringCellValue());
+                            hasResult = true;
+                            break;
+                        }
+                    }
+                    assertTrue(hasResult, "report must keep result on the matching physical row");
+                }
+            }
+            assertArrayEquals(originalWorkbook, Files.readAllBytes(pkg.resolve("testcase/grouped.xlsx")));
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
+    @Test void stageSelectorOverlayMissingForOneCaseBlocksWithoutPublishing() throws Exception {
+        Path home = temp.resolve("att-home-overlay-absent");
+        Path pkg = home.resolve("packages/migrate_overlay_absent");
+        Path output = temp.resolve("out-overlay-absent");
+        writeMinimalConfig(home);
+        writeOverlayAbsencePackage(pkg);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            MigrationResult result = new PackageMigrator(pkg, config, false, output).migrate();
+            assertFalse(result.success(), result.toMap().toString());
+            assertFalse(Files.exists(output), "An overlay that cannot preserve absent input semantics must not publish.");
+            assertTrue(result.resources().stream().anyMatch(item -> item.status() == MigrationStatus.BLOCKED
+                    && item.reason() != null && item.reason().contains("absent")), result.toMap().toString());
         } finally {
             restoreHome(previousHome);
         }
@@ -899,6 +1041,83 @@ class PackageMigratorTest {
                 "schemaVersion: att-sidecar/v2.2\nid: multiSheet\nexcel:\n  sheet: one=Cases, two=Extra\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeMultiSheetOverlayPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("templates/B"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Multi Sheet Overlay Fixture\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: First group fixture\n"
+                        + "actions:\n  before: {type: log, message: before}\n"
+                        + "  show: {type: log, message: \"${EXEC.INPUT.amount}\"}\n"
+                        + "  after: {type: log, message: after}\n");
+        writeUtf8(pkg.resolve("templates/B/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: B\ndescription: Second group fixture\n"
+                        + "actions:\n  before: {type: log, message: before}\n"
+                        + "  show: {type: log, message: \"${EXEC.INPUT.amount}\"}\n"
+                        + "  after: {type: log, message: after}\n");
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             OutputStream output = Files.newOutputStream(pkg.resolve("testcase/grouped.xlsx"))) {
+            Sheet cases = workbook.createSheet("Cases");
+            Sheet extra = workbook.createSheet("Extra");
+            writeOverlaySheet(cases, "A1", "one", 101, "name: A\namount: 7\npayload: {flag: true}\nnullable: null\nnote: \"two: # tag\"\nExpectedCtStus: PASS\ncinNo: 5678\nExpectedResult: {code: 0, fields: [id, state]}");
+            writeOverlaySheet(extra, "B1", "two", 202, "name: B\namount: 9\npayload: [ready, 2]\nnullable: null\nnote: 'ready #2'\nExpectedCtStus: PASS\ncinNo: 9876\nExpectedResult: {code: 1, fields: [case]}");
+            workbook.write(output);
+        }
+        writeUtf8(pkg.resolve("testcase/grouped.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: grouped\nexcel:\n  sheet: one=Cases, two=Extra\n"
+                        + "  headerRows: 1\n  caseId: ID\n  tags: Tags\n"
+                        + "  dataColumns: amount=Base Amount\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeOverlayAbsencePackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Overlay Absence Fixture\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: Overlay absence fixture\n"
+                        + "actions:\n  show:\n    type: log\n    message: \"${EXEC.INPUT.amount}\"\n");
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             OutputStream output = Files.newOutputStream(pkg.resolve("testcase/absence.xlsx"))) {
+            Sheet sheet = workbook.createSheet("Cases");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("ID");
+            header.createCell(1).setCellValue("Tags");
+            header.createCell(2).setCellValue("Template");
+            Row first = sheet.createRow(1);
+            first.createCell(0).setCellValue("A1");
+            first.createCell(1).setCellValue("first");
+            first.createCell(2).setCellValue("name: A\namount: 1");
+            Row second = sheet.createRow(2);
+            second.createCell(0).setCellValue("A2");
+            second.createCell(1).setCellValue("second");
+            second.createCell(2).setCellValue("A");
+            workbook.write(output);
+        }
+        writeUtf8(pkg.resolve("testcase/absence.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: absence\nexcel:\n  sheet: Cases\n"
+                        + "  headerRows: 1\n  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeOverlaySheet(Sheet sheet, String caseId, String tag, int baseAmount, String selector) {
+        Row header = sheet.createRow(0);
+        header.createCell(0).setCellValue("ID");
+        header.createCell(1).setCellValue("Tags");
+        header.createCell(2).setCellValue("Template");
+        header.createCell(3).setCellValue("Calc");
+        header.createCell(4).setCellValue("Base Amount");
+        Row row = sheet.createRow(1);
+        row.createCell(0).setCellValue(caseId);
+        row.createCell(1).setCellValue(tag);
+        row.createCell(2).setCellValue(selector);
+        row.createCell(3).setCellFormula("A2&\"-calc\"");
+        row.createCell(4).setCellValue(baseAmount);
     }
 
     private static void writeNegativePackage(Path pkg) throws Exception {

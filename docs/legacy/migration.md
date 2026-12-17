@@ -6,6 +6,8 @@ The Native Case model and existing Package execution can coexist while a Package
 
 Issue [#511](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/511) ships a Package-scoped offline converter for **single-stage** Legacy Excel Testcases:
 
+Issue [#520](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/520) extends this offline MVP to separate shared runtime configuration from the selected Package, preserve representable Stage selector YAML overlays, and convert multiple configured Excel sheet groups without dropping Cases.
+
 ```sh
 ./att.sh migrate --package <id> --dry-run
 ./att.sh migrate --package <id> --output /tmp/<id>-migrated
@@ -13,7 +15,11 @@ Issue [#511](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/511)
 
 Optional flags: `--format human|json`, `--config`, `--quiet`, `--verbose`.
 
-`--package <id>` resolves `ATT_HOME/packages/<id>`. Dry-run is read-only and still blocks on statically detectable Native Excel / sourceWorkbook incompatibilities (for example numeric Case ID cells or formula-bearing result columns). Writes go only to a nonexistent `--output` directory via a same-parent staged directory move (must not overlap the source). Eligible suites become `att-flow/v3.6` Flows plus `att-testcase/v1` Definitions that keep the original workbook as the Excel Data Source and set:
+`--package <id>` resolves `ATT_HOME/packages/<id>`. The shared runtime Config defaults to `ATT_HOME/config/config.yaml`; `--config` selects another runtime Config. Runtime descriptors remain in the shared Config root while Package resources resolve from the selected Package and, during output validation, from the migrated copy.
+
+Dry-run is read-only and still blocks on statically detectable Native Excel / sourceWorkbook incompatibilities (for example numeric Case ID cells or formula-bearing result columns). A relative `--output` resolves against the directory where the user invoked the launcher, before the launcher changes directory. Its parent must already exist; the destination must not exist or overlap the source Package. The overlap check canonicalizes the parent path, including a symlinked parent. Writes use a same-parent staged directory move. Diagnostics include resolved paths so the user can correct the destination.
+
+Eligible sheet groups become `att-flow/v3.6` Flows plus `att-testcase/v1` Definitions that keep the migrated workbook as the Excel Data Source and set:
 
 ```yaml
 report:
@@ -23,14 +29,14 @@ report:
 
 ### MVP restrictions
 
-- Exactly one Stage; every Case must resolve to the same Template (name/path aliases OK).
-- Exactly one Excel sheet group; multi-sheet sidecars are blocked so Cases cannot be silently dropped by selecting only the first sheet.
+- Exactly one Stage. Within each configured Excel sheet group, every Case must resolve to the same Template (name/path aliases are OK). Each non-empty group becomes its own Native Definition. Multiple groups from one workbook share one copied workbook and receive deterministic group-qualified Definition IDs; a single group retains the existing ID rule. Every configured group must be eligible, so a blocked group prevents partial conversion of that workbook.
 - No LOAD migration, Template Debug migration, multi-stage suites, or mixed per-row Template selection.
-- Stage selector YAML overlays beyond `name`, incompatible Native Case IDs, and Flow ID collisions are blocked with diagnostics (no silent rename/overwrite).
+- Stage selector YAML overlays beyond `name` are evaluated with the Legacy loader's effective input and precedence rules. Representable overlays are materialized as YAML data columns in the migrated workbook copy and mapped through Native `dataColumns`; nested values, scalar types, and explicit null are checked for round-trip parity. The original Package and workbook are not changed. An absent value without an equivalent fallback, an unsupported type, a header collision, or an unsafe workbook layout blocks that group instead of silently changing inputs.
+- Incompatible Native Case IDs, data/report column collisions, and Flow/Definition ID collisions are blocked with diagnostics (no silent rename/overwrite).
 - Destination collisions (testdata workbook basenames, existing Flow/Definition paths, duplicate IDs, case-insensitive path aliases) are rejected before any write.
 - Converted Templates are retained conservatively; LOAD/Template Debug consumers are reported as out of scope rather than deleted.
 - Supported Legacy report column keys are preserved into `package.yaml` `defaults.report.columns` where Native source-workbook reporting allows them; unsupported keys are flagged.
-- Overall migrate success requires eligible conversions with no blocked attempted resources; blocked suites are reported separately and left as Legacy in the output copy when a write proceeds for other eligible suites.
+- Overall migrate success requires eligible conversions with no blocked attempted resources; blocked suites are reported separately and left as Legacy in the output copy when a write proceeds for other eligible suites. The same source workbook is removed from that copy only when all of its configured groups are converted.
 
 ## Use the isolated Package
 

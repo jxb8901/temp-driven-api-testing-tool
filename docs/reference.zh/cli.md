@@ -84,6 +84,8 @@ List 和 preview 不會啟動 traffic。[Load 模式](execution-modes/load.md)�
 
 `--package <id>` 解析為 `ATT_HOME/packages/<id>`。MVP 資格、診斷與限制見[舊式 Package 遷移](../legacy/migration.zh.md)。
 
+`migrate` 會分開解析共用 Runtime Config root 與 Package root。相對 `--output` 以呼叫 launcher 時的目錄解析；目的地 parent 必須存在，目的地必須是新的且不與來源重疊。每個已設定的 sheet group 可各自產生 Definition，並共用一份遷移 workbook 副本；支援的 Stage YAML overlay 只寫入該副本。完整契約與限制見[舊式 Package 遷移](../legacy/migration.zh.md)。
+
 ## 執行 Server 命令
 
 本機命令在目前機器執行。加入 `remote` 將支援的操作提交至 ATT Server：

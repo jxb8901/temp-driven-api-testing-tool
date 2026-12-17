@@ -57,6 +57,24 @@ public final class MigrateIds {
         return sanitized;
     }
 
+    /** Stable Definition identity for one group when a Legacy workbook maps multiple sheets. */
+    public static String definitionIdFromWorkbookIdAndGroup(String workbookId, String groupId) {
+        String base = definitionIdFromWorkbookId(workbookId);
+        String group = sanitizeSegment(groupId);
+        if (group.isEmpty()) group = "group";
+        if (group.length() > 32) group = group.substring(0, 32);
+        String suffix = "." + group + "_" + identityHash(String.valueOf(workbookId) + "\n" + String.valueOf(groupId));
+        int prefixLimit = 126 - suffix.length();
+        if (prefixLimit < 1) throw new IllegalArgumentException("Unable to derive a Definition ID for workbook group: " + groupId);
+        if (base.length() > prefixLimit) base = base.substring(0, prefixLimit);
+        while (base.endsWith(".")) base = base.substring(0, base.length() - 1);
+        if (base.isEmpty()) base = "suite";
+        String candidate = base + suffix;
+        if (!DEFINITION.matcher(candidate).matches() || candidate.length() > 126)
+            throw new IllegalArgumentException("Unable to derive a Definition ID for workbook group: " + groupId);
+        return candidate;
+    }
+
     public static String definitionDirectory(String definitionId) {
         return "testcase/" + definitionId.replace('.', '/');
     }
@@ -95,6 +113,18 @@ public final class MigrateIds {
             byte[] bytes = digest.digest(String.valueOf(value).getBytes(StandardCharsets.UTF_8));
             StringBuilder out = new StringBuilder();
             for (int i = 0; i < 4; i++) out.append(String.format(Locale.ROOT, "%02x", bytes[i]));
+            return out.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException("Unable to hash migration identity", e);
+        }
+    }
+
+    private static String identityHash(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest(String.valueOf(value).getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < 8; i++) out.append(String.format(Locale.ROOT, "%02x", bytes[i]));
             return out.toString();
         } catch (Exception e) {
             throw new IllegalStateException("Unable to hash migration identity", e);

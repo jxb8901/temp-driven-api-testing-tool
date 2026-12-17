@@ -6,6 +6,8 @@ Native Case model 可與既有 Package 執行並存，逐步遷移各個 Package
 
 Issue [#511](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/511) 提供 Package 範圍的離線轉換，適用於**單一 Stage**的舊式 Excel Testcase：
 
+Issue [#520](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/520) 擴充此離線 MVP：Runtime Config 與所選 Package 分開解析、保留可表示的 Stage selector YAML overlay，並轉換多個已設定的 Excel sheet group，不遺漏 Case。
+
 ```sh
 ./att.sh migrate --package <id> --dry-run
 ./att.sh migrate --package <id> --output /tmp/<id>-migrated
@@ -13,7 +15,11 @@ Issue [#511](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/511)
 
 可選參數：`--format human|json`、`--config`、`--quiet`、`--verbose`。
 
-`--package <id>` 解析為 `ATT_HOME/packages/<id>`。Dry-run 只讀，但仍會阻擋可靜態偵測的 Native Excel / sourceWorkbook 不相容（例如數值型 Case ID 儲存格，或結果欄含公式）。實際寫入僅到尚不存在的 `--output`，並以同父目錄的 staged directory move 發佈（不可與來源重疊）。符合條件的 suite 會轉成 `att-flow/v3.6` Flow 與 `att-testcase/v1` Definition，並保留原 workbook 作為 Excel Data Source，且設定：
+`--package <id>` 解析為 `ATT_HOME/packages/<id>`。共用 Runtime Config 預設為 `ATT_HOME/config/config.yaml`；`--config` 可選擇其他 Runtime Config。Runtime descriptor 仍位於共用 Config root；Package resource 則從所選 Package 解析，output 驗證時改從遷移副本解析。
+
+Dry-run 只讀，但仍會阻擋可靜態偵測的 Native Excel / sourceWorkbook 不相容（例如數值型 Case ID 儲存格，或結果欄含公式）。相對 `--output` 以使用者呼叫 launcher 時的目錄解析，早於 launcher 的工作目錄切換。目的地的 parent 必須已存在；目的地必須不存在，且經 canonical parent path 檢查後不可與來源 Package 重疊（包含 symlink parent 的實際位置）。寫入使用同父目錄的 staged directory move。診斷會提供解析後路徑，方便修正目的地。
+
+符合條件的 sheet group 會轉成 `att-flow/v3.6` Flow 與 `att-testcase/v1` Definition，並以遷移副本中的 workbook 作為 Excel Data Source，且設定：
 
 ```yaml
 report:
@@ -23,14 +29,14 @@ report:
 
 ### MVP 限制
 
-- 恰好一個 Stage；所有 Case 必須解析到同一個 Template（允許名稱/路徑別名）。
-- 恰好一個 Excel sheet group；多 sheet sidecar 會被阻擋，避免只選第一個 sheet 而靜默遺失 Cases。
+- 恰好一個 Stage。同一個已設定的 Excel sheet group 內，所有 Case 必須解析到同一個 Template（允許名稱/路徑別名）。每個非空 group 各自產生 Native Definition。相同 workbook 的多個 group 共用一份遷移副本，並取得確定性的 group-qualified Definition ID；單一 group 保留原有 ID 規則。所有已設定 group 都必須符合條件；其中一個受阻時，不會只遷移該 workbook 的部分 group。
 - 不轉換 LOAD、Template Debug、多 Stage，或同一 Definition 內混用不同 Template。
-- Stage selector 超出 `name` 的 YAML overlay、不相容的 Native Case ID、以及 Flow ID 碰撞會被阻擋並給出診斷（不會靜默改名或覆寫）。
+- Stage selector 中超出 `name` 的 YAML overlay，會依 Legacy loader 的有效輸入與優先順序處理。可表示的 overlay 會以 YAML data column 寫入遷移副本，並映射至 Native `dataColumns`；巢狀值、scalar 型別和明確 null 都會檢查 round-trip 等價。原始 Package 和 workbook 不會修改。若某 Case 的值不存在且無等價 fallback、型別不支援、header 衝突或 workbook 版面不安全，該 group 會被阻擋，不會靜默改變輸入。
+- 不相容的 Native Case ID、data/report column 衝突，以及 Flow/Definition ID 碰撞會被阻擋並提供診斷（不會靜默改名或覆寫）。
 - 目的地碰撞（testdata workbook 檔名、既有 Flow/Definition 路徑、重複 ID、大小寫不敏感路徑別名）會在寫入前拒絕。
 - 轉換後仍保守保留 Template；LOAD/Template Debug consumer 以 out-of-scope 診斷回報，不會刪除。
 - 支援的 Legacy report column key 會保留到 `package.yaml` 的 `defaults.report.columns`；不支援的 key 會標示。
-- 整體成功需要有可轉換項且沒有被阻擋的嘗試；被阻擋的 suite 會分開報告。若仍寫出 output，未遷移資源會以舊式形式留在副本中。
+- 整體成功需要有可轉換項且沒有被阻擋的嘗試；被阻擋的 suite 會分開報告。若仍寫出 output，未遷移資源會以舊式形式留在副本中；只有來源 workbook 的所有已設定 group 都完成轉換後，才會從該副本移除原 workbook 和 sidecar。
 
 ## 使用隔離的 Package
 

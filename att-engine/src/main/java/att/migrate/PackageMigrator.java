@@ -7,6 +7,7 @@ import att.config.FrameworkConfig;
 import att.config.FrameworkConfigLoader;
 import att.config.RuntimeConfigPath;
 import att.config.StageConfig;
+import att.config.SheetGroupConfig;
 import att.config.SuiteConfigResolver;
 import att.config.YamlSupport;
 import att.core.IdentifierValidator;
@@ -32,6 +33,8 @@ import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.ss.util.CellRangeAddress;
+import org.yaml.snakeyaml.Yaml;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,6 +52,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -71,12 +75,15 @@ public final class PackageMigrator {
     private static final Pattern LEGACY_INPUT_WORKBOOK = Pattern.compile(
             "EXEC\\.INPUT(?:\\.workbook|\\[\\s*['\"]workbook['\"]\\s*\\])");
     private static final Pattern NATIVE_CASE_ID = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
+    private static final Pattern NATIVE_INPUT_NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_-]{0,127}$");
+    private static final int EXCEL_MAX_CELL_TEXT_LENGTH = 32767;
 
     private final Path packageRoot;
     private final FrameworkConfig global;
     private final boolean dryRun;
     private final Path outputRoot;
     private final Path configPath;
+    private final Path runtimeConfigRoot;
     private final Map<String, String> preservedReportColumns = new LinkedHashMap<String, String>();
     private boolean reportColumnsRequirePackageOverride;
 
@@ -90,6 +97,8 @@ public final class PackageMigrator {
         this.dryRun = dryRun;
         this.outputRoot = outputRoot == null ? null : outputRoot.toAbsolutePath().normalize();
         this.configPath = configPath == null ? null : configPath.toAbsolutePath().normalize();
+        Path effectiveConfig = this.configPath == null ? RuntimeConfigPath.infer(this.packageRoot, global) : this.configPath;
+        this.runtimeConfigRoot = RuntimeConfigPath.root(effectiveConfig).toAbsolutePath().normalize();
     }
 
     public static Path resolvePackageRoot(String packageId) throws Exception {
@@ -117,14 +126,18 @@ public final class PackageMigrator {
         Path source = sourceRoot.toRealPath();
         Path destination = output.toAbsolutePath().normalize();
         if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS))
-            throw new IllegalArgumentException("--output must not already exist; refuse publishing into an existing path");
+            throw new IllegalArgumentException("--output destination must not already exist (resolved destination: "
+                    + destination + "; source Package root: " + source + "); refusing to overwrite");
         Path destinationParent = destination.getParent();
         if (destinationParent == null || !Files.isDirectory(destinationParent))
-            throw new IllegalArgumentException("--output parent directory must exist");
+            throw new IllegalArgumentException("--output parent directory must already exist (resolved parent: "
+                    + destinationParent + "; resolved destination: " + destination
+                    + "; source Package root: " + source + ")");
         Path canonicalParent = destinationParent.toRealPath();
         Path resolvedDestination = canonicalParent.resolve(destination.getFileName()).normalize();
         if (resolvedDestination.startsWith(source) || source.startsWith(resolvedDestination))
-            throw new IllegalArgumentException("--output must not overlap the source Package root");
+            throw new IllegalArgumentException("--output destination " + resolvedDestination
+                    + " must not overlap source Package root " + source);
     }
 
     public MigrationResult migrate() throws Exception {
@@ -269,6 +282,11 @@ public final class PackageMigrator {
         Map<String, Object> details = new LinkedHashMap<String, Object>();
         details.put("workbook", workbookRel);
         details.put("sidecar", sidecarRel);
+        if (Files.isSymbolicLink(workbook)) {
+            reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, null, null,
+                    "Workbook source is a symbolic link; refusing migration", details));
+            return;
+        }
         if (!Files.isRegularFile(sidecar)) {
             reports.add(resource("suite", MigrationStatus.OUT_OF_SCOPE, workbookRel, null, null, null,
                     "Workbook has no att-sidecar companion; not a Legacy Excel Testcase", details));
@@ -291,13 +309,6 @@ public final class PackageMigrator {
                     "MVP migrate requires exactly one Stage; found " + stages.size(), details));
             PlannedSuite blocked = PlannedSuite.blocked(workbook, sidecar, resolved);
             plannedSuites.put(workbookRel, blocked);
-            return;
-        }
-        if (resolved.sheetGroups().size() != 1) {
-            details.put("sheetGroupCount", Integer.valueOf(resolved.sheetGroups().size()));
-            reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
-                    "MVP migrate requires exactly one Excel sheet group; multiple sheets would silently lose Cases", details));
-            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
             return;
         }
         StageConfig stage = stages.get(0);
@@ -329,18 +340,79 @@ public final class PackageMigrator {
             return;
         }
 
+        Map<String, List<TestCase>> casesByGroup = new LinkedHashMap<String, List<TestCase>>();
+        for (att.config.SheetGroupConfig group : resolved.sheetGroups())
+            casesByGroup.put(group.id(), new ArrayList<TestCase>());
+        for (TestCase testCase : cases) {
+            List<TestCase> groupCases = casesByGroup.get(testCase.groupId());
+            if (groupCases == null) {
+                details.put("groupId", testCase.groupId());
+                reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
+                        "Workbook loader returned a Case for an undeclared sheet group; refusing to omit it", details));
+                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
+                return;
+            }
+            groupCases.add(testCase);
+        }
+        Map<String, PlannedSuite> workbookSuites = new LinkedHashMap<String, PlannedSuite>();
+        Map<String, String> workbookMappings = new LinkedHashMap<String, String>();
+        List<MigrationResourceReport> workbookReports = new ArrayList<MigrationResourceReport>();
+        for (att.config.SheetGroupConfig group : resolved.sheetGroups()) {
+            List<TestCase> groupCases = casesByGroup.get(group.id());
+            if (groupCases.isEmpty()) {
+                details.put("groupId", group.id());
+                details.put("sheet", group.sheetName());
+                reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
+                        "Configured sheet group '" + group.id() + "' has no Cases; refusing to omit the group", details));
+                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
+                return;
+            }
+            if (!planSheetGroup(workbook, sidecar, workbookRel, sidecarRel, resolved, group, stage, groupCases,
+                    templates, flows, plannedTemplates, workbookSuites, loadTemplateRefs, workbookReports, workbookMappings,
+                    resolved.sheetGroups().size() > 1, cases.size())) {
+                for (int index = workbookReports.size() - 1; index >= 0; index--) {
+                    MigrationResourceReport report = workbookReports.get(index);
+                    if (report.status() == MigrationStatus.BLOCKED && "suite".equals(report.kind())) {
+                        reports.add(report);
+                        break;
+                    }
+                }
+                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
+                return;
+            }
+        }
+        plannedSuites.putAll(workbookSuites);
+        caseIdMappings.putAll(workbookMappings);
+        reports.addAll(workbookReports);
+    }
+
+    private boolean planSheetGroup(Path workbook, Path sidecar, String workbookRel, String sidecarRel,
+                                   FrameworkConfig resolved, SheetGroupConfig group, StageConfig stage,
+                                   List<TestCase> cases, StageTemplateLoader templates, FlowRegistry flows,
+                                   Map<String, PlannedTemplate> plannedTemplates,
+                                   Map<String, PlannedSuite> plannedSuites, Set<String> loadTemplateRefs,
+                                   List<MigrationResourceReport> reports, Map<String, String> existingCaseMappings,
+                                   boolean multipleGroups, int workbookCaseCount) throws Exception {
+        Map<String, Object> details = new LinkedHashMap<String, Object>();
+        details.put("workbook", workbookRel);
+        details.put("sidecar", sidecarRel);
+        details.put("groupId", group.id());
+        details.put("sheet", group.sheetName());
+        details.put("stageKey", stage.key());
+
         String canonicalTemplate = null;
         String templateSelector = null;
+        Set<String> overlayKeys = new java.util.TreeSet<String>();
+        Set<String> stageColumnKeys = new LinkedHashSet<String>();
+        for (DataColumnConfig column : stage.dataColumns()) stageColumnKeys.add(column.key());
         for (TestCase testCase : cases) {
             StageCaseData stageData = testCase.stage(stage.key());
             if (stageData == null) {
                 details.put("caseId", testCase.caseId());
                 details.put("row", Integer.valueOf(testCase.rowNumber()));
-                details.put("sheet", testCase.sheetName());
                 reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
                         "Required stage selector is missing for Case " + testCase.caseId(), details));
-                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-                return;
+                return false;
             }
             String selector = stageData.templateName();
             String path;
@@ -349,13 +421,11 @@ public final class PackageMigrator {
             } catch (Exception e) {
                 details.put("caseId", testCase.caseId());
                 details.put("row", Integer.valueOf(testCase.rowNumber()));
-                details.put("sheet", testCase.sheetName());
                 details.put("column", stage.template());
                 details.put("selector", selector);
                 reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
                         "Unresolved Template selector '" + selector + "' for Case " + testCase.caseId(), details));
-                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-                return;
+                return false;
             }
             if (canonicalTemplate == null) {
                 canonicalTemplate = path;
@@ -363,42 +433,33 @@ public final class PackageMigrator {
             } else if (!canonicalTemplate.equals(path)) {
                 details.put("caseId", testCase.caseId());
                 details.put("row", Integer.valueOf(testCase.rowNumber()));
-                details.put("sheet", testCase.sheetName());
                 details.put("column", stage.template());
                 details.put("expectedTemplate", canonicalTemplate);
                 details.put("foundTemplate", path);
                 reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
-                        "Mixed Template selection within one Definition is out of MVP scope", details));
-                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-                return;
+                        "Mixed Template selection within one sheet group is out of MVP scope", details));
+                return false;
             }
             for (String key : stageData.values().keySet()) {
-                if ("name".equals(key)) continue;
-                boolean fromStageColumns = false;
-                for (DataColumnConfig column : stage.dataColumns()) {
-                    if (column.key().equals(key)) { fromStageColumns = true; break; }
-                }
-                if (!fromStageColumns) {
+                if ("name".equals(key) || stageColumnKeys.contains(key)) continue;
+                if (!NATIVE_INPUT_NAME.matcher(key).matches()) {
                     details.put("caseId", testCase.caseId());
                     details.put("row", Integer.valueOf(testCase.rowNumber()));
-                    details.put("sheet", testCase.sheetName());
-                    details.put("column", stage.template());
                     details.put("yamlField", key);
                     reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
-                            "Stage selector YAML overlay key '" + key + "' cannot be expressed in Native Excel dataColumns without mutating the workbook", details));
-                    plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-                    return;
+                            "Stage selector overlay key '" + key
+                                    + "' is not a valid Native Excel input key; refusing an unfaithful migration", details));
+                    return false;
                 }
+                overlayKeys.add(key);
             }
             if (!MigrateIds.isNativeLocalCaseId(testCase.rowCaseId())) {
                 details.put("caseId", testCase.caseId());
                 details.put("row", Integer.valueOf(testCase.rowNumber()));
-                details.put("sheet", testCase.sheetName());
                 details.put("rowCaseId", testCase.rowCaseId());
                 reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
                         "Legacy row Case ID is incompatible with Native local Case ID grammar; refusing silent rename", details));
-                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-                return;
+                return false;
             }
         }
 
@@ -407,8 +468,7 @@ public final class PackageMigrator {
             details.put("templatePath", canonicalTemplate);
             reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
                     "Selected Template is not eligible for Flow conversion", details));
-            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-            return;
+            return false;
         }
         if (loadTemplateRefs.contains(plannedTemplate.displayName) || loadTemplateRefs.contains(canonicalTemplate)) {
             details.put("excludedConsumer", "LOAD");
@@ -416,15 +476,29 @@ public final class PackageMigrator {
                     "Suite Template is also a LOAD target; suite can migrate but Template removal is unsafe", details));
         }
 
+        Map<String, String> overlayColumns = new LinkedHashMap<String, String>();
+        for (String key : overlayKeys) overlayColumns.put(key, overlayColumnName(group.id(), key));
         String dataColumnsSpec;
         try {
-            dataColumnsSpec = mergeDataColumns(resolved.dataColumns(), stage.dataColumns());
-        } catch (IllegalArgumentException conflict) {
+            dataColumnsSpec = mergeDataColumns(resolved.dataColumns(), stage.dataColumns(), overlayColumns);
+            for (TestCase testCase : cases) {
+                Map<String, Object> effectiveInputs = expectedNativeInputs(testCase, stage);
+                for (String key : overlayKeys) {
+                    if (!effectiveInputs.containsKey(key)) {
+                        details.put("caseId", testCase.caseId());
+                        details.put("row", Integer.valueOf(testCase.rowNumber()));
+                        details.put("yamlField", key);
+                        throw new IllegalArgumentException("Stage selector overlay key '" + key
+                                + "' is absent for this Case and has no equivalent Native Excel value; refusing to collapse absent and empty inputs");
+                    }
+                    yamlCellText(effectiveInputs.get(key));
+                }
+            }
+        } catch (IllegalArgumentException incompatible) {
             details.put("field", "dataColumns");
             reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
-                    conflict.getMessage(), details));
-            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-            return;
+                    incompatible.getMessage(), details));
+            return false;
         }
 
         List<String> reportWarnings = diagnoseReportColumns(resolved.report().columns());
@@ -437,7 +511,7 @@ public final class PackageMigrator {
         if (cases.size() > 1000) {
             details.put("caseCount", Integer.valueOf(cases.size()));
             reports.add(resource("suite-report", MigrationStatus.OUT_OF_SCOPE, workbookRel, null, resolved.workbookId(), null,
-                    "Source-workbook report supports at most 1000 selected Cases; migrated Definition exceeds that static limit. "
+                    "Source-workbook report supports at most 1000 selected Cases per sheet group; this group has more than 1000. "
                             + "Select <=1000 Cases per report run", details));
         }
 
@@ -449,11 +523,12 @@ public final class PackageMigrator {
                     "Template or reachable Flow references " + legacyOnly
                             + " which Native Excel Definitions do not publish in EXEC.INPUT; refusing silent semantics change",
                     details));
-            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-            return;
+            return false;
         }
 
-        String definitionId = MigrateIds.definitionIdFromWorkbookId(resolved.workbookId());
+        String definitionId = multipleGroups
+                ? MigrateIds.definitionIdFromWorkbookIdAndGroup(resolved.workbookId(), group.id())
+                : MigrateIds.definitionIdFromWorkbookId(resolved.workbookId());
         String definitionDir = MigrateIds.definitionDirectory(definitionId);
         String definitionPath = definitionDir + "/testcase.yaml";
         String dataPath = MigrateIds.workbookDataPath(workbook.getFileName().toString());
@@ -461,6 +536,7 @@ public final class PackageMigrator {
         details.put("templatePath", "templates/" + canonicalTemplate);
         details.put("templateSelector", templateSelector);
         details.put("caseCount", Integer.valueOf(cases.size()));
+        details.put("workbookCaseCount", Integer.valueOf(workbookCaseCount));
 
         Map<String, String> suiteMappings = new LinkedHashMap<String, String>();
         Set<String> qualified = new LinkedHashSet<String>();
@@ -470,35 +546,36 @@ public final class PackageMigrator {
                 details.put("caseId", testCase.caseId());
                 reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
                         "Duplicate Native qualified Case ID would be produced for " + nativeQualified, details));
-                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-                return;
+                return false;
             }
-            if (caseIdMappings.containsKey(testCase.caseId()) && !nativeQualified.equals(caseIdMappings.get(testCase.caseId()))) {
+            if (existingCaseMappings.containsKey(testCase.caseId())
+                    && !nativeQualified.equals(existingCaseMappings.get(testCase.caseId()))) {
                 details.put("caseId", testCase.caseId());
                 reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
                         "Legacy Case ID maps to conflicting Native IDs", details));
-                plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-                return;
+                return false;
             }
             suiteMappings.put(testCase.caseId(), nativeQualified);
         }
 
         try {
-            assertNativeExcelCompatibility(workbook, resolved, details);
-            assertSourceWorkbookReportCompatibility(workbook, resolved, dataColumnsSpec, details);
+            assertNativeExcelCompatibility(workbook, resolved, group, details);
+            assertSourceWorkbookReportCompatibility(workbook, resolved, group, dataColumnsSpec, details);
+            assertOverlayHeadersAvailable(workbook, resolved, group, overlayColumns);
         } catch (IllegalArgumentException incompatible) {
             reports.add(resource("suite", MigrationStatus.BLOCKED, workbookRel, null, resolved.workbookId(), null,
                     incompatible.getMessage(), details));
-            plannedSuites.put(workbookRel, PlannedSuite.blocked(workbook, sidecar, resolved));
-            return;
+            return false;
         }
 
-        PlannedSuite planned = PlannedSuite.ready(workbook, sidecar, resolved, plannedTemplate, definitionId,
-                definitionPath, dataPath, dataColumnsSpec, suiteMappings, cases, resolved.report().columns());
-        plannedSuites.put(workbookRel, planned);
-        caseIdMappings.putAll(suiteMappings);
+        PlannedSuite planned = PlannedSuite.ready(workbook, sidecar, resolved, group, plannedTemplate, definitionId,
+                definitionPath, dataPath, dataColumnsSpec, overlayColumns, suiteMappings, cases,
+                resolved.report().columns());
+        plannedSuites.put(workbookRel + "#" + group.id(), planned);
+        existingCaseMappings.putAll(suiteMappings);
         reports.add(resource("suite", MigrationStatus.READY, workbookRel, definitionPath, resolved.workbookId(), definitionId,
-                "Eligible for Excel+sidecar → Native Definition conversion with sourceWorkbook report", details));
+                "Eligible for Excel+sidecar sheet group → Native Definition conversion with sourceWorkbook report", details));
+        return true;
     }
 
     private void writePackageStaged(Map<String, PlannedTemplate> plannedTemplates, Map<String, PlannedSuite> plannedSuites,
@@ -561,12 +638,79 @@ public final class PackageMigrator {
                     details));
         }
 
+        prepareMigratedWorkbooks(destination, plannedSuites);
+
         for (PlannedSuite suite : plannedSuites.values()) {
             if (suite.blocked) continue;
             convertSuite(destination, suite, reports);
         }
 
         preserveReportColumnsInPackageManifest(destination, reports);
+    }
+
+    private void prepareMigratedWorkbooks(Path destination, Map<String, PlannedSuite> plannedSuites) throws Exception {
+        Map<String, Path> sourceByDataPath = new LinkedHashMap<String, Path>();
+        for (PlannedSuite suite : plannedSuites.values()) {
+            if (suite.blocked) continue;
+            Path source = suite.workbook.toRealPath();
+            Path previous = sourceByDataPath.get(suite.dataPath);
+            if (previous != null) {
+                if (!previous.equals(source))
+                    throw new IllegalArgumentException("Migrated workbook destination '" + suite.dataPath
+                            + "' is claimed by different source workbooks: " + previous + " and " + source);
+                continue;
+            }
+            sourceByDataPath.put(suite.dataPath, source);
+            Path target = destination.resolve(suite.dataPath);
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
+                throw new FileAlreadyExistsException("Migrated workbook destination already exists: " + suite.dataPath);
+            Files.createDirectories(target.getParent());
+            Files.copy(source, target, LinkOption.NOFOLLOW_LINKS);
+        }
+        for (PlannedSuite suite : plannedSuites.values()) {
+            if (suite.blocked || suite.overlayColumns.isEmpty()) continue;
+            materializeOverlayColumns(destination.resolve(suite.dataPath), suite);
+        }
+    }
+
+    private void materializeOverlayColumns(Path workbookPath, PlannedSuite suite) throws Exception {
+        Workbook opened;
+        try (InputStream input = Files.newInputStream(workbookPath)) {
+            opened = WorkbookFactory.create(input);
+        }
+        try (Workbook workbook = opened) {
+            Sheet sheet = workbook.getSheet(suite.group.sheetName());
+            if (sheet == null) throw new IllegalArgumentException("Migrated workbook is missing sheet group '"
+                    + suite.group.id() + "' mapped to sheet '" + suite.group.sheetName() + "'");
+            Row header = sheet.getRow(suite.resolved.headerRows() - 1);
+            if (header == null) header = sheet.createRow(suite.resolved.headerRows() - 1);
+            int firstColumn = 0;
+            for (Row row : sheet) if (row.getLastCellNum() > firstColumn) firstColumn = row.getLastCellNum();
+            if (firstColumn < 0) firstColumn = 0;
+            if (firstColumn + suite.overlayColumns.size() > org.apache.poi.ss.SpreadsheetVersion.EXCEL2007.getMaxColumns())
+                throw new IllegalArgumentException("Cannot materialize Stage selector overlays: appending columns would exceed the XLSX column limit");
+            for (int index = 0; index < suite.overlayColumns.size(); index++) {
+                int column = firstColumn + index;
+                Cell headerCell = header.createCell(column, CellType.STRING);
+                headerCell.setCellValue(new ArrayList<String>(suite.overlayColumns.values()).get(index));
+            }
+            for (TestCase testCase : suite.cases) {
+                int rowIndex = testCase.rowNumber() - 1;
+                Row row = sheet.getRow(rowIndex);
+                if (row == null) row = sheet.createRow(rowIndex);
+                Map<String, Object> inputs = expectedNativeInputs(testCase, suite.resolved.stages().get(0));
+                int index = 0;
+                for (String key : suite.overlayColumns.keySet()) {
+                    if (!inputs.containsKey(key))
+                        throw new IllegalStateException("Overlay key lost its preflight value for Case " + testCase.caseId());
+                    Cell cell = row.createCell(firstColumn + index++, CellType.STRING);
+                    cell.setCellValue(yamlCellText(inputs.get(key)));
+                }
+            }
+            try (java.io.OutputStream output = Files.newOutputStream(workbookPath)) {
+                workbook.write(output);
+            }
+        }
     }
 
     private static void publishStagedPackage(Path staging, Path destination) throws IOException {
@@ -633,15 +777,13 @@ public final class PackageMigrator {
     private void convertSuite(Path destination, PlannedSuite suite, List<MigrationResourceReport> reports)
             throws Exception {
         Path workbookTarget = destination.resolve(suite.dataPath);
-        if (Files.exists(workbookTarget, LinkOption.NOFOLLOW_LINKS))
-            throw new FileAlreadyExistsException("Migrated workbook destination already exists: " + suite.dataPath);
-        Files.createDirectories(workbookTarget.getParent());
-        Files.copy(suite.workbook, workbookTarget);
+        if (!Files.isRegularFile(workbookTarget, LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalStateException("Prepared migrated workbook is missing: " + suite.dataPath);
 
         Map<String, Object> dataSource = new LinkedHashMap<String, Object>();
         dataSource.put("type", "excel");
         dataSource.put("path", suite.dataPath);
-        dataSource.put("sheet", suite.resolved.sheetGroups().get(0).sheetName());
+        dataSource.put("sheet", suite.group.sheetName());
         dataSource.put("headerRows", Integer.valueOf(suite.resolved.headerRows()));
         dataSource.put("caseId", suite.resolved.caseIdColumn());
         dataSource.put("tags", suite.resolved.tagsColumn());
@@ -684,7 +826,7 @@ public final class PackageMigrator {
                                 Path reportedDestination,
                                 boolean disposableValidation) throws Exception {
         Path effectiveConfig = configPath != null ? configPath : RuntimeConfigPath.resolve(null, packageRoot);
-        FrameworkConfig outputConfig = new FrameworkConfigLoader().load(effectiveConfig, destination, destination, null);
+        FrameworkConfig outputConfig = new FrameworkConfigLoader().load(effectiveConfig, runtimeConfigRoot, destination, null);
         assertReportColumnsPreserved(outputConfig);
         FlowRegistry outputFlows = new FlowRegistry(destination, outputConfig, true);
         TestCaseDefinitionResolver resolver = new TestCaseDefinitionResolver(
@@ -749,9 +891,9 @@ public final class PackageMigrator {
      * Statically detect Native Excel Data Source restrictions that Legacy loaders accept
      * (numeric Case ID cells, case-folded collisions, non-path-safe IDs).
      */
-    private static void assertNativeExcelCompatibility(Path workbook, FrameworkConfig resolved,
+    private static void assertNativeExcelCompatibility(Path workbook, FrameworkConfig resolved, SheetGroupConfig group,
                                                        Map<String, Object> details) throws IOException {
-        String sheetName = resolved.sheetGroups().get(0).sheetName();
+        String sheetName = group.sheetName();
         int headerRows = resolved.headerRows();
         String caseIdHeader = resolved.caseIdColumn();
         try (InputStream stream = Files.newInputStream(workbook);
@@ -826,12 +968,12 @@ public final class PackageMigrator {
      * Reserved data headers come from the merged Native dataColumnsSpec (Case + Stage), matching convertSuite.
      */
     private static void assertSourceWorkbookReportCompatibility(Path workbook, FrameworkConfig resolved,
-                                                                String dataColumnsSpec,
+                                                                SheetGroupConfig group, String dataColumnsSpec,
                                                                 Map<String, Object> details) throws IOException {
         Map<String, String> reportColumns = resolved.report() == null ? Collections.<String, String>emptyMap()
                 : resolved.report().columns();
         if (reportColumns == null || reportColumns.isEmpty()) return;
-        String sheetName = resolved.sheetGroups().get(0).sheetName();
+        String sheetName = group.sheetName();
         int headerRows = resolved.headerRows();
         String caseIdHeader = resolved.caseIdColumn();
         List<DataColumnConfig> nativeDataColumns;
@@ -920,6 +1062,119 @@ public final class PackageMigrator {
         return true;
     }
 
+    private static void assertOverlayHeadersAvailable(Path workbookPath, FrameworkConfig resolved, SheetGroupConfig group,
+                                                      Map<String, String> overlayColumns) throws IOException {
+        if (overlayColumns.isEmpty()) return;
+        try (InputStream input = Files.newInputStream(workbookPath);
+             Workbook workbook = WorkbookFactory.create(input)) {
+            Sheet sheet = workbook.getSheet(group.sheetName());
+            if (sheet == null) throw new IllegalArgumentException("Configured Excel sheet does not exist: " + group.sheetName());
+            Map<String, Integer> headers = ExcelHeaderResolver.columns(sheet, resolved.headerRows(), new DataFormatter(Locale.ROOT));
+            for (String header : overlayColumns.values()) {
+                if (headers.containsKey(header))
+                    throw new IllegalArgumentException("Cannot materialize selector overlay column '" + header
+                            + "' on sheet '" + group.sheetName() + "': that header already exists");
+            }
+            int firstColumn = 0;
+            for (Row row : sheet) if (row.getLastCellNum() > firstColumn) firstColumn = row.getLastCellNum();
+            int endColumn = firstColumn + overlayColumns.size();
+            if (endColumn > org.apache.poi.ss.SpreadsheetVersion.EXCEL2007.getMaxColumns())
+                throw new IllegalArgumentException("Cannot materialize selector overlays on sheet '" + group.sheetName()
+                        + "': appended columns would exceed the XLSX column limit");
+            for (int index = 0; index < sheet.getNumMergedRegions(); index++) {
+                CellRangeAddress region = sheet.getMergedRegion(index);
+                boolean intersectsColumns = region.getFirstColumn() < endColumn && region.getLastColumn() >= firstColumn;
+                if (intersectsColumns && region.getLastRow() >= resolved.headerRows() - 1) {
+                    throw new IllegalArgumentException("Cannot append selector overlay columns to sheet '" + group.sheetName()
+                            + "': merged region " + region.formatAsString() + " crosses the appended data columns");
+                }
+            }
+        }
+    }
+
+    private static String overlayColumnName(String groupId, String key) {
+        String group = MigrateIds.sanitizeSegment(groupId);
+        String safeKey = MigrateIds.sanitizeSegment(key);
+        if (group.length() > 20) group = group.substring(0, 20);
+        if (safeKey.length() > 24) safeKey = safeKey.substring(0, 24);
+        if (group.isEmpty()) group = "group";
+        if (safeKey.isEmpty()) safeKey = "value";
+        return "ATT_MIGRATED_OVERLAY_" + group + "_" + safeKey + "_"
+                + MigrateIds.shortHash(String.valueOf(groupId) + "\n" + key);
+    }
+
+    private static String yamlCellText(Object value) {
+        normalizeNativeYamlValue(value, "$", 0, new int[]{0}, new IdentityHashMap<Object, Boolean>());
+        String serialized;
+        try {
+            // Literal "null" is a Legacy blank marker before Native YAML parsing; "~" keeps
+            // the same explicit null value while surviving that shared normalization step.
+            serialized = value == null ? "~" : new Yaml().dump(value).trim();
+        } catch (RuntimeException failure) {
+            throw new IllegalArgumentException("Stage selector overlay contains a value that cannot be materialized safely", failure);
+        }
+        if (serialized.length() > EXCEL_MAX_CELL_TEXT_LENGTH)
+            throw new IllegalArgumentException("Stage selector overlay exceeds the XLSX cell text limit after YAML materialization");
+        Object reparsed;
+        try {
+            reparsed = YamlSupport.parse(serialized);
+        } catch (RuntimeException failure) {
+            throw new IllegalArgumentException("Stage selector overlay could not be safely round-tripped into an XLSX cell", failure);
+        }
+        Object normalized = normalizeNativeYamlValue(reparsed, "$", 0, new int[]{0}, new IdentityHashMap<Object, Boolean>());
+        Object expected = normalizeNativeYamlValue(value, "$", 0, new int[]{0}, new IdentityHashMap<Object, Boolean>());
+        if (!Objects.equals(expected, normalized))
+            throw new IllegalArgumentException("Stage selector overlay YAML materialization would change an input value or type");
+        return serialized;
+    }
+
+    private static Object normalizeNativeYamlValue(Object value, String path, int depth, int[] nodes,
+                                                   IdentityHashMap<Object, Boolean> active) {
+        if (depth > 64 || ++nodes[0] > 100000)
+            throw new IllegalArgumentException("Stage selector overlay exceeds the Native YAML value depth or node limit");
+        if (value == null || value instanceof Boolean || value instanceof Byte || value instanceof Short
+                || value instanceof Integer || value instanceof Long || value instanceof java.math.BigInteger
+                || value instanceof java.math.BigDecimal) return value;
+        if (value instanceof Float) {
+            float number = ((Float) value).floatValue();
+            if (Float.isInfinite(number) || Float.isNaN(number))
+                throw new IllegalArgumentException("Stage selector overlay contains a non-finite number at " + path);
+            return value;
+        }
+        if (value instanceof Double) {
+            double number = ((Double) value).doubleValue();
+            if (Double.isInfinite(number) || Double.isNaN(number))
+                throw new IllegalArgumentException("Stage selector overlay contains a non-finite number at " + path);
+            return value;
+        }
+        if (value instanceof String) return ValueNormalizer.normalize((String) value);
+        if (active.put(value, Boolean.TRUE) != null)
+            throw new IllegalArgumentException("Stage selector overlay contains a recursive YAML alias at " + path);
+        try {
+            if (value instanceof Map<?, ?>) {
+                Map<String, Object> normalized = new LinkedHashMap<String, Object>();
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                    if (!(entry.getKey() instanceof String))
+                        throw new IllegalArgumentException("Stage selector overlay YAML mapping keys must be strings at " + path);
+                    String key = (String) entry.getKey();
+                    normalized.put(key, normalizeNativeYamlValue(entry.getValue(), path + "." + key,
+                            depth + 1, nodes, active));
+                }
+                return normalized;
+            }
+            if (value instanceof Iterable<?>) {
+                List<Object> normalized = new ArrayList<Object>();
+                int index = 0;
+                for (Object item : (Iterable<?>) value)
+                    normalized.add(normalizeNativeYamlValue(item, path + "[" + index++ + "]", depth + 1, nodes, active));
+                return normalized;
+            }
+        } finally {
+            active.remove(value);
+        }
+        throw new IllegalArgumentException("Stage selector overlay contains an unsupported YAML value type at " + path);
+    }
+
     /** Match ExcelHeaderResolver.matchKey without relying on its package-private visibility. */
     private static String headerMatchKey(String value) {
         String normalized = ValueNormalizer.normalize(value);
@@ -980,9 +1235,18 @@ public final class PackageMigrator {
         Set<String> claimedDefinitionIds = new LinkedHashSet<String>();
         Set<String> claimedFlowIds = new LinkedHashSet<String>();
         Map<String, String> existingFolded = indexExistingRelativePaths();
+        Map<String, String> workbookSourcesByDestination = new LinkedHashMap<String, String>();
         for (PlannedSuite suite : plannedSuites.values()) {
             if (suite.blocked) continue;
-            claimPath(claimed, claimedFolded, suite.dataPath, "Migrated workbook destination");
+            String sourceIdentity = suite.workbook.toRealPath().toString();
+            String priorWorkbook = workbookSourcesByDestination.get(suite.dataPath);
+            if (priorWorkbook == null) {
+                claimPath(claimed, claimedFolded, suite.dataPath, "Migrated workbook destination");
+                workbookSourcesByDestination.put(suite.dataPath, sourceIdentity);
+            } else if (!priorWorkbook.equals(sourceIdentity)) {
+                throw new IllegalArgumentException("Migrated workbook destination '" + suite.dataPath
+                        + "' collides across different source workbooks");
+            }
             claimPath(claimed, claimedFolded, suite.definitionPath, "Migrated Definition destination");
             if (!claimedDefinitionIds.add(suite.definitionId.toLowerCase(Locale.ROOT)))
                 throw new IllegalArgumentException("Migrated Definition ID collides with another planned Definition: "
@@ -1249,8 +1513,16 @@ public final class PackageMigrator {
             Map<String, Object> expectedInputs = expectedNativeInputs(legacy, suite.resolved.stages().get(0));
             if (!inputKeysEqual(expectedInputs, nativeCase.inputs()))
                 throw new IllegalStateException("Migrated effective inputs mismatch for " + expectedQualified
-                        + ": key/type parity failed (values omitted)");
+                        + ": expected key/types=" + inputTypeSummary(expectedInputs)
+                        + ", native key/types=" + inputTypeSummary(nativeCase.inputs()) + " (values omitted)");
         }
+    }
+
+    private static Map<String, String> inputTypeSummary(Map<String, Object> values) {
+        Map<String, String> result = new LinkedHashMap<String, String>();
+        for (Map.Entry<String, Object> entry : values.entrySet())
+            result.put(entry.getKey(), entry.getValue() == null ? "null" : entry.getValue().getClass().getSimpleName());
+        return result;
     }
 
     private static boolean inputKeysEqual(Map<String, Object> expected, Map<String, Object> actual) {
@@ -1342,7 +1614,8 @@ public final class PackageMigrator {
         return refs;
     }
 
-    private static String mergeDataColumns(List<DataColumnConfig> caseColumns, List<DataColumnConfig> stageColumns) {
+    private static String mergeDataColumns(List<DataColumnConfig> caseColumns, List<DataColumnConfig> stageColumns,
+                                          Map<String, String> overlayColumns) {
         Map<String, DataColumnConfig> merged = new LinkedHashMap<String, DataColumnConfig>();
         for (DataColumnConfig column : caseColumns) merged.put(column.key(), column);
         for (DataColumnConfig column : stageColumns) {
@@ -1352,6 +1625,8 @@ public final class PackageMigrator {
                         + "' with different column mappings");
             merged.put(column.key(), column);
         }
+        for (Map.Entry<String, String> overlay : overlayColumns.entrySet())
+            merged.put(overlay.getKey(), new DataColumnConfig(overlay.getKey(), overlay.getValue(), true));
         if (merged.isEmpty()) return "";
         StringBuilder spec = new StringBuilder();
         for (DataColumnConfig column : merged.values()) {
@@ -1551,30 +1826,36 @@ public final class PackageMigrator {
         private final Path workbook;
         private final Path sidecar;
         private final FrameworkConfig resolved;
+        private final SheetGroupConfig group;
         private final PlannedTemplate template;
         private final String workbookId;
         private final String definitionId;
         private final String definitionPath;
         private final String dataPath;
         private final String dataColumnsSpec;
+        private final Map<String, String> overlayColumns;
         private final Map<String, String> caseMappings;
         private final List<TestCase> cases;
         private final Map<String, String> reportColumns;
         private final boolean blocked;
 
-        private PlannedSuite(Path workbook, Path sidecar, FrameworkConfig resolved, PlannedTemplate template,
+        private PlannedSuite(Path workbook, Path sidecar, FrameworkConfig resolved, SheetGroupConfig group,
+                             PlannedTemplate template,
                              String definitionId, String definitionPath, String dataPath, String dataColumnsSpec,
-                             Map<String, String> caseMappings, List<TestCase> cases,
+                             Map<String, String> overlayColumns, Map<String, String> caseMappings, List<TestCase> cases,
                              Map<String, String> reportColumns, boolean blocked) {
             this.workbook = workbook;
             this.sidecar = sidecar;
             this.resolved = resolved;
+            this.group = group;
             this.template = template;
             this.workbookId = resolved == null ? null : resolved.workbookId();
             this.definitionId = definitionId;
             this.definitionPath = definitionPath;
             this.dataPath = dataPath;
             this.dataColumnsSpec = dataColumnsSpec;
+            this.overlayColumns = overlayColumns == null ? Collections.<String, String>emptyMap()
+                    : new LinkedHashMap<String, String>(overlayColumns);
             this.caseMappings = caseMappings == null ? Collections.<String, String>emptyMap() : caseMappings;
             this.cases = cases == null ? Collections.<TestCase>emptyList() : cases;
             this.reportColumns = reportColumns == null ? null : new LinkedHashMap<String, String>(reportColumns);
@@ -1582,15 +1863,17 @@ public final class PackageMigrator {
         }
 
         private static PlannedSuite blocked(Path workbook, Path sidecar, FrameworkConfig resolved) {
-            return new PlannedSuite(workbook, sidecar, resolved, null, null, null, null, null, null, null, null, true);
+            return new PlannedSuite(workbook, sidecar, resolved, null, null, null, null, null, null,
+                    null, null, null, null, true);
         }
 
-        private static PlannedSuite ready(Path workbook, Path sidecar, FrameworkConfig resolved, PlannedTemplate template,
+        private static PlannedSuite ready(Path workbook, Path sidecar, FrameworkConfig resolved, SheetGroupConfig group,
+                                          PlannedTemplate template,
                                           String definitionId, String definitionPath, String dataPath, String dataColumnsSpec,
-                                          Map<String, String> caseMappings, List<TestCase> cases,
+                                          Map<String, String> overlayColumns, Map<String, String> caseMappings, List<TestCase> cases,
                                           Map<String, String> reportColumns) {
-            return new PlannedSuite(workbook, sidecar, resolved, template, definitionId, definitionPath, dataPath,
-                    dataColumnsSpec, caseMappings, cases, reportColumns, false);
+            return new PlannedSuite(workbook, sidecar, resolved, group, template, definitionId, definitionPath, dataPath,
+                    dataColumnsSpec, overlayColumns, caseMappings, cases, reportColumns, false);
         }
     }
 }

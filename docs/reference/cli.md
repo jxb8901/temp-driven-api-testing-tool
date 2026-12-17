@@ -84,6 +84,8 @@ Convert eligible single-stage Legacy Excel Testcases and Templates into Native F
 
 `--package <id>` resolves `ATT_HOME/packages/<id>`. See [Legacy Package migration](../legacy/migration.md) for MVP eligibility, diagnostics, and known restrictions.
 
+The migrate command uses the shared runtime Config root separately from the Package root. Relative `--output` paths are resolved from the directory where the launcher was invoked; the output parent must exist and the destination must be new and non-overlapping. Each configured sheet group can produce a separate Definition over one copied workbook, and supported Stage YAML overlays are written only into that copy. See [Legacy Package migration](../legacy/migration.md) for the full contract and restrictions.
+
 ## Run a Server command
 
 Local commands execute on the current machine. Add `remote` to submit supported operations to ATT Server:
