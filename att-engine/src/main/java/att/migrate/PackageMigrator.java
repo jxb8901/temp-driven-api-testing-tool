@@ -76,6 +76,8 @@ public final class PackageMigrator {
             "EXEC\\.INPUT(?:\\.workbook|\\[\\s*['\"]workbook['\"]\\s*\\])");
     private static final Pattern NATIVE_CASE_ID = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
     private static final Pattern NATIVE_INPUT_NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_-]{0,127}$");
+    private static final String DYNAMIC_INPUT_PARITY_REASON =
+            "Dynamic Legacy input references cannot be proven equivalent to Native Excel inputs; refusing to migrate this Case";
     private static final int EXCEL_MAX_CELL_TEXT_LENGTH = 32767;
 
     private final Path packageRoot;
@@ -218,6 +220,7 @@ public final class PackageMigrator {
             reportPlanBlocked = true;
         }
         boolean hasBlocked = hasBlockedAttempt(reports, plannedSuites);
+        boolean dynamicInputParityBlocked = hasDynamicInputParityBlock(reports);
 
         if (!dryRun) {
             rejectUnsafeOutput(packageRoot, outputRoot);
@@ -227,6 +230,11 @@ public final class PackageMigrator {
             } else if (collisionBlocked || reportPlanBlocked) {
                 reports.add(resource("package", MigrationStatus.BLOCKED, packageRelative(packageRoot), null,
                         null, null, "Refusing to write because the migration plan is blocked", null));
+            } else if (dynamicInputParityBlocked) {
+                reports.add(resource("package", MigrationStatus.BLOCKED, packageRelative(packageRoot), null,
+                        null, null,
+                        "Refusing partial output because a blocked Legacy dynamic-input suite cannot be retained with proven Package validation",
+                        null));
             } else {
                 writePackageStaged(plannedTemplates, plannedSuites, reports, caseIdMappings);
                 if (hasBlocked) {
@@ -246,7 +254,7 @@ public final class PackageMigrator {
                 markConvertedPreview(reports, "template", "templates/" + template.path, template.flowDir + "/flow.yaml",
                         template.displayName, template.flowId, "Dry-run: would convert Template to Flow");
             }
-            if (hasEligible && !collisionBlocked && !reportPlanBlocked) {
+            if (hasEligible && !collisionBlocked && !reportPlanBlocked && !dynamicInputParityBlocked) {
                 try {
                     validatePlanInDisposableStaging(plannedTemplates, plannedSuites, reports);
                 } catch (Exception validationFailure) {
@@ -268,6 +276,12 @@ public final class PackageMigrator {
                 return true;
         }
         for (PlannedSuite suite : plannedSuites.values()) if (suite.blocked) return true;
+        return false;
+    }
+
+    private static boolean hasDynamicInputParityBlock(List<MigrationResourceReport> reports) {
+        for (MigrationResourceReport report : reports)
+            if (DYNAMIC_INPUT_PARITY_REASON.equals(report.reason())) return true;
         return false;
     }
 
@@ -483,6 +497,13 @@ public final class PackageMigrator {
             dataColumnsSpec = mergeDataColumns(resolved.dataColumns(), stage.dataColumns(), overlayColumns);
             for (TestCase testCase : cases) {
                 Map<String, Object> effectiveInputs = expectedNativeInputs(testCase, stage);
+                String dynamicInputKey = firstDynamicInputKey(effectiveInputs);
+                if (dynamicInputKey != null) {
+                    details.put("caseId", testCase.caseId());
+                    details.put("row", Integer.valueOf(testCase.rowNumber()));
+                    details.put("inputKey", dynamicInputKey);
+                    throw new IllegalArgumentException(DYNAMIC_INPUT_PARITY_REASON);
+                }
                 for (String key : overlayKeys) {
                     if (!effectiveInputs.containsKey(key)) {
                         details.put("caseId", testCase.caseId());
@@ -1548,6 +1569,33 @@ public final class PackageMigrator {
             }
         }
         return expected;
+    }
+
+    /**
+     * Legacy Run resolves ${Context} and @{testdata} expressions in effective Case and Stage input
+     * mappings before publishing EXEC.INPUT. Native Excel Definitions currently publish the cell
+     * values directly. Do not migrate an input containing either marker unless both paths have a
+     * demonstrably equivalent resolver; callers expose only the top-level input key in diagnostics.
+     */
+    private static String firstDynamicInputKey(Map<String, Object> inputs) {
+        for (Map.Entry<String, Object> entry : inputs.entrySet())
+            if (containsLegacyInputReference(entry.getValue())) return entry.getKey();
+        return null;
+    }
+
+    private static boolean containsLegacyInputReference(Object value) {
+        if (value instanceof String) {
+            String text = (String) value;
+            return text.contains("${") || text.contains("@{");
+        }
+        if (value instanceof Map) {
+            for (Object nested : ((Map<?, ?>) value).values())
+                if (containsLegacyInputReference(nested)) return true;
+        } else if (value instanceof Iterable) {
+            for (Object nested : (Iterable<?>) value)
+                if (containsLegacyInputReference(nested)) return true;
+        }
+        return false;
     }
 
     @SuppressWarnings("unchecked")

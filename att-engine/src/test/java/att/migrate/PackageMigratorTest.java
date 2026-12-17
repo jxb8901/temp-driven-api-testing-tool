@@ -334,6 +334,62 @@ class PackageMigratorTest {
         }
     }
 
+    @Test void legacyResolvedNestedInputIsObservedAndBlocksUnsafePartialMigration() throws Exception {
+        Path home = temp.resolve("att-home-dynamic-overlay");
+        Path pkg = home.resolve("packages/migrate_dynamic_overlay");
+        Path output = temp.resolve("out-dynamic-overlay");
+        writeMinimalConfig(home);
+        writeDynamicOverlayPackage(pkg);
+        TestSchemas.install(home);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        byte[] originalDynamicWorkbook = Files.readAllBytes(pkg.resolve("testcase/dynamic.xlsx"));
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            Path dynamicWorkbook = pkg.resolve("testcase/dynamic.xlsx");
+            FrameworkConfig legacySuiteConfig = new att.config.SuiteConfigResolver(pkg, config).resolve(dynamicWorkbook);
+            new att.snapshot.TestcaseSnapshotService().write(dynamicWorkbook, legacySuiteConfig,
+                    new att.excel.ExcelTestSuiteLoader(legacySuiteConfig).load(dynamicWorkbook));
+            att.core.RunSummary legacy = new att.core.FrameworkEngine(pkg, config).run(
+                    att.core.ExecutionOptionsTestSupport.parse(new String[]{
+                            "run", "--suite", "testcase/dynamic.xlsx", "--run-id", "LEGACY-DYNAMIC-OVERLAY"}));
+            assertEquals(1, legacy.total());
+            assertEquals(1, legacy.passed(), "Legacy Stage input must resolve the nested Case reference before execution.");
+            assertEquals(att.core.ResultStatus.PASS, legacy.results().get(0).validations().get(0).status());
+
+            MigrationResult plan = new PackageMigrator(pkg, config, true, null).migrate();
+            assertFalse(plan.success(), plan.toMap().toString());
+            assertTrue(plan.resources().stream().anyMatch(item -> "suite".equals(item.kind())
+                    && item.status() == MigrationStatus.READY && "testcase/static.xlsx".equals(item.sourcePath())),
+                    "The unrelated static suite remains eligible in the partial migration plan.");
+
+            MigrationResult migrated = new PackageMigrator(pkg, config, false, output).migrate();
+            assertFalse(migrated.success(), migrated.toMap().toString());
+            MigrationResourceReport blocked = migrated.resources().stream()
+                    .filter(item -> "suite".equals(item.kind()) && item.status() == MigrationStatus.BLOCKED
+                            && "testcase/dynamic.xlsx".equals(item.sourcePath()))
+                    .findFirst().orElseThrow(() -> new AssertionError(migrated.toMap().toString()));
+            assertEquals("dynamic.default.dynamicCase", blocked.details().get("caseId"));
+            assertEquals(Integer.valueOf(2), blocked.details().get("row"));
+            assertEquals("payload", blocked.details().get("inputKey"));
+            assertTrue(blocked.reason().contains("cannot be proven equivalent"), blocked.reason());
+            assertFalse(blocked.toMap().toString().contains("SYNTHETIC-RESOLVED-INPUT"),
+                    "Planning diagnostics must not disclose input values.");
+            assertFalse(blocked.toMap().toString().contains("CASE.baseValue"),
+                    "Planning diagnostics must not echo authored dynamic expressions.");
+            assertTrue(migrated.resources().stream().anyMatch(item -> "package".equals(item.kind())
+                    && item.status() == MigrationStatus.BLOCKED
+                    && item.reason().contains("Refusing partial output")), migrated.toMap().toString());
+            assertFalse(Files.exists(output),
+                    "Do not publish a partial Package when retaining a blocked dynamic Legacy suite would bypass complete Package validation.");
+            assertArrayEquals(originalDynamicWorkbook, Files.readAllBytes(pkg.resolve("testcase/dynamic.xlsx")),
+                    "Planning and blocked migration must leave the source workbook unchanged.");
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
     @Test void dryRunBlocksNumericCaseIdWithoutWritingOutput() throws Exception {
         Path home = temp.resolve("att-home-numeric-id");
         Path pkg = home.resolve("packages/migrate_numeric_id");
@@ -1041,6 +1097,47 @@ class PackageMigratorTest {
                 "schemaVersion: att-sidecar/v2.2\nid: multiSheet\nexcel:\n  sheet: one=Cases, two=Extra\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeDynamicOverlayPackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Dynamic Overlay Fixture\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: Dynamic input parity fixture\n"
+                        + "actions:\n  verifyResolvedInput:\n    type: assert\n"
+                        + "    assert: \"${EXEC.INPUT.payload.result} == 'SYNTHETIC-RESOLVED-INPUT'\"\n");
+        writeDynamicOverlayWorkbook(pkg.resolve("testcase/dynamic.xlsx"), "dynamicCase",
+                "name: A\npayload:\n  result: \"${CASE.baseValue}\"\n", true);
+        writeUtf8(pkg.resolve("testcase/dynamic.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: dynamic\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n  dataColumns: baseValue=Base Value\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+        writeDynamicOverlayWorkbook(pkg.resolve("testcase/static.xlsx"), "staticCase",
+                "name: A\npayload:\n  result: SYNTHETIC-RESOLVED-INPUT\n", false);
+        writeUtf8(pkg.resolve("testcase/static.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: static\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeDynamicOverlayWorkbook(Path path, String caseId, String selector,
+                                                    boolean includeBaseValue) throws Exception {
+        try (XSSFWorkbook workbook = new XSSFWorkbook(); OutputStream output = Files.newOutputStream(path)) {
+            Sheet sheet = workbook.createSheet("Cases");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("ID");
+            header.createCell(1).setCellValue("Tags");
+            header.createCell(2).setCellValue("Template");
+            if (includeBaseValue) header.createCell(3).setCellValue("Base Value");
+            Row row = sheet.createRow(1);
+            row.createCell(0).setCellValue(caseId);
+            row.createCell(1).setCellValue("synthetic");
+            row.createCell(2).setCellValue(selector);
+            if (includeBaseValue) row.createCell(3).setCellValue("SYNTHETIC-RESOLVED-INPUT");
+            workbook.write(output);
+        }
     }
 
     private static void writeMultiSheetOverlayPackage(Path pkg) throws Exception {

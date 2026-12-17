@@ -31,12 +31,12 @@ report:
 
 - 恰好一個 Stage。同一個已設定的 Excel sheet group 內，所有 Case 必須解析到同一個 Template（允許名稱/路徑別名）。每個非空 group 各自產生 Native Definition。相同 workbook 的多個 group 共用一份遷移副本，並取得確定性的 group-qualified Definition ID；單一 group 保留原有 ID 規則。所有已設定 group 都必須符合條件；其中一個受阻時，不會只遷移該 workbook 的部分 group。
 - 不轉換 LOAD、Template Debug、多 Stage，或同一 Definition 內混用不同 Template。
-- Stage selector 中超出 `name` 的 YAML overlay，會依 Legacy loader 的有效輸入與優先順序處理。可表示的 overlay 會以 YAML data column 寫入遷移副本，並映射至 Native `dataColumns`；巢狀值、scalar 型別和明確 null 都會檢查 round-trip 等價。原始 Package 和 workbook 不會修改。若某 Case 的值不存在且無等價 fallback、型別不支援、header 衝突或 workbook 版面不安全，該 group 會被阻擋，不會靜默改變輸入。
+- Stage selector 中超出 `name` 的 YAML overlay，會依 Legacy loader 的有效輸入與優先順序處理。可表示的 overlay 會以 YAML data column 寫入遷移副本，並映射至 Native `dataColumns`；巢狀值、scalar 型別和明確 null 都會檢查 round-trip 等價。原始 Package 和 workbook 不會修改。若某 Case 的值不存在且無等價 fallback、型別不支援、header 衝突或 workbook 版面不安全，該 group 會被阻擋，不會靜默改變輸入。有效 Case 或 Stage input 若含 Legacy `${Context}` 或 `@{testdata}` reference，也會被阻擋：Legacy 會在 Stage 執行前解析它們，而目前 Native Excel 路徑會直接發布來源儲存格值。診斷只列 Case、Excel 實體列和最上層 input key，不輸出值。
 - 不相容的 Native Case ID、data/report column 衝突，以及 Flow/Definition ID 碰撞會被阻擋並提供診斷（不會靜默改名或覆寫）。
 - 目的地碰撞（testdata workbook 檔名、既有 Flow/Definition 路徑、重複 ID、大小寫不敏感路徑別名）會在寫入前拒絕。
 - 轉換後仍保守保留 Template；LOAD/Template Debug consumer 以 out-of-scope 診斷回報，不會刪除。
 - 支援的 Legacy report column key 會保留到 `package.yaml` 的 `defaults.report.columns`；不支援的 key 會標示。
-- 整體成功需要有可轉換項且沒有被阻擋的嘗試；被阻擋的 suite 會分開報告。若仍寫出 output，未遷移資源會以舊式形式留在副本中；只有來源 workbook 的所有已設定 group 都完成轉換後，才會從該副本移除原 workbook 和 sidecar。
+- 整體成功需要有可轉換項且沒有被阻擋的嘗試；被阻擋的 suite 會分開報告。若被阻擋的 suite 含 Legacy 動態 input reference，因保留該 suite 時無法證明整個 Package 通過驗證，即使其他 suite 可轉換，命令也會拒絕發布部分 output；dry-run 仍會顯示其他可轉換項。只有來源 workbook 的所有已設定 group 都完成轉換後，才會從 output 副本移除原 workbook 和 sidecar。
 
 ## 使用隔離的 Package
 
