@@ -74,3 +74,27 @@ describe('api.validateResource', () => {
     });
   });
 });
+
+
+describe('api.validateLoadCatalogScenario', () => {
+  it('posts the selected resource and Environment in a bounded JSON request', async () => {
+    const response = { validation: 'unverified', validationId: 'V' + '6'.repeat(32),
+      overallStatus: 'PASS', applicability: 'UNVERIFIED', validationStatus: 'COMPLETED',
+      runNow: false, scheduleAvailable: false, diagnostic: 'Current source approval is unavailable.' };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(response), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const actual = await api.validateLoadCatalogScenario('payments', 'load/nested/nightly.yaml', 'UAT',
+      new AbortController().signal);
+    expect(actual).toEqual(response);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit];
+    expect(String(url)).toMatch(/\/api\/v1\/packages\/payments\/load-catalog\/validate$/);
+    expect(new URL(String(url)).search).toBe('');
+    expect(init.method).toBe('POST');
+    expect(init.credentials).toBe('same-origin');
+    expect(new Headers(init.headers).get('Content-Type')).toBe('application/json');
+    expect(JSON.parse(String(init.body))).toEqual({ resourceId: 'load/nested/nightly.yaml', environment: 'UAT' });
+  });
+});

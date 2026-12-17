@@ -3674,8 +3674,18 @@ final class ServerRuntime implements AutoCloseable {
         result.put("applicability",recordView.get("applicability"));result.put("validationStatus",recordView.get("status"));
         result.put("validation",executionReady?"valid":"unverified");result.put("runNow",executionReady);
         result.put("scheduleAvailable",Boolean.FALSE);
-        if(!executionReady)result.put("scheduleReason","The validation result is stale or its current source context could not be verified. Validate again before running or scheduling.");
-        else if(!config.scheduling.enabled) result.put("scheduleReason","Scheduling is disabled by Server policy.");
+        if(!executionReady) {
+            String reason="The validation result is stale or its current source context could not be verified. Validate again before running or scheduling.";
+            result.put("scheduleReason",reason);
+            if("PASS".equals(recordView.get("overallStatus"))) {
+                boolean stale="STALE".equals(recordView.get("applicability"));
+                String code=stale?"ATT-SERVER-VALIDATION-SOURCE-STALE":"ATT-SOURCE-APPROVAL-UNAVAILABLE";
+                String summary=stale
+                        ?"The Package or Environment changed before current-source approval. Validate again before running or scheduling."
+                        :"Current source applicability could not be confirmed. Validate again before running or scheduling.";
+                markLoadCatalogReadinessUnavailable(result,stale?"STALE":"UNVERIFIED",code,summary);
+            }
+        } else if(!config.scheduling.enabled) result.put("scheduleReason","Scheduling is disabled by Server policy.");
         else if(((Boolean)rawSensitive).booleanValue())
             result.put("scheduleReason","This scenario contains sensitive values and cannot be persisted as an immutable Schedule snapshot. Keep those values in protected package defaults.");
         else {
@@ -3687,17 +3697,55 @@ final class ServerRuntime implements AutoCloseable {
                     principal,draft.expiresAt,loadExecutionDefinition(packageId,selected,scenario),
                     catalogLoadClosureRequest(draft),liveApprovalValidation(request,"normalizedScenario",
                             JSON.valueToTree(draft.scenario),validationPreview));
-            try {
-                publishRegistryBoundDraft(draft.id,registry.revision,()->{
-                    expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(draft.id,draft);
-                });
-                result.put("scheduleAvailable",Boolean.TRUE);result.put("draftId",draft.id);result.put("expiresAt",draft.expiresAt.toString());
-                result.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval,true));
-            } catch(DraftCapacityException full) {
-                result.put("scheduleReason","Temporary Schedule draft capacity is full. Retry validation to try again.");
+            Map<String,Object> approvalView=publicLiveSourceApprovalView(draft.liveSourceApproval,true);
+            if(!"validated".equals(approvalView==null?null:approvalView.get("status"))
+                    ||identityFromApproval(draft.liveSourceApproval)==null) {
+                String code="ATT-SOURCE-APPROVAL-UNAVAILABLE";
+                Object rawDiagnostic=approvalView==null?null:approvalView.get("diagnostic");
+                if(rawDiagnostic instanceof Map<?,?> diagnostic&&diagnostic.get("code") instanceof String candidate
+                        &&candidate.matches("[A-Z0-9-]{1,128}"))code=candidate;
+                markLoadCatalogReadinessUnavailable(result,"UNVERIFIED",code,
+                        "Current live-source approval could not be confirmed. Validate again before running or scheduling.");
+            } else {
+                try {
+                    publishRegistryBoundDraft(draft.id,registry.revision,()->{
+                        expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(draft.id,draft);
+                    });
+                    result.put("scheduleAvailable",Boolean.TRUE);result.put("draftId",draft.id);result.put("expiresAt",draft.expiresAt.toString());
+                    result.put("liveSourceApproval",approvalView);
+                } catch(DraftCapacityException full) {
+                    markLoadCatalogReadinessUnavailable(result,"CURRENT","ATT-SERVER-DRAFT-CAPACITY",
+                            "Temporary Schedule draft capacity is full. Retry validation after an existing draft expires.");
+                } catch(StaleDraftException stale) {
+                    markLoadCatalogReadinessUnavailable(result,"STALE","ATT-SERVER-DRAFT-STALE",
+                            "Package registration changed during validation. Validate again before running or scheduling.");
+                } catch(RuntimeException failure) {
+                    synchronized(draftLock) {
+                        catalogLoadDrafts.remove(draft.id);registryBoundDrafts.remove(draft.id);
+                    }
+                    logLiveSourceApprovalUnavailable("publishing LOAD Catalog Schedule draft",failure);
+                    markLoadCatalogReadinessUnavailable(result,"UNVERIFIED","ATT-SERVER-DRAFT-PUBLISH-FAILED",
+                            "Temporary Schedule draft could not be published. Validate again before running or scheduling.");
+                }
             }
         }
         return result;
+    }
+
+    private static void markLoadCatalogReadinessUnavailable(Map<String,Object> result,String applicability,
+            String code,String summary) {
+        String state=Set.of("CURRENT","STALE","UNVERIFIED").contains(applicability)?applicability:"UNVERIFIED";
+        String safeCode=code!=null&&code.matches("[A-Z0-9-]{1,128}")?code:"ATT-SOURCE-APPROVAL-UNAVAILABLE";
+        String safeSummary=summary==null||summary.isBlank()||summary.length()>512
+                ?"Current LOAD execution readiness could not be verified. Validate again before running or scheduling."
+                :summary;
+        result.put("applicability",state);result.put("validation","unverified");
+        result.put("runNow",Boolean.FALSE);result.put("scheduleAvailable",Boolean.FALSE);
+        result.remove("draftId");result.remove("expiresAt");
+        result.put("scheduleReason",safeSummary);result.put("diagnostic",safeSummary);
+        result.put("diagnostics",List.of(Map.of("code",safeCode,"severity","WARN",
+                "field","liveSourceApproval","message",safeSummary)));
+        result.put("liveSourceApproval",unavailableLiveSourceApproval(safeCode,safeSummary));
     }
 
     private String beginLoadCatalogValidation(ValidationPlan plan,String actor,String requestId,String submittedAt,long submittedNanos) throws Exception {

@@ -830,6 +830,48 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
+    @Test void loadCatalogValidationUsesPostWhileGetRemainsReadOnly() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("load-catalog-post-packages"));
+        Path packageRoot=createPackage(packages.resolve("p"));
+        Path template=Files.createDirectories(packageRoot.resolve("templates/SIMPLE")).resolve("template.yaml");
+        Files.writeString(template,"schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Synthetic Catalog smoke target\nactions:\n  ok: {type: log, message: accepted}\n");
+        Path scenario=Files.createDirectories(packageRoot.resolve("load")).resolve("smoke.yaml");
+        Files.writeString(scenario,"schemaVersion: att-load/v1.6\nworkloads:\n"
+                +"  - id: catalog-smoke\n    target: {type: template, id: SIMPLE}\n    load: {users: 1, duration: 1s}\n");
+        Path runtimeConfig=sharedRuntimeConfig("load-catalog-post-runtime");
+        Path libs=workerLibraries("load-catalog-post-libs");
+        try(ServerRuntime runtime=runtime(packages,runtimeConfig,"load-catalog-post-data",
+                DEFAULT_INSPECTION_TIMEOUT_MS,null,libs,true,1,ref->null,true)) {
+            ApiServlet servlet=servlet(runtime);
+            String path="/packages/p/load-catalog/validate";
+            for(int attempt=0;attempt<2;attempt++) {
+                Captured read=invokeAs(servlet,"GET",path,Map.of("resourceId","load/smoke.yaml","environment","SIT"),
+                        new byte[0],"alice");
+                assertEquals(405,read.status,read.bodyText());
+                assertEquals("POST",read.headers.get("Allow"));
+                assertNull(runtime.validationRecordSummary("alice").get("record"),
+                        "A GET must not create durable validation records or schedule drafts.");
+            }
+            byte[] body=ServerRuntime.JSON.writeValueAsBytes(Map.of("resourceId","load/smoke.yaml","environment","SIT"));
+            Captured accepted=invokeAs(servlet,"POST",path,Map.of(),body,"alice");
+            JsonNode result=ServerRuntime.JSON.readTree(accepted.body());
+            assertEquals(200,accepted.status,accepted.bodyText());
+            assertEquals("private, no-store",accepted.headers.get("Cache-Control"));
+            assertTrue(result.path("validationId").asText().matches("V[0-9A-F]{32}"));
+            assertEquals("COMPLETED",result.path("validationStatus").asText());
+            assertEquals("PASS",result.path("overallStatus").asText());
+            assertEquals("CURRENT",result.path("applicability").asText());
+            assertTrue(result.path("runNow").asBoolean(),result.toString());
+            JsonNode saved=ServerRuntime.JSON.valueToTree(runtime.validationRecord(result.path("validationId").asText(),"alice"));
+            assertEquals(result.path("validationId").asText(),saved.path("validationId").asText());
+            assertEquals("COMPLETED",saved.path("status").asText());
+            assertEquals("PASS",saved.path("overallStatus").asText());
+            assertEquals(result.path("validationId").asText(),
+                    ServerRuntime.JSON.valueToTree(runtime.validationRecordSummary("alice").get("record"))
+                            .path("validationId").asText());
+        }
+    }
+
     @Test void configValidationTracksLiveEditsWithoutPublishingOrReplacingHistory() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("validate-packages"));
         Path pkg=createPackage(packages.resolve("p"));

@@ -103,6 +103,29 @@ describe('LoadResourceDetailPage', () => {
     } else expect([...host.querySelectorAll('button')].find(button => button.textContent === 'View validation report')).toBeUndefined();
   });
 
+  it('shows readiness diagnostics for a completed PASS whose live-source approval is unavailable', async () => {
+    const message = 'Current live-source approval could not be confirmed. Validate again before running or scheduling.';
+    const api = {
+      getLoadCatalogDetail: vi.fn(async () => scenarioDetail()),
+      getLoadSource: vi.fn(async () => ({ available: false })),
+      validateLoadCatalogScenario: vi.fn(async () => currentValidation({ validation: 'unverified', applicability: 'UNVERIFIED',
+        diagnostic: message, diagnostics: [{ code: 'ATT-SOURCE-APPROVAL-UNAVAILABLE', severity: 'WARN',
+          field: 'liveSourceApproval', summary: message }] })),
+    };
+    const onOpenValidationRecord = vi.fn();
+    await act(async () => root.render(<LoadResourceDetailPage api={api} packageId="payments" resourceId="load/nested/nightly.yaml"
+      environment="" environments={[]} inlineLoadEnabled onEnvironmentChange={vi.fn()} onBack={vi.fn()} onQuickLoad={vi.fn()}
+      onOpenValidationRecord={onOpenValidationRecord} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Validate for Package default"]')!.click());
+    await flush();
+    expect(host.querySelector('.att-load-detail-meta')?.textContent).toContain('unverified');
+    expect(host.textContent).toContain(message);
+    expect(host.textContent).toContain('ATT-SOURCE-APPROVAL-UNAVAILABLE');
+    await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent === 'View validation report')!.click());
+    expect(onOpenValidationRecord).toHaveBeenCalledWith('V' + '2'.repeat(32));
+  });
+
   it('ignores validation and YAML source responses after identity changes', async () => {
     const validationResults: Array<(value: ReturnType<typeof currentValidation>) => void> = [];
     let finishSourceA: ((value: { available: boolean; text?: string }) => void) | undefined;

@@ -10,6 +10,7 @@ type DetailApi = {
   getLoadSource(packageId: string, resourceId: string, signal?: AbortSignal): Promise<{ available: boolean; text?: string; reason?: string; redacted?: boolean }>;
   validateLoadCatalogScenario(packageId: string, resourceId: string, environment?: string, signal?: AbortSignal): Promise<{
     validation: string; model?: string; validationId?: string; overallStatus?: string; applicability?: string; validationStatus?: string;
+    diagnostic?: string; diagnostics?: ServerDiagnostic[];
   }>;
 };
 
@@ -163,11 +164,15 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
       const currentPass = hasRecord && result.validationStatus === 'COMPLETED' && result.overallStatus === 'PASS'
         && result.applicability === 'CURRENT' && result.validation === 'valid';
       setValidationState(currentPass ? 'valid' : 'unverified'); setValidationId(hasRecord ? result.validationId! : '');
+      const diagnostics=safeDiagnostics(result.diagnostics);
+      const diagnostic=typeof result.diagnostic === 'string' ? safeMessage(result.diagnostic) : undefined;
+      setValidationDiagnostics(diagnostics);
       setValidationMessage(currentPass
-        ? `Valid for ${environment || 'Package default'}.`
-        : 'Validation is not current or could not be verified. Validate again before running or scheduling.');
+        ? 'Valid for ' + (environment || 'Package default') + '.'
+        : diagnostic || 'Validation is not current or could not be verified. Validate again before running or scheduling.');
       if (requestedDetail) setDetail({ ...requestedDetail, validation: currentPass ? 'valid' : 'unverified',
-        model: result.model ? result.model as LoadCatalogDetail['model'] : requestedDetail.model });
+        model: result.model ? result.model as LoadCatalogDetail['model'] : requestedDetail.model,
+        diagnostic, diagnostics });
     } catch (error) {
       if (controller.signal.aborted || request !== validationSequence.current || requestedIdentity !== identityRef.current) return;
       const apiError = error instanceof ApiError ? error : undefined;
@@ -225,7 +230,7 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
         {environmentState === 'error' && <p className="att-inline-error" role="alert">Environment profiles could not be loaded. Package default remains available. {onRetryEnvironments && <button className="button button-quiet" type="button" onClick={onRetryEnvironments}>Retry profiles</button>}</p>}
         {environmentNotice && <p role="status">{environmentNotice}</p>}
         <p role={validationState === 'invalid' ? 'alert' : 'status'}>{validationMessage}</p>
-        {validationState === 'invalid' && <DiagnosticList items={validationDiagnostics} />}
+        {validationState !== 'valid' && validationDiagnostics.length > 0 && <DiagnosticList items={validationDiagnostics} />}
         {requestId && <p className="att-help">Request ID: <code>{requestId}</code></p>}
         {validationId && onOpenValidationRecord && <button className="button button-quiet" type="button"
           onClick={() => onOpenValidationRecord(validationId)}>View validation report</button>}

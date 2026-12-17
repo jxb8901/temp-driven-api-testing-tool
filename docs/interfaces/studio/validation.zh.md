@@ -2,7 +2,7 @@
 
 # Studio Read-only validation
 
-Studio 使用有界唯讀 Server validation，並顯示 `att-validation/v1` report。Configuration 及 Package Explorer 的上下文 action 會建立持久非同步 record。LOAD Catalog 則執行一次有界同步語意檢查，並將同一遍檢查的結果保存為持久 record。`#/validate` 的進階 **Validate** 工作區仍保留同步 validation form，但已不再是側邊欄的頂層目的地；既有直接連結仍可使用。Validation 不會編輯 Config 或 Package file、執行測試、建立 Job 或保存 snapshot。若 policy 允許，成功的 LOAD Catalog validation 可以建立暫存 Schedule draft。唯讀 validation 不要求 immutable Package revision 或其相對 `outputDirectory` 可寫；實際 Job/CLI output 目的地的執行就緒檢查維持獨立。
+Studio 使用有界唯讀 Server validation，並顯示 `att-validation/v1` report。Configuration 及 Package Explorer 的上下文 action 會建立持久非同步 record。LOAD Catalog 的列表、detail 及 source 都是唯讀 GET。其有界同步語意檢查透過已驗證 operator 的 POST /api/v1/packages/{packageId}/load-catalog/validate 及 JSON body 執行，並將同一遍檢查的結果保存為持久 record。`#/validate` 的進階 **Validate** 工作區仍保留同步 validation form，但已不再是側邊欄的頂層目的地；既有直接連結仍可使用。Validation 不會編輯 Config 或 Package file、執行測試、建立 Job 或保存 snapshot。若 policy 允許，成功的 LOAD Catalog validation 可以建立暫存 Schedule draft。唯讀 validation 不要求 immutable Package revision 或其相對 `outputDirectory` 可寫；實際 Job/CLI output 目的地的執行就緒檢查維持獨立。
 
 ## 選擇範圍
 
@@ -19,7 +19,7 @@ Studio 使用有界唯讀 Server validation，並顯示 `att-validation/v1` repo
 
 Package 範圍 validation 使用 active Environment Profile。可明確選取一個 Environment，或保留 **Package default**。後者不會在 request 傳入 Environment，讓 Server 解析實際生效／預設 Environment。Server 回傳解析後名稱時，頁面會顯示該名稱。無法使用或未獲授權的 profile 不可視為已驗證。
 
-可從 Shared Configuration、Package Explorer 或可執行 LOAD Scenario 的上下文 action 開啟 inline record。Shared Configuration 提供 **Validate Shared Config** 及 **Validate Effective Config**。選取 source file 不會改變 validation 範圍。Package Explorer 使用已開啟的 Package 及 Environment，並提供 **驗證套件**、所選 Case、Suite、Template、Flow 或 Tool 的 action，例如 **驗證案例**及 **驗證套件集**。LOAD Catalog 每個可執行情境只有一個 **驗證** action；它會保存同一遍有界語意檢查的 report 及 source 適用性，不會再執行第二遍 validation。這些 action 不會隱含掃描整個 Package，只有明確選擇 **驗證套件**才會執行整包檢查。提示文字會說明這些 action 只作檢查，不會執行測試或建立 Job。
+可從 Shared Configuration、Package Explorer 或可執行 LOAD Scenario 的上下文 action 開啟 inline record。Shared Configuration 提供 **Validate Shared Config** 及 **Validate Effective Config**。選取 source file 不會改變 validation 範圍。Package Explorer 使用已開啟的 Package 及 Environment，並提供 **驗證套件**、所選 Case、Suite、Template、Flow 或 Tool 的 action，例如 **驗證案例**及 **驗證套件集**。LOAD Catalog 每個可執行情境只有一個 **驗證** action；它會以 POST /api/v1/packages/{packageId}/load-catalog/validate 傳送 resourceId 及可選的 environment，並沿用已驗證 operator 的 Origin/CSRF 保護。此 POST 會保存同一遍有界語意檢查的 report 及 source 適用性，不會再執行第二遍語意檢查；列表、detail 及 source GET 維持唯讀。這些 action 不會隱含掃描整個 Package，只有明確選擇 **驗證套件**才會執行整包檢查。提示文字會說明這些 action 只作檢查，不會執行測試或建立 Job。
 
 ## 執行與檢視
 

@@ -291,12 +291,14 @@ export function LoadCatalogPage({ api, packages, inlineLoadEnabled, schedulingEn
         && result.applicability === 'CURRENT' && result.runNow === true;
       setCatalog(current => current.map(candidate => candidate.packageId === item.packageId && candidate.resourceId === item.resourceId
         ? { ...candidate, validation: currentPass ? 'valid' : 'unverified', validatedEnvironment: requestedEnvironment, model: result.model || candidate.model,
-          diagnostic: undefined, diagnostics: undefined, requestId: undefined, validationId: hasValidationRecord ? result.validationId : undefined,
+          diagnostic: typeof result.diagnostic === 'string' ? result.diagnostic : undefined,
+          diagnostics: safeCatalogDiagnostics(result.diagnostics), requestId: undefined, validationId: hasValidationRecord ? result.validationId : undefined,
           runNow: currentPass,
           schedule: currentPass && schedulingEnabled && result.scheduleAvailable === true && Boolean(result.draftId),
           scheduleDraftId: currentPass ? result.draftId : undefined, schedulePreviewYaml: currentPass ? result.previewYaml : undefined,
           scheduleDraftExpiresAt: currentPass ? result.expiresAt : undefined,
-          scheduleReason: currentPass ? result.scheduleReason : result.scheduleReason || 'Validation did not finish as a current PASS. Validate again before running or scheduling.' }
+          scheduleReason: currentPass ? result.scheduleReason : result.scheduleReason || result.diagnostic
+            || 'Validation did not finish as a current PASS. Validate again before running or scheduling.' }
         : candidate));
       setNotice(`${item.path} validation refreshed for ${requestedEnvironment || 'the package default'}: ${currentPass ? 'PASS / CURRENT' : 'not current'}.
         ${hasValidationRecord ? `Validation record ${result.validationId}.` : 'No durable validation record was returned.'}`);

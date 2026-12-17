@@ -12,7 +12,7 @@ import type {
   JobAccepted as LoadJobAccepted, JobArtifact, JobEventHandlers, JobResultResponse,
   JobSummary as LoadJobSummary, JobView, LoadDraftInput, LoadDraftResponse, LoadModel,
   LoadPolicyResponse, LoadTargetType, QuickLoadFormResponse, SubmitLoadDraftInput, TargetResource, LoadCatalogPage, LoadCatalogDetail,
-  SutMetricsJobResponse, SutMetricsLiveResponse,
+  ServerDiagnostic, SutMetricsJobResponse, SutMetricsLiveResponse,
 } from './features/load/types';
 import type { RunDefinition } from './features/run/RunPage';
 import { contextRelativeReturnTo } from './contextPaths';
@@ -412,11 +412,11 @@ export const api = {
       .then(detail => ({ ...detail, packageId }));
   },
   validateLoadCatalogScenario(packageId: string, resourceId: string, environment?: string, signal?: AbortSignal) {
-    return request<{ validation: string; model?: 'virtualUsers' | 'arrivalRate'; previewYaml?: string;
+    return postJson<{ validation: string; model?: 'virtualUsers' | 'arrivalRate'; previewYaml?: string;
       validationId?: string; overallStatus?: 'PASS' | 'INVALID' | 'PARTIAL'; applicability?: 'CURRENT' | 'STALE' | 'UNVERIFIED';
       validationStatus?: string; runNow?: boolean; scheduleAvailable?: boolean; scheduleReason?: string;
-      draftId?: string; expiresAt?: string }>(
-      'packages/' + encodeURIComponent(packageId) + '/load-catalog/validate' + queryString({ resourceId, environment }), { signal });
+      diagnostic?: string; diagnostics?: ServerDiagnostic[]; draftId?: string; expiresAt?: string }>(
+      'packages/' + encodeURIComponent(packageId) + '/load-catalog/validate', { resourceId, environment }, signal);
   },
   getLoadSource(packageId: string, resourceId: string, signal?: AbortSignal) {
     return request<{ available: boolean; logicalPath?: string; text?: string; redacted?: boolean; reason?: string }>(

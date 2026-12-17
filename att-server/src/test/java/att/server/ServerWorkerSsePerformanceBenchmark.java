@@ -448,7 +448,6 @@ class ServerWorkerSsePerformanceBenchmark {
 
     private void invokeValidationRoute(int port, String route, String templateResourceId, String user) throws Exception {
         String root = "/api/v1/packages/" + PACKAGE_ID;
-        String encodedScenario = java.net.URLEncoder.encode("load/server-events.yaml", StandardCharsets.UTF_8);
         switch (route) {
             case "quickLoadForm" -> getJson(port, root + "/resources/template/BENCH_EVENT/quick-load-form"
                     .replace("BENCH_EVENT", java.net.URLEncoder.encode(templateResourceId, StandardCharsets.UTF_8))
@@ -473,8 +472,8 @@ class ServerWorkerSsePerformanceBenchmark {
             }
             case "loadCatalog" -> getJson(port, root + "/load-catalog?limit=100", user);
             case "loadCatalogValidate" -> {
-                Map<String, Object> response = getJson(port, root + "/load-catalog/validate?resourceId="
-                        + encodedScenario + "&environment=BENCHMARK", user);
+                Map<String, Object> response = postJsonExpected(port, root + "/load-catalog/validate",
+                        Map.of("resourceId", "load/server-events.yaml", "environment", "BENCHMARK"), 200, user);
                 assertEquals("valid", response.get("validation"), response.toString());
             }
             default -> throw new IllegalArgumentException("Unknown validation route: " + route);

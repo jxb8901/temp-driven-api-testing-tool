@@ -337,6 +337,40 @@ class ServerRuntimeScheduleTest {
         }
     }
 
+    @Test void catalogValidationPreservesPassButDisablesReadinessWhenDraftCapacityIsFull() throws Exception {
+        ScheduleRaceFixture fixture=scheduleRaceFixture("catalog-draft-capacity",true);
+        try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs,builder->{
+            builder.redirectError(ProcessBuilder.Redirect.INHERIT);return builder.start();
+        })) {
+            for(int index=0;index<16;index++) {
+                Map<String,Object> admitted=runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
+                assertEquals(Boolean.TRUE,admitted.get("scheduleAvailable"),admitted.toString());
+                assertEquals(Boolean.TRUE,admitted.get("runNow"),admitted.toString());
+            }
+            Map<String,Object> unavailable=runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
+            assertEquals("unverified",unavailable.get("validation"),unavailable.toString());
+            assertEquals("CURRENT",unavailable.get("applicability"),unavailable.toString());
+            assertEquals(Boolean.FALSE,unavailable.get("runNow"),unavailable.toString());
+            assertEquals(Boolean.FALSE,unavailable.get("scheduleAvailable"),unavailable.toString());
+            assertFalse(unavailable.containsKey("draftId"));
+            assertEquals("ATT-SERVER-DRAFT-CAPACITY",
+                    ((Map<?,?>)((List<?>)unavailable.get("diagnostics")).get(0)).get("code"));
+            Map<?,?> approval=(Map<?,?>)unavailable.get("liveSourceApproval");
+            assertEquals("unavailable",approval.get("status"));
+            assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            assertFalse(approval.toString().contains(fixture.packageRoot.toString()),
+                    "An unavailable readiness view must not disclose a source path");
+            String validationId=String.valueOf(unavailable.get("validationId"));
+            assertTrue(validationId.matches("V[0-9A-F]{32}"));
+            Map<String,Object> history=runtime.validationRecord(validationId,"alice");
+            assertEquals("COMPLETED",history.get("status"));
+            assertEquals("PASS",history.get("overallStatus"));
+            assertEquals("CURRENT",history.get("applicability"),
+                    "A later Schedule draft capacity failure must not rewrite the terminal semantic result.");
+            assertNotNull(history.get("report"));
+        }
+    }
+
     @Test void persistedScheduleSubmitsAStandardLoadJobAfterRestartAndRejectsInvalidOrUnavailablePackages() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("scheduled-load-packages"));Path packageRoot=Files.createDirectory(allowed.resolve("p"));
         Path templates=Files.createDirectories(packageRoot.resolve("templates/SCHEDULED"));Path loads=Files.createDirectories(packageRoot.resolve("load"));
