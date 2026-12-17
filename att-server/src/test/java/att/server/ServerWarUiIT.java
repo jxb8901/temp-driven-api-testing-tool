@@ -1560,6 +1560,96 @@ class ServerWarUiIT {
     }
 
     @Test
+    void issue512SyntheticFixtureRunsThroughPackagedWar() throws Exception {
+        Path war=Path.of(System.getProperty("att.server.war"));
+        assertTrue(Files.isRegularFile(war));
+        Path fixture=Path.of("att-server/src/test/resources/issue-512/phase4-5").toAbsolutePath().normalize();
+        Path fixturePackage=fixture.resolve("packages/payments");
+        Path home=createScheduledLocalRuntime();
+        Path runtimeConfig=home.resolve("config/config.yaml");
+        Files.createDirectories(runtimeConfig.getParent());
+        Files.copy(fixture.resolve("runtime/config/config.yaml"),runtimeConfig,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Path packages=Files.createDirectories(temp.resolve("issue512-packages"));
+        Path pkg=packages.resolve("payments");
+        try(var entries=Files.walk(fixturePackage)) {
+            for(Path source:(Iterable<Path>)entries::iterator) {
+                Path target=pkg.resolve(fixturePackage.relativize(source));
+                if(Files.isDirectory(source))Files.createDirectories(target);
+                else {Files.createDirectories(target.getParent());Files.copy(source,target);}
+            }
+        }
+        copySchemas(pkg);
+        Path config=Files.writeString(temp.resolve("issue512-server.yaml"),
+                "server:\n  runtimeConfigPath: "+yaml(runtimeConfig)+"\n  dataDir: "+yaml(temp.resolve("issue512-data"))
+                        +"\n  authenticationRequired: true\n  inlineLoad: {enabled: true}\n"
+                        +"  inspection:\n    enabled: true\n    redaction:\n      enabled: true\n"
+                        +"  security:\n    checkCrossOrigin: true\n"
+                        +"workers:\n  maxConcurrent: 1\n  queuedLimit: 1\n"
+                        +"packages:\n  allowedRoots: ["+yaml(packages)+"]\n  entries: {payments: "+yaml(pkg)+"}\n");
+        Path users=Files.writeString(temp.resolve("issue512-users.xml"),
+                "<tomcat-users><role rolename=\"ATT_USER\"/><user username=\"att\" password=\"secret\" roles=\"ATT_USER\"/></tomcat-users>");
+        String oldConfig=System.getProperty("att.server.config"),oldHome=System.getProperty("att.home");
+        System.setProperty("att.server.config",config.toString());
+        System.setProperty("att.home",home.toString());
+        Tomcat tomcat=null;
+        try {
+            tomcat=startManagedWar(war,users);
+            int port=tomcat.getConnector().getLocalPort();
+            String api="/tools/att/api/v1",auth=basic("att"),origin="http://127.0.0.1:"+port;
+
+            JsonNode validation=apiJsonResponse(port,"POST",api+"/jobs/validate",auth,origin,
+                    Map.of("packageId","payments","validationScope","package"),202);
+            JsonNode validated=awaitTerminalJobStatus(port,api+"/jobs/"+validation.path("jobId").asText(),auth);
+            assertEquals("PASS",validated.path("status").asText(),validated.toString());
+
+            Object scenarioValue;
+            try(InputStream input=Files.newInputStream(pkg.resolve("load/phase4-positive.yaml"))) {
+                scenarioValue=new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(
+                        new org.yaml.snakeyaml.LoaderOptions())).load(input);
+            }
+            JsonNode draft=apiJsonResponse(port,"POST",api+"/drafts/load",auth,origin,
+                    Map.of("packageId","payments","scenario",ServerRuntime.JSON.valueToTree(scenarioValue)),201);
+            String draftId=draft.path("draftId").asText();
+            assertTrue(draftId.matches("A[A-F0-9]{32}"),draft.toString());
+            String sourceDigest=draft.path("liveSourceApproval").path("identity").path("sourceDigest").asText();
+            assertTrue(sourceDigest.matches("[a-f0-9]{64}"),draft.toString());
+            String previewYaml=draft.path("previewYaml").asText();
+            assertTrue(draft.path("redacted").asBoolean(),draft.toString());
+            assertTrue(previewYaml.contains("$EXTERNAL/message"),previewYaml);
+            assertFalse(previewYaml.contains("PHASE4_SYNTHETIC_PASS"),
+                    "The authenticated LOAD draft preview must keep synthetic input values redacted.");
+            JsonNode reviewedDraft=getJson(port,api+"/drafts/"+draftId,auth);
+            assertEquals(sourceDigest,reviewedDraft.path("liveSourceApproval").path("identity").path("sourceDigest").asText());
+
+            JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/load",auth,origin,
+                    Map.of("packageId","payments","draftId",draftId),202);
+            String jobId=accepted.path("jobId").asText();
+            JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
+            assertEquals("PASS",terminal.path("status").asText(),getJson(port,api+"/jobs/"+jobId+"/result",auth).toString());
+            JsonNode result=getJson(port,api+"/jobs/"+jobId+"/result",auth).path("result");
+            JsonNode metrics=result.path("summary").path("metrics");
+            assertTrue(metrics.path("completed").asLong()>0,result.toString());
+            assertTrue(metrics.path("success").asLong()>0,result.toString());
+            assertEquals(0,metrics.path("runtimeError").asLong(),result.toString());
+            JsonNode archive=awaitArchive(port,api,jobId,auth);
+            assertEquals("READY",archive.path("archiveStatus").asText(),archive.toString());
+            JsonNode reportStatus=getJson(port,api+"/jobs/"+jobId+"/artifacts/status",auth);
+            assertEquals("READY",reportStatus.path("archiveStatus").asText(),reportStatus.toString());
+            assertTrue(reportStatus.path("reportPath").isTextual(),reportStatus.toString());
+            assertTrue(archive.path("primaryReports").findValuesAsText("path").contains(reportStatus.path("reportPath").asText()),
+                    reportStatus.toString());
+            assertTrue(archive.path("primaryReports").size()>0,archive.toString());
+        } finally {
+            try {if(tomcat!=null){try{tomcat.stop();}finally{tomcat.destroy();}}}
+            finally {
+                if(oldConfig==null)System.clearProperty("att.server.config");else System.setProperty("att.server.config",oldConfig);
+                if(oldHome==null)System.clearProperty("att.home");else System.setProperty("att.home",oldHome);
+            }
+        }
+    }
+
+    @Test
     void packagedWarPublishesRunAndMultiWorkloadLoadArchives() throws Exception {
         Path war=Path.of(System.getProperty("att.server.war"));
         assertTrue(Files.isRegularFile(war));

@@ -1,0 +1,14 @@
+schemaVersion: att-sidecar/v2.2
+id: issue512Synthetic
+excel:
+  sheet: Cases
+  headerRows: 1
+  caseId: CaseID
+  tags: Tags
+  dataColumns: message=Message
+stages:
+  - key: main
+    template: ISSUE512_SYNTHETIC
+    required: true
+    onFailure: stop
+    runWhen: normal

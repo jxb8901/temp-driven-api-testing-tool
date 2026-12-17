@@ -1,0 +1,14 @@
+schemaVersion: att-load/v1.9
+evidence: {mode: failures}
+workloads:
+  - id: issue512-final-candidate-soak
+    target:
+      type: template
+      id: PHASE4_SMOKE
+    load:
+      users: 1
+      duration: 24h
+    execution:
+      thinkTime: 1s
+    inputs:
+      message: PHASE5_SYNTHETIC_SOAK

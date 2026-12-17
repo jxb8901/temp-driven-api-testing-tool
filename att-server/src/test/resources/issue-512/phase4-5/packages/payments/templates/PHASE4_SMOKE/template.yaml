@@ -1,0 +1,7 @@
+schemaVersion: att-template/v3.6
+name: PHASE4_SMOKE
+description: Synthetic local-only fixture for the #512 phase checkpoints.
+actions:
+  report:
+    type: log
+    message: "ISSUE512_SYNTHETIC_ONLY ${EXEC.INPUT.message}"

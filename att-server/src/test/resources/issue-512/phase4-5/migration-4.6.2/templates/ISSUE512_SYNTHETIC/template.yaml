@@ -1,0 +1,7 @@
+schemaVersion: att-template/v3.6
+name: ISSUE512_SYNTHETIC
+description: Synthetic-only Legacy Template used by the #512 migration fixture.
+actions:
+  report:
+    type: log
+    message: "ISSUE512_SYNTHETIC_ONLY ${EXEC.INPUT.message}"
