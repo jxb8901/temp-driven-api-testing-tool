@@ -313,6 +313,30 @@ class ServerRuntimeScheduleTest {
         }
     }
 
+    @Test void malformedLoadCatalogWorkerResponseFinishesItsDurableRecordAsFailed() throws Exception {
+        ScheduleRaceFixture fixture=scheduleRaceFixture("malformed-load-validation-worker",true);
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        String classpath=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+        try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs,builder->{
+            builder.command(javaBin.toString(),"-cp",classpath,MalformedLoadValidationWorker.class.getName());
+            return builder.start();
+        })) {
+            ServerRuntime.LoadCatalogValidationException failure=assertThrows(ServerRuntime.LoadCatalogValidationException.class,
+                    ()->runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice"));
+            assertEquals(500,failure.status);assertEquals("ATT-SERVER-VALIDATION-FAILED",failure.code);
+            assertTrue(failure.validationId.matches("V[0-9A-F]{32}"));
+            Map<String,Object> record=runtime.validationRecord(failure.validationId,"alice");
+            assertEquals(failure.validationId,record.get("validationId"));assertEquals("FAILED",record.get("status"));
+            assertEquals("UNVERIFIED",record.get("applicability"));
+            assertEquals("ATT-SERVER-VALIDATION-FAILED",record.get("errorCode"));
+            Map<?,?> report=(Map<?,?>)record.get("report");
+            List<?> sections=(List<?>)report.get("sections");
+            Map<?,?> section=(Map<?,?>)sections.get(0);List<?> diagnostics=(List<?>)section.get("diagnostics");
+            assertEquals("ATT-SERVER-VALIDATION-RESPONSE-INVALID",((Map<?,?>)diagnostics.get(0)).get("code"));
+            assertNotNull(record.get("finishedAt"));
+        }
+    }
+
     @Test void persistedScheduleSubmitsAStandardLoadJobAfterRestartAndRejectsInvalidOrUnavailablePackages() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("scheduled-load-packages"));Path packageRoot=Files.createDirectory(allowed.resolve("p"));
         Path templates=Files.createDirectories(packageRoot.resolve("templates/SCHEDULED"));Path loads=Files.createDirectories(packageRoot.resolve("load"));
@@ -954,6 +978,10 @@ class ServerRuntimeScheduleTest {
     }
 
     private ScheduleRaceFixture scheduleRaceFixture(String name) throws Exception {
+        return scheduleRaceFixture(name,false);
+    }
+
+    private ScheduleRaceFixture scheduleRaceFixture(String name,boolean inspectionEnabled) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve(name+"-packages"));
         Path packageRoot=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(packageRoot.resolve("config"));Files.createDirectories(packageRoot.resolve("testcase"));
@@ -970,6 +998,7 @@ class ServerRuntimeScheduleTest {
         Path data=temp.resolve(name+"-data"),serverFile=temp.resolve(name+"-server.yaml");
         Files.writeString(serverFile,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +(inspectionEnabled?"\n  inspection:\n    enabled: true\n    maxConcurrent: 1\n    queuedLimit: 1\n    timeoutMs: 30000\n    heapMaxMb: 256\n":"")
                 +"\n  auth: {mode: local}\n  scheduling: {enabled: true, minimumIntervalMinutes: 1, pollIntervalSeconds: 300}\n"
                 +"  inlineLoad: {enabled: true, maxAggregateArrivalRatePerSecond: 200}\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 2\n  maxConcurrentLoad: 1\npackages:\n"
                 +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n");
@@ -980,6 +1009,31 @@ class ServerRuntimeScheduleTest {
         ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
         return new ScheduleRaceFixture(config,libs.toString(),packageRoot);
+    }
+
+    public static final class MalformedLoadValidationWorker {
+        public static void main(String[] args)throws Exception {
+            try(var input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in,java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while((line=input.readLine())!=null) {
+                    JsonNode request=ServerRuntime.JSON.readTree(line);
+                    Map<String,Object> inspection;
+                    if("package-configuration".equals(request.path("inspectionType").asText())) {
+                        Map<String,Object> evidence=new LinkedHashMap<>();
+                        evidence.put("environment","SIT");evidence.put("environmentOrigin","global");
+                        evidence.put("configurationIdentity","a".repeat(64));evidence.put("manifestDigest","b".repeat(64));
+                        evidence.put("globalDigest","c".repeat(64));evidence.put("schemaRegistryDigest","d".repeat(64));
+                        evidence.put("packageRevision","e".repeat(64));evidence.put("engineVersion","fixture");evidence.put("engineRevision","fixture");
+                        evidence.put("origins",Map.of("environment","global"));
+                        evidence.put("authoredPaths",Map.of("environment","config/config.yaml"));
+                        inspection=evidence;
+                    } else inspection=Map.of();
+                    System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","PASS","exitCode",0,
+                            "result",Map.of("summary",Map.of("inspection",inspection)))));
+                    System.out.flush();
+                }
+            }
+        }
     }
 
     private static final class ScheduleRaceFixture {

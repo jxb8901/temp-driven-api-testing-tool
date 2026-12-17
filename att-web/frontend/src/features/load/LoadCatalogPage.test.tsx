@@ -123,6 +123,32 @@ describe('LoadCatalogPage', () => {
     expect((host.querySelector('[aria-label="Catalog Environment for selected package"]') as HTMLSelectElement).disabled).toBe(true);
   });
 
+  it.each([
+    { name: 'server failure', makeError: () => new ApiError('Validation service unavailable', { status: 503, requestId: 'REQ-503', validationId: 'V' + '9'.repeat(32) }), validationId: 'V' + '9'.repeat(32) },
+    { name: 'network failure', makeError: () => new TypeError('Network request failed'), validationId: undefined },
+  ])('clears old Run and Schedule readiness after a $name', async ({ makeError, validationId }) => {
+    const prior = { ...unverifiedScenario(), validation: 'valid', validatedEnvironment: 'SIT', validationId: 'V' + '1'.repeat(32),
+      model: 'virtualUsers', runNow: true, schedule: true, scheduleDraftId: 'C' + 'a'.repeat(32),
+      schedulePreviewYaml: 'schemaVersion: att-load/v1.9\n', scheduleDraftExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const api = { listLoadCatalog: vi.fn(async () => ({ items: [prior], total: 1 })),
+      validateLoadCatalogScenario: vi.fn(async () => { throw makeError(); }), listLoadJobs: vi.fn(async () => ({ items: [] })) };
+    const onOpenValidationRecord = vi.fn();
+    await act(async () => root.render(<LoadCatalogPage api={api as never} packages={{ status: 'ready', data: [{ packageId: 'payments' }] }}
+      inlineLoadEnabled schedulingEnabled environment="SIT" onEnvironmentChange={vi.fn()} onNewLoad={vi.fn()}
+      onQuickLoad={vi.fn()} onJobAccepted={vi.fn()} onOpenJob={vi.fn()} onSchedule={vi.fn()} onOpenDetail={openDetail}
+      onOpenValidationRecord={onOpenValidationRecord} />));
+    await flush();
+    const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(candidate => candidate.textContent === label)!;
+    expect(button('Run Now').disabled).toBe(false);expect(button('Schedule').disabled).toBe(false);
+    await act(async () => button('Validate').click());await flush();
+    expect(button('Run Now').disabled).toBe(true);expect(button('Schedule').disabled).toBe(true);
+    expect(host.textContent).toContain('unverified');expect(host.textContent).toContain(makeError().message);
+    if(validationId) {
+      await act(async () => button('View validation report').click());
+      expect(onOpenValidationRecord).toHaveBeenCalledWith(validationId);
+    } else expect(button('View validation report')).toBeUndefined();
+  });
+
   it('disables Schedule and requests revalidation when the catalog draft is already expired', async () => {
     const api = {
       listLoadCatalog: vi.fn(async () => ({ items: [unverifiedScenario()], total: 1 })),

@@ -154,6 +154,7 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
     const requestedIdentity = identityRef.current;
     const requestedDetail = detail;
     setValidationState('loading'); setValidationDiagnostics([]); setRequestId(''); setValidationId('');
+    setDetail(current => current ? { ...current, validation: 'unverified' } : current);
     setValidationMessage(`Validating for ${environment || 'Package default'}…`);
     try {
       const result = await api.validateLoadCatalogScenario(packageId, resourceId, environment || undefined, controller.signal);
@@ -165,15 +166,19 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
       setValidationMessage(currentPass
         ? `Valid for ${environment || 'Package default'}.`
         : 'Validation is not current or could not be verified. Validate again before running or scheduling.');
-      if (result.model && requestedDetail) setDetail({ ...requestedDetail, model: result.model as LoadCatalogDetail['model'] });
+      if (requestedDetail) setDetail({ ...requestedDetail, validation: currentPass ? 'valid' : 'unverified',
+        model: result.model ? result.model as LoadCatalogDetail['model'] : requestedDetail.model });
     } catch (error) {
       if (controller.signal.aborted || request !== validationSequence.current || requestedIdentity !== identityRef.current) return;
-      setValidationState('invalid');
+      const apiError = error instanceof ApiError ? error : undefined;
+      const invalidRequest = Boolean(apiError && apiError.status >= 400 && apiError.status < 500);
+      setValidationState(invalidRequest ? 'invalid' : 'unverified');
+      setDetail(current => current ? { ...current, validation: invalidRequest ? 'invalid' : 'unverified' } : current);
       setValidationMessage(safeMessage(error instanceof Error ? error.message : 'Scenario validation failed.'));
-      if (error instanceof ApiError) {
-        setRequestId(error.requestId || '');
-        setValidationId(error.validationId || '');
-        setValidationDiagnostics(safeDiagnostics(error.diagnostics));
+      if (apiError) {
+        setRequestId(apiError.requestId || '');
+        setValidationId(apiError.validationId || '');
+        setValidationDiagnostics(safeDiagnostics(apiError.diagnostics));
       }
     } finally { if (validationController.current === controller) validationController.current = null; }
   }

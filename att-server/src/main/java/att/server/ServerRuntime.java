@@ -3648,8 +3648,17 @@ final class ServerRuntime implements AutoCloseable {
         Object rawSensitive=result.remove("containsSensitiveValues"),rawModel=result.get("model");
         if(!(rawScenario instanceof Map)||!(rawRevision instanceof String)||!((String)rawRevision).matches("[a-f0-9]{64}")
                 ||!(rawSensitive instanceof Boolean)||!(rawModel instanceof String)
-                ||!List.of("virtualUsers","arrivalRate").contains(rawModel))
-            throw new IllegalStateException("Load validation Worker returned an invalid response");
+                ||!List.of("virtualUsers","arrivalRate").contains(rawModel)) {
+            String code="ATT-SERVER-VALIDATION-FAILED";
+            String summary="LOAD Scenario validation Worker returned an invalid response";
+            List<Map<String,Object>> diagnostics=List.of(validationDiagnostic(
+                    "ATT-SERVER-VALIDATION-RESPONSE-INVALID","ERROR",resourceId,"workerResponse",summary,null));
+            Map<String,Object> failedReport=loadCatalogValidationReport(packageId,resourceId,selected,
+                    validationSourceRevision,requestId,false,diagnostics);
+            finishLoadCatalogValidation(validationId,principal,selected,validationSourceRevision,submittedAt,
+                    validationStartedAt,submittedNanos,validationStartedNanos,failedReport,"FAILED",null,code,summary);
+            throw new LoadCatalogValidationException(500,code,summary,diagnostics,validationId);
+        }
         configuration=configurationRevision(configuration,(String)rawRevision);result.put("configuration",configuration);
         Map<String,Object> report=loadCatalogValidationReport(packageId,resourceId,selected,validationSourceRevision,requestId,true,List.of());
         Map<String,Object> saved=finishLoadCatalogValidation(validationId,principal,selected,validationSourceRevision,submittedAt,
@@ -3714,10 +3723,15 @@ final class ServerRuntime implements AutoCloseable {
                 elapsedMillis(submittedNanos,finishedNanos),reportJson,overallStatus,errorCode,errorMessage,config.validationRecords);
         if(!finished) {
             Map<String,Object> current=store.validationRecord(id,actor);
-            if(current!=null&&"CANCELLED".equals(current.get("status")))
+            String currentStatus=current==null?null:String.valueOf(current.get("status"));
+            if("CANCELLED".equals(currentStatus))
                 throw new LoadCatalogValidationException(409,"ATT-SERVER-VALIDATION-CANCELLED",
                         "Validation was cancelled before its result could be accepted",List.of(),id);
-            throw new IllegalStateException("The LOAD validation result could not be persisted");
+            if(currentStatus!=null&&!Set.of("QUEUED","RUNNING").contains(currentStatus))
+                throw new LoadCatalogValidationException(409,"ATT-SERVER-VALIDATION-TERMINAL",
+                        "The validation record already reached a terminal state and was preserved",List.of(),id);
+            throw new LoadCatalogValidationException(500,"ATT-SERVER-VALIDATION-RECORD-UPDATE-FAILED",
+                    "The LOAD validation result could not be persisted",List.of(),id);
         }
         Map<String,Object> current=store.validationRecord(id,actor);
         if(current==null)throw new IllegalStateException("The LOAD validation record is unavailable after completion");

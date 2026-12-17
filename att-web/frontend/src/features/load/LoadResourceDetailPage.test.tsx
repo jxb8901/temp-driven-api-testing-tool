@@ -79,6 +79,30 @@ describe('LoadResourceDetailPage', () => {
     expect(host.textContent).not.toContain('/home/ci/private');
   });
 
+  it.each([
+    { name: 'server failure', makeError: () => new ApiError('Validation service unavailable', { status: 503, requestId: 'REQ-DETAIL-503', validationId: 'V' + '8'.repeat(32) }), validationId: 'V' + '8'.repeat(32) },
+    { name: 'network failure', makeError: () => new TypeError('Network request failed'), validationId: undefined },
+  ])('clears old validation readiness after a $name', async ({ makeError, validationId }) => {
+    const api = { getLoadCatalogDetail: vi.fn(async () => scenarioDetail()), getLoadSource: vi.fn(async () => ({ available: false })),
+      validateLoadCatalogScenario: vi.fn().mockResolvedValueOnce(currentValidation()).mockRejectedValueOnce(makeError()) };
+    const onOpenValidationRecord = vi.fn();
+    await act(async () => root.render(<LoadResourceDetailPage api={api} packageId="payments" resourceId="load/nested/nightly.yaml"
+      environment="" environments={[]} inlineLoadEnabled onEnvironmentChange={vi.fn()} onBack={vi.fn()} onQuickLoad={vi.fn()}
+      onOpenValidationRecord={onOpenValidationRecord} />));
+    await flush();
+    const validate = host.querySelector<HTMLButtonElement>('button[aria-label="Validate for Package default"]')!;
+    await act(async () => validate.click());await flush();
+    expect(host.textContent).toContain('Valid for Package default.');
+    await act(async () => validate.click());await flush();
+    expect(host.textContent).not.toContain('Valid for Package default.');
+    expect(host.querySelector('.att-load-detail-meta')?.textContent).toContain('unverified');
+    expect(host.textContent).toContain(makeError().message);
+    if(validationId) {
+      await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent === 'View validation report')!.click());
+      expect(onOpenValidationRecord).toHaveBeenCalledWith(validationId);
+    } else expect([...host.querySelectorAll('button')].find(button => button.textContent === 'View validation report')).toBeUndefined();
+  });
+
   it('ignores validation and YAML source responses after identity changes', async () => {
     const validationResults: Array<(value: ReturnType<typeof currentValidation>) => void> = [];
     let finishSourceA: ((value: { available: boolean; text?: string }) => void) | undefined;

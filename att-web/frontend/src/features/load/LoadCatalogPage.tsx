@@ -303,15 +303,16 @@ export function LoadCatalogPage({ api, packages, inlineLoadEnabled, schedulingEn
     } catch (error) {
       if (actionSequenceRef.current !== actionToken || environmentDraftRef.current !== requestedEnvironment
         || validationGenerationRef.current !== requestedGeneration) return;
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-        setCatalog(current => current.map(candidate => candidate.packageId === item.packageId && candidate.resourceId === item.resourceId
-          ? { ...candidate, validation: 'invalid', validatedEnvironment: requestedEnvironment, runNow: false, schedule: false,
-            validationId: error.validationId, diagnostic: error.message, diagnostics: safeCatalogDiagnostics(error.diagnostics), requestId: error.requestId,
-            scheduleDraftId: undefined, schedulePreviewYaml: undefined, scheduleDraftExpiresAt: undefined,
-            scheduleReason: undefined }
-          : candidate));
-      }
-      setNotice(error instanceof Error ? error.message : 'The YAML resource could not be validated.');
+      const apiError = error instanceof ApiError ? error : undefined;
+      const invalidRequest = Boolean(apiError && apiError.status >= 400 && apiError.status < 500);
+      const failureMessage = error instanceof Error ? error.message : 'The YAML resource could not be validated.';
+      setCatalog(current => current.map(candidate => candidate.packageId === item.packageId && candidate.resourceId === item.resourceId
+        ? { ...candidate, validation: invalidRequest ? 'invalid' : 'unverified', validatedEnvironment: requestedEnvironment,
+          runNow: false, schedule: false, validationId: apiError?.validationId, diagnostic: failureMessage,
+          diagnostics: safeCatalogDiagnostics(apiError?.diagnostics), requestId: apiError?.requestId,
+          scheduleDraftId: undefined, schedulePreviewYaml: undefined, scheduleDraftExpiresAt: undefined, scheduleReason: undefined }
+        : candidate));
+      setNotice(failureMessage);
     }
     finally { if (actionSequenceRef.current === actionToken) setActionKey(''); }
   }
