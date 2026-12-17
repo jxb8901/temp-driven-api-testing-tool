@@ -87,7 +87,13 @@ final class ServerRuntime implements AutoCloseable {
     private static final int INSPECTION_EXPLORER_PRIORITY_BURST=3;
     private static final class ValidatedScheduledScenario {
         final Map<String,Object> scenario;final String revisionDigest,model;final boolean containsSensitiveValues,containsSensitiveAuthoredValues;
-        ValidatedScheduledScenario(Map<String,Object> scenario,String revisionDigest,String model,boolean containsSensitiveValues,boolean containsSensitiveAuthoredValues){this.scenario=scenario;this.revisionDigest=revisionDigest;this.model=model;this.containsSensitiveValues=containsSensitiveValues;this.containsSensitiveAuthoredValues=containsSensitiveAuthoredValues;}
+        final WorkerRequest validationRequest;final Map<String,Object> validationPreview;
+        ValidatedScheduledScenario(Map<String,Object> scenario,String revisionDigest,String model,boolean containsSensitiveValues,
+                boolean containsSensitiveAuthoredValues,WorkerRequest validationRequest,Map<String,Object> validationPreview){
+            this.scenario=scenario;this.revisionDigest=revisionDigest;this.model=model;
+            this.containsSensitiveValues=containsSensitiveValues;this.containsSensitiveAuthoredValues=containsSensitiveAuthoredValues;
+            this.validationRequest=validationRequest;this.validationPreview=validationPreview;
+        }
     }
     static final class ValidationPlan {
         final JsonNode input;final boolean all;final String scope,target,packageId,environment;
@@ -636,6 +642,10 @@ final class ServerRuntime implements AutoCloseable {
         if(draftId==null)return null;
         RunDraft run=runDrafts.get(draftId);
         if(run!=null)return run.liveSourceApproval;
+        DebugDraft debug=debugDrafts.get(draftId);
+        if(debug!=null)return debug.liveSourceApproval;
+        QuickLoadDraft quick=quickLoadDrafts.get(draftId);
+        if(quick!=null)return quick.liveSourceApproval;
         AdvancedLoadDraftState load=advancedLoadDrafts.get(draftId);
         if(load!=null)return load.liveSourceApproval;
         CatalogLoadDraftState catalog=catalogLoadDrafts.get(draftId);
@@ -3591,6 +3601,7 @@ final class ServerRuntime implements AutoCloseable {
         String selected=(String)configuration.get("environment");
         WorkerRequest request=inspectionRequest(packageId,root,selected);request.inspectionAction="load-scenario";request.inspectionPath=resourceId;
         Map<String,Object> result=executeInspection(root,request);
+        Map<String,Object> validationPreview=new LinkedHashMap<>(result);
         Object rawScenario=result.remove("normalizedScenario"),rawRevision=result.remove("revisionDigest");
         Object rawSensitive=result.remove("containsSensitiveValues"),rawModel=result.get("model");
         if(!(rawScenario instanceof Map)||!(rawRevision instanceof String)||!((String)rawRevision).matches("[a-f0-9]{64}")
@@ -3608,11 +3619,16 @@ final class ServerRuntime implements AutoCloseable {
             CatalogLoadDraftState draft=new CatalogLoadDraftState("C"+UUID.randomUUID().toString().replace("-","").toUpperCase(),
                     principal,packageId,selected,resourceId,(String)rawRevision,(String)rawModel,scenario,
                     (String)result.get("previewYaml"),configuration,clock.instant().plusMillis(DRAFT_TTL_MILLIS));
+            draft.liveSourceApproval=liveSourceApproval(registry,registry.revision,packageId,selected,configuration,
+                    principal,draft.expiresAt,loadExecutionDefinition(packageId,selected,scenario),
+                    catalogLoadClosureRequest(draft),liveApprovalValidation(request,"normalizedScenario",
+                            JSON.valueToTree(draft.scenario),validationPreview));
             try {
                 publishRegistryBoundDraft(draft.id,registry.revision,()->{
                     expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(draft.id,draft);
                 });
                 result.put("scheduleAvailable",Boolean.TRUE);result.put("draftId",draft.id);result.put("expiresAt",draft.expiresAt.toString());
+                result.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval,true));
             } catch(DraftCapacityException full) {
                 result.put("scheduleReason","Temporary Schedule draft capacity is full. Retry validation to try again.");
             }
@@ -5714,7 +5730,8 @@ final class ServerRuntime implements AutoCloseable {
     private Map<String,Object> catalogLoadDraftView(CatalogLoadDraftState draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
         view.put("configuration",draft.configuration);view.put("environment",draft.environment);view.put("model",draft.model);view.put("revisionDigest",draft.revisionDigest);view.put("previewYaml",draft.previewYaml);
-        view.put("redacted",Boolean.TRUE);view.put("diagnostics",Collections.emptyList());view.put("expiresAt",draft.expiresAt.toString());return view;
+        view.put("redacted",Boolean.TRUE);view.put("diagnostics",Collections.emptyList());view.put("expiresAt",draft.expiresAt.toString());
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval,true));return view;
     }
     private void checkDraftCapacity(String principal) {
         long total=debugDrafts.size()+quickLoadDrafts.size()+advancedLoadDrafts.size()+catalogLoadDrafts.size()+runDrafts.size();
@@ -6811,6 +6828,10 @@ final class ServerRuntime implements AutoCloseable {
     private JsonNode approvedDraftExecutionDefinition(String draftId,LoadSchedule schedule) {
         RunDraft run=runDrafts.get(draftId);
         if(run!=null)return runExecutionDefinition(run);
+        DebugDraft debug=debugDrafts.get(draftId);
+        if(debug!=null)return debugExecutionDefinition(debug);
+        QuickLoadDraft quick=quickLoadDrafts.get(draftId);
+        if(quick!=null)return quickLoadExecutionDefinition(quick);
         AdvancedLoadDraftState load=advancedLoadDrafts.get(draftId);
         if(load!=null)return loadExecutionDefinition(load.packageId,load.environment,load.scenario);
         CatalogLoadDraftState catalog=catalogLoadDrafts.get(draftId);
@@ -6859,6 +6880,11 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private static WorkerRequest advancedLoadClosureRequest(AdvancedLoadDraftState draft) {
+        WorkerRequest request=new WorkerRequest();request.command="load";
+        request.inlineLoadScenario=new LinkedHashMap<>(draft.scenario);return request;
+    }
+
+    private static WorkerRequest catalogLoadClosureRequest(CatalogLoadDraftState draft) {
         WorkerRequest request=new WorkerRequest();request.command="load";
         request.inlineLoadScenario=new LinkedHashMap<>(draft.scenario);return request;
     }
@@ -6998,6 +7024,7 @@ final class ServerRuntime implements AutoCloseable {
             return lease;
         } catch(Exception failure) {
             if(lease!=null)lease.close();
+            if(failure instanceof StaleDraftException stale)throw stale;
             throw sourceSnapshotAdmissionFailure(requestId, failure);
         }
         finally {provenance.close();}
@@ -7032,23 +7059,27 @@ final class ServerRuntime implements AutoCloseable {
 
         Map<String,Object> approvalView=replayDraftApproval(approvalDraftId);
         LiveSourceIdentity.ValidatedExecutionIdentity approval=identityFromApproval(approvalView);
-        if(approvalDraftId!=null&&approvalView!=null&&approval==null)
+        if(approvalDraftId!=null&&(approvalView==null||approval==null))
             throw new StaleDraftException();
         LiveSourceIdentity.ValidatedExecutionIdentity identity;
         if(approval!=null) {
             JsonNode approvedDefinition=approvedDraftExecutionDefinition(approvalDraftId,schedule);
-            LiveSourceIdentity.requireNotExpired(approval,clock.instant());
-            LiveSourceIdentity.verifyContextBinding(approval,context);
-            if(!approval.principal().equals(validatingPrincipal)
-                    ||!approval.packageLogicalPaths().equals(packagePaths)
-                    ||!approval.configLogicalPaths().equals(configPaths)
-                    ||!approval.definitionDigest().equals(LiveSourceIdentity.definitionDigest(approvedDefinition)))
+            try {
+                LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+                LiveSourceIdentity.verifyContextBinding(approval,context);
+                if(!approval.principal().equals(validatingPrincipal)
+                        ||!approval.packageLogicalPaths().equals(packagePaths)
+                        ||!approval.configLogicalPaths().equals(configPaths)
+                        ||!approval.definitionDigest().equals(LiveSourceIdentity.definitionDigest(approvedDefinition)))
+                    throw new StaleDraftException();
+                LiveSourceIdentity.ValidatedExecutionIdentity approvedIdentity=LiveSourceIdentity.bind(
+                        context,validatingPrincipal,approvedDefinition,approval.expiresAt(),packagePaths,configPaths,before,after);
+                if(LiveSourceReplayPolicy.strictMatch(approval,approvedIdentity,clock.instant())
+                        !=LiveSourceReplayPolicy.Decision.SOURCE_DEFINITION_MATCH)
+                    throw new StaleDraftException();
+            } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
                 throw new StaleDraftException();
-            LiveSourceIdentity.ValidatedExecutionIdentity approvedIdentity=LiveSourceIdentity.bind(
-                    context,validatingPrincipal,approvedDefinition,approval.expiresAt(),packagePaths,configPaths,before,after);
-            if(LiveSourceReplayPolicy.strictMatch(approval,approvedIdentity,clock.instant())
-                    !=LiveSourceReplayPolicy.Decision.SOURCE_DEFINITION_MATCH)
-                throw new StaleDraftException();
+            }
             // The Schedule is built server-side from the validated draft and has passed schedule
             // validation. Persist its exact execution projection separately from the draft identity;
             // RUN drafts can carry inline debug values in a different normalized shape.
@@ -8376,12 +8407,12 @@ final class ServerRuntime implements AutoCloseable {
         }
         ObjectNode proposed=JobReplayOverrides.apply(definition,overrides);
         Map<String,Object> originalPreview,validated;
-        if("run".equals(source.effectiveJobType()))originalPreview=createRunDraft(definition,principal,true,null);
-        else {ObjectNode originalInput=definition.deepCopy();originalInput.remove("executionType");originalPreview=source.catalogSnapshot?createCatalogScheduleReviewDraft(originalInput,source,principal):createAdvancedLoadDraft(originalInput,principal,null);}
+        if("run".equals(source.effectiveJobType()))originalPreview=createRunDraft(definition,principal,true,null,true);
+        else {ObjectNode originalInput=definition.deepCopy();originalInput.remove("executionType");originalPreview=source.catalogSnapshot?createCatalogScheduleReviewDraft(originalInput,source,principal):createAdvancedLoadDraft(originalInput,principal,null,false,null,true);}
         String originalDraftId=String.valueOf(originalPreview.remove("draftId"));
         synchronized(draftLock) {runDrafts.remove(originalDraftId);advancedLoadDrafts.remove(originalDraftId);catalogLoadDrafts.remove(originalDraftId);}
-        if("run".equals(source.effectiveJobType()))validated=createRunDraft(proposed,principal,true,null);
-        else {proposed.remove("executionType");validated=source.catalogSnapshot?createCatalogScheduleReviewDraft(proposed,source,principal):createAdvancedLoadDraft(proposed,principal,null);}
+        if("run".equals(source.effectiveJobType()))validated=createRunDraft(proposed,principal,true,null,true);
+        else {proposed.remove("executionType");validated=source.catalogSnapshot?createCatalogScheduleReviewDraft(proposed,source,principal):createAdvancedLoadDraft(proposed,principal,null,false,null,true);}
         String draftId=String.valueOf(validated.get("draftId"));String revision=String.valueOf(validated.get("revisionDigest"));
         if(!revision.equals(String.valueOf(originalPreview.get("revisionDigest"))))throw new StaleDraftException();
         if(!revision.matches("[a-f0-9]{64}"))throw new IllegalStateException("Schedule validation did not return a revision");
@@ -8427,6 +8458,10 @@ final class ServerRuntime implements AutoCloseable {
         CatalogLoadDraftState draft=new CatalogLoadDraftState("C"+UUID.randomUUID().toString().replace("-","").toUpperCase(),
                 principal,packageId,environment,null,validated.revisionDigest,validated.model,validated.scenario,
                 JSON.writeValueAsString(safeSummary),configuration,clock.instant().plusMillis(DRAFT_TTL_MILLIS));
+        draft.liveSourceApproval=liveSourceApproval(registry,registry.revision,packageId,environment,configuration,
+                principal,draft.expiresAt,loadExecutionDefinition(packageId,environment,validated.scenario),
+                catalogLoadClosureRequest(draft),liveApprovalValidation(validated.validationRequest,
+                        "normalizedScenario",JSON.valueToTree(draft.scenario),validated.validationPreview));
         publishRegistryBoundDraft(draft.id,registry.revision,()->{expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(draft.id,draft);});
         return catalogLoadDraftView(draft);
     }
@@ -9036,7 +9071,8 @@ final class ServerRuntime implements AutoCloseable {
                 ||!(rawModel instanceof String)||!List.of("virtualUsers","arrivalRate").contains(rawModel)||!(rawSensitive instanceof Boolean)||(!packageFile&&!(rawAuthoredSensitive instanceof Boolean)))
             throw new IllegalStateException("Load validation Worker returned an invalid response");
         @SuppressWarnings("unchecked") Map<String,Object> normalized=(Map<String,Object>)JSON.convertValue(rawScenario,Map.class);
-        return new ValidatedScheduledScenario(normalized,(String)rawDigest,(String)rawModel,((Boolean)rawSensitive).booleanValue(),Boolean.TRUE.equals(rawAuthoredSensitive));
+        return new ValidatedScheduledScenario(normalized,(String)rawDigest,(String)rawModel,
+                ((Boolean)rawSensitive).booleanValue(),Boolean.TRUE.equals(rawAuthoredSensitive),request,inspected);
     }
 
     private static Map<String,Object> withScheduledLoadOptions(Map<String,Object> source,Map<String,String> options) {

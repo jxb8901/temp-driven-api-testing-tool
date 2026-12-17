@@ -3,6 +3,8 @@ package att.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -136,6 +138,39 @@ class ServerRuntimeScheduleTest {
         }
     }
 
+    @Test void runScheduleRejectsMissingOrExpiredDraftApprovalWithoutCreatingFreshIdentity() throws Exception {
+        for(String approvalState:List.of("missing","expired")) {
+            ScheduleRaceFixture fixture=scheduleRaceFixture("run-draft-approval-"+approvalState);
+            try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs)) {
+                runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+                Map<String,Object> draft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                        "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                        "target",Map.of("type","template","id","RACE"),"input",Map.of(),
+                        "options",Map.of("debug",false))),"alice");
+                String draftId=String.valueOf(draft.get("draftId"));
+                Map<String,Object> approval=runDraftApproval(runtime,draftId);
+                assertNotNull(approval,"A public RUN draft must retain its server-created approval");
+                if("missing".equals(approvalState)) {
+                    replaceRunDraftApproval(runtime,draftId,null);
+                } else {
+                    Map<String,Object> expiredApproval=new LinkedHashMap<>(approval);
+                    @SuppressWarnings("unchecked") Map<String,Object> identity=
+                            new LinkedHashMap<>((Map<String,Object>)approval.get("identity"));
+                    identity.put("expiresAt",Instant.now().minusSeconds(30).toString());
+                    expiredApproval.put("identity",identity);
+                    replaceRunDraftApproval(runtime,draftId,expiredApproval);
+                }
+                var schedule=ServerRuntime.JSON.valueToTree(Map.of("name","Approval contract "+approvalState,
+                        "packageId","p","executionType","run","draftId",draftId,"environment","SIT",
+                        "timezone","UTC","cron","0 2 * * *","enabled",false));
+                assertThrows(ServerRuntime.StaleDraftException.class,
+                        ()->runtime.createLoadSchedule(schedule,"alice"),approvalState);
+                assertFalse(runtime.loadSchedules().stream().anyMatch(item->item.name.equals("Approval contract "+approvalState)),
+                        "An absent or expired approval must not persist a schedule with a fresh source identity");
+            }
+        }
+    }
+
     @Test void automaticOccurrenceReloadsConfigReviewAfterClaimForOrdinaryAndChangedPackages() throws Exception {
         for(boolean packageChanged:List.of(false,true)) {
             ScheduleRaceFixture fixture=scheduleRaceFixture("claim-review-"+packageChanged);
@@ -243,6 +278,8 @@ class ServerRuntimeScheduleTest {
             Map<String,Object> environmentValidation=setupRuntime.validateLoadCatalogScenario("p","load/scenario.yaml","SIT","alice");
             assertEquals("valid",environmentValidation.get("validation"));assertEquals("virtualUsers",environmentValidation.get("model"));
             assertEquals(Boolean.TRUE,environmentValidation.get("scheduleAvailable"));
+            assertEquals("validated",((Map<?,?>)environmentValidation.get("liveSourceApproval")).get("status"),
+                    "A catalog draft used to create a Schedule must retain its live-source approval");
             assertTrue(String.valueOf(environmentValidation.get("draftId")).matches("C[0-9A-F]{32}"));
             assertFalse(environmentValidation.containsKey("normalizedScenario"));
             assertThrows(ServerRuntime.NotFoundException.class,()->setupRuntime.getCatalogLoadDraft(String.valueOf(environmentValidation.get("draftId")),"bob"));
@@ -792,6 +829,33 @@ class ServerRuntimeScheduleTest {
             assertNotNull(manual);
             assertEquals("submitted",manual.get(30,TimeUnit.SECONDS).get("status"));
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String,Object> runDraftApproval(ServerRuntime runtime,String draftId) throws Exception {
+        Object draft=runDraftState(runtime,draftId);
+        Method accessor=draft.getClass().getDeclaredMethod("liveSourceApproval");
+        accessor.setAccessible(true);
+        return (Map<String,Object>)accessor.invoke(draft);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void replaceRunDraftApproval(ServerRuntime runtime,String draftId,Map<String,Object> approval) throws Exception {
+        Map<String,Object> drafts=(Map<String,Object>)draftMap(runtime);
+        Object draft=drafts.get(draftId);
+        Method replace=draft.getClass().getDeclaredMethod("withLiveSourceApproval",Map.class);
+        replace.setAccessible(true);
+        drafts.put(draftId,replace.invoke(draft,approval));
+    }
+
+    private static Object runDraftState(ServerRuntime runtime,String draftId) throws Exception {
+        return ((Map<?,?>)draftMap(runtime)).get(draftId);
+    }
+
+    private static Object draftMap(ServerRuntime runtime) throws Exception {
+        Field drafts=ServerRuntime.class.getDeclaredField("runDrafts");
+        drafts.setAccessible(true);
+        return drafts.get(runtime);
     }
 
     private ScheduleRaceFixture scheduleRaceFixture(String name) throws Exception {
