@@ -390,6 +390,45 @@ class PackageMigratorTest {
         }
     }
 
+    @Test void rawCaseReferenceStillBlocksWhenStaticStageValueOverridesTheSameKey() throws Exception {
+        Path home = temp.resolve("att-home-case-map-override");
+        Path pkg = home.resolve("packages/migrate_case_map_override");
+        Path output = temp.resolve("out-case-map-override");
+        writeMinimalConfig(home);
+        writeCaseReferenceOverridePackage(pkg);
+        TestSchemas.install(home);
+        TestSchemas.install(pkg);
+        FrameworkConfig config = loadConfig(home, pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            Path workbook = pkg.resolve("testcase/override.xlsx");
+            FrameworkConfig suiteConfig = new att.config.SuiteConfigResolver(pkg, config).resolve(workbook);
+            new att.snapshot.TestcaseSnapshotService().write(workbook, suiteConfig,
+                    new att.excel.ExcelTestSuiteLoader(suiteConfig).load(workbook));
+            att.core.RunSummary legacy = new att.core.FrameworkEngine(pkg, config).run(
+                    att.core.ExecutionOptionsTestSupport.parse(new String[]{
+                            "run", "--suite", "testcase/override.xlsx", "--run-id", "LEGACY-CASE-MAP-OVERRIDE"}));
+            assertEquals(1, legacy.passed(),
+                    "Legacy resolves the Case map before the static Stage value takes precedence for the same key.");
+
+            MigrationResult migrated = new PackageMigrator(pkg, config, false, output).migrate();
+            assertFalse(migrated.success(), migrated.toMap().toString());
+            MigrationResourceReport blocked = migrated.resources().stream()
+                    .filter(item -> "suite".equals(item.kind()) && item.status() == MigrationStatus.BLOCKED
+                            && "testcase/override.xlsx".equals(item.sourcePath()))
+                    .findFirst().orElseThrow(() -> new AssertionError(migrated.toMap().toString()));
+            assertEquals("override.default.OVR1", blocked.details().get("caseId"));
+            assertEquals(Integer.valueOf(2), blocked.details().get("row"));
+            assertEquals("payload", blocked.details().get("inputKey"));
+            assertFalse(blocked.toMap().toString().contains("SYNTHETIC-CASE-RAW"),
+                    "Migration diagnostics must not log raw Case input values.");
+            assertFalse(Files.exists(output), "The unresolved Case map must block publication.");
+        } finally {
+            restoreHome(previousHome);
+        }
+    }
+
     @Test void dryRunBlocksNumericCaseIdWithoutWritingOutput() throws Exception {
         Path home = temp.resolve("att-home-numeric-id");
         Path pkg = home.resolve("packages/migrate_numeric_id");
@@ -1119,6 +1158,39 @@ class PackageMigratorTest {
         writeUtf8(pkg.resolve("testcase/static.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: static\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
                         + "  caseId: ID\n  tags: Tags\n"
+                        + "stages:\n  - key: main\n    template: Template\n    required: true\n");
+    }
+
+    private static void writeCaseReferenceOverridePackage(Path pkg) throws Exception {
+        Files.createDirectories(pkg.resolve("templates/A"));
+        Files.createDirectories(pkg.resolve("testcase"));
+        writeUtf8(pkg.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: Case Map Override Fixture\n");
+        writeUtf8(pkg.resolve("templates/A/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: A\ndescription: Case map override fixture\n"
+                        + "actions:\n  verifyStageOverride:\n    type: assert\n"
+                        + "    assert: \"${EXEC.INPUT.payload} == 'SYNTHETIC-STAGE-OVERRIDE'\"\n");
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             OutputStream output = Files.newOutputStream(pkg.resolve("testcase/override.xlsx"))) {
+            Sheet sheet = workbook.createSheet("Cases");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("ID");
+            header.createCell(1).setCellValue("Tags");
+            header.createCell(2).setCellValue("Template");
+            header.createCell(3).setCellValue("Password");
+            header.createCell(4).setCellValue("Payload");
+            Row row = sheet.createRow(1);
+            row.createCell(0).setCellValue("OVR1");
+            row.createCell(1).setCellValue("synthetic");
+            row.createCell(2).setCellValue("name: A\npayload: SYNTHETIC-STAGE-OVERRIDE");
+            row.createCell(3).setCellValue("SYNTHETIC-CASE-RAW");
+            row.createCell(4).setCellValue("${CASE.password}");
+            workbook.write(output);
+        }
+        writeUtf8(pkg.resolve("testcase/override.yaml"),
+                "schemaVersion: att-sidecar/v2.2\nid: override\nexcel:\n  sheet: Cases\n  headerRows: 1\n"
+                        + "  caseId: ID\n  tags: Tags\n"
+                        + "  dataColumns: password=Password, payload=Payload\n"
                         + "stages:\n  - key: main\n    template: Template\n    required: true\n");
     }
 

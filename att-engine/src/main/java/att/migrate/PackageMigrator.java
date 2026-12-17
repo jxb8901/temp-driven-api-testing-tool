@@ -496,14 +496,21 @@ public final class PackageMigrator {
         try {
             dataColumnsSpec = mergeDataColumns(resolved.dataColumns(), stage.dataColumns(), overlayColumns);
             for (TestCase testCase : cases) {
-                Map<String, Object> effectiveInputs = expectedNativeInputs(testCase, stage);
-                String dynamicInputKey = firstDynamicInputKey(effectiveInputs);
+                // Legacy resolves the Case map before it applies the Stage map. Scan both source
+                // maps independently: a static Stage override does not make an unresolved Case
+                // reference safe to discard.
+                String dynamicInputKey = firstDynamicInputKey(testCase.caseData(), "workbook");
+                if (dynamicInputKey == null) {
+                    StageCaseData rawStage = testCase.stage(stage.key());
+                    if (rawStage != null) dynamicInputKey = firstDynamicInputKey(rawStage.values(), "name");
+                }
                 if (dynamicInputKey != null) {
                     details.put("caseId", testCase.caseId());
                     details.put("row", Integer.valueOf(testCase.rowNumber()));
                     details.put("inputKey", dynamicInputKey);
                     throw new IllegalArgumentException(DYNAMIC_INPUT_PARITY_REASON);
                 }
+                Map<String, Object> effectiveInputs = expectedNativeInputs(testCase, stage);
                 for (String key : overlayKeys) {
                     if (!effectiveInputs.containsKey(key)) {
                         details.put("caseId", testCase.caseId());
@@ -1572,14 +1579,16 @@ public final class PackageMigrator {
     }
 
     /**
-     * Legacy Run resolves ${Context} and @{testdata} expressions in effective Case and Stage input
-     * mappings before publishing EXEC.INPUT. Native Excel Definitions currently publish the cell
-     * values directly. Do not migrate an input containing either marker unless both paths have a
-     * demonstrably equivalent resolver; callers expose only the top-level input key in diagnostics.
+     * Legacy Run resolves ${Context} and @{testdata} expressions in the Case map, then resolves
+     * Stage values against that Context before publishing the Stage input. Native Excel Definitions
+     * currently publish the cell values directly. Do not migrate either raw map containing a marker
+     * unless both paths have a demonstrably equivalent resolver; callers expose only the top-level
+     * input key in diagnostics.
      */
-    private static String firstDynamicInputKey(Map<String, Object> inputs) {
+    private static String firstDynamicInputKey(Map<String, Object> inputs, String excludedKey) {
         for (Map.Entry<String, Object> entry : inputs.entrySet())
-            if (containsLegacyInputReference(entry.getValue())) return entry.getKey();
+            if (!Objects.equals(excludedKey, entry.getKey())
+                    && containsLegacyInputReference(entry.getValue())) return entry.getKey();
         return null;
     }
 
