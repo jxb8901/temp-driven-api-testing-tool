@@ -8,6 +8,7 @@ export interface ApiErrorBody {
   summary?: string;
   message?: string;
   detail?: string;
+  validationId?: string;
 }
 
 export class ApiError extends Error {
@@ -16,8 +17,9 @@ export class ApiError extends Error {
   readonly requestId?: string;
   readonly details?: unknown;
   readonly diagnostics?: unknown;
+  readonly validationId?: string;
 
-  constructor(message: string, options: { status: number; code?: string; requestId?: string; details?: unknown; diagnostics?: unknown }) {
+  constructor(message: string, options: { status: number; code?: string; requestId?: string; details?: unknown; diagnostics?: unknown; validationId?: string }) {
     super(message);
     this.name = 'ApiError';
     this.status = options.status;
@@ -25,6 +27,7 @@ export class ApiError extends Error {
     this.requestId = options.requestId;
     this.details = options.details;
     this.diagnostics = options.diagnostics;
+    this.validationId = options.validationId;
   }
 }
 

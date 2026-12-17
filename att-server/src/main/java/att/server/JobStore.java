@@ -1465,18 +1465,26 @@ final class JobStore implements AutoCloseable {
     synchronized String createValidationRecord(String id,String actor,boolean all,String scope,String packageId,String target,
             String environment,String requestId,String submittedAt,String planJson,ServerConfig.ValidationRecords limits,
             Instant now) throws Exception {
+        return createValidationRecord(id,actor,all,scope,packageId,target,environment,requestId,submittedAt,planJson,limits,now,true);
+    }
+
+    synchronized String createValidationRecord(String id,String actor,boolean all,String scope,String packageId,String target,
+            String environment,String requestId,String submittedAt,String planJson,ServerConfig.ValidationRecords limits,
+            Instant now,boolean deduplicateActive) throws Exception {
         long bytes=validationRecordBytes(planJson,null);
         if(bytes>limits.maxRecordBytes)throw new IllegalArgumentException("Validation request exceeds the configured record size limit");
         try(Connection c=connect()) {
             c.setAutoCommit(false);
             try {
                 deleteExpiredValidationRecords(c,now.minus(Duration.ofDays(limits.retentionDays)));
-                try(PreparedStatement duplicate=c.prepareStatement("SELECT validation_id FROM validation_records WHERE actor=? AND all_scope=? AND scope=? AND ((package_id=?) OR (package_id IS NULL AND ? IS NULL)) AND ((target=?) OR (target IS NULL AND ? IS NULL)) AND ((environment=?) OR (environment IS NULL AND ? IS NULL)) AND state IN ('QUEUED','RUNNING') ORDER BY submitted_at DESC,validation_id DESC LIMIT 1")) {
-                    duplicate.setString(1,actor);duplicate.setBoolean(2,all);duplicate.setString(3,scope);
-                    duplicate.setString(4,packageId);duplicate.setString(5,packageId);duplicate.setString(6,target);duplicate.setString(7,target);
-                    duplicate.setString(8,environment);duplicate.setString(9,environment);
-                    try(ResultSet row=duplicate.executeQuery()) {
-                        if(row.next()){String existing=row.getString(1);c.commit();return existing;}
+                if(deduplicateActive) {
+                    try(PreparedStatement duplicate=c.prepareStatement("SELECT validation_id FROM validation_records WHERE actor=? AND all_scope=? AND scope=? AND ((package_id=?) OR (package_id IS NULL AND ? IS NULL)) AND ((target=?) OR (target IS NULL AND ? IS NULL)) AND ((environment=?) OR (environment IS NULL AND ? IS NULL)) AND state IN ('QUEUED','RUNNING') ORDER BY submitted_at DESC,validation_id DESC LIMIT 1")) {
+                        duplicate.setString(1,actor);duplicate.setBoolean(2,all);duplicate.setString(3,scope);
+                        duplicate.setString(4,packageId);duplicate.setString(5,packageId);duplicate.setString(6,target);duplicate.setString(7,target);
+                        duplicate.setString(8,environment);duplicate.setString(9,environment);
+                        try(ResultSet row=duplicate.executeQuery()) {
+                            if(row.next()){String existing=row.getString(1);c.commit();return existing;}
+                        }
                     }
                 }
                 while(validationRecordCountOver(c,limits.maxRecords,limits.maxTotalBytes,bytes)) {

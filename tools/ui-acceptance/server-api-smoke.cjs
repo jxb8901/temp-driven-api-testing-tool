@@ -553,8 +553,8 @@ async function main() {
     const catalogEnvironment = page.getByLabel(/Catalog Environment for payments/);
     await catalogEnvironment.selectOption('UAT');
     await page.locator('.att-load-environment-context').filter({ hasText: 'Environment: UAT' }).waitFor();
-    await scenarioCard.getByRole('button', { name: 'Validate load/scenario.yaml for UAT' }).click();
-    await page.getByText(/load\/scenario\.yaml validation refreshed for UAT: valid/).waitFor();
+    await scenarioCard.getByRole('button', { name: 'Validate load/scenario.yaml · UAT' }).click();
+    await page.getByText(/load\/scenario\.yaml validation refreshed for UAT: PASS \/ CURRENT/).waitFor();
     assert.equal(await scenarioCard.getByRole('button', { name: 'Schedule' }).isDisabled(), false,
       'a current UAT validation should create an authorized Schedule draft');
     await scenarioCard.getByRole('button', { name: 'View', exact: true }).click();
@@ -572,8 +572,8 @@ async function main() {
     const restoredScenarioCard = page.locator('.att-load-catalog-card').filter({ hasText: 'load/scenario.yaml' });
     const restoredSchedule = restoredScenarioCard.getByRole('button', { name: 'Schedule' });
     assert.equal(await restoredSchedule.isDisabled(), true, 'returning from details requires fresh validation before scheduling');
-    await restoredScenarioCard.getByRole('button', { name: 'Validate load/scenario.yaml for UAT' }).click();
-    await page.getByText(/load\/scenario\.yaml validation refreshed for UAT: valid/).waitFor();
+    await restoredScenarioCard.getByRole('button', { name: 'Validate load/scenario.yaml · UAT' }).click();
+    await page.getByText(/load\/scenario\.yaml validation refreshed for UAT: PASS \/ CURRENT/).waitFor();
     await restoredSchedule.click();
     await page.getByRole('heading', { name: 'New Schedule', level: 2 }).waitFor();
     await page.getByText('This schedule uses the immutable LOAD scenario snapshot from your validated draft.').waitFor();

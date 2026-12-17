@@ -87,7 +87,13 @@ final class ServerRuntime implements AutoCloseable {
     private static final int INSPECTION_EXPLORER_PRIORITY_BURST=3;
     private static final class ValidatedScheduledScenario {
         final Map<String,Object> scenario;final String revisionDigest,model;final boolean containsSensitiveValues,containsSensitiveAuthoredValues;
-        ValidatedScheduledScenario(Map<String,Object> scenario,String revisionDigest,String model,boolean containsSensitiveValues,boolean containsSensitiveAuthoredValues){this.scenario=scenario;this.revisionDigest=revisionDigest;this.model=model;this.containsSensitiveValues=containsSensitiveValues;this.containsSensitiveAuthoredValues=containsSensitiveAuthoredValues;}
+        final WorkerRequest validationRequest;final Map<String,Object> validationPreview;
+        ValidatedScheduledScenario(Map<String,Object> scenario,String revisionDigest,String model,boolean containsSensitiveValues,
+                boolean containsSensitiveAuthoredValues,WorkerRequest validationRequest,Map<String,Object> validationPreview){
+            this.scenario=scenario;this.revisionDigest=revisionDigest;this.model=model;
+            this.containsSensitiveValues=containsSensitiveValues;this.containsSensitiveAuthoredValues=containsSensitiveAuthoredValues;
+            this.validationRequest=validationRequest;this.validationPreview=validationPreview;
+        }
     }
     static final class ValidationPlan {
         final JsonNode input;final boolean all;final String scope,target,packageId,environment;
@@ -636,6 +642,10 @@ final class ServerRuntime implements AutoCloseable {
         if(draftId==null)return null;
         RunDraft run=runDrafts.get(draftId);
         if(run!=null)return run.liveSourceApproval;
+        DebugDraft debug=debugDrafts.get(draftId);
+        if(debug!=null)return debug.liveSourceApproval;
+        QuickLoadDraft quick=quickLoadDrafts.get(draftId);
+        if(quick!=null)return quick.liveSourceApproval;
         AdvancedLoadDraftState load=advancedLoadDrafts.get(draftId);
         if(load!=null)return load.liveSourceApproval;
         CatalogLoadDraftState catalog=catalogLoadDrafts.get(draftId);
@@ -826,6 +836,10 @@ final class ServerRuntime implements AutoCloseable {
                     definition.set("scenario",JSON.valueToTree(validated.scenario));
                     Map<String,Object> configuration=configurationRevision(resolveExecutionConfiguration(packageId,replayPackageRoot,environment),validated.revisionDigest);
                     CatalogLoadDraftState retained=new CatalogLoadDraftState("C"+UUID.randomUUID().toString().replace("-","").toUpperCase(),principal,packageId,environment,path,validated.revisionDigest,validated.model,validated.scenario,null,configuration,clock.instant().plusMillis(DRAFT_TTL_MILLIS));
+                    retained.liveSourceApproval=liveSourceApproval(replayRegistry,replayRegistry.revision,packageId,environment,configuration,
+                            principal,retained.expiresAt,loadExecutionDefinition(packageId,environment,validated.scenario),
+                            catalogLoadClosureRequest(retained),liveApprovalValidation(validated.validationRequest,
+                                    "normalizedScenario",JSON.valueToTree(validated.scenario),validated.validationPreview));
                     publishRegistryBoundDraft(retained.id,replayRegistry.revision,()->{
                         expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(retained.id,retained);
                     });
@@ -3582,25 +3596,96 @@ final class ServerRuntime implements AutoCloseable {
         return result;
     }
     Map<String,Object> validateLoadCatalogScenario(String packageId,String resourceId,String environment,String principal) throws Exception {
+        return validateLoadCatalogScenario(packageId,resourceId,environment,principal,"load-catalog-validation");
+    }
+    Map<String,Object> validateLoadCatalogScenario(String packageId,String resourceId,String environment,String principal,String requestId) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
-        if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
+        requireValidationRecords();
+        if(principal==null||principal.isBlank()||RequestIdentity.ANONYMOUS.equals(principal))
+            throw new IllegalArgumentException("An authenticated request identity is required for Server-owned validation records");
         if(resourceId==null||resourceId.isBlank()||resourceId.length()>1024)throw new IllegalArgumentException("resourceId is invalid");
+        long submittedNanos=System.nanoTime();String submittedAt=clock.instant().toString();
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();Path root=pinPackageRoot(registry,packageId);
         if(root==null)throw new NotFoundException();validatePackageRoot(root);
         Map<String,Object> configuration=resolveExecutionConfiguration(packageId,root,environment);
         String selected=(String)configuration.get("environment");
         WorkerRequest request=inspectionRequest(packageId,root,selected);request.inspectionAction="load-scenario";request.inspectionPath=resourceId;
-        Map<String,Object> result=executeInspection(root,request);
+        ObjectNode validationInput=JSON.createObjectNode();validationInput.put("command","validate");validationInput.put("targetKind","load");
+        validationInput.put("packageId",packageId);validationInput.put("target",resourceId);if(selected!=null)validationInput.put("environment",selected);
+        ValidationPlan validationPlan=validationPlan(validationInput);validateValidationSubmission(validationPlan);
+        String validationId=beginLoadCatalogValidation(validationPlan,principal,requestId,submittedAt,submittedNanos);
+        long validationStartedNanos=System.nanoTime();String validationStartedAt=clock.instant().toString();
+        Map<String,Object> result;
+        try { result=executeInspection(root,request); }
+        catch(Exception failure) {
+            if(failure instanceof DraftValidationException invalid) {
+                Map<String,Object> report=loadCatalogValidationReport(packageId,resourceId,selected,null,requestId,false,invalid.diagnostics);
+                finishLoadCatalogValidation(validationId,principal,selected,null,submittedAt,validationStartedAt,
+                        submittedNanos,validationStartedNanos,report,"COMPLETED","INVALID",null,null);
+                throw new LoadCatalogValidationException(400,"ATT-SERVER-INVALID-REQUEST",invalid.getMessage(),invalid.diagnostics,validationId);
+            }
+            if(failure instanceof InspectionValidationException invalid) {
+                Map<String,Object> report=loadCatalogValidationReport(packageId,resourceId,selected,null,requestId,false,invalid.diagnostics);
+                finishLoadCatalogValidation(validationId,principal,selected,null,submittedAt,validationStartedAt,
+                        submittedNanos,validationStartedNanos,report,"COMPLETED","INVALID",null,null);
+                throw new LoadCatalogValidationException(422,invalid.code,invalid.summary(),invalid.diagnostics,validationId);
+            }
+            String state="FAILED",code="ATT-SERVER-VALIDATION-FAILED",summary="LOAD Scenario validation could not be completed";
+            int status=500;List<Map<String,Object>> diagnostics=List.of();
+            if(failure instanceof InspectionTimeoutException) {state="TIMED_OUT";code="ATT-SERVER-INSPECTION-TIMEOUT";summary="Read-only validation exceeded the Server time limit";status=504;}
+            else if(failure instanceof InspectionCapacityException) {code="ATT-SERVER-INSPECTION-CAPACITY";summary="Validation Worker capacity is full; retry shortly";status=503;}
+            else if(failure instanceof InspectionResponseTooLargeException) {code="ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE";summary="Validation response exceeded the configured limit";status=413;}
+            else if(failure instanceof NotFoundException) {code="ATT-SERVER-NOT-FOUND";summary="The registered Package or validation target is unavailable";status=404;}
+            else if(failure instanceof PackageConfigurationPolicy.EnvironmentDeniedException) {code="ATT-PACKAGE-ENVIRONMENT-DENIED";summary="The selected Environment is no longer authorized";status=403;}
+            else if(failure instanceof InspectionConfigurationException invalid) {code="ATT-CFG-001";summary=invalid.summary();status=422;diagnostics=invalid.diagnostics;}
+            else if(failure instanceof IllegalArgumentException) {code="ATT-SERVER-INVALID-REQUEST";summary="The typed validation request could not be completed";status=400;}
+            else if(failure instanceof StaleCursorException) {code="ATT-RESOURCE-CURSOR-STALE";summary="Package content changed during validation; validate again";status=409;}
+            finishLoadCatalogValidation(validationId,principal,selected,null,submittedAt,validationStartedAt,
+                    submittedNanos,validationStartedNanos,null,state,null,code,summary);
+            throw new LoadCatalogValidationException(status,code,summary,diagnostics,validationId);
+        }
+        Object rawValidationRevision=result.remove("validationSourceRevision");
+        String validationSourceRevision=rawValidationRevision instanceof String
+                &&((String)rawValidationRevision).matches("[a-f0-9]{64}")?(String)rawValidationRevision:null;
+        Map<String,Object> validationPreview=new LinkedHashMap<>(result);
         Object rawScenario=result.remove("normalizedScenario"),rawRevision=result.remove("revisionDigest");
         Object rawSensitive=result.remove("containsSensitiveValues"),rawModel=result.get("model");
         if(!(rawScenario instanceof Map)||!(rawRevision instanceof String)||!((String)rawRevision).matches("[a-f0-9]{64}")
                 ||!(rawSensitive instanceof Boolean)||!(rawModel instanceof String)
-                ||!List.of("virtualUsers","arrivalRate").contains(rawModel))
-            throw new IllegalStateException("Load validation Worker returned an invalid response");
+                ||!List.of("virtualUsers","arrivalRate").contains(rawModel)) {
+            String code="ATT-SERVER-VALIDATION-FAILED";
+            String summary="LOAD Scenario validation Worker returned an invalid response";
+            List<Map<String,Object>> diagnostics=List.of(validationDiagnostic(
+                    "ATT-SERVER-VALIDATION-RESPONSE-INVALID","ERROR",resourceId,"workerResponse",summary,null));
+            Map<String,Object> failedReport=loadCatalogValidationReport(packageId,resourceId,selected,
+                    validationSourceRevision,requestId,false,diagnostics);
+            finishLoadCatalogValidation(validationId,principal,selected,validationSourceRevision,submittedAt,
+                    validationStartedAt,submittedNanos,validationStartedNanos,failedReport,"FAILED",null,code,summary);
+            throw new LoadCatalogValidationException(500,code,summary,diagnostics,validationId);
+        }
         configuration=configurationRevision(configuration,(String)rawRevision);result.put("configuration",configuration);
-        result.put("validation","valid");
+        Map<String,Object> report=loadCatalogValidationReport(packageId,resourceId,selected,validationSourceRevision,requestId,true,List.of());
+        Map<String,Object> saved=finishLoadCatalogValidation(validationId,principal,selected,validationSourceRevision,submittedAt,
+                validationStartedAt,submittedNanos,validationStartedNanos,report,"COMPLETED","PASS",null,null);
+        Map<String,Object> recordView=publicValidationRecord(saved,true);
+        boolean executionReady="COMPLETED".equals(recordView.get("status"))&&"PASS".equals(recordView.get("overallStatus"))
+                &&"CURRENT".equals(recordView.get("applicability"));
+        result.put("validationId",validationId);result.put("overallStatus",recordView.get("overallStatus"));
+        result.put("applicability",recordView.get("applicability"));result.put("validationStatus",recordView.get("status"));
+        result.put("validation",executionReady?"valid":"unverified");result.put("runNow",executionReady);
         result.put("scheduleAvailable",Boolean.FALSE);
-        if(!config.scheduling.enabled) result.put("scheduleReason","Scheduling is disabled by Server policy.");
+        if(!executionReady) {
+            String reason="The validation result is stale or its current source context could not be verified. Validate again before running or scheduling.";
+            result.put("scheduleReason",reason);
+            if("PASS".equals(recordView.get("overallStatus"))) {
+                boolean stale="STALE".equals(recordView.get("applicability"));
+                String code=stale?"ATT-SERVER-VALIDATION-SOURCE-STALE":"ATT-SOURCE-APPROVAL-UNAVAILABLE";
+                String summary=stale
+                        ?"The Package or Environment changed before current-source approval. Validate again before running or scheduling."
+                        :"Current source applicability could not be confirmed. Validate again before running or scheduling.";
+                markLoadCatalogReadinessUnavailable(result,stale?"STALE":"UNVERIFIED",code,summary);
+            }
+        } else if(!config.scheduling.enabled) result.put("scheduleReason","Scheduling is disabled by Server policy.");
         else if(((Boolean)rawSensitive).booleanValue())
             result.put("scheduleReason","This scenario contains sensitive values and cannot be persisted as an immutable Schedule snapshot. Keep those values in protected package defaults.");
         else {
@@ -3608,16 +3693,141 @@ final class ServerRuntime implements AutoCloseable {
             CatalogLoadDraftState draft=new CatalogLoadDraftState("C"+UUID.randomUUID().toString().replace("-","").toUpperCase(),
                     principal,packageId,selected,resourceId,(String)rawRevision,(String)rawModel,scenario,
                     (String)result.get("previewYaml"),configuration,clock.instant().plusMillis(DRAFT_TTL_MILLIS));
-            try {
-                publishRegistryBoundDraft(draft.id,registry.revision,()->{
-                    expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(draft.id,draft);
-                });
-                result.put("scheduleAvailable",Boolean.TRUE);result.put("draftId",draft.id);result.put("expiresAt",draft.expiresAt.toString());
-            } catch(DraftCapacityException full) {
-                result.put("scheduleReason","Temporary Schedule draft capacity is full. Retry validation to try again.");
+            draft.liveSourceApproval=liveSourceApproval(registry,registry.revision,packageId,selected,configuration,
+                    principal,draft.expiresAt,loadExecutionDefinition(packageId,selected,scenario),
+                    catalogLoadClosureRequest(draft),liveApprovalValidation(request,"normalizedScenario",
+                            JSON.valueToTree(draft.scenario),validationPreview));
+            Map<String,Object> approvalView=publicLiveSourceApprovalView(draft.liveSourceApproval,true);
+            if(!"validated".equals(approvalView==null?null:approvalView.get("status"))
+                    ||identityFromApproval(draft.liveSourceApproval)==null) {
+                String code="ATT-SOURCE-APPROVAL-UNAVAILABLE";
+                Object rawDiagnostic=approvalView==null?null:approvalView.get("diagnostic");
+                if(rawDiagnostic instanceof Map<?,?> diagnostic&&diagnostic.get("code") instanceof String candidate
+                        &&candidate.matches("[A-Z0-9-]{1,128}"))code=candidate;
+                markLoadCatalogReadinessUnavailable(result,"UNVERIFIED",code,
+                        "Current live-source approval could not be confirmed. Validate again before running or scheduling.");
+            } else {
+                try {
+                    publishRegistryBoundDraft(draft.id,registry.revision,()->{
+                        expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(draft.id,draft);
+                    });
+                    result.put("scheduleAvailable",Boolean.TRUE);result.put("draftId",draft.id);result.put("expiresAt",draft.expiresAt.toString());
+                    result.put("liveSourceApproval",approvalView);
+                } catch(DraftCapacityException full) {
+                    markLoadCatalogScheduleUnavailable(result,"ATT-SERVER-DRAFT-CAPACITY",
+                            "Temporary Schedule draft capacity is full. Retry validation after an existing draft expires.",approvalView);
+                } catch(StaleDraftException stale) {
+                    markLoadCatalogReadinessUnavailable(result,"STALE","ATT-SERVER-DRAFT-STALE",
+                            "Package registration changed during validation. Validate again before running or scheduling.");
+                } catch(RuntimeException failure) {
+                    synchronized(draftLock) {
+                        catalogLoadDrafts.remove(draft.id);registryBoundDrafts.remove(draft.id);
+                    }
+                    logLiveSourceApprovalUnavailable("publishing LOAD Catalog Schedule draft",failure);
+                    markLoadCatalogReadinessUnavailable(result,"UNVERIFIED","ATT-SERVER-DRAFT-PUBLISH-FAILED",
+                            "Temporary Schedule draft could not be published. Validate again before running or scheduling.");
+                }
             }
         }
         return result;
+    }
+
+    private static void markLoadCatalogScheduleUnavailable(Map<String,Object> result,String code,String summary,
+            Map<String,Object> approvedSourceView) {
+        String safeCode=code!=null&&code.matches("[A-Z0-9-]{1,128}")?code:"ATT-SERVER-DRAFT-PUBLISH-FAILED";
+        String safeSummary=summary==null||summary.isBlank()||summary.length()>512
+                ?"Schedule draft could not be created. Validate again before scheduling."
+                :summary;
+        result.put("scheduleAvailable",Boolean.FALSE);result.remove("draftId");result.remove("expiresAt");
+        result.put("scheduleReason",safeSummary);result.put("diagnostic",safeSummary);
+        result.put("diagnostics",List.of(Map.of("code",safeCode,"severity","WARN",
+                "field","schedule","message",safeSummary)));
+        if(approvedSourceView!=null)result.put("liveSourceApproval",approvedSourceView);
+    }
+
+    private static void markLoadCatalogReadinessUnavailable(Map<String,Object> result,String applicability,
+            String code,String summary) {
+        String state=Set.of("CURRENT","STALE","UNVERIFIED").contains(applicability)?applicability:"UNVERIFIED";
+        String safeCode=code!=null&&code.matches("[A-Z0-9-]{1,128}")?code:"ATT-SOURCE-APPROVAL-UNAVAILABLE";
+        String safeSummary=summary==null||summary.isBlank()||summary.length()>512
+                ?"Current LOAD execution readiness could not be verified. Validate again before running or scheduling."
+                :summary;
+        result.put("applicability",state);result.put("validation","unverified");
+        result.put("runNow",Boolean.FALSE);result.put("scheduleAvailable",Boolean.FALSE);
+        result.remove("draftId");result.remove("expiresAt");
+        result.put("scheduleReason",safeSummary);result.put("diagnostic",safeSummary);
+        result.put("diagnostics",List.of(Map.of("code",safeCode,"severity","WARN",
+                "field","liveSourceApproval","message",safeSummary)));
+        result.put("liveSourceApproval",unavailableLiveSourceApproval(safeCode,safeSummary));
+    }
+
+    private String beginLoadCatalogValidation(ValidationPlan plan,String actor,String requestId,String submittedAt,long submittedNanos) throws Exception {
+        if(actor==null||actor.isBlank()||RequestIdentity.ANONYMOUS.equals(actor))
+            throw new IllegalArgumentException("An authenticated request identity is required for Server-owned validation records");
+        String id="V"+UUID.randomUUID().toString().replace("-","").toUpperCase(java.util.Locale.ROOT);
+        String planJson=JSON.writeValueAsString(plan.input);
+        admissionLifecycle.readLock().lock();
+        try {
+            if(closing)throw new InspectionCapacityException();
+            String duplicate=store.createValidationRecord(id,actor,plan.all,plan.scope,plan.packageId,plan.target,plan.environment,
+                    requestId,submittedAt,planJson,config.validationRecords,clock.instant(),false);
+            if(duplicate!=null)throw new IllegalStateException("A unique LOAD validation record could not be created");
+            if(!store.startValidationRecord(id,clock.instant().toString(),elapsedMillis(submittedNanos,System.nanoTime())))
+                throw new IllegalStateException("The LOAD validation record could not be started");
+            return id;
+        } finally { admissionLifecycle.readLock().unlock(); }
+    }
+
+    private Map<String,Object> finishLoadCatalogValidation(String id,String actor,String environment,String sourceRevision,
+            String submittedAt,String startedAt,long submittedNanos,long startedNanos,Map<String,Object> report,
+            String state,String overallStatus,String errorCode,String errorMessage) throws Exception {
+        store.validationSourceContext(id,environment,sourceRevision);
+        long finishedNanos=System.nanoTime();String reportJson=report==null?null:JSON.writeValueAsString(report);
+        boolean finished=store.finishValidationRecord(id,state,clock.instant().toString(),
+                elapsedMillis(submittedNanos,startedNanos),elapsedMillis(startedNanos,finishedNanos),
+                elapsedMillis(submittedNanos,finishedNanos),reportJson,overallStatus,errorCode,errorMessage,config.validationRecords);
+        if(!finished) {
+            Map<String,Object> current=store.validationRecord(id,actor);
+            String currentStatus=current==null?null:String.valueOf(current.get("status"));
+            if("CANCELLED".equals(currentStatus))
+                throw new LoadCatalogValidationException(409,"ATT-SERVER-VALIDATION-CANCELLED",
+                        "Validation was cancelled before its result could be accepted",List.of(),id);
+            if(currentStatus!=null&&!Set.of("QUEUED","RUNNING").contains(currentStatus))
+                throw new LoadCatalogValidationException(409,"ATT-SERVER-VALIDATION-TERMINAL",
+                        "The validation record already reached a terminal state and was preserved",List.of(),id);
+            throw new LoadCatalogValidationException(500,"ATT-SERVER-VALIDATION-RECORD-UPDATE-FAILED",
+                    "The LOAD validation result could not be persisted",List.of(),id);
+        }
+        Map<String,Object> current=store.validationRecord(id,actor);
+        if(current==null)throw new IllegalStateException("The LOAD validation record is unavailable after completion");
+        return current;
+    }
+
+    private static Map<String,Object> loadCatalogValidationReport(String packageId,String resourceId,String environment,
+            String sourceRevision,String requestId,boolean valid,List<Map<String,Object>> diagnostics) {
+        att.server.api.AttValidationReport report=new att.server.api.AttValidationReport("LOAD","SERVER");
+        report.context("packageId",packageId);report.context("target",resourceId);report.context("environment",environment);
+        report.context("sourceRevision",sourceRevision);report.context("sourceMode","loadCatalog");
+        att.server.api.AttValidationReport.Section section=report.addSection("Selected LOAD Scenario",resourceId,valid?"PASS":"FAIL");
+        if(!valid) {
+            if(diagnostics==null||diagnostics.isEmpty()) {
+                section.diagnostic(validationDiagnostic("ATT-LOAD-SCENARIO-INVALID","ERROR",resourceId,"scenario",
+                        "The selected LOAD Scenario could not be validated",null));
+            } else for(Map<String,Object> source:diagnostics) {
+                String code=source.get("code") instanceof String?(String)source.get("code"):"ATT-LOAD-SCENARIO-INVALID";
+                Object rawMessage=source.get("summary") instanceof String?source.get("summary"):source.get("message");
+                String message=rawMessage instanceof String?(String)rawMessage:"The selected LOAD Scenario could not be validated";
+                message=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
+                        att.server.api.internal.DiagnosticSanitizer.redactText(message),null);
+                String field=source.get("field") instanceof String?(String)source.get("field"):"scenario";
+                Map<String,Object> diagnostic=validationDiagnostic(code,"ERROR",resourceId,field,message,
+                        source.get("suggestion") instanceof String?(String)source.get("suggestion"):null);
+                if(source.get("line") instanceof Number)diagnostic.put("line",source.get("line"));
+                if(source.get("column") instanceof Number)diagnostic.put("column",source.get("column"));
+                section.diagnostic(diagnostic);
+            }
+        }
+        Map<String,Object> out=report.toMap();out.put("requestId",requestId);return out;
     }
     Map<String,Object> inspectDebugForm(String packageId,String type,String resourceId,String environment,String principal) throws Exception {
         Map<String,Object> result=inspectDebugFormInternal(packageId,type,resourceId,environment,principal);
@@ -5337,6 +5547,21 @@ final class ServerRuntime implements AutoCloseable {
         } catch(Exception unavailable) { return null; }
     }
 
+    private String captureCatalogValidationSourceRevision(ValidationPlan plan) throws Exception {
+        PackageRegistry.Snapshot registry=packageRegistry.snapshot();
+        Path root=pinPackageRoot(registry,plan.packageId);
+        if(root==null)throw new NotFoundException();
+        WorkerRequest request=inspectionRequest(plan.packageId,root,plan.environment);
+        request.inspectionAction="validation-revision";
+        Object revision=executeInspection(root,request).get("sourceRevision");
+        return revision instanceof String&&((String)revision).matches("[a-f0-9]{64}")?(String)revision:null;
+    }
+
+    private String captureCatalogValidationSourceRevisionSafely(ValidationPlan plan) {
+        try { return captureCatalogValidationSourceRevision(plan); }
+        catch(Exception unavailable) { return null; }
+    }
+
     private void endValidationExecution(ValidationExecution execution) {
         validationExecutions.remove(execution.id,execution);releaseValidationAdmission(execution);
     }
@@ -5475,7 +5700,11 @@ final class ServerRuntime implements AutoCloseable {
         String packageId=(String)record.get("packageId"),environment=(String)record.get("environment");
         ValidationPlan plan=new ValidationPlan(null,false,String.valueOf(record.get("scope")),
                 (String)record.get("target"),packageId,environment);
-        return validationApplicability(captured,captureValidationSourceRevision(plan));
+        Map<?,?> report=record.get("report") instanceof Map<?,?> value?value:null;
+        Map<?,?> context=report!=null&&report.get("context") instanceof Map<?,?> value?value:null;
+        String current=context!=null&&"loadCatalog".equals(context.get("sourceMode"))
+                ?captureCatalogValidationSourceRevisionSafely(plan):captureValidationSourceRevision(plan);
+        return validationApplicability(captured,current);
     }
 
     static String validationApplicability(String captured,String current) {
@@ -5714,7 +5943,8 @@ final class ServerRuntime implements AutoCloseable {
     private Map<String,Object> catalogLoadDraftView(CatalogLoadDraftState draft) {
         Map<String,Object> view=new LinkedHashMap<String,Object>();view.put("draftId",draft.id);view.put("packageId",draft.packageId);
         view.put("configuration",draft.configuration);view.put("environment",draft.environment);view.put("model",draft.model);view.put("revisionDigest",draft.revisionDigest);view.put("previewYaml",draft.previewYaml);
-        view.put("redacted",Boolean.TRUE);view.put("diagnostics",Collections.emptyList());view.put("expiresAt",draft.expiresAt.toString());return view;
+        view.put("redacted",Boolean.TRUE);view.put("diagnostics",Collections.emptyList());view.put("expiresAt",draft.expiresAt.toString());
+        if(draft.liveSourceApproval!=null)view.put("liveSourceApproval",publicLiveSourceApprovalView(draft.liveSourceApproval,true));return view;
     }
     private void checkDraftCapacity(String principal) {
         long total=debugDrafts.size()+quickLoadDrafts.size()+advancedLoadDrafts.size()+catalogLoadDrafts.size()+runDrafts.size();
@@ -6665,7 +6895,14 @@ final class ServerRuntime implements AutoCloseable {
         if(draft.workerInput.path("nativeCaseDefinitionId").isTextual())request.inspectionAction="native-run-input";
         else if(draft.workerInput.path("nativeSuiteDefinitionIds").isArray())request.inspectionAction="native-suite-input";
         else request.inspectionAction="run-input";
-        return liveApprovalValidation(request,normalizedField,null,draft.preview);
+        Map<String,Object> visiblePreview=draft.preview;
+        if(draft.workerInput.path("nativeSuiteRetry").isObject()) {
+            // Retry lineage is server-derived from the owned completed Job. Native Suite
+            // inspection returns the selected Cases and their source identities, not this metadata.
+            visiblePreview=new LinkedHashMap<>(draft.preview);
+            visiblePreview.remove("retryLineage");visiblePreview.remove("retrySourcePolicy");
+        }
+        return liveApprovalValidation(request,normalizedField,null,visiblePreview);
     }
 
     private static String liveApprovalRequestDigest(WorkerRequest request) throws IOException {
@@ -6783,16 +7020,36 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private static JsonNode runExecutionDefinition(RunDraft draft) {
-        if(draft.workerInput.has("caseIds") && draft.resourceDebugDraft==null
-                && !draft.workerInput.has("nativeCaseDefinitionId") && !draft.workerInput.has("nativeSuiteDefinitionIds"))
-            return frozenCaseDefinition(draft.workerInput,draft.packageId,draft.workerInput.path("diagnosticMode").asBoolean(false));
-        ObjectNode definition=draft.workerInput.deepCopy();
+        return runExecutionDefinition(draft.workerInput,draft.packageId,draft.resourceDebugDraft==null,
+                draft.workerInput.path("diagnosticMode").asBoolean(false));
+    }
+
+    private static JsonNode runExecutionDefinition(JsonNode workerInput,String packageId,
+            boolean freezeCaseSelection,boolean debug) {
+        if(freezeCaseSelection&&workerInput.has("caseIds")
+                && !workerInput.has("nativeCaseDefinitionId") && !workerInput.has("nativeSuiteDefinitionIds"))
+            return frozenCaseDefinition(workerInput,packageId,debug);
+        ObjectNode definition=((ObjectNode)workerInput).deepCopy();
         for(String field:List.of("config","expectedRevisionDigest","packageRoot","registeredPackageId",
                 "packageRegistryRevision","protocolVersion","command","jobId","requestId",
                 "configurationProvenance","sourceOperation","sourceOperationArtifactDirectory",
                 "sourceOperationRevisions","sourceOperationValidationFingerprint"))definition.remove(field);
         definition.put("executionType","run");
         return definition;
+    }
+
+    private JsonNode approvedDraftExecutionDefinition(String draftId,LoadSchedule schedule) {
+        RunDraft run=runDrafts.get(draftId);
+        if(run!=null)return runExecutionDefinition(run);
+        DebugDraft debug=debugDrafts.get(draftId);
+        if(debug!=null)return debugExecutionDefinition(debug);
+        QuickLoadDraft quick=quickLoadDrafts.get(draftId);
+        if(quick!=null)return quickLoadExecutionDefinition(quick);
+        AdvancedLoadDraftState load=advancedLoadDrafts.get(draftId);
+        if(load!=null)return loadExecutionDefinition(load.packageId,load.environment,load.scenario);
+        CatalogLoadDraftState catalog=catalogLoadDrafts.get(draftId);
+        if(catalog!=null)return loadExecutionDefinition(catalog.packageId,catalog.environment,catalog.scenario);
+        return scheduleExecutionDefinition(schedule);
     }
 
     private static WorkerRequest runClosureRequest(RunDraft draft) throws Exception {
@@ -6836,6 +7093,11 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private static WorkerRequest advancedLoadClosureRequest(AdvancedLoadDraftState draft) {
+        WorkerRequest request=new WorkerRequest();request.command="load";
+        request.inlineLoadScenario=new LinkedHashMap<>(draft.scenario);return request;
+    }
+
+    private static WorkerRequest catalogLoadClosureRequest(CatalogLoadDraftState draft) {
         WorkerRequest request=new WorkerRequest();request.command="load";
         request.inlineLoadScenario=new LinkedHashMap<>(draft.scenario);return request;
     }
@@ -6935,11 +7197,16 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private att.server.api.source.SourceManagementContracts.SourceLease captureScheduleSource(LoadSchedule schedule) throws Exception {
-        return captureScheduleSource(schedule,null);
+        return captureScheduleSource(schedule,null,null,null);
     }
 
     private att.server.api.source.SourceManagementContracts.SourceLease captureScheduleSource(
             LoadSchedule schedule,String requestId) throws Exception {
+        return captureScheduleSource(schedule,requestId,null,null);
+    }
+
+    private att.server.api.source.SourceManagementContracts.SourceLease captureScheduleSource(
+            LoadSchedule schedule,String requestId,String approvalDraftId,String approvalPrincipal) throws Exception {
         if(schedule.id==null||schedule.expectedRevisionDigest==null||!schedule.expectedRevisionDigest.matches("[a-f0-9]{64}"))
             throw new JobConflictException("ATT-SOURCE-REVISION-STALE","A Schedule needs a validated immutable source revision.");
         PackageRegistry.Snapshot registry=packageRegistry.snapshot();
@@ -6964,17 +7231,108 @@ final class ServerRuntime implements AutoCloseable {
             schedule.sourceLeaseId=lease.leaseId();schedule.sourceProvenance=provenance.view();
             schedule.configuration=configuration;schedule.packageRootIdentity=packageRootIdentity(registry.packages.get(schedule.packageId));
             JobSourceClosureStore.SourceSnapshot accepted=jobSourceClosures.snapshotForOwner(owner);
-            schedule.liveSourceProvenance=captureAcceptedSourceProvenance(schedule.packageId,schedule.environment,
-                    scheduleExecutionDefinition(schedule),provenance.packageLogicalPaths,provenance.configLogicalPaths,
-                    schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()?schedule.createdBy:schedule.executionPrincipal,
-                    registry,accepted);
+            schedule.liveSourceProvenance=captureScheduleLiveSourceProvenance(schedule,registry,accepted,provenance,
+                    approvalDraftId,approvalPrincipal);
             schedule.sourceStatus=null;schedule.currentSourceRevision=null;schedule.configurationStatus=null;
             return lease;
         } catch(Exception failure) {
             if(lease!=null)lease.close();
+            if(failure instanceof StaleDraftException stale)throw stale;
             throw sourceSnapshotAdmissionFailure(requestId, failure);
         }
         finally {provenance.close();}
+    }
+
+    private Map<String,Object> captureScheduleLiveSourceProvenance(LoadSchedule schedule,
+            PackageRegistry.Snapshot registry,JobSourceClosureStore.SourceSnapshot accepted,
+            JobSourceClosureStore.SourceProvenance source,String approvalDraftId,String approvalPrincipal) throws Exception {
+        String executionPrincipal=schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()
+                ?schedule.createdBy:schedule.executionPrincipal;
+        String validatingPrincipal=approvalPrincipal==null||approvalPrincipal.isBlank()?executionPrincipal:approvalPrincipal;
+        Map<String,Object> approvalView=replayDraftApproval(approvalDraftId);
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=identityFromApproval(approvalView);
+        if(approvalDraftId!=null&&(approvalView==null||approval==null))throw new StaleDraftException();
+        if(approval!=null)try {
+            LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+            if(!approval.principal().equals(validatingPrincipal))throw new StaleDraftException();
+        } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
+            throw new StaleDraftException();
+        }
+        // A supplied draft is an explicit approval contract even on builds that cannot
+        // persist replay provenance. Do not turn a missing or expired approval into a
+        // fresh identity just because this Server build lacks replay metadata.
+        if(!liveReplayBuildIdentityAvailable())return null;
+        Path registeredPackage=registry.packages.get(schedule.packageId);
+        if(registeredPackage==null)throw new IOException("ATT-LIVE-PROVENANCE-REGISTRATION-UNAVAILABLE");
+        JsonNode definition=scheduleExecutionDefinition(schedule);
+
+        // Keep validating the exact immutable closure accepted by the source store. Its permissions
+        // are intentionally made read-only; Schedule replay identity must instead retain the
+        // approved live-source modes so that later mode-only changes still fail closed.
+        Map<String,Object> acceptedIdentity=captureAcceptedSourceProvenance(schedule.packageId,schedule.environment,
+                definition,source.packageLogicalPaths,source.configLogicalPaths,executionPrincipal,registry,accepted);
+        if(acceptedIdentity==null)throw new IOException("ATT-LIVE-PROVENANCE-ACCEPTED-SNAPSHOT-UNAVAILABLE");
+
+        ResolvedLiveSourceContext context=resolveLiveSourceContext(registry,schedule.packageId,schedule.environment);
+        List<String> packagePaths=LiveSourceIdentity.validateLogicalPaths(source.packageLogicalPaths,false);
+        List<String> configPaths=LiveSourceIdentity.validateLogicalPaths(source.configLogicalPaths,false);
+        String before=LiveSourceIdentity.sourceDigest(context,packagePaths,configPaths);
+        verifyScheduleAcceptedBytes(context,accepted,packagePaths,configPaths);
+        String after=LiveSourceIdentity.sourceDigest(context,packagePaths,configPaths);
+        if(!before.equals(after))throw new LiveSourceIdentity.StaleLiveSourceException(
+                "Selected Schedule source changed while binding accepted bytes to live-source modes");
+
+        LiveSourceIdentity.ValidatedExecutionIdentity identity;
+        if(approval!=null) {
+            JsonNode approvedDefinition=approvedDraftExecutionDefinition(approvalDraftId,schedule);
+            try {
+                LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+                LiveSourceIdentity.verifyContextBinding(approval,context);
+                if(!approval.principal().equals(validatingPrincipal)
+                        ||!approval.packageLogicalPaths().equals(packagePaths)
+                        ||!approval.configLogicalPaths().equals(configPaths)
+                        ||!approval.definitionDigest().equals(LiveSourceIdentity.definitionDigest(approvedDefinition)))
+                    throw new StaleDraftException();
+                LiveSourceIdentity.ValidatedExecutionIdentity approvedIdentity=LiveSourceIdentity.bind(
+                        context,validatingPrincipal,approvedDefinition,approval.expiresAt(),packagePaths,configPaths,before,after);
+                if(LiveSourceReplayPolicy.strictMatch(approval,approvedIdentity,clock.instant())
+                        !=LiveSourceReplayPolicy.Decision.SOURCE_DEFINITION_MATCH)
+                    throw new StaleDraftException();
+            } catch(LiveSourceIdentity.StaleLiveSourceException stale) {
+                throw new StaleDraftException();
+            }
+            // The Schedule is built server-side from the validated draft and has passed schedule
+            // validation. Persist its exact execution projection separately from the draft identity;
+            // RUN drafts can carry inline debug values in a different normalized shape.
+            identity=LiveSourceIdentity.bind(context,validatingPrincipal,definition,approval.expiresAt(),
+                    packagePaths,configPaths,before,after);
+        } else {
+            identity=LiveSourceIdentity.bind(context,validatingPrincipal,definition,clock.instant().plusSeconds(60),
+                    packagePaths,configPaths,before,after);
+        }
+        return LiveSourceReplayProvenance.from(identity,packageRootIdentity(registeredPackage)).view();
+    }
+
+    private static void verifyScheduleAcceptedBytes(ResolvedLiveSourceContext context,
+            JobSourceClosureStore.SourceSnapshot accepted,List<String> packagePaths,List<String> configPaths) throws IOException {
+        if(accepted==null||accepted.packageRoot==null||accepted.configRoot==null)
+            throw new IOException("ATT-LIVE-PROVENANCE-ACCEPTED-SNAPSHOT-INCOMPLETE");
+        Path livePackage=LiveSourceIdentity.canonicalDirectory(context.packageRoot(),"Registered Package root");
+        Path liveConfig=LiveSourceIdentity.canonicalDirectory(context.globalConfigRoot(),"Configured Global Config root");
+        Path capturedPackage=LiveSourceIdentity.canonicalDirectory(accepted.packageRoot,"Accepted Package snapshot");
+        Path capturedConfig=LiveSourceIdentity.canonicalDirectory(accepted.configRoot,"Accepted Config snapshot");
+        for(String path:packagePaths) {
+            Path live=LiveSourceIdentity.resolveSelectedFile(livePackage,path);
+            Path captured=LiveSourceIdentity.resolveSelectedFile(capturedPackage,path);
+            if(Files.mismatch(live,captured)!=-1)
+                throw new LiveSourceIdentity.StaleLiveSourceException("Accepted Schedule Package bytes no longer match the registered source");
+        }
+        for(String path:configPaths) {
+            Path live=LiveSourceIdentity.resolveSelectedFile(liveConfig,path);
+            Path captured=LiveSourceIdentity.resolveSelectedFile(capturedConfig,path);
+            if(Files.mismatch(live,captured)!=-1)
+                throw new LiveSourceIdentity.StaleLiveSourceException("Accepted Schedule Config bytes no longer match the registered source");
+        }
     }
 
     private static String scheduleSourceOwner(String scheduleId,long snapshotVersion) {
@@ -8169,7 +8527,7 @@ final class ServerRuntime implements AutoCloseable {
                 verifyPackageRevision(schedule.packageId,schedule.environment,spec.revision());
                 schedule.expectedRevisionDigest=spec.revision();
             }
-            try {sourceLease=captureScheduleSource(schedule,requestId);}
+            try {sourceLease=captureScheduleSource(schedule,requestId,submittedDraftId,principal);}
             catch(Exception failure) {logSubmissionFailure(requestId,"schedule.source-capture",failure);throw failure;}
             admissionLifecycle.readLock().lock();
             try {
@@ -8226,6 +8584,13 @@ final class ServerRuntime implements AutoCloseable {
             throw new IllegalArgumentException("The proposed execution settings could not be validated. Check the edited fields and package configuration.");
         }
     }
+    private static LoadSchedule scheduleReplacementValidationBase(LoadSchedule source) {
+        LoadSchedule candidate=source.copy();
+        candidate.sourceLeaseId=null;candidate.sourceProvenance=null;candidate.liveSourceProvenance=null;
+        candidate.configuration=null;candidate.configurationStatus=null;
+        return candidate;
+    }
+
     private Map<String,Object> createScheduleExecutionDraftForSource(String id,JsonNode input,String principal,long expected,LoadSchedule source,boolean shared) throws Exception {
         String registryRevision=packageRegistry.snapshot().revision;
         if(source.definitionVersion!=expected)throw new ScheduleConflictException();
@@ -8234,7 +8599,7 @@ final class ServerRuntime implements AutoCloseable {
             if(input.has("overrides"))throw new IllegalArgumentException("Package-backed schedules use packageEdit, not snapshot overrides");
             JsonNode edit=input.get("packageEdit");requireObject(edit,"packageEdit must contain the package scenario settings");
             requireOnlyFields(edit,"scenario","load","environment");
-            LoadSchedule candidate=buildLoadSchedule(edit,source,principal);
+            LoadSchedule candidate=buildLoadSchedule(edit,scheduleReplacementValidationBase(source),principal);
             String revision=candidate.expectedRevisionDigest;
             if(revision==null)throw new IllegalArgumentException("A legacy package-backed schedule must first establish a package revision");
             verifyPackageRevision(source.packageId,candidate.environment,revision);
@@ -8263,12 +8628,12 @@ final class ServerRuntime implements AutoCloseable {
         }
         ObjectNode proposed=JobReplayOverrides.apply(definition,overrides);
         Map<String,Object> originalPreview,validated;
-        if("run".equals(source.effectiveJobType()))originalPreview=createRunDraft(definition,principal,true,null);
-        else {ObjectNode originalInput=definition.deepCopy();originalInput.remove("executionType");originalPreview=source.catalogSnapshot?createCatalogScheduleReviewDraft(originalInput,source,principal):createAdvancedLoadDraft(originalInput,principal,null);}
+        if("run".equals(source.effectiveJobType()))originalPreview=createRunDraft(definition,principal,true,null,true);
+        else {ObjectNode originalInput=definition.deepCopy();originalInput.remove("executionType");originalPreview=source.catalogSnapshot?createCatalogScheduleReviewDraft(originalInput,source,principal):createAdvancedLoadDraft(originalInput,principal,null,false,null,true);}
         String originalDraftId=String.valueOf(originalPreview.remove("draftId"));
         synchronized(draftLock) {runDrafts.remove(originalDraftId);advancedLoadDrafts.remove(originalDraftId);catalogLoadDrafts.remove(originalDraftId);}
-        if("run".equals(source.effectiveJobType()))validated=createRunDraft(proposed,principal,true,null);
-        else {proposed.remove("executionType");validated=source.catalogSnapshot?createCatalogScheduleReviewDraft(proposed,source,principal):createAdvancedLoadDraft(proposed,principal,null);}
+        if("run".equals(source.effectiveJobType()))validated=createRunDraft(proposed,principal,true,null,true);
+        else {proposed.remove("executionType");validated=source.catalogSnapshot?createCatalogScheduleReviewDraft(proposed,source,principal):createAdvancedLoadDraft(proposed,principal,null,false,null,true);}
         String draftId=String.valueOf(validated.get("draftId"));String revision=String.valueOf(validated.get("revisionDigest"));
         if(!revision.equals(String.valueOf(originalPreview.get("revisionDigest"))))throw new StaleDraftException();
         if(!revision.matches("[a-f0-9]{64}"))throw new IllegalStateException("Schedule validation did not return a revision");
@@ -8314,6 +8679,10 @@ final class ServerRuntime implements AutoCloseable {
         CatalogLoadDraftState draft=new CatalogLoadDraftState("C"+UUID.randomUUID().toString().replace("-","").toUpperCase(),
                 principal,packageId,environment,null,validated.revisionDigest,validated.model,validated.scenario,
                 JSON.writeValueAsString(safeSummary),configuration,clock.instant().plusMillis(DRAFT_TTL_MILLIS));
+        draft.liveSourceApproval=liveSourceApproval(registry,registry.revision,packageId,environment,configuration,
+                principal,draft.expiresAt,loadExecutionDefinition(packageId,environment,validated.scenario),
+                catalogLoadClosureRequest(draft),liveApprovalValidation(validated.validationRequest,
+                        "normalizedScenario",JSON.valueToTree(draft.scenario),validated.validationPreview));
         publishRegistryBoundDraft(draft.id,registry.revision,()->{expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(draft.id,draft);});
         return catalogLoadDraftView(draft);
     }
@@ -8349,10 +8718,13 @@ final class ServerRuntime implements AutoCloseable {
             LoadSchedule prior=store.schedule(id);if(prior==null)throw new NotFoundException();
             if(expected!=review.definitionVersion()||prior.definitionVersion!=review.definitionVersion()||!java.util.Objects.equals(prior.updatedAt,review.updatedAt()))throw new ScheduleConflictException();
             if(review.packageEdit()!=null) {
-                LoadSchedule replacement=buildLoadSchedule(review.packageEdit(),prior,principal);
-                if(replacement.inlineScenario!=null||!review.revision().equals(replacement.expectedRevisionDigest))throw new StaleDraftException();
                 String executionPrincipal=prior.executionPrincipal==null||prior.executionPrincipal.isBlank()?prior.createdBy:prior.executionPrincipal;
-                validateScheduleForActivation(replacement,executionPrincipal);
+                validateScheduleOwnerAndRegistration(prior,executionPrincipal);
+                LoadSchedule replacement=buildLoadSchedule(review.packageEdit(),scheduleReplacementValidationBase(prior),principal);
+                if(replacement.inlineScenario!=null||!review.revision().equals(replacement.expectedRevisionDigest))throw new StaleDraftException();
+                replacement.sourceLeaseId=null;replacement.sourceProvenance=null;
+                replacement.liveSourceProvenance=null;replacement.configurationStatus=null;
+                validateScheduleForActivation(replacement,principal);
                 verifyPackageRevision(review.packageId(),replacement.environment,review.revision());
                 replacement.snapshotVersion=prior.snapshotVersion+1;replacement.updatedAt=clock.instant().toString();replacement.updatedBy=principal;
                 List<Map<String,Object>> history=new ArrayList<>(prior.snapshotHistory==null?List.of():prior.snapshotHistory);
@@ -8361,7 +8733,7 @@ final class ServerRuntime implements AutoCloseable {
                 requireLiveDraft(review.expiresAt());verifyPackageRevision(review.packageId(),replacement.environment,review.revision());
                 if(replacement.executionPrincipal==null||replacement.executionPrincipal.isBlank())replacement.executionPrincipal=executionPrincipal;
                 if(replacement.createdBy==null||replacement.createdBy.isBlank())replacement.createdBy=prior.createdBy;
-                var sourceLease=captureScheduleSource(replacement);LoadSchedule saved;
+                var sourceLease=captureScheduleSource(replacement,null,null,principal);LoadSchedule saved;
                 try {saved=store.updateScheduleAuthorized(replacement,prior.updatedAt,"local".equals(config.authMode)?principal:null);if(saved==null)throw new NotFoundException();}
                 catch(Exception failure){sourceLease.close();throw failure;}
                 releaseScheduleSource(prior);
@@ -8380,13 +8752,15 @@ final class ServerRuntime implements AutoCloseable {
             replacement.expectedRevisionDigest=execution.expectedRevisionDigest;replacement.configuration=execution.configuration;replacement.environment=execution.environment;replacement.config=execution.config;
             replacement.savedScenarioId=null;replacement.savedScenarioRevision=null;replacement.sourceJobId=null;
             String executionPrincipal=prior.executionPrincipal==null||prior.executionPrincipal.isBlank()?prior.createdBy:prior.executionPrincipal;
-            validateScheduleForActivation(replacement,executionPrincipal);
+            validateScheduleOwnerAndRegistration(prior,executionPrincipal);
+            replacement.sourceLeaseId=null;replacement.sourceProvenance=null;replacement.liveSourceProvenance=null;replacement.configurationStatus=null;
+            validateScheduleForActivation(replacement,principal);
             replacement.snapshotVersion=prior.snapshotVersion+1;replacement.updatedAt=clock.instant().toString();replacement.updatedBy=principal;
             List<Map<String,Object>> history=new ArrayList<>(prior.snapshotHistory==null?List.of():prior.snapshotHistory);
             history.add(Map.of("previousVersion",prior.snapshotVersion,"version",replacement.snapshotVersion,"actor",principal,"at",replacement.updatedAt,"revisionDigest",review.revision(),"changeSummary",review.executionType().toUpperCase(java.util.Locale.ROOT)+" execution snapshot replaced"));
             if(history.size()>20)history=new ArrayList<>(history.subList(history.size()-20,history.size()));replacement.snapshotHistory=history;
             requireLiveDraft(review.expiresAt());verifyPackageRevision(review.packageId(),replacement.environment,review.revision());
-            var sourceLease=captureScheduleSource(replacement);LoadSchedule saved;
+            var sourceLease=captureScheduleSource(replacement,null,executionDraftId,principal);LoadSchedule saved;
             try {saved=store.updateScheduleAuthorized(replacement,prior.updatedAt,"local".equals(config.authMode)?principal:null);if(saved==null)throw new NotFoundException();}
             catch(Exception failure){sourceLease.close();throw failure;}
             releaseScheduleSource(prior);
@@ -8409,7 +8783,7 @@ final class ServerRuntime implements AutoCloseable {
                 Map<String,Object> event=new LinkedHashMap<>();event.put("previousVersion",prior.snapshotVersion);event.put("version",schedule.snapshotVersion);event.put("actor",principal);event.put("at",schedule.updatedAt);event.put("changeSummary","Immutable execution source snapshot refreshed");
                 if(schedule.expectedRevisionDigest!=null)event.put("revisionDigest",schedule.expectedRevisionDigest);history.add(event);
                 if(history.size()>20)history=new ArrayList<>(history.subList(history.size()-20,history.size()));schedule.snapshotHistory=history;
-                sourceLease=captureScheduleSource(schedule);
+                sourceLease=captureScheduleSource(schedule,null,null,principal);
             }
             if(!prior.enabled&&schedule.enabled||!java.util.Objects.equals(prior.cron,schedule.cron)||!LoadSchedule.sameInstant(prior.runAt,schedule.runAt)||!prior.timezone.equals(schedule.timezone))
                 schedule.nextRunAt=schedule.runAt==null?nextRun(schedule.cron,schedule.timezone,clock.instant()).toString():futureRunAt(schedule.runAt);
@@ -8644,29 +9018,35 @@ final class ServerRuntime implements AutoCloseable {
     }
     private void validateScheduleForActivation(LoadSchedule schedule,String principal) throws Exception {LoadSchedule checked=prepareScheduledExecution(schedule,principal);schedule.listSummary=checked.listSummary;}
 
-    /** Returns an execution-only copy. Stored inputs and their original revision remain immutable. */
-    LoadSchedule prepareScheduledExecution(LoadSchedule original,String principal) throws Exception {
-        sourcePublicationBarrier.readLock().lock();
-        try {
-        requireScheduleConfigurationReview(original);
+    /** Preserve the saved owner and registration checks without requiring the superseded snapshot to remain executable. */
+    private Path validateScheduleOwnerAndRegistration(LoadSchedule schedule,String principal) throws Exception {
         if("local".equals(config.authMode)) {
             if(!store.isActiveUser(principal))throw new IllegalArgumentException("Schedule owner is no longer authorized");
-            String automaticPrincipal=original.executionPrincipal==null||original.executionPrincipal.isBlank()?original.createdBy:original.executionPrincipal;
+            String automaticPrincipal=schedule.executionPrincipal==null||schedule.executionPrincipal.isBlank()?schedule.createdBy:schedule.executionPrincipal;
             if(!store.isActiveUser(automaticPrincipal))
                 throw new IllegalArgumentException("Schedule owner is no longer authorized");
-            if(original.executionIdentityMigratedFrom==null&&!store.isActiveUser(original.createdBy))
+            if(schedule.executionIdentityMigratedFrom==null&&!store.isActiveUser(schedule.createdBy))
                 throw new IllegalArgumentException("Schedule owner is no longer authorized");
         }
         Path root;
-        try { root=packageRoot(original.packageId); }
+        try { root=packageRoot(schedule.packageId); }
         catch(IllegalArgumentException|IllegalStateException unavailable) {
             throw new IllegalArgumentException("Configured schedule package is no longer available",unavailable);
         }
         if(root==null||!Files.isDirectory(root,java.nio.file.LinkOption.NOFOLLOW_LINKS))throw new IllegalArgumentException("Configured schedule package is no longer available");
         validatePackageRoot(root);
-        Path configuredPackageRoot=packageRegistry.snapshot().packages.get(original.packageId);
-        if(original.packageRootIdentity!=null&&(configuredPackageRoot==null||!original.packageRootIdentity.equals(packageRootIdentity(configuredPackageRoot))))
+        Path configuredPackageRoot=packageRegistry.snapshot().packages.get(schedule.packageId);
+        if(schedule.packageRootIdentity!=null&&(configuredPackageRoot==null||!schedule.packageRootIdentity.equals(packageRootIdentity(configuredPackageRoot))))
             throw new IllegalArgumentException("Schedule package registration changed; review a replacement schedule");
+        return root;
+    }
+
+    /** Returns an execution-only copy. Stored inputs and their original revision remain immutable. */
+    LoadSchedule prepareScheduledExecution(LoadSchedule original,String principal) throws Exception {
+        sourcePublicationBarrier.readLock().lock();
+        try {
+        requireScheduleConfigurationReview(original);
+        Path root=validateScheduleOwnerAndRegistration(original,principal);
         Path approvedConfigPath=approvedScheduleConfigPath(original);
         LoadSchedule execution=original.copy();
         String snapshotValidationRevision=null;
@@ -8912,7 +9292,8 @@ final class ServerRuntime implements AutoCloseable {
                 ||!(rawModel instanceof String)||!List.of("virtualUsers","arrivalRate").contains(rawModel)||!(rawSensitive instanceof Boolean)||(!packageFile&&!(rawAuthoredSensitive instanceof Boolean)))
             throw new IllegalStateException("Load validation Worker returned an invalid response");
         @SuppressWarnings("unchecked") Map<String,Object> normalized=(Map<String,Object>)JSON.convertValue(rawScenario,Map.class);
-        return new ValidatedScheduledScenario(normalized,(String)rawDigest,(String)rawModel,((Boolean)rawSensitive).booleanValue(),Boolean.TRUE.equals(rawAuthoredSensitive));
+        return new ValidatedScheduledScenario(normalized,(String)rawDigest,(String)rawModel,
+                ((Boolean)rawSensitive).booleanValue(),Boolean.TRUE.equals(rawAuthoredSensitive),request,inspected);
     }
 
     private static Map<String,Object> withScheduledLoadOptions(Map<String,Object> source,Map<String,String> options) {
@@ -11110,6 +11491,14 @@ final class ServerRuntime implements AutoCloseable {
             super(diagnostics.isEmpty()?"Package inspection input or configuration is invalid.":String.valueOf(diagnostics.get(0).get("summary")));
             this.code=code;
             this.diagnostics=Collections.unmodifiableList(new ArrayList<>(diagnostics));
+        }
+        String summary(){return getMessage();}
+    }
+    static final class LoadCatalogValidationException extends RuntimeException {
+        final int status;final String code;final List<Map<String,Object>> diagnostics;final String validationId;
+        LoadCatalogValidationException(int status,String code,String summary,List<Map<String,Object>> diagnostics,String validationId) {
+            super(summary);this.status=status;this.code=code;
+            this.diagnostics=Collections.unmodifiableList(new ArrayList<>(diagnostics));this.validationId=validationId;
         }
         String summary(){return getMessage();}
     }

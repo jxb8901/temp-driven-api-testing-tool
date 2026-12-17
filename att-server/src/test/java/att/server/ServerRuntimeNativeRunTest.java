@@ -748,6 +748,9 @@ class ServerRuntimeNativeRunTest {
             var scheduledRetryBody=(com.fasterxml.jackson.databind.node.ObjectNode)retryBody.deepCopy();
             ((com.fasterxml.jackson.databind.node.ObjectNode)scheduledRetryBody.get("options")).put("runId","native-suite-retry-scheduled");
             Map<String,Object> scheduledRetryDraft=runtime.createRunDraft(scheduledRetryBody,"alice");
+            @SuppressWarnings("unchecked") Map<String,Object> scheduledApproval=(Map<String,Object>)scheduledRetryDraft.get("liveSourceApproval");
+            assertNotNull(scheduledApproval,"A Native Suite retry draft must expose its sanitized approval state");
+            assertEquals("validated",scheduledApproval.get("status"),scheduledApproval.toString());
             LoadSchedule retrySchedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of("name","Native Suite retry schedule",
                     "packageId","p","executionType","run","draftId",scheduledRetryDraft.get("draftId"),
                     "timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");

@@ -38,6 +38,50 @@ class LiveSourceStagingTest {
 
     @TempDir Path temp;
 
+    @Test void restrictsLegacyManagedStoreDirectoriesToOwnerWithoutDiscardingData() throws Exception {
+        Path root = Files.createDirectories(temp.resolve("legacy-managed-sources"));
+        Path staging = Files.createDirectories(root.resolve("staging"));
+        Path managed = Files.createDirectories(root.resolve("managed"));
+        Path metadata = Files.createDirectories(root.resolve("metadata"));
+        Path marker = metadata.resolve("retained.marker");
+        Files.writeString(marker, "legacy-data\n");
+        Set<PosixFilePermission> broad = java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
+        try {
+            Files.setPosixFilePermissions(root, broad);
+            Files.setPosixFilePermissions(staging, broad);
+            Files.setPosixFilePermissions(managed, broad);
+            Files.setPosixFilePermissions(metadata, broad);
+        } catch (UnsupportedOperationException unsupported) {
+            assumeTrue(false, "Legacy permission migration fixture requires POSIX mode support");
+        }
+
+        new ManagedSourcePromotionStore(root);
+
+        Set<PosixFilePermission> privateMode = java.nio.file.attribute.PosixFilePermissions.fromString("rwx------");
+        assertEquals(privateMode, Files.getPosixFilePermissions(root));
+        assertEquals(privateMode, Files.getPosixFilePermissions(staging));
+        assertEquals(privateMode, Files.getPosixFilePermissions(managed));
+        assertEquals(privateMode, Files.getPosixFilePermissions(metadata));
+        assertEquals("legacy-data\n", Files.readString(marker));
+    }
+
+    @Test void stagedTreeVerificationRejectsUnexpectedModeWithoutRepairingIt() throws Exception {
+        Fixture fixture=fixture(temp.resolve("strict-mode-verification"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=
+                approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        Path stagingParent=Files.createDirectories(temp.resolve("strict-mode-verification-parent"));
+        Set<PosixFilePermission> broad=java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
+        Set<PosixFilePermission> privateMode=java.nio.file.attribute.PosixFilePermissions.fromString("rwx------");
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,stagingParent,Clock.fixed(NOW,ZoneOffset.UTC))) {
+            Files.setPosixFilePermissions(staged.packageRoot,broad);
+            assertThrows(IOException.class,()->ManagedSourcePromotionStore.forceStagedDirectories(staged.directory));
+            assertEquals(broad,Files.getPosixFilePermissions(staged.packageRoot),
+                    "Normal snapshot verification must reject, not repair, an unexpected mode");
+            Files.setPosixFilePermissions(staged.packageRoot,privateMode);
+        }
+    }
+
     @Test void stagesOnlyApprovedFilesPreservesFullModeAndVerifiesTheApproval() throws Exception {
         Fixture fixture=fixture(temp.resolve("normal"));
         Path script=fixture.packageRoot.resolve("tools/runner.sh");

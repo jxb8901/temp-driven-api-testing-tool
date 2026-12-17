@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoadCatalogPage } from './LoadCatalogPage';
 import { ApiError } from '../../types';
+import { AppShellContext } from '../../AppShell';
 
 vi.mock('../code/CodeEditor', () => ({ CodeEditor: ({ value }: { value: string }) => <pre>{value}</pre> }));
 const openDetail = vi.fn();
@@ -21,8 +22,30 @@ async function flush() { await act(async () => { await new Promise(resolve => wi
 function unverifiedScenario(path = 'load/nightly.yaml') {
   return { packageId: 'payments', resourceId: path, path, kind: 'scenario', validation: 'unverified', workloadCount: 1, sourceAvailable: true, runNow: false, schedule: false, createQuickLoad: false };
 }
+function completedLoadValidation(overrides: Record<string, unknown> = {}) {
+  return { validation: 'valid', validationId: `V${'1'.repeat(32)}`, validationStatus: 'COMPLETED', overallStatus: 'PASS',
+    applicability: 'CURRENT', runNow: true, ...overrides };
+}
 
 describe('LoadCatalogPage', () => {
+  it('shows one localized Validate action for an executable scenario', async () => {
+    const api = { listLoadCatalog: vi.fn(async () => ({ items: [unverifiedScenario()], total: 1 })), listLoadJobs: vi.fn(async () => ({ items: [] })) };
+    const renderLocale = async (locale: 'en' | 'zh-Hant') => {
+      await act(async () => root.render(<AppShellContext.Provider value={{ uiLocale: locale } as never}>
+        <LoadCatalogPage api={api as never} packages={{ status: 'ready', data: [{ packageId: 'payments' }] }}
+          inlineLoadEnabled schedulingEnabled environment="SIT" onEnvironmentChange={vi.fn()} onNewLoad={vi.fn()}
+          onQuickLoad={vi.fn()} onJobAccepted={vi.fn()} onOpenJob={vi.fn()} onSchedule={vi.fn()} onOpenDetail={openDetail} />
+      </AppShellContext.Provider>));
+      await flush();
+    };
+    await renderLocale('en');
+    const scenarioCard = [...host.querySelectorAll<HTMLElement>('.att-load-catalog-card')]
+      .find(card => card.querySelector('h3')?.textContent === 'load/nightly.yaml')!;
+    expect([...scenarioCard.querySelectorAll('.att-load-catalog-actions button')].filter(button => button.textContent === 'Validate')).toHaveLength(1);
+    await renderLocale('zh-Hant');
+    expect([...host.querySelectorAll('.att-load-catalog-actions button')].filter(button => button.textContent === '驗證')).toHaveLength(1);
+  });
+
   it('discovers package catalogs with a concurrency cap of four while preserving package order', async () => {
     sessionStorage.setItem('att.catalog.scope', JSON.stringify({mode:'all'}));
     let active = 0;
@@ -59,16 +82,17 @@ describe('LoadCatalogPage', () => {
         { ...unverifiedScenario(), validation: 'valid', validatedEnvironment: 'SIT', model: 'virtualUsers', runNow: true, schedule: true },
         { packageId: 'payments', resourceId: 'load/policy.yaml', path: 'load/policy.yaml', kind: 'template', validation: 'valid', model: 'arrivalRate', workloadCount: 0, sourceAvailable: true, runNow: false, schedule: false, createQuickLoad: true },
       ], total: 2 })),
-      validateLoadCatalogScenario: vi.fn(async () => ({ validation: 'valid', scheduleAvailable: true, draftId: 'C'.concat('a'.repeat(32)),
+      validateLoadCatalogScenario: vi.fn(async () => ({ ...completedLoadValidation(), scheduleAvailable: true, draftId: 'C'.concat('a'.repeat(32)),
         previewYaml: 'schemaVersion: att-load/v1.9\n', expiresAt: new Date(Date.now() + 60_000).toISOString() })),
       getLoadSource: vi.fn(async () => ({ available: true, text: 'schemaVersion: att-load/v1.6\n', redacted: true })),
       submitLoadScenario: vi.fn(async () => ({ jobId: 'JOB-LOAD' })),
       listLoadJobs: vi.fn(async () => ({ items: [] })),
     };
-    const onSchedule = vi.fn(); const onJobAccepted = vi.fn(); openDetail.mockReset();
+    const onSchedule = vi.fn(); const onJobAccepted = vi.fn(); const onOpenValidationRecord = vi.fn(); openDetail.mockReset();
     await act(async () => root.render(<LoadCatalogPage api={api as never} packages={{ status: 'ready', data: [{ packageId: 'payments' }] }}
       inlineLoadEnabled schedulingEnabled environment="SIT" onEnvironmentChange={vi.fn()} onNewLoad={vi.fn()}
-      onQuickLoad={vi.fn()} onJobAccepted={onJobAccepted} onOpenJob={vi.fn()} onSchedule={onSchedule} onOpenDetail={openDetail} />));
+      onQuickLoad={vi.fn()} onJobAccepted={onJobAccepted} onOpenJob={vi.fn()} onSchedule={onSchedule} onOpenDetail={openDetail}
+      onOpenValidationRecord={onOpenValidationRecord} />));
     await flush();
 
     expect(host.querySelector('.att-query-filter-panel[aria-label="LOAD Catalog filters"]')).not.toBeNull();
@@ -77,9 +101,16 @@ describe('LoadCatalogPage', () => {
     expect(api.listLoadJobs).not.toHaveBeenCalled();
     expect(host.textContent).toContain('Executable Scenario');
     expect(host.textContent).toContain('Legacy Quick Load Policy');
+    const scenarioCard = [...host.querySelectorAll<HTMLElement>('.att-load-catalog-card')]
+      .find(card => card.querySelector('h3')?.textContent === 'load/nightly.yaml')!;
+    expect([...scenarioCard.querySelectorAll('.att-load-catalog-actions button')].filter(button => button.textContent === 'Validate')).toHaveLength(1);
     const validate = [...host.querySelectorAll('button')].find(button => button.textContent === 'Validate')!;
     await act(async () => validate.click()); await flush();
     expect(api.validateLoadCatalogScenario).toHaveBeenCalledWith('payments', 'load/nightly.yaml', 'SIT');
+    expect(api.validateLoadCatalogScenario).toHaveBeenCalledTimes(1);
+    expect([...host.querySelectorAll('button')].some(button => button.textContent === 'View validation report')).toBe(true);
+    await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent === 'View validation report')!.click());
+    expect(onOpenValidationRecord).toHaveBeenCalledWith(`V${'1'.repeat(32)}`);
     const view = [...host.querySelectorAll('button')].find(button => button.textContent === 'View')!;
     await act(async () => view.click());
     expect(openDetail).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'load/nightly.yaml' }), 'SIT', expect.stringContaining('#/advanced-load?'));
@@ -92,10 +123,90 @@ describe('LoadCatalogPage', () => {
     expect((host.querySelector('[aria-label="Catalog Environment for selected package"]') as HTMLSelectElement).disabled).toBe(true);
   });
 
+  it.each([
+    { name: 'server failure', makeError: () => new ApiError('Validation service unavailable', { status: 503, requestId: 'REQ-503', validationId: 'V' + '9'.repeat(32) }), validationId: 'V' + '9'.repeat(32) },
+    { name: 'network failure', makeError: () => new TypeError('Network request failed'), validationId: undefined },
+  ])('clears old Run and Schedule readiness after a $name', async ({ makeError, validationId }) => {
+    const prior = { ...unverifiedScenario(), validation: 'valid', validatedEnvironment: 'SIT', validationId: 'V' + '1'.repeat(32),
+      model: 'virtualUsers', runNow: true, schedule: true, scheduleDraftId: 'C' + 'a'.repeat(32),
+      schedulePreviewYaml: 'schemaVersion: att-load/v1.9\n', scheduleDraftExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const api = { listLoadCatalog: vi.fn(async () => ({ items: [prior], total: 1 })),
+      validateLoadCatalogScenario: vi.fn(async () => { throw makeError(); }), listLoadJobs: vi.fn(async () => ({ items: [] })) };
+    const onOpenValidationRecord = vi.fn();
+    await act(async () => root.render(<LoadCatalogPage api={api as never} packages={{ status: 'ready', data: [{ packageId: 'payments' }] }}
+      inlineLoadEnabled schedulingEnabled environment="SIT" onEnvironmentChange={vi.fn()} onNewLoad={vi.fn()}
+      onQuickLoad={vi.fn()} onJobAccepted={vi.fn()} onOpenJob={vi.fn()} onSchedule={vi.fn()} onOpenDetail={openDetail}
+      onOpenValidationRecord={onOpenValidationRecord} />));
+    await flush();
+    const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(candidate => candidate.textContent === label)!;
+    expect(button('Run Now').disabled).toBe(false);expect(button('Schedule').disabled).toBe(false);
+    await act(async () => button('Validate').click());await flush();
+    expect(button('Run Now').disabled).toBe(true);expect(button('Schedule').disabled).toBe(true);
+    expect(host.textContent).toContain('unverified');expect(host.textContent).toContain(makeError().message);
+    if(validationId) {
+      await act(async () => button('View validation report').click());
+      expect(onOpenValidationRecord).toHaveBeenCalledWith(validationId);
+    } else expect(button('View validation report')).toBeUndefined();
+  });
+
+  it('shows a durable PASS record but disables Run and Schedule when current-source approval is unavailable', async () => {
+    const prior = { ...unverifiedScenario(), validation: 'valid', validatedEnvironment: 'SIT',
+      validationId: 'V' + '1'.repeat(32), model: 'virtualUsers', runNow: true, schedule: true,
+      scheduleDraftId: 'C' + 'a'.repeat(32), scheduleDraftExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const message = 'Current live-source approval could not be confirmed. Validate again before running or scheduling.';
+    const api = {
+      listLoadCatalog: vi.fn(async () => ({ items: [prior], total: 1 })),
+      validateLoadCatalogScenario: vi.fn(async () => completedLoadValidation({ validation: 'unverified', applicability: 'UNVERIFIED',
+        runNow: false, scheduleAvailable: false, diagnostic: message, scheduleReason: message,
+        diagnostics: [{ code: 'ATT-SOURCE-APPROVAL-UNAVAILABLE', severity: 'WARN', field: 'liveSourceApproval', message }] })),
+      listLoadJobs: vi.fn(async () => ({ items: [] })),
+    };
+    const onOpenValidationRecord = vi.fn();
+    await act(async () => root.render(<LoadCatalogPage api={api as never} packages={{ status: 'ready', data: [{ packageId: 'payments' }] }}
+      inlineLoadEnabled schedulingEnabled environment="SIT" onEnvironmentChange={vi.fn()} onNewLoad={vi.fn()}
+      onQuickLoad={vi.fn()} onJobAccepted={vi.fn()} onOpenJob={vi.fn()} onSchedule={vi.fn()} onOpenDetail={openDetail}
+      onOpenValidationRecord={onOpenValidationRecord} />));
+    await flush();
+    const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(candidate => candidate.textContent === label)!;
+    await act(async () => button('Validate').click()); await flush();
+    expect(host.textContent).toContain(message);
+    expect(host.textContent).toContain('ATT-SOURCE-APPROVAL-UNAVAILABLE');
+    expect(button('Run Now').disabled).toBe(true);
+    expect(button('Schedule').disabled).toBe(true);
+    await act(async () => button('View validation report').click());
+    expect(onOpenValidationRecord).toHaveBeenCalledWith('V' + '1'.repeat(32));
+  });
+
+  it('keeps Run Now enabled when only Schedule draft capacity is full', async () => {
+    const prior = { ...unverifiedScenario(), validation: 'valid', validatedEnvironment: 'SIT', validationId: `V${'2'.repeat(32)}`,
+      model: 'virtualUsers', runNow: true, schedule: true, scheduleDraftId: `C${'b'.repeat(32)}`,
+      scheduleDraftExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const message = 'Temporary Schedule draft capacity is full. Retry validation after an existing draft expires.';
+    const api = {
+      listLoadCatalog: vi.fn(async () => ({ items: [prior], total: 1 })),
+      validateLoadCatalogScenario: vi.fn(async () => completedLoadValidation({ scheduleAvailable: false, scheduleReason: message,
+        diagnostic: message, diagnostics: [{ code: 'ATT-SERVER-DRAFT-CAPACITY', severity: 'WARN', field: 'schedule', message }] })),
+      listLoadJobs: vi.fn(async () => ({ items: [] })),
+    };
+    const onSchedule = vi.fn();
+    await act(async () => root.render(<LoadCatalogPage api={api as never} packages={{ status: 'ready', data: [{ packageId: 'payments' }] }}
+      inlineLoadEnabled schedulingEnabled environment="SIT" onEnvironmentChange={vi.fn()} onNewLoad={vi.fn()}
+      onQuickLoad={vi.fn()} onJobAccepted={vi.fn()} onOpenJob={vi.fn()} onSchedule={onSchedule} onOpenDetail={openDetail} />));
+    await flush();
+    const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(candidate => candidate.textContent === label)!;
+    await act(async () => button('Validate').click()); await flush();
+    expect(button('Run Now').disabled).toBe(false);
+    expect(button('Schedule').disabled).toBe(true);
+    expect(host.textContent).toContain(message);
+    expect(host.textContent).toContain('PASS / CURRENT');
+    await act(async () => button('Schedule').click());
+    expect(onSchedule).not.toHaveBeenCalled();
+  });
+
   it('disables Schedule and requests revalidation when the catalog draft is already expired', async () => {
     const api = {
       listLoadCatalog: vi.fn(async () => ({ items: [unverifiedScenario()], total: 1 })),
-      validateLoadCatalogScenario: vi.fn(async () => ({ validation: 'valid', scheduleAvailable: true,
+      validateLoadCatalogScenario: vi.fn(async () => ({ ...completedLoadValidation(), scheduleAvailable: true,
         draftId: `C${'b'.repeat(32)}`, expiresAt: new Date(Date.now() - 1000).toISOString() })),
       listLoadJobs: vi.fn(async () => ({ items: [] })),
     };
@@ -190,7 +301,7 @@ describe('LoadCatalogPage', () => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(environmentInput, '');
       environmentInput.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await act(async () => resolveValidation({ validation: 'valid' }));
+    await act(async () => resolveValidation(completedLoadValidation()));
     await flush();
 
     expect(api.validateLoadCatalogScenario).toHaveBeenCalledWith('payments', 'load/nightly.yaml', 'SIT');

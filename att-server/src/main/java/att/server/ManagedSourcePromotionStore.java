@@ -21,7 +21,9 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
@@ -283,27 +285,18 @@ final class ManagedSourcePromotionStore {
             throw new IOException("Managed-source store parent is unavailable or unsafe");
         Path parent = suppliedParent.toRealPath();
         Path rootPath = parent.resolve(requested.getFileName());
-        if (Files.exists(rootPath, LinkOption.NOFOLLOW_LINKS)) {
-            if (Files.isSymbolicLink(rootPath) || !Files.isDirectory(rootPath, LinkOption.NOFOLLOW_LINKS))
-                throw new IOException("Managed-source store root is unsafe");
-            verifyPrivateDirectory(rootPath);
-        } else {
-            try { Files.createDirectory(rootPath, privateDirectoryAttribute()); }
-            catch (java.nio.file.FileAlreadyExistsException raced) {
-                if (Files.isSymbolicLink(rootPath) || !Files.isDirectory(rootPath, LinkOption.NOFOLLOW_LINKS))
-                    throw raced;
-                verifyPrivateDirectory(rootPath);
-            }
-        }
+        UserPrincipal serviceOwner = currentServiceOwner(parent);
+        initializeStoreDirectory(rootPath, serviceOwner);
         root = rootPath.toRealPath();
+        if (!root.equals(rootPath)) throw new IOException("Managed-source store root is not canonical");
         stagingDirectory = root.resolve("staging");
         managedDirectory = root.resolve("managed");
         metadataDirectory = root.resolve("metadata");
         lockPath = root.resolve(".promotion.lock");
         capacityLockPath = root.resolve(".capture-capacity.lock");
-        createPrivateDirectory(stagingDirectory);
-        createPrivateDirectory(managedDirectory);
-        createPrivateDirectory(metadataDirectory);
+        initializeStoreDirectory(stagingDirectory, serviceOwner);
+        initializeStoreDirectory(managedDirectory, serviceOwner);
+        initializeStoreDirectory(metadataDirectory, serviceOwner);
         forceDirectoryStrict(root);
         forceDirectoryStrict(parent);
         jvmLock = JVM_LOCKS.computeIfAbsent(root, ignored -> new ReentrantLock());
@@ -1770,27 +1763,85 @@ final class ManagedSourcePromotionStore {
         try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) { channel.force(true); }
     }
 
-    private static void createPrivateDirectory(Path path) throws IOException {
-        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-            if (Files.isSymbolicLink(path) || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
-                throw new IOException("Managed-source store directory is unsafe");
-            verifyPrivateDirectory(path);
-        } else {
+    private static UserPrincipal currentServiceOwner(Path parent) throws IOException {
+        String userName = System.getProperty("user.name");
+        if (userName == null || userName.isBlank())
+            throw new IOException("Managed-source store cannot establish the current service owner");
+        UserPrincipal serviceOwner;
+        try {
+            serviceOwner = parent.getFileSystem().getUserPrincipalLookupService()
+                    .lookupPrincipalByName(userName);
+        } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
+            throw new IOException("Managed-source store cannot resolve the current service owner", unavailable);
+        }
+        return serviceOwner;
+    }
+
+    /**
+     * Initialization-only migration for the four known store directories. Each target
+     * directory must be canonical and owned by the current service account before an overly
+     * broad legacy mode is restricted; the containing data directory is not modified.
+     * Runtime verification remains read-only.
+     */
+    private static void initializeStoreDirectory(Path path, UserPrincipal serviceOwner) throws IOException {
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
             try { Files.createDirectory(path, privateDirectoryAttribute()); }
             catch (java.nio.file.FileAlreadyExistsException raced) {
-                if (Files.isSymbolicLink(path) || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) throw raced;
-                verifyPrivateDirectory(path);
+                // Revalidate the exact directory below before inspecting or changing its mode.
             }
+        }
+        verifyInitializationDirectoryIdentity(path, serviceOwner);
+        Set<PosixFilePermission> actual = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
+        if (actual.equals(PRIVATE_DIRECTORY)) return;
+        if (!Files.isReadable(path) || !Files.isWritable(path) || !Files.isExecutable(path))
+            throw new IOException("Managed-source directory cannot be repaired through normal service access"
+                    + " (path=" + path + ", expected=" + PosixFilePermissions.toString(PRIVATE_DIRECTORY)
+                    + ", actual=" + PosixFilePermissions.toString(actual) + ")");
+        try {
+            PosixFileAttributeView view = Files.getFileAttributeView(path,
+                    PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view == null) throw new IOException("POSIX permission updates are unavailable");
+            view.setPermissions(PRIVATE_DIRECTORY);
+            verifyInitializationDirectoryIdentity(path, serviceOwner);
+            Set<PosixFilePermission> repaired = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
+            if (!repaired.equals(PRIVATE_DIRECTORY))
+                throw new IOException("Owner-only permission repair did not take effect");
+        } catch (IOException | UnsupportedOperationException | SecurityException failure) {
+            throw new IOException("Managed-source directory permissions require initialization repair"
+                    + " (path=" + path + ", expected=" + PosixFilePermissions.toString(PRIVATE_DIRECTORY)
+                    + ", actual=" + PosixFilePermissions.toString(actual) + ")", failure);
         }
     }
 
+    private static void verifyInitializationDirectoryIdentity(Path path, UserPrincipal serviceOwner)
+            throws IOException {
+        if (path == null || Files.isSymbolicLink(path)
+                || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Managed-source store directory is unsafe: path=" + path);
+        Path canonical = path.toRealPath();
+        if (!canonical.equals(path.toAbsolutePath().normalize()))
+            throw new IOException("Managed-source store directory is not canonical: path=" + path);
+        UserPrincipal actualOwner = Files.getOwner(path, LinkOption.NOFOLLOW_LINKS);
+        if (!serviceOwner.equals(actualOwner))
+            throw new IOException("Managed-source store directory is not owned by the current service user"
+                    + " (path=" + path + ", expectedOwner=" + serviceOwner.getName()
+                    + ", actualOwner=" + actualOwner.getName() + ")");
+    }
+
     private static void verifyPrivateDirectory(Path path) throws IOException {
+        if (path == null || Files.isSymbolicLink(path)
+                || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Managed-source store directory is unsafe: path=" + path);
+        Set<PosixFilePermission> actual;
         try {
-            if (!Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS).equals(PRIVATE_DIRECTORY))
-                throw new IOException("Managed-source directory permissions are not private");
+            actual = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
         } catch (UnsupportedOperationException unsupported) {
             throw new IOException("Private managed-source directory permissions are unavailable", unsupported);
         }
+        if (!actual.equals(PRIVATE_DIRECTORY))
+            throw new IOException("Managed-source directory permissions are not private"
+                    + " (path=" + path + ", expected=" + PosixFilePermissions.toString(PRIVATE_DIRECTORY)
+                    + ", actual=" + PosixFilePermissions.toString(actual) + ")");
     }
 
     private static void verifyPrivateFile(Path path) throws IOException {

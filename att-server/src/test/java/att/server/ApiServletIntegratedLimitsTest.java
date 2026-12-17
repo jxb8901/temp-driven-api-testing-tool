@@ -830,6 +830,69 @@ class ApiServletIntegratedLimitsTest {
         }
     }
 
+    @Test void loadCatalogValidationUsesPostWhileGetRemainsReadOnly() throws Exception {
+        Path packages=Files.createDirectories(temp.resolve("load-catalog-post-packages"));
+        Path packageRoot=createPackage(packages.resolve("p"));
+        Path template=Files.createDirectories(packageRoot.resolve("templates/SIMPLE")).resolve("template.yaml");
+        Files.writeString(template,"schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Synthetic Catalog smoke target\nactions:\n  ok: {type: log, message: accepted}\n");
+        Path scenario=Files.createDirectories(packageRoot.resolve("load")).resolve("smoke.yaml");
+        Files.writeString(scenario,"schemaVersion: att-load/v1.6\nworkloads:\n"
+                +"  - id: catalog-smoke\n    target: {type: template, id: SIMPLE}\n    load: {users: 1, duration: 1s}\n");
+        Path runtimeConfig=sharedRuntimeConfig("load-catalog-post-runtime");
+        Path libs=workerLibraries("load-catalog-post-libs");
+        try(ServerRuntime runtime=runtimeWithScheduling(packages,runtimeConfig,"load-catalog-post-data",libs)) {
+            ApiServlet servlet=servlet(runtime);
+            String path="/packages/p/load-catalog/validate";
+            for(int attempt=0;attempt<2;attempt++) {
+                Captured read=invokeAs(servlet,"GET",path,Map.of("resourceId","load/smoke.yaml","environment","SIT"),
+                        new byte[0],"alice");
+                assertEquals(405,read.status,read.bodyText());
+                assertEquals("POST",read.headers.get("Allow"));
+                assertNull(runtime.validationRecordSummary("alice").get("record"),
+                        "A GET must not create durable validation records or schedule drafts.");
+            }
+            byte[] body=ServerRuntime.JSON.writeValueAsBytes(Map.of("resourceId","load/smoke.yaml","environment","SIT"));
+            JsonNode result=null;
+            for(int attempt=0;attempt<16;attempt++) {
+                Captured accepted=invokeAs(servlet,"POST",path,Map.of(),body,"alice");
+                result=ServerRuntime.JSON.readTree(accepted.body());
+                assertEquals(200,accepted.status,accepted.bodyText());
+                assertEquals("private, no-store",accepted.headers.get("Cache-Control"));
+                assertTrue(result.path("validationId").asText().matches("V[0-9A-F]{32}"));
+                assertEquals("COMPLETED",result.path("validationStatus").asText());
+                assertEquals("PASS",result.path("overallStatus").asText());
+                assertEquals("CURRENT",result.path("applicability").asText());
+                assertEquals("valid",result.path("validation").asText());
+                assertTrue(result.path("runNow").asBoolean(),result.toString());
+                assertTrue(result.path("scheduleAvailable").asBoolean(),result.toString());
+            }
+            JsonNode saved=ServerRuntime.JSON.valueToTree(runtime.validationRecord(result.path("validationId").asText(),"alice"));
+            assertEquals(result.path("validationId").asText(),saved.path("validationId").asText());
+            assertEquals("COMPLETED",saved.path("status").asText());
+            assertEquals("PASS",saved.path("overallStatus").asText());
+            assertEquals(result.path("validationId").asText(),
+                    ServerRuntime.JSON.valueToTree(runtime.validationRecordSummary("alice").get("record"))
+                            .path("validationId").asText());
+
+            Captured capacityResponse=invokeAs(servlet,"POST",path,Map.of(),body,"alice");
+            JsonNode capacity=ServerRuntime.JSON.readTree(capacityResponse.body());
+            assertEquals(200,capacityResponse.status,capacityResponse.bodyText());
+            assertEquals("COMPLETED",capacity.path("validationStatus").asText());
+            assertEquals("PASS",capacity.path("overallStatus").asText());
+            assertEquals("CURRENT",capacity.path("applicability").asText());
+            assertEquals("valid",capacity.path("validation").asText());
+            assertTrue(capacity.path("runNow").asBoolean(),capacity.toString());
+            assertFalse(capacity.path("scheduleAvailable").asBoolean(),capacity.toString());
+            assertTrue(capacity.path("draftId").isMissingNode()||capacity.path("draftId").isNull(),capacity.toString());
+            assertEquals("ATT-SERVER-DRAFT-CAPACITY",capacity.path("diagnostics").path(0).path("code").asText());
+            JsonNode capacityRecord=ServerRuntime.JSON.valueToTree(runtime.validationRecord(
+                    capacity.path("validationId").asText(),"alice"));
+            assertEquals("COMPLETED",capacityRecord.path("status").asText());
+            assertEquals("PASS",capacityRecord.path("overallStatus").asText());
+            assertEquals("CURRENT",capacityRecord.path("applicability").asText());
+        }
+    }
+
     @Test void configValidationTracksLiveEditsWithoutPublishingOrReplacingHistory() throws Exception {
         Path packages=Files.createDirectories(temp.resolve("validate-packages"));
         Path pkg=createPackage(packages.resolve("p"));
@@ -2385,6 +2448,28 @@ class ApiServletIntegratedLimitsTest {
         return new ServerRuntime(serverConfig,libs.toString(),launcher==null?ProcessBuilder::start:launcher,
                 java.time.Clock.systemUTC(),(output,archive,validator)->ArtifactArchive.build(output,archive,validator,serverConfig.archiveCompression),
                 null,secretResolver);
+    }
+
+    private ServerRuntime runtimeWithScheduling(Path packages,Path runtimeConfig,String dataName,Path libs) throws Exception {
+        Path data=temp.resolve(dataName);
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        StringBuilder entries=new StringBuilder();
+        try(java.util.stream.Stream<Path> children=Files.list(packages)) {
+            children.filter(Files::isDirectory).sorted().forEach(path->entries.append("    ")
+                    .append(path.getFileName()).append(": ").append(ServerRuntimeTestSupport.yaml(path)).append("\n"));
+        }
+        String config="server:\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)
+                +"\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  maxRequestBytes: 1024\n  authenticationRequired: true\n"
+                +"  authorization:\n    allowAnonymousOperations: false\n"
+                +"  inspection:\n    enabled: true\n    maxConcurrent: 1\n    queuedLimit: 2\n    timeoutMs: 30000\n    heapMaxMb: 256\n"
+                +"  scheduling:\n    enabled: true\n    minimumIntervalMinutes: 1\n    maxConcurrentRuns: 1\n"
+                +"workers:\n  maxConcurrent: 1\n  queuedLimit: 0\n  maxConcurrentLoad: 1\n"
+                +"packages:\n  allowedRoots:\n    - "+ServerRuntimeTestSupport.yaml(packages)+"\n  entries:\n"+entries;
+        ServerConfig serverConfig=ServerConfig.load(Files.writeString(temp.resolve(dataName+"-server.yaml"),config));
+        return new ServerRuntime(serverConfig,libs.toString());
     }
 
     private Path createPackage(Path root) throws Exception {

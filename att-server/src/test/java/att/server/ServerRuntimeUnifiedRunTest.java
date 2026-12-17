@@ -70,6 +70,12 @@ class ServerRuntimeUnifiedRunTest {
                 if(migratedLegacyAdmin) {
                     scheduled.createdBy="legacy-admin";scheduled.executionPrincipal=null;
                     scheduled.executionIdentityMigratedFrom=null;runtime.store.saveSchedule(scheduled);
+                    LiveSourceReplayProvenance accepted=LiveSourceReplayProvenance.parse(scheduled.liveSourceProvenance);
+                    assertNotNull(accepted,"A validated schedule must retain live-source provenance");
+                    String current=LiveSourceIdentity.sourceDigest("p",root,ServerConfig.runtimeConfigRoot(runtimeConfig),
+                            runtimeConfig,accepted.packageLogicalPaths,accepted.configLogicalPaths);
+                    assertEquals(accepted.sourceDigest,current,
+                            "Schedule provenance must retain the approved live modes after immutable snapshot capture");
                 }
                 Map<String,Object> occurrence=runtime.triggerLoadSchedule(scheduled.id,"alice");
                 if(migratedLegacyAdmin) {
@@ -79,6 +85,7 @@ class ServerRuntimeUnifiedRunTest {
                     assertEquals("legacy-admin",migrated.executionIdentityMigratedFrom);
                     assertEquals("alice",migrated.executionIdentityMigratedBy);
                     assertNotNull(migrated.executionIdentityMigratedAt);
+                    assertEquals("submitted",occurrence.get("status"),"The authorized legacy-owner trigger must reach admission: "+occurrence);
                     String url="jdbc:h2:file:"+temp.resolve("unified-data/db/att-server").toString().replace('\\','/')+";DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=FALSE";
                     try(var connection=java.sql.DriverManager.getConnection(url,"sa","");var audit=connection.prepareStatement(
                             "SELECT COUNT(*) FROM audit WHERE principal=? AND action=? AND outcome=?")) {

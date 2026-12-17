@@ -3,12 +3,15 @@ package att.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +67,184 @@ class ServerRuntimeScheduleTest {
             ServerRuntime.JobConflictException automatic=assertThrows(ServerRuntime.JobConflictException.class,
                     ()->restarted.prepareScheduledExecution(staleButEnabled,"alice"));
             assertEquals("ATT-SCHEDULE-CONFIG-REVIEW-REQUIRED",automatic.code);
+        }
+    }
+
+    @Test void pausedScheduleCanRunOnlyAfterFreshlyReviewedReplacement() throws Exception {
+        for(boolean packageBacked:List.of(false,true)) {
+            ScheduleRaceFixture fixture=scheduleRaceFixture("reviewed-config-replacement-"+packageBacked);
+            try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs)) {
+                runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+                LoadSchedule original;
+                if(packageBacked)original=fixture.createSchedule(runtime,false);
+                else {
+                    Map<String,Object> scenario=Map.of("schemaVersion","att-load/v1.6","workloads",List.of(Map.of(
+                            "id","reviewed","target",Map.of("type","template","id","RACE"),
+                            "load",Map.of("users",1,"duration","1s"))));
+                    var draftRequest=ServerRuntime.JSON.createObjectNode();
+                    draftRequest.put("packageId","p");draftRequest.put("environment","SIT");
+                    draftRequest.set("scenario",ServerRuntime.JSON.valueToTree(scenario));
+                    Map<String,Object> loadDraft=runtime.createAdvancedLoadDraft(draftRequest,"alice");
+                    JsonNode scheduleRequest=ServerRuntime.JSON.readTree("{\"name\":\"Reviewed config replacement\",\"packageId\":\"p\",\"draftId\":\""
+                            +loadDraft.get("draftId")+"\",\"timezone\":\"UTC\",\"cron\":\"0 2 * * *\"}");
+                    original=runtime.createLoadSchedule(scheduleRequest,"alice");
+                }
+
+                runtime.invalidateEffectiveConfiguration("p","SIT");
+                LoadSchedule paused=runtime.loadSchedule(original.id);
+                assertFalse(paused.enabled);
+                assertEquals("configuration-revision-changed",paused.configurationStatus);
+                ServerRuntime.JobConflictException staleTrigger=assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.triggerLoadSchedule(original.id,"alice"));
+                assertEquals("ATT-SCHEDULE-CONFIG-REVIEW-REQUIRED",staleTrigger.code,
+                        "The old snapshot must remain blocked until a reviewed replacement is saved");
+
+                var edit=ServerRuntime.JSON.createObjectNode();
+                edit.put("expectedDefinitionVersion",paused.definitionVersion);
+                if(packageBacked)edit.set("packageEdit",ServerRuntime.JSON.valueToTree(Map.of(
+                        "load",Map.of("duration","2s"))));
+                else edit.set("overrides",ServerRuntime.JSON.valueToTree(Map.of("workloads",List.of(
+                        Map.of("id","reviewed","load",Map.of("duration","2s"))))));
+                Map<String,Object> review=runtime.createScheduleExecutionDraft(original.id,edit,"alice");
+                assertEquals(paused.definitionVersion,((Number)review.get("definitionVersion")).longValue());
+                ServerRuntime.JobConflictException stillStale=assertThrows(ServerRuntime.JobConflictException.class,
+                        ()->runtime.triggerLoadSchedule(original.id,"alice"));
+                assertEquals("ATT-SCHEDULE-CONFIG-REVIEW-REQUIRED",stillStale.code);
+
+                JsonNode apply=ServerRuntime.JSON.readTree("{\"draftId\":\""+review.get("draftId")
+                        +"\",\"expectedDefinitionVersion\":"+paused.definitionVersion+",\"confirm\":true}");
+                LoadSchedule replacement=runtime.replaceScheduleExecution(original.id,apply,"alice");
+                assertEquals("alice",replacement.executionPrincipal,"A review must preserve the original execution principal");
+                assertEquals(paused.snapshotVersion+1,replacement.snapshotVersion);
+                assertNull(replacement.configurationStatus,"The approved replacement must clear the stale Config marker");
+                if(packageBacked) {
+                    assertNull(replacement.inlineScenario);
+                    assertEquals("2s",replacement.load.get("duration"));
+                } else {
+                    assertEquals("2s",((Map<?,?>)((Map<?,?>)((List<?>)replacement.inlineScenario.get("workloads")).get(0)).get("load")).get("duration"));
+                }
+                LoadSchedule resumed=runtime.setLoadScheduleEnabled(original.id,true,"alice");
+                assertTrue(resumed.enabled,"A reviewed replacement can resume recurring execution");
+                assertNull(resumed.configurationStatus);
+
+                Map<String,Object> occurrence=runtime.triggerLoadSchedule(original.id,"alice");
+                assertEquals("submitted",occurrence.get("status"),occurrence.toString());
+                String jobId=String.valueOf(occurrence.get("jobId"));
+                ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
+                assertEquals("PASS",runtime.jobRecord(jobId).get("status"),String.valueOf(runtime.resultRecord(jobId)));
+                String spec=runtime.store.executionSpec(jobId).get("spec");
+                assertTrue(spec.contains("2s"),"The admitted occurrence must use the reviewed execution settings");
+                runtime.deleteLoadSchedule(original.id,"alice");
+            }
+        }
+    }
+
+    @Test void runScheduleRejectsMissingOrExpiredDraftApprovalWithoutCreatingFreshIdentity() throws Exception {
+        for(String approvalState:List.of("missing","expired")) {
+            ScheduleRaceFixture fixture=scheduleRaceFixture("run-draft-approval-"+approvalState);
+            try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs)) {
+                runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+                Map<String,Object> draft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                        "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                        "target",Map.of("type","template","id","RACE"),"input",Map.of(),
+                        "options",Map.of("debug",false))),"alice");
+                String draftId=String.valueOf(draft.get("draftId"));
+                Map<String,Object> approval=runDraftApproval(runtime,draftId);
+                assertNotNull(approval,"A public RUN draft must retain its server-created approval");
+                if("missing".equals(approvalState)) {
+                    replaceRunDraftApproval(runtime,draftId,null);
+                } else {
+                    Map<String,Object> expiredApproval=new LinkedHashMap<>(approval);
+                    @SuppressWarnings("unchecked") Map<String,Object> identity=
+                            new LinkedHashMap<>((Map<String,Object>)approval.get("identity"));
+                    identity.put("expiresAt",Instant.now().minusSeconds(30).toString());
+                    expiredApproval.put("identity",identity);
+                    replaceRunDraftApproval(runtime,draftId,expiredApproval);
+                }
+                var schedule=ServerRuntime.JSON.valueToTree(Map.of("name","Approval contract "+approvalState,
+                        "packageId","p","executionType","run","draftId",draftId,"environment","SIT",
+                        "timezone","UTC","cron","0 2 * * *","enabled",false));
+                assertThrows(ServerRuntime.StaleDraftException.class,
+                        ()->runtime.createLoadSchedule(schedule,"alice"),approvalState);
+                assertFalse(runtime.loadSchedules().stream().anyMatch(item->item.name.equals("Approval contract "+approvalState)),
+                        "An absent or expired approval must not persist a schedule with a fresh source identity");
+            }
+        }
+    }
+
+    @Test void reviewedScheduleKeepsExecutionIdentityAndRejectsModeOnlySourceChange() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "This regression requires POSIX executable-mode metadata");
+        ScheduleRaceFixture fixture=scheduleRaceFixture("reviewer-principal-and-mode");
+        Path script=fixture.packageRoot.resolve("tools/loghelper.sh");
+        Files.createDirectories(script.getParent());
+        Files.writeString(script,"#!/bin/sh\nprintf 'SYNTHETIC_SCHEDULE_TOOL_OK\\n'\n");
+        Files.setPosixFilePermissions(script,java.util.Set.of(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+        Path group=Files.createDirectories(fixture.packageRoot.resolve("tools/fpp"));
+        Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: fpp\n"
+                +"name: Synthetic schedule tools\ndescription: Controlled executable Tool fixture\ntools: [loghelper.yaml]\n");
+        Files.writeString(group.resolve("loghelper.yaml"),"schemaVersion: att-tool/v1\nid: loghelper\n"
+                +"name: Synthetic schedule helper\ndescription: Side-effect-free schedule Tool fixture\n"
+                +"command: [./tools/loghelper.sh]\nstdoutFormat: text\narguments: {}\n");
+        Files.writeString(fixture.packageRoot.resolve("load/scenario.yaml"),"schemaVersion: att-load/v1.6\nworkloads:\n"
+                +"  - id: schedule-tool\n    target: {type: tool, id: fpp.loghelper}\n"
+                +"    load: {users: 1, duration: 1s}\n");
+        byte[] acceptedScriptBytes=Files.readAllBytes(script);
+
+        try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs)) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            runtime.store.createAuthUser("bob","Bob","unused","USER","csrf");
+            LoadSchedule original=fixture.createSchedule(runtime,false);
+            assertEquals("alice",original.createdBy);
+            assertEquals("alice",original.executionPrincipal);
+            assertNotNull(original.expectedRevisionDigest);
+
+            JsonNode edit=ServerRuntime.JSON.valueToTree(Map.of("expectedDefinitionVersion",original.definitionVersion,
+                    "packageEdit",Map.of("load",Map.of("duration","2s"))));
+            Map<String,Object> review=runtime.createScheduleExecutionDraft(original.id,edit,"bob");
+            JsonNode apply=ServerRuntime.JSON.readTree("{\"draftId\":\""+review.get("draftId")
+                    +"\",\"expectedDefinitionVersion\":"+original.definitionVersion+",\"confirm\":true}");
+            LoadSchedule replacement=runtime.replaceScheduleExecution(original.id,apply,"bob");
+            assertEquals("alice",replacement.createdBy);
+            assertEquals("alice",replacement.executionPrincipal,
+                    "A different reviewer must not replace the approved execution principal");
+            assertEquals("bob",replacement.updatedBy);
+            assertEquals(original.expectedRevisionDigest,replacement.expectedRevisionDigest,
+                    "A settings-only replacement must retain the reviewed Package revision");
+            assertEquals(original.snapshotVersion+1,replacement.snapshotVersion);
+
+            Map<String,Object> reviewedOccurrence=runtime.triggerLoadSchedule(original.id,"alice");
+            assertEquals("submitted",reviewedOccurrence.get("status"),reviewedOccurrence.toString());
+            String reviewedJobId=String.valueOf(reviewedOccurrence.get("jobId"));
+            ServerRuntimeTestSupport.awaitUnifiedJob(runtime,reviewedJobId);
+            assertEquals("PASS",runtime.jobRecord(reviewedJobId).get("status"),
+                    String.valueOf(runtime.resultRecord(reviewedJobId)));
+            assertEquals("alice",runtime.jobRecord(reviewedJobId).get("executionPrincipal"),
+                    "The reviewed Schedule must still execute as its original principal");
+
+            LoadSchedule modeSensitive=fixture.createSchedule(runtime,false);
+            String packageTreeBeforeModeChange=SourceRevisionStore.treeDigest(
+                    SourceRevisionDomains.PACKAGE_SOURCE,fixture.packageRoot);
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> acceptedPermissions=Files.getPosixFilePermissions(script);
+            Files.setPosixFilePermissions(script,java.util.Set.of(
+                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE));
+            assertNotEquals(acceptedPermissions,Files.getPosixFilePermissions(script),
+                    "The selected script's executable metadata must change");
+            assertArrayEquals(acceptedScriptBytes,Files.readAllBytes(script),
+                    "This acceptance changes only executable mode, not source bytes");
+            assertEquals(packageTreeBeforeModeChange,SourceRevisionStore.treeDigest(
+                    SourceRevisionDomains.PACKAGE_SOURCE,fixture.packageRoot),
+                    "The content-based Worker Package revision remains unchanged after a mode-only change");
+            List<String> jobsBeforeBlockedTrigger=runtime.store.jobIds(20);
+            Map<String,Object> blocked=runtime.triggerLoadSchedule(modeSensitive.id,"alice");
+            assertEquals("failed-to-submit",blocked.get("status"),blocked.toString());
+            assertEquals("package-revision-changed",blocked.get("reason"),blocked.toString());
+            assertNull(blocked.get("jobId"),"A changed executable mode must not admit a Job under stale approval");
+            assertEquals(jobsBeforeBlockedTrigger,runtime.store.jobIds(20));
         }
     }
 
@@ -133,6 +314,107 @@ class ServerRuntimeScheduleTest {
         }
     }
 
+    @Test void malformedLoadCatalogWorkerResponseFinishesItsDurableRecordAsFailed() throws Exception {
+        ScheduleRaceFixture fixture=scheduleRaceFixture("malformed-load-validation-worker",true);
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        String classpath=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+        try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs,builder->{
+            builder.command(javaBin.toString(),"-cp",classpath,MalformedLoadValidationWorker.class.getName());
+            return builder.start();
+        })) {
+            ServerRuntime.LoadCatalogValidationException failure=assertThrows(ServerRuntime.LoadCatalogValidationException.class,
+                    ()->runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice"));
+            assertEquals(500,failure.status);assertEquals("ATT-SERVER-VALIDATION-FAILED",failure.code);
+            assertTrue(failure.validationId.matches("V[0-9A-F]{32}"));
+            Map<String,Object> record=runtime.validationRecord(failure.validationId,"alice");
+            assertEquals(failure.validationId,record.get("validationId"));assertEquals("FAILED",record.get("status"));
+            assertEquals("UNVERIFIED",record.get("applicability"));
+            assertEquals("ATT-SERVER-VALIDATION-FAILED",record.get("errorCode"));
+            Map<?,?> report=(Map<?,?>)record.get("report");
+            List<?> sections=(List<?>)report.get("sections");
+            Map<?,?> section=(Map<?,?>)sections.get(0);List<?> diagnostics=(List<?>)section.get("diagnostics");
+            assertEquals("ATT-SERVER-VALIDATION-RESPONSE-INVALID",((Map<?,?>)diagnostics.get(0)).get("code"));
+            assertNotNull(record.get("finishedAt"));
+        }
+    }
+
+    @Test void catalogValidationKeepsRunNowWhenScheduleDraftCapacityIsFull() throws Exception {
+        ScheduleRaceFixture fixture=scheduleRaceFixture("catalog-draft-capacity",true);
+        try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs,builder->{
+            builder.redirectError(ProcessBuilder.Redirect.INHERIT);return builder.start();
+        })) {
+            for(int index=0;index<16;index++) {
+                Map<String,Object> admitted=runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
+                assertEquals(Boolean.TRUE,admitted.get("scheduleAvailable"),admitted.toString());
+                assertEquals(Boolean.TRUE,admitted.get("runNow"),admitted.toString());
+            }
+            Map<String,Object> unavailable=runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
+            assertEquals("valid",unavailable.get("validation"),unavailable.toString());
+            assertEquals("CURRENT",unavailable.get("applicability"),unavailable.toString());
+            assertEquals(Boolean.TRUE,unavailable.get("runNow"),
+                    "Schedule draft capacity does not invalidate a current PASS or block Run Now");
+            assertEquals(Boolean.FALSE,unavailable.get("scheduleAvailable"),unavailable.toString());
+            assertFalse(unavailable.containsKey("draftId"));
+            assertEquals("ATT-SERVER-DRAFT-CAPACITY",
+                    ((Map<?,?>)((List<?>)unavailable.get("diagnostics")).get(0)).get("code"));
+            Map<?,?> approval=(Map<?,?>)unavailable.get("liveSourceApproval");
+            assertEquals("validated",approval.get("status"));
+            assertEquals(Boolean.FALSE,approval.get("dispatchable"));
+            assertFalse(approval.toString().contains(fixture.packageRoot.toString()),
+                    "An unavailable readiness view must not disclose a source path");
+            String validationId=String.valueOf(unavailable.get("validationId"));
+            assertTrue(validationId.matches("V[0-9A-F]{32}"));
+            Map<String,Object> history=runtime.validationRecord(validationId,"alice");
+            assertEquals("COMPLETED",history.get("status"));
+            assertEquals("PASS",history.get("overallStatus"));
+            assertEquals("CURRENT",history.get("applicability"),
+                    "A later Schedule draft capacity failure must not rewrite the terminal semantic result.");
+            assertNotNull(history.get("report"));
+        }
+    }
+
+    @Test void catalogValidationCountsSemanticPassAndSeparateLiveSourceChecks() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "This request counter uses a controlled POSIX Java launcher wrapper");
+        ScheduleRaceFixture fixture=scheduleRaceFixture("catalog-semantic-inspection-count",true);
+        Path requestLog=temp.resolve("catalog-semantic-inspection-requests.jsonl");
+        Path realJava=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path wrapper=temp.resolve("catalog-inspection-java.sh");
+        Files.writeString(wrapper,"#!/bin/sh\nexec tee -a "+shellQuote(requestLog.toString())+" | "+shellQuote(realJava.toString())+" \"$@\"\n");
+        Files.setPosixFilePermissions(wrapper,java.util.Set.of(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+        String original=Files.readString(fixture.config.sourceFile);
+        String oldExecutable="javaExecutable: "+ServerRuntimeTestSupport.yaml(fixture.config.javaExecutable);
+        assertTrue(original.contains(oldExecutable),"Fixture Java executable must be present in the generated Server config");
+        Path wrappedConfigFile=temp.resolve("catalog-semantic-inspection-server.yaml");
+        Files.writeString(wrappedConfigFile,original.replace(oldExecutable,
+                "javaExecutable: "+ServerRuntimeTestSupport.yaml(wrapper)));
+        ServerConfig wrappedConfig=ServerConfig.load(wrappedConfigFile);
+
+        try(ServerRuntime runtime=new ServerRuntime(wrappedConfig,fixture.libs)) {
+            Map<String,Object> result=runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
+            assertEquals("PASS",result.get("overallStatus"),result.toString());
+            assertEquals("CURRENT",result.get("applicability"),result.toString());
+            assertEquals(Boolean.TRUE,result.get("runNow"),result.toString());
+            assertEquals(Boolean.TRUE,result.get("scheduleAvailable"),result.toString());
+        }
+
+        List<JsonNode> requests=new ArrayList<>();
+        for(String line:Files.readAllLines(requestLog))if(!line.isBlank())requests.add(ServerRuntime.JSON.readTree(line));
+        long semanticInspections=requests.stream().filter(request->"load-scenario".equals(
+                request.path("inspectionAction").asText())).count();
+        long sourceClosureChecks=requests.stream().filter(request->"source-operation".equals(
+                        request.path("inspectionAction").asText())
+                &&"execution-source-closure".equals(request.path("sourceOperation").asText())).count();
+        assertEquals(2,semanticInspections,
+                "One Validate call performs the Catalog semantic inspection, then a separate live-source semantic revalidation");
+        assertEquals(2,sourceClosureChecks,
+                "Live-source approval resolves the selected dependency closure before and after its semantic revalidation");
+    }
+
     @Test void persistedScheduleSubmitsAStandardLoadJobAfterRestartAndRejectsInvalidOrUnavailablePackages() throws Exception {
         Path allowed=Files.createDirectory(temp.resolve("scheduled-load-packages"));Path packageRoot=Files.createDirectory(allowed.resolve("p"));
         Path templates=Files.createDirectories(packageRoot.resolve("templates/SCHEDULED"));Path loads=Files.createDirectories(packageRoot.resolve("load"));
@@ -171,9 +453,25 @@ class ServerRuntimeScheduleTest {
             @SuppressWarnings("unchecked") List<Map<String,Object>> catalogItems=(List<Map<String,Object>>)catalog.get("items");
             Map<String,Object> discovered=catalogItems.stream().filter(item->"load/scenario.yaml".equals(item.get("path"))).findFirst().orElseThrow();
             assertEquals("unverified",discovered.get("validation"),"Catalog discovery should not resolve targets for every environment.");
-            Map<String,Object> environmentValidation=setupRuntime.validateLoadCatalogScenario("p","load/scenario.yaml","SIT","alice");
-            assertEquals("valid",environmentValidation.get("validation"));assertEquals("virtualUsers",environmentValidation.get("model"));
+            Map<String,Object> environmentValidation=setupRuntime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
+            String validationId=String.valueOf(environmentValidation.get("validationId"));
+            Map<String,Object> validationRecord=setupRuntime.validationRecord(validationId,"alice");
+            assertEquals("valid",environmentValidation.get("validation"),environmentValidation+" record="+validationRecord);
+            assertEquals("virtualUsers",environmentValidation.get("model"));
+            assertEquals("SIT",validationRecord.get("environment"),"Package default must resolve to the effective Environment");
+            assertEquals("PASS",environmentValidation.get("overallStatus"));assertEquals("CURRENT",environmentValidation.get("applicability"));
+            assertEquals("COMPLETED",environmentValidation.get("validationStatus"));assertEquals(Boolean.TRUE,environmentValidation.get("runNow"));
+            assertTrue(validationId.matches("V[0-9A-F]{32}"));
+            assertEquals("load",validationRecord.get("scope"));assertEquals("p",validationRecord.get("packageId"));
+            assertEquals("load/scenario.yaml",validationRecord.get("target"));assertEquals("SIT",validationRecord.get("environment"));
+            assertEquals("COMPLETED",validationRecord.get("status"));assertEquals("PASS",validationRecord.get("overallStatus"));
+            assertEquals("CURRENT",validationRecord.get("applicability"));
+            assertEquals("att-validation/v1",((Map<?,?>)validationRecord.get("report")).get("schemaVersion"));
+            assertFalse(((Map<?,?>)validationRecord.get("report")).containsKey("normalizedScenario"));
+            assertTrue(setupRuntime.loadJobsFor("alice",0,10).isEmpty(),"Validation must not admit a business Job");
             assertEquals(Boolean.TRUE,environmentValidation.get("scheduleAvailable"));
+            assertEquals("validated",((Map<?,?>)environmentValidation.get("liveSourceApproval")).get("status"),
+                    "A catalog draft used to create a Schedule must retain its live-source approval");
             assertTrue(String.valueOf(environmentValidation.get("draftId")).matches("C[0-9A-F]{32}"));
             assertFalse(environmentValidation.containsKey("normalizedScenario"));
             assertThrows(ServerRuntime.NotFoundException.class,()->setupRuntime.getCatalogLoadDraft(String.valueOf(environmentValidation.get("draftId")),"bob"));
@@ -190,7 +488,12 @@ class ServerRuntimeScheduleTest {
             assertTrue(Boolean.TRUE.equals(setupRuntime.loadScheduleView(catalogSnapshotSchedule).get("inlineSnapshot")));
             assertFalse(setupRuntime.loadScheduleView(catalogSnapshotSchedule).containsKey("inlineScenario"));
             setupRuntime.deleteLoadSchedule(catalogSnapshotSchedule.id,"alice");
-            assertThrows(Exception.class,()->setupRuntime.validateLoadCatalogScenario("p","load/bad.yaml","SIT","alice"));
+            ServerRuntime.LoadCatalogValidationException recordedInvalidValidation=assertThrows(ServerRuntime.LoadCatalogValidationException.class,
+                    ()->setupRuntime.validateLoadCatalogScenario("p","load/bad.yaml","SIT","alice"));
+            assertEquals(400,recordedInvalidValidation.status);assertTrue(recordedInvalidValidation.validationId.matches("V[0-9A-F]{32}"));
+            Map<String,Object> invalidRecord=setupRuntime.validationRecord(recordedInvalidValidation.validationId,"alice");
+            assertEquals("COMPLETED",invalidRecord.get("status"));assertEquals("INVALID",invalidRecord.get("overallStatus"));
+            assertFalse(invalidRecord.containsKey("sourceRevision"),"Invalid results without a stable source revision must remain unverified");
             Map<String,Object> runNow=setupRuntime.submit("load",ServerRuntime.JSON.readTree(
                     "{\"packageId\":\"p\",\"scenario\":\"load/scenario.yaml\",\"environment\":\"SIT\"}"),"alice");
             String runNowId=String.valueOf(runNow.get("jobId"));
@@ -307,15 +610,13 @@ class ServerRuntimeScheduleTest {
                     "id","mixed","mix",List.of(
                             Map.of("id","first","weight",40,"target",Map.of("type","template","id","SCHEDULED"),"vars",Map.of("reference","mix-private-value")),
                             Map.of("id","second","weight",60,"target",Map.of("type","template","id","SCHEDULED"))),
-                    "load",Map.of("users",1,"duration","1s"))));
+                    "load",Map.of("users",1,"duration","1s"))),
+                    "thresholds",Map.of("errorRate","<= 1%"),"evidence",Map.of("mode","failures"));
             var mixRequest=ServerRuntime.JSON.createObjectNode();mixRequest.put("packageId","p");mixRequest.set("scenario",ServerRuntime.JSON.valueToTree(mixScenario));
             Map<String,Object> mixDraft=setupRuntime.createAdvancedLoadDraft(mixRequest,"alice");
             JsonNode mixScheduleRequest=ServerRuntime.JSON.readTree("{\"name\":\"Mix snapshot\",\"packageId\":\"p\",\"draftId\":\""+mixDraft.get("draftId")+"\",\"timezone\":\"UTC\",\"cron\":\"0 2 * * *\"}");
             LoadSchedule mixSchedule=setupRuntime.createLoadSchedule(mixScheduleRequest,"alice");
             mixSchedule.listSummary=Map.of(); // Older stored schedules lack the new mix projection.
-            mixSchedule.inlineScenario=new LinkedHashMap<>(mixSchedule.inlineScenario);
-            mixSchedule.inlineScenario.put("thresholds",Map.of("errorRate","<= 1%"));
-            mixSchedule.inlineScenario.put("evidence",Map.of("mode","failures"));
             setupRuntime.store.saveSchedule(mixSchedule);
             assertFalse(setupRuntime.loadScheduleListView(mixSchedule,"alice").containsKey("executionSettings"),
                     "List responses must stay summary-only even for the schedule owner");
@@ -354,10 +655,22 @@ class ServerRuntimeScheduleTest {
             assertEquals(60,mixedResult.get(1).path("weight").asInt());assertEquals(mixSchedule.nextRunAt,mixedReplacement.nextRunAt);
             assertEquals("<= 1%",((Map<?,?>)mixedReplacement.inlineScenario.get("thresholds")).get("errorRate"));
             assertEquals("failures",((Map<?,?>)mixedReplacement.inlineScenario.get("evidence")).get("mode"));
-            LoadSchedule bare=mixedReplacement.copy();
-            bare.inlineScenario=new LinkedHashMap<>(bare.inlineScenario);
-            bare.inlineScenario.remove("thresholds");bare.inlineScenario.remove("evidence");
-            setupRuntime.store.saveSchedule(bare);
+            LiveSourceReplayProvenance originalMixIdentity=LiveSourceReplayProvenance.parse(mixSchedule.liveSourceProvenance);
+            LiveSourceReplayProvenance reviewedMixIdentity=LiveSourceReplayProvenance.parse(mixedReplacement.liveSourceProvenance);
+            if(originalMixIdentity!=null&&reviewedMixIdentity!=null) {
+                assertEquals(originalMixIdentity.sourceDigest,reviewedMixIdentity.sourceDigest);
+                assertNotEquals(originalMixIdentity.definitionDigest,reviewedMixIdentity.definitionDigest,
+                        "The replacement must persist the separately reviewed execution definition");
+            }
+            Map<String,Object> bareScenario=new LinkedHashMap<>(mixedReplacement.inlineScenario);
+            bareScenario.remove("thresholds");bareScenario.remove("evidence");
+            com.fasterxml.jackson.databind.node.ObjectNode bareDraftRequest=ServerRuntime.JSON.createObjectNode();
+            bareDraftRequest.put("packageId","p");bareDraftRequest.put("environment","SIT");
+            bareDraftRequest.set("scenario",ServerRuntime.JSON.valueToTree(bareScenario));
+            Map<String,Object> bareDraft=setupRuntime.createAdvancedLoadDraft(bareDraftRequest,"alice");
+            JsonNode bareScheduleRequest=ServerRuntime.JSON.readTree("{\"name\":\"Bare mix snapshot\",\"packageId\":\"p\",\"draftId\":\""
+                    +bareDraft.get("draftId")+"\",\"timezone\":\"UTC\",\"cron\":\"0 2 * * *\"}");
+            LoadSchedule bare=setupRuntime.createLoadSchedule(bareScheduleRequest,"alice");
             Map<String,Object> ownerEmpty=setupRuntime.loadScheduleView(bare,"alice");
             assertEquals(Boolean.TRUE,ownerEmpty.get("canEditAdvancedSettings"));
             assertTrue(ownerEmpty.containsKey("executionSettings"));
@@ -367,7 +680,7 @@ class ServerRuntimeScheduleTest {
             JsonNode ownerApply=ServerRuntime.JSON.readTree("{\"draftId\":\""+ownerReview.get("draftId")+"\",\"expectedDefinitionVersion\":"+bare.definitionVersion+",\"confirm\":true}");
             LoadSchedule ownerAdded=setupRuntime.replaceScheduleExecution(bare.id,ownerApply,"alice");
             assertEquals("<= 2%",((Map<?,?>)ownerAdded.inlineScenario.get("thresholds")).get("errorRate"));
-            setupRuntime.deleteLoadSchedule(mixSchedule.id,"alice");
+            setupRuntime.deleteLoadSchedule(bare.id,"alice");setupRuntime.deleteLoadSchedule(mixSchedule.id,"alice");
 
             LoadSchedule packageSchedule=setupRuntime.createLoadSchedule(request,"alice");
             JsonNode packageEdit=ServerRuntime.JSON.readTree("{\"expectedDefinitionVersion\":"+packageSchedule.definitionVersion+",\"packageEdit\":{\"load\":{\"duration\":\"2s\"}}}");
@@ -715,7 +1028,42 @@ class ServerRuntimeScheduleTest {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private static Map<String,Object> runDraftApproval(ServerRuntime runtime,String draftId) throws Exception {
+        Object draft=runDraftState(runtime,draftId);
+        Method accessor=draft.getClass().getDeclaredMethod("liveSourceApproval");
+        accessor.setAccessible(true);
+        return (Map<String,Object>)accessor.invoke(draft);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void replaceRunDraftApproval(ServerRuntime runtime,String draftId,Map<String,Object> approval) throws Exception {
+        Map<String,Object> drafts=(Map<String,Object>)draftMap(runtime);
+        Object draft=drafts.get(draftId);
+        Method replace=draft.getClass().getDeclaredMethod("withLiveSourceApproval",Map.class);
+        replace.setAccessible(true);
+        drafts.put(draftId,replace.invoke(draft,approval));
+    }
+
+    private static Object runDraftState(ServerRuntime runtime,String draftId) throws Exception {
+        return ((Map<?,?>)draftMap(runtime)).get(draftId);
+    }
+
+    private static Object draftMap(ServerRuntime runtime) throws Exception {
+        Field drafts=ServerRuntime.class.getDeclaredField("runDrafts");
+        drafts.setAccessible(true);
+        return drafts.get(runtime);
+    }
+
     private ScheduleRaceFixture scheduleRaceFixture(String name) throws Exception {
+        return scheduleRaceFixture(name,false);
+    }
+
+    private static String shellQuote(String value) {
+        return "'"+value.replace("'","'\\''")+"'";
+    }
+
+    private ScheduleRaceFixture scheduleRaceFixture(String name,boolean inspectionEnabled) throws Exception {
         Path allowed=Files.createDirectories(temp.resolve(name+"-packages"));
         Path packageRoot=Files.createDirectories(allowed.resolve("p"));
         Files.createDirectories(packageRoot.resolve("config"));Files.createDirectories(packageRoot.resolve("testcase"));
@@ -732,6 +1080,7 @@ class ServerRuntimeScheduleTest {
         Path data=temp.resolve(name+"-data"),serverFile=temp.resolve(name+"-server.yaml");
         Files.writeString(serverFile,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
                 +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(data)+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +(inspectionEnabled?"\n  inspection:\n    enabled: true\n    maxConcurrent: 1\n    queuedLimit: 1\n    timeoutMs: 30000\n    heapMaxMb: 256\n":"")
                 +"\n  auth: {mode: local}\n  scheduling: {enabled: true, minimumIntervalMinutes: 1, pollIntervalSeconds: 300}\n"
                 +"  inlineLoad: {enabled: true, maxAggregateArrivalRatePerSecond: 200}\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 2\n  maxConcurrentLoad: 1\npackages:\n"
                 +"  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"\n");
@@ -742,6 +1091,31 @@ class ServerRuntimeScheduleTest {
         ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
         return new ScheduleRaceFixture(config,libs.toString(),packageRoot);
+    }
+
+    public static final class MalformedLoadValidationWorker {
+        public static void main(String[] args)throws Exception {
+            try(var input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in,java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while((line=input.readLine())!=null) {
+                    JsonNode request=ServerRuntime.JSON.readTree(line);
+                    Map<String,Object> inspection;
+                    if("package-configuration".equals(request.path("inspectionType").asText())) {
+                        Map<String,Object> evidence=new LinkedHashMap<>();
+                        evidence.put("environment","SIT");evidence.put("environmentOrigin","global");
+                        evidence.put("configurationIdentity","a".repeat(64));evidence.put("manifestDigest","b".repeat(64));
+                        evidence.put("globalDigest","c".repeat(64));evidence.put("schemaRegistryDigest","d".repeat(64));
+                        evidence.put("packageRevision","e".repeat(64));evidence.put("engineVersion","fixture");evidence.put("engineRevision","fixture");
+                        evidence.put("origins",Map.of("environment","global"));
+                        evidence.put("authoredPaths",Map.of("environment","config/config.yaml"));
+                        inspection=evidence;
+                    } else inspection=Map.of();
+                    System.out.println(ServerRuntime.JSON.writeValueAsString(Map.of("type","RESULT","status","PASS","exitCode",0,
+                            "result",Map.of("summary",Map.of("inspection",inspection)))));
+                    System.out.flush();
+                }
+            }
+        }
     }
 
     private static final class ScheduleRaceFixture {

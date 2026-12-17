@@ -2,7 +2,7 @@
 
 # Studio Read-only validation
 
-Studio 使用有界唯讀 Server validation，並顯示 `att-validation/v1` report。Configuration、Package Explorer 及 LOAD Scenario 的上下文 action 會建立持久非同步 record。`#/validate` 的進階 **Validate** 工作區仍保留同步 validation form，但已不再是側邊欄的頂層目的地；既有直接連結仍可使用。兩種流程都不會編輯 Config 或 Package file，也不會建立 RUN、LOAD、Debug draft、Job、Schedule 或已保存 snapshot。唯讀 validation 不要求 immutable Package revision 或其相對 `outputDirectory` 可寫；實際 Job/CLI output 目的地的執行就緒檢查維持獨立。
+Studio 使用有界唯讀 Server validation，並顯示 `att-validation/v1` report。Configuration 及 Package Explorer 的上下文 action 會建立持久非同步 record。LOAD Catalog 的列表、detail 及 source 都是唯讀 GET。其有界同步語意檢查透過已驗證 operator 的 POST /api/v1/packages/{packageId}/load-catalog/validate 及 JSON body 執行，並將同一遍檢查的結果保存為持久 record。`#/validate` 的進階 **Validate** 工作區仍保留同步 validation form，但已不再是側邊欄的頂層目的地；既有直接連結仍可使用。Validation 不會編輯 Config 或 Package file、執行測試、建立 Job 或保存 snapshot。若 policy 允許，成功的 LOAD Catalog validation 可以建立暫存 Schedule draft。唯讀 validation 不要求 immutable Package revision 或其相對 `outputDirectory` 可寫；實際 Job/CLI output 目的地的執行就緒檢查維持獨立。
 
 ## 選擇範圍
 
@@ -19,11 +19,11 @@ Studio 使用有界唯讀 Server validation，並顯示 `att-validation/v1` repo
 
 Package 範圍 validation 使用 active Environment Profile。可明確選取一個 Environment，或保留 **Package default**。後者不會在 request 傳入 Environment，讓 Server 解析實際生效／預設 Environment。Server 回傳解析後名稱時，頁面會顯示該名稱。無法使用或未獲授權的 profile 不可視為已驗證。
 
-可從 Shared Configuration、Package Explorer 或可執行 LOAD Scenario 的上下文 action 開啟 inline record。Shared Configuration 提供 **Validate Shared Config** 及 **Validate Effective Config**。選取 source file 不會改變 validation 範圍。Package Explorer 使用已開啟的 Package 及 Environment，並提供 **驗證套件**、所選 Case、Suite、Template、Flow 或 Tool 的 action，例如 **驗證案例**及 **驗證套件集**。LOAD Catalog 使用 **驗證**檢查可執行情境。這些 action 不會隱含掃描整個 Package，只有明確選擇 **驗證套件**才會執行整包檢查。提示文字會說明這些 action 只作檢查，不會執行測試或建立 Job。
+可從 Shared Configuration、Package Explorer 或可執行 LOAD Scenario 的上下文 action 開啟 inline record。Shared Configuration 提供 **Validate Shared Config** 及 **Validate Effective Config**。選取 source file 不會改變 validation 範圍。Package Explorer 使用已開啟的 Package 及 Environment，並提供 **驗證套件**、所選 Case、Suite、Template、Flow 或 Tool 的 action，例如 **驗證案例**及 **驗證套件集**。LOAD Catalog 每個可執行情境只有一個 **驗證** action；它會以 POST /api/v1/packages/{packageId}/load-catalog/validate 傳送 resourceId 及可選的 environment，並沿用已驗證 operator 的 Origin/CSRF 保護。POST 會保存第一遍有界語意檢查的 report。只有可進入 Schedule draft 發佈路徑的驗證，Server 才會針對目前已授權 source 再執行一遍語意檢查，並在該檢查前後分別核對所選 execution-source closure；這不是每次 Validate 都會執行的第二遍檢查。此路徑會以目前 source 狀態控制 Run Now 及 Schedule 發佈就緒，不會執行測試或建立 Job。若只是 Schedule draft 容量已滿，Schedule 會停用；只要 PASS 的 source 仍屬目前版本，Run Now 仍可用。列表、detail 及 source GET 維持唯讀。除非明確選擇 **驗證套件**，否則這些 action 不會掃描整個 Package。
 
 ## 執行與檢視
 
-上下文 validation 會開啟精簡 inline record panel。Panel 會先依精確的 Package、Environment、scope 及 target 查詢並還原最新相符 record；需要新工作時才由明確的 **Validate** 或 **Revalidate** action 提交。Record 作用中且頁面可見時，Studio 每 2.5 秒讀取 `GET /api/v1/validations/{validationId}`，顯示狀態、範圍、Package、Environment、target、ID、結果、適用性及可取得的 phase。計時與完整 report 預設收合。Studio 不會顯示虛構的百分比或預計完成時間。關閉或隱藏 panel 不會取消或丟棄 record。選擇 **Open full record** 會開啟可加入書籤的 `#/validate?record=V…` route，稍後可重新載入。
+上下文非同步 validation 會開啟精簡 inline record panel。Panel 會先依精確的 Package、Environment、scope 及 target 查詢並還原最新相符 record；需要新工作時才由明確的 **Validate** 或 **Revalidate** action 提交。Record 作用中且頁面可見時，Studio 每 2.5 秒讀取 `GET /api/v1/validations/{validationId}`。LOAD Catalog 的同步結果在回傳時已完成，並可透過 validation ID 直接開啟；只有 `COMPLETED/PASS/CURRENT` 才會啟用 Run Now，Schedule 還需 policy 允許及有效 draft。Panel 顯示狀態、範圍、Package、Environment、target、ID、結果、適用性及可取得的 phase。計時與完整 report 預設收合。Studio 不會顯示虛構的百分比或預計完成時間。關閉或隱藏 panel 不會取消或丟棄 record。選擇 **Open full record** 會開啟可加入書籤的 `#/validate?record=V…` route，稍後可重新載入。
 
 **Jobs and results** 下的 **Validations** 分頁位於 `#/jobs?tab=validations`。此頁顯示 owner 專屬、分頁的 metadata，並可按生命週期狀態、Package、Environment 及 scope 篩選。清單不會載入 report 內容；選擇 **檢視詳細資料**才會開啟該筆記錄的詳細資料。由於 metadata request 不會 fingerprint 目前 source，清單中的適用性會標示為 `UNVERIFIED`。詳細頁可重新整理、取消作用中的工作、重新驗證已完成記錄，並開啟相符的 Configuration、Explorer 或 LOAD 情境。頁面隱藏時會暫停 polling。不支援非同步 validation record 的 Server 會顯示明確提示。
 

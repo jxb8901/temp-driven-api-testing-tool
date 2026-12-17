@@ -391,6 +391,185 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void explorerRunDraftValidatesAndExecutesGroupedPackageToolFromFlowAndStandalone() throws Exception {
+        Fixture fixture=fixture();
+        Path group=Files.createDirectories(fixture.root.resolve("tools/fppdb"));
+        Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: fppdb\n"
+                +"name: Synthetic FPP database tools\ndescription: Controlled Package Tool registry fixture\ntools: [getAcDate.yaml]\n");
+        Files.writeString(group.resolve("getAcDate.yaml"),"schemaVersion: att-tool/v1\nid: getAcDate\n"
+                +"name: Synthetic account date\ndescription: Side-effect-free Package Tool fixture\n"
+                +"call: \"#{upper(value='SYNTHETIC_DATE')}\"\narguments: {}\n");
+        Path flow=Files.createDirectories(fixture.root.resolve("templates/flows/fppdb")).resolve("flow.yaml");
+        Files.writeString(flow,"schemaVersion: att-flow/v3.6\nid: fppdb.normal.v1\nname: Synthetic Package Tool Flow\n"
+                +"description: Explorer Run Draft dependency fixture\nactions:\n"
+                +"  query:\n    type: tool\n    call: \"#{fppdb.getAcDate()}\"\n");
+        Path missingFlow=Files.createDirectories(fixture.root.resolve("templates/flows/missing-tool")).resolve("flow.yaml");
+        Files.writeString(missingFlow,"schemaVersion: att-flow/v3.6\nid: missing.package.tool.v1\nname: Missing Tool Flow\n"
+                +"description: Negative selected dependency fixture\nactions:\n"
+                +"  query:\n    type: tool\n    call: \"#{fppdb.missing()}\"\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            String flowJobId=null;
+            for(String targetType:List.of("tool","flow")) {
+                String targetId="tool".equals(targetType)?"fppdb.getAcDate":"fppdb.normal.v1";
+                Map<String,Object> draft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                        "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                        "target",Map.of("type",targetType,"id",targetId),"input",Map.of(),"options",Map.of("debug",false))),"alice");
+                @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+                assertNotNull(approval,"Explorer Validate must return the scoped source approval for "+targetType);
+                assertEquals("validated",approval.get("status"),approval.toString());
+                Map<String,Object> accepted=runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                        "packageId","p","draftId",draft.get("draftId"))),"alice","alice");
+                String jobId=String.valueOf(accepted.get("jobId"));
+                await(runtime,jobId);
+                assertEquals("PASS",runtime.jobRecord(jobId).get("status"),
+                        "The same validated Package Tool must execute when target="+targetType+": "+runtime.resultRecord(jobId));
+                if("flow".equals(targetType)) flowJobId=jobId;
+            }
+            assertNotNull(flowJobId);
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+flowJobId);
+            assertNotNull(snapshot,"The Flow execution must retain its accepted source closure");
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/templates/flows/fppdb/flow.yaml"));
+                assertNotNull(archive.getEntry("package/tools/fppdb/tool-group.yaml"));
+                assertNotNull(archive.getEntry("package/tools/fppdb/getAcDate.yaml"));
+            }
+            List<String> jobsBeforeMissingTool=runtime.store.jobIds(20);
+            ServerRuntime.DraftValidationException missing=assertThrows(ServerRuntime.DraftValidationException.class,
+                    ()->runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                            "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                            "target",Map.of("type","flow","id","missing.package.tool.v1"),"input",Map.of(),
+                            "options",Map.of("debug",false))),"alice"));
+            assertTrue(missing.diagnostics.toString().contains("fppdb.missing"),missing.diagnostics.toString());
+            assertEquals(jobsBeforeMissingTool,runtime.store.jobIds(20),
+                    "An unresolved selected Package Tool must be rejected before Job admission");
+        }
+    }
+
+    @Test void materializedFlowPackageToolScriptRunsWithExecutableModeAndAcceptedBytes() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        Fixture fixture=fixture();
+        Path script=fixture.root.resolve("tools/loghelper.sh");
+        Files.writeString(script,"#!/bin/sh\nprintf 'SYNTHETIC_LOGHELPER_OK\n'\n");
+        Files.setPosixFilePermissions(script,java.util.Set.of(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+        Path group=Files.createDirectories(fixture.root.resolve("tools/fpp"));
+        Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: fpp\n"
+                +"name: Synthetic FPP tools\ndescription: Controlled materialization fixture\ntools: [loghelper.yaml]\n");
+        Files.writeString(group.resolve("loghelper.yaml"),"schemaVersion: att-tool/v1\nid: loghelper\n"
+                +"name: Synthetic Log Helper\ndescription: Side-effect-free executable Package Tool fixture\n"
+                +"command: [./tools/loghelper.sh]\nstdoutFormat: text\narguments: {}\n");
+        Path flow=Files.createDirectories(fixture.root.resolve("templates/flows/fpp" )).resolve("flow.yaml");
+        Files.writeString(flow,"schemaVersion: att-flow/v3.6\nid: fpp.loghelper-flow.v1\nname: Synthetic Log Helper Flow\n"
+                +"description: Calls a grouped Tool from a validated Run draft\nactions:\n"
+                +"  log:\n    type: tool\n    call: \"#{fpp.loghelper()}\"\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            Map<String,Object> draft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                    "target",Map.of("type","flow","id","fpp.loghelper-flow.v1"),"input",Map.of(),
+                    "options",Map.of("debug",false))),"alice");
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval);
+            assertEquals("validated",approval.get("status"),approval.toString());
+            String jobId=String.valueOf(runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",draft.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,jobId);
+            Map<String,Object> result=runtime.resultRecord(jobId);
+            assertEquals("PASS",runtime.jobRecord(jobId).get("status"),result.toString());
+            String flowCaseLog=awaitCaseLogText(runtime,jobId);
+            assertTrue(flowCaseLog.contains("SYNTHETIC_LOGHELPER_OK"),
+                    "The retained Flow Case log must contain the synthetic Tool stdout: "+flowCaseLog);
+
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
+            assertNotNull(snapshot,"A successful Flow Job must retain its accepted materialized source");
+            Path capturedScript=snapshot.packageRoot.resolve("tools/loghelper.sh");
+            assertTrue(Files.isRegularFile(capturedScript,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertTrue(Files.isExecutable(capturedScript),"Materialization must retain the executable capability required by the accepted Tool");
+            assertArrayEquals(Files.readAllBytes(script),Files.readAllBytes(capturedScript),
+                    "The materialized Tool script bytes must match the validated source");
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/templates/flows/fpp/flow.yaml"));
+                assertNotNull(archive.getEntry("package/tools/fpp/tool-group.yaml"));
+                assertNotNull(archive.getEntry("package/tools/fpp/loghelper.yaml"));
+                assertNotNull(archive.getEntry("package/tools/loghelper.sh"));
+            }
+        }
+    }
+
+    @Test void legacyCasePackageToolWritesThroughExecutionWorkspaceContract() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        Fixture fixture=fixture();
+        Path script=fixture.root.resolve("tools/workspace-artifacts.sh");
+        Files.writeString(script,"#!/bin/sh\nset -eu\nworkspace=\"$1\"\nmkdir -p \"$workspace/generated\"\n"
+                +"printf '%s\\n' 'SYNTHETIC_REQUEST' > \"$workspace/generated/request.xml\"\n"
+                +"printf '%s\\n' 'SYNTHETIC_RESPONSE' > \"$workspace/generated/response.json\"\n"
+                +"printf '%s\\n' 'SYNTHETIC_TEMPORARY' > \"$workspace/generated/temporary.tmp\"\n"
+                +"printf '%s\\n' 'WORKSPACE_OUTPUT_OK'\n");
+        Files.setPosixFilePermissions(script,Set.of(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+        Files.writeString(fixture.root.resolve("tools/writeWorkspaceArtifacts.yaml"),
+                "schemaVersion: att-tool/v1\nid: writeWorkspaceArtifacts\nname: Write synthetic workspace artifacts\n"
+                +"description: Writes controlled files beneath the supplied execution workspace\n"
+                +"command:\n  - ./tools/workspace-artifacts.sh\n  - \"${input.outputDir}\"\n"
+                +"stdoutFormat: text\narguments:\n  outputDir:\n    name: Execution workspace\n"
+                +"    description: Workspace path supplied by the RUN execution context\n    required: true\n");
+        Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Legacy Case workspace fixture\nactions:\n"
+                +"  write:\n    type: tool\n    call: \"#{writeWorkspaceArtifacts(outputDir=${EXEC.OUTPUT_DIR})}\"\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            Map<String,Object> draft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                    "selection",Map.of("caseIds",List.of("cases.default.C1"),"suites",List.of("testcase/cases.xlsx")),
+                    "options",Map.of("debug",false,"failFast",true))),"alice");
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval,"The ordinary Case Validate draft must carry its scoped source approval");
+            assertEquals("validated",approval.get("status"),approval.toString());
+            String jobId=String.valueOf(runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",draft.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,jobId);
+            Map<String,Object> result=runtime.resultRecord(jobId);
+            assertEquals("PASS",runtime.jobRecord(jobId).get("status"),result.toString());
+
+            Path workspace=runtime.outputDirectoryForJob(jobId);
+            assertFalse(workspace.startsWith(fixture.root),"Server RUN workspace must remain outside the Package source");
+            Path caseLogPath=findCaseLog(workspace);
+            assertNotNull(caseLogPath,"The completed legacy Case must retain its case.log under the Job output");
+            Path caseWorkspace=caseLogPath.getParent();
+            assertTrue(caseWorkspace.startsWith(workspace),"Case workspace must stay under the Job output: "+caseWorkspace);
+            assertEquals("cases.default.C1",caseWorkspace.getFileName().toString());
+            assertEquals("executions",caseWorkspace.getParent().getFileName().toString());
+            assertEquals("SYNTHETIC_REQUEST",Files.readString(caseWorkspace.resolve("generated/request.xml")).trim());
+            assertEquals("SYNTHETIC_RESPONSE",Files.readString(caseWorkspace.resolve("generated/response.json")).trim());
+            assertEquals("SYNTHETIC_TEMPORARY",Files.readString(caseWorkspace.resolve("generated/temporary.tmp")).trim());
+            String caseLog=Files.readString(caseLogPath);
+            assertTrue(caseLog.contains("WORKSPACE_OUTPUT_OK"),"Case log must retain successful Tool output: "+caseLog);
+            assertFalse(Files.exists(fixture.root.resolve("output/generated/request.xml")),
+                    "Package-relative output must not redirect execution artifacts into the accepted source tree");
+
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
+            assertNotNull(snapshot,"The successful Case RUN must retain its accepted source snapshot");
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/testcase/cases.xlsx"));
+                assertNotNull(archive.getEntry("package/tools/writeWorkspaceArtifacts.yaml"));
+                assertNotNull(archive.getEntry("package/tools/workspace-artifacts.sh"));
+            }
+        }
+    }
+
     @Test void scheduledDebugIgnoresUnrelatedMissingFileExpression() throws Exception {
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("flows/broken"));
@@ -2423,6 +2602,48 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void syntheticRunAndRerunPersistAcceptedSourceProvenance() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
+                "Accepted source provenance requires a known test build identity");
+        Fixture fixture=fixture();
+        java.util.logging.Logger serverLog=java.util.logging.Logger.getLogger(ServerRuntime.class.getName());
+        java.util.logging.Level previousLevel=serverLog.getLevel();
+        List<String> protectedLogs=new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler capture=new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record){protectedLogs.add(record.getMessage());}
+            @Override public void flush(){}
+            @Override public void close(){}
+        };
+        serverLog.setLevel(java.util.logging.Level.ALL);serverLog.addHandler(capture);
+        String original;
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            original=submitSimpleRun(runtime,"alice");
+            assertEquals("PASS",runtime.jobRecord(original).get("status"),runtime.resultRecord(original).toString());
+            JobExecutionSpec originalSpec=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec"));
+            assertNotNull(originalSpec.liveSourceProvenance(),"The accepted synthetic RUN must persist provenance");
+        }
+        try(ServerRuntime runtime=fixture.open()) {
+            assertEquals("PASS",runtime.jobRecord(original).get("status"),runtime.resultRecord(original).toString());
+            JobExecutionSpec originalSpec=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec"));
+            assertNotNull(originalSpec.liveSourceProvenance(),"The accepted provenance must survive restart");
+            Map<String,Object> review=runtime.createJobReplayDraft(original,"alice");
+            String rerun=String.valueOf(runtime.rerunJob(original,replayConfirmation(review,true,"strict"),"alice").get("jobId"));
+            await(runtime,rerun);
+            assertEquals("PASS",runtime.jobRecord(rerun).get("status"),runtime.resultRecord(rerun).toString());
+            JobExecutionSpec rerunSpec=JobExecutionSpec.parse(runtime.store.executionSpec(rerun).get("spec"));
+            assertNotNull(rerunSpec.liveSourceProvenance(),"The synthetic Rerun must persist provenance");
+            assertEquals(originalSpec.liveSourceProvenance().sourceDigest,rerunSpec.liveSourceProvenance().sourceDigest,
+                    "The synthetic Rerun must retain the accepted source identity");
+            assertEquals(originalSpec.liveSourceProvenance().definitionDigest,rerunSpec.liveSourceProvenance().definitionDigest,
+                    "The synthetic Rerun must retain the accepted definition identity");
+            assertFalse(protectedLogs.stream().anyMatch(line->line.contains("stage=accepted-source.provenance")),
+                    protectedLogs.toString());
+        } finally {
+            serverLog.removeHandler(capture);serverLog.setLevel(previousLevel);
+        }
+    }
+
     @Test void scheduleOccurrenceUsesRecordedLiveSourceAndMetadataEditKeepsIt() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
                 "Live-source replay provenance checks require Linux and a known build identity");
@@ -2438,10 +2659,12 @@ class ServerRuntimeJobReplayTest {
             assertNotNull(stored.liveSourceProvenance);
             JobSourceClosureStore.SourceSnapshot accepted=runtime.sourceSnapshotForOwner(
                     JobSourceClosureStore.SCHEDULE_OWNER_PREFIX+stored.id+":"+stored.snapshotVersion);
-            String acceptedDigest=LiveSourceIdentity.sourceDigest("p",accepted.packageRoot,accepted.configRoot,
-                    accepted.workerConfigPath,accepted.packageLogicalPaths,accepted.configLogicalPaths);
-            assertEquals(acceptedDigest,stored.liveSourceProvenance.get("sourceDigest"),
-                    "Schedule replay provenance must identify the captured Schedule source bytes");
+            Path runtimeConfig=fixture.server.getParent().resolve("unified-runtime/config/config.yaml");
+            String approvedLiveDigest=LiveSourceIdentity.sourceDigest("p",fixture.root,
+                    ServerConfig.runtimeConfigRoot(runtimeConfig),runtimeConfig,
+                    accepted.packageLogicalPaths,accepted.configLogicalPaths);
+            assertEquals(approvedLiveDigest,stored.liveSourceProvenance.get("sourceDigest"),
+                    "Schedule replay provenance must preserve approved live modes after accepted bytes are captured");
             Map<String,Object> publicView=runtime.loadScheduleView(stored);
             assertFalse(publicView.containsKey("liveSourceProvenance"));
             assertFalse(publicView.containsKey("packageRootIdentity"));

@@ -184,7 +184,13 @@ public final class ApiServlet extends HttpServlet {
                 response.put("requestId",requestId);res.setHeader("Cache-Control","no-store");json(res,200,response);return;
             }
             if(resourceRequest){resourceGet(req,res,path,requestId,principal);return;}
-            if(loadCatalogRequest){loadCatalogGet(req,res,path,requestId,principal);return;}
+            if(loadCatalogRequest){
+                if(path.endsWith("/validate")) {
+                    res.setHeader("Allow","POST");res.setHeader("Cache-Control","private, no-store");
+                    error(res,405,"ATT-SERVER-METHOD-NOT-ALLOWED","LOAD Catalog validation requires POST",requestId);return;
+                }
+                loadCatalogGet(req,res,path,requestId,principal);return;
+            }
             if(path.matches("/packages/[^/]+/package-configuration(?:/(?:declared|effective|compare|source))?")) {
                 manifestGet(req,res,path,requestId,packageConfigurationPrincipal(req));return;
             }
@@ -363,10 +369,14 @@ public final class ApiServlet extends HttpServlet {
     }
     @Override protected void doPost(HttpServletRequest req,HttpServletResponse res) throws IOException {
         String requestId=requestId(req,res),path=path(req);String authorizationPrincipal=principal(req);
-        if(path.startsWith("/admin/sut-metrics/")||"/sut-metrics/preview".equals(path))
+        if(path.startsWith("/admin/sut-metrics/")||"/sut-metrics/preview".equals(path)
+                ||path.matches("/packages/[^/]+/load-catalog/validate"))
             res.setHeader("Cache-Control","private, no-store");
         if(path.startsWith("/auth/")){authPost(req,res,path,requestId);return;}
         if(authorizationPrincipal==null){error(res,401,"ATT-SERVER-AUTHENTICATION-REQUIRED","An authenticated Servlet Principal is required",requestId);return;}
+        if(path.matches("/packages/[^/]+/load-catalog/validate")) {
+            loadCatalogValidationPost(req,res,path,requestId,authorizationPrincipal);return;
+        }
         if(path.matches("/admin/sut-metrics/(?:sources/[^/]+/test|profiles/preview)")) {
             if(!requireSystemAdmin(req,res,requestId))return;
             if(!checkOrigin(req,res,requestId,false))return;
@@ -523,6 +533,69 @@ public final class ApiServlet extends HttpServlet {
           catch(ServerRuntime.InspectionResponseTooLargeException oversized){error(res,413,"ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE","Validation report exceeded the configured response limit",requestId);}
           catch(IllegalArgumentException invalid){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);}
           catch(Exception failure){error(res,500,"ATT-SERVER-VALIDATION-FAILED","Read-only validation could not be completed",requestId);getServletContext().log("ATT Server validation failed id="+requestId,failure);}
+    }
+
+    private void loadCatalogValidationPost(HttpServletRequest req,HttpServletResponse res,String path,
+            String requestId,String actor)throws IOException {
+        res.setHeader("Cache-Control","private, no-store");
+        if(!requireValidationIdentity(actor,res,requestId))return;
+        if(!requireOperator(req,res,requestId))return;
+        if(!isJson(req.getContentType())) {
+            error(res,415,"ATT-SERVER-UNSUPPORTED-MEDIA-TYPE","Content-Type must be application/json",requestId);return;
+        }
+        if(!checkOrigin(req,res,requestId,false))return;
+        try {
+            int limit=Math.min(runtime.config.maxRequestBytes,1024*1024);
+            byte[] bytes=req.getInputStream().readNBytes(limit+1);
+            if(bytes.length>limit) {
+                error(res,413,"ATT-SERVER-REQUEST-TOO-LARGE","LOAD validation request exceeds the configured size limit",requestId);return;
+            }
+            JsonNode input;
+            try {input=ServerRuntime.JSON.readTree(bytes);}
+            catch(JsonProcessingException malformed) {
+                error(res,400,"ATT-SERVER-INVALID-REQUEST","Request body is not valid JSON",requestId);return;
+            }
+            if(input==null||!input.isObject())throw new IllegalArgumentException("A JSON object is required");
+            java.util.Iterator<String> fields=input.fieldNames();
+            while(fields.hasNext()) {
+                String field=fields.next();
+                if(!"resourceId".equals(field)&&!"environment".equals(field))
+                    throw new IllegalArgumentException("Only resourceId and environment are supported");
+            }
+            JsonNode resourceNode=input.get("resourceId");
+            if(resourceNode==null||!resourceNode.isTextual())throw new IllegalArgumentException("resourceId must be text");
+            String resourceId=resourceNode.asText();
+            if(resourceId.isBlank()||resourceId.length()>1024||resourceId.chars().anyMatch(Character::isISOControl))
+                throw new IllegalArgumentException("resourceId is invalid");
+            JsonNode environmentNode=input.get("environment");
+            String environment=null;
+            if(environmentNode!=null&&!environmentNode.isNull()) {
+                if(!environmentNode.isTextual())throw new IllegalArgumentException("environment must be text");
+                environment=environmentNode.asText();
+                if(environment.isBlank()||environment.length()>128||environment.chars().anyMatch(Character::isISOControl))
+                    throw new IllegalArgumentException("environment is invalid");
+            }
+            Map<String,Object> result=runtime.validateLoadCatalogScenario(segment(path,2),resourceId,environment,actor,requestId);
+            result.put("requestId",requestId);json(res,200,result);
+        } catch(ServerRuntime.LoadCatalogValidationException failed) {
+            error(res,failed.status,failed.code,failed.summary(),requestId,failed.diagnostics,failed.validationId);
+        } catch(ServerRuntime.NotFoundException missing) {
+            error(res,404,"ATT-SERVER-NOT-FOUND","Registered Package or validation target was not found",requestId);
+        } catch(PackageConfigurationPolicy.EnvironmentDeniedException denied) {
+            error(res,403,"ATT-PACKAGE-ENVIRONMENT-DENIED",safeDetail(denied),requestId);
+        } catch(ServerRuntime.InspectionCapacityException full) {
+            res.setHeader("Retry-After","2");
+            error(res,503,"ATT-SERVER-INSPECTION-CAPACITY","Validation Worker capacity is full; retry shortly",requestId);
+        } catch(ServerRuntime.InspectionTimeoutException timeout) {
+            error(res,504,"ATT-SERVER-INSPECTION-TIMEOUT","LOAD validation exceeded the Server time limit",requestId);
+        } catch(ServerRuntime.InspectionResponseTooLargeException oversized) {
+            error(res,413,"ATT-SERVER-INSPECTION-RESPONSE-TOO-LARGE","Validation response exceeded the configured limit",requestId);
+        } catch(IllegalArgumentException invalid) {
+            error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(invalid),requestId);
+        } catch(Exception failure) {
+            error(res,500,"ATT-SERVER-VALIDATION-FAILED","LOAD Scenario validation could not be completed",requestId);
+            getServletContext().log("ATT Server LOAD catalog validation failed id="+requestId,failure);
+        }
     }
 
     private void validationAsyncPost(HttpServletRequest req,HttpServletResponse res,String requestId,String actor)throws IOException {
@@ -1050,14 +1123,14 @@ public final class ApiServlet extends HttpServlet {
             if(parts.length<4||parts.length>5||!"packages".equals(parts[1])||parts[2].isEmpty()||!"load-catalog".equals(parts[3]))throw new ServerRuntime.NotFoundException();
             Map<String,Object> result;
             if(parts.length==5&&"source".equals(parts[4])) result=runtime.inspectLoadSource(parts[2],req.getParameter("resourceId"),principal);
-            else if(parts.length==5&&"validate".equals(parts[4])) result=runtime.validateLoadCatalogScenario(parts[2],req.getParameter("resourceId"),req.getParameter("environment"),principal);
             else if(parts.length==5&&"detail".equals(parts[4])) result=runtime.inspectLoadCatalogDetail(parts[2],req.getParameter("resourceId"),principal);
             else if(parts.length==4) result=runtime.inspectLoadCatalog(parts[2],req.getParameter("query"),parseLimit(req.getParameter("limit")),req.getParameter("cursor"),principal);
             else throw new ServerRuntime.NotFoundException();
             Object cacheRevision=result.remove("_cacheRevision");
             if(cacheRevision instanceof String)res.setHeader("X-ATT-Inspection-Revision",(String)cacheRevision);
             res.setHeader("Cache-Control","no-store");result.put("requestId",requestId);json(res,200,result);
-        } catch(ServerRuntime.NotFoundException e){throw e;}
+        } catch(ServerRuntime.LoadCatalogValidationException e){error(res,e.status,e.code,e.summary(),requestId,e.diagnostics,e.validationId);}
+          catch(ServerRuntime.NotFoundException e){throw e;}
           catch(ServerRuntime.StaleCursorException e){throw e;}
           catch(ServerRuntime.InspectionCapacityException e){throw e;}
           catch(ServerRuntime.InspectionTimeoutException e){throw e;}
@@ -1282,10 +1355,16 @@ public final class ApiServlet extends HttpServlet {
                 att.server.api.LimitOutcome.SUBMISSION_REJECTED,"admission",remediation,null);
     }
     private static void error(HttpServletResponse res,int status,String code,String summary,String requestId,List<Map<String,Object>> diagnostics)throws IOException{
+        error(res,status,code,summary,requestId,diagnostics,null);
+    }
+    private static void error(HttpServletResponse res,int status,String code,String summary,String requestId,
+            List<Map<String,Object>> diagnostics,String validationId)throws IOException{
         Map<String,Object> e=new LinkedHashMap<>();e.put("code",code);e.put("summary",summary);e.put("detail",summary);e.put("requestId",requestId);
         List<Map<String,Object>> correlated=new ArrayList<>();
         if(diagnostics!=null)for(Map<String,Object> diagnostic:diagnostics){Map<String,Object> item=new LinkedHashMap<>(diagnostic);item.putIfAbsent("requestId",requestId);correlated.add(item);}
-        Map<String,Object> response=new LinkedHashMap<>();response.put("error",e);response.put("diagnostics",correlated);response.put("requestId",requestId);json(res,status,response);
+        Map<String,Object> response=new LinkedHashMap<>();response.put("error",e);response.put("diagnostics",correlated);response.put("requestId",requestId);
+        if(validationId!=null&&!validationId.isBlank()){e.put("validationId",validationId);response.put("validationId",validationId);}
+        json(res,status,response);
     }
     static String safeDetail(IllegalArgumentException e){String m=e.getMessage();if(m==null)return "Invalid request";m=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(att.server.api.internal.DiagnosticSanitizer.redactText(m));return m.length()>300?m.substring(0,300):m;}
 

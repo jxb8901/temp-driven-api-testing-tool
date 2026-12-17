@@ -12,7 +12,7 @@ import type {
   JobAccepted as LoadJobAccepted, JobArtifact, JobEventHandlers, JobResultResponse,
   JobSummary as LoadJobSummary, JobView, LoadDraftInput, LoadDraftResponse, LoadModel,
   LoadPolicyResponse, LoadTargetType, QuickLoadFormResponse, SubmitLoadDraftInput, TargetResource, LoadCatalogPage, LoadCatalogDetail,
-  SutMetricsJobResponse, SutMetricsLiveResponse,
+  ServerDiagnostic, SutMetricsJobResponse, SutMetricsLiveResponse,
 } from './features/load/types';
 import type { RunDefinition } from './features/run/RunPage';
 import { contextRelativeReturnTo } from './contextPaths';
@@ -186,7 +186,7 @@ async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = parseBody(await response.text());
   if (response.status === 409 && isJobActionOutcome(body)) return body as T;
   if (!response.ok) {
-    const payload = body && typeof body === 'object' ? body as { error?: ApiErrorBody; code?: string; message?: string; detail?: string; requestId?: string; diagnostics?: unknown } : {};
+    const payload = body && typeof body === 'object' ? body as { error?: ApiErrorBody; code?: string; message?: string; detail?: string; requestId?: string; diagnostics?: unknown; validationId?: string } : {};
     const detail = payload.error;
     const message = detail?.summary || detail?.message || detail?.detail || payload.message || payload.detail;
     // A 401 must reach the active reader so it can show the session-expired
@@ -206,6 +206,7 @@ async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {
       requestId: payload.requestId || response.headers.get('X-Request-Id') || undefined,
       details: detail?.detail || payload.detail,
       diagnostics: payload.diagnostics,
+      validationId: payload.validationId || detail?.validationId,
     });
   }
   if (body === undefined && response.status !== 204) {
@@ -411,9 +412,11 @@ export const api = {
       .then(detail => ({ ...detail, packageId }));
   },
   validateLoadCatalogScenario(packageId: string, resourceId: string, environment?: string, signal?: AbortSignal) {
-    return request<{ validation: string; model?: 'virtualUsers' | 'arrivalRate'; previewYaml?: string;
-      scheduleAvailable?: boolean; scheduleReason?: string; draftId?: string; expiresAt?: string }>(
-      'packages/' + encodeURIComponent(packageId) + '/load-catalog/validate' + queryString({ resourceId, environment }), { signal });
+    return postJson<{ validation: string; model?: 'virtualUsers' | 'arrivalRate'; previewYaml?: string;
+      validationId?: string; overallStatus?: 'PASS' | 'INVALID' | 'PARTIAL'; applicability?: 'CURRENT' | 'STALE' | 'UNVERIFIED';
+      validationStatus?: string; runNow?: boolean; scheduleAvailable?: boolean; scheduleReason?: string;
+      diagnostic?: string; diagnostics?: ServerDiagnostic[]; draftId?: string; expiresAt?: string }>(
+      'packages/' + encodeURIComponent(packageId) + '/load-catalog/validate', { resourceId, environment }, signal);
   },
   getLoadSource(packageId: string, resourceId: string, signal?: AbortSignal) {
     return request<{ available: boolean; logicalPath?: string; text?: string; redacted?: boolean; reason?: string }>(
