@@ -384,17 +384,19 @@ class ServerWorkerSsePerformanceBenchmark {
             report.put("target", Map.of("type", "flow", "id", "benchmark.runFlow.v1"));
             report.put("packageFixture", Map.of("syntheticCaseCount", caseCount, "syntheticFlowCount", 1));
             report.put("measurementScope", "authenticated public Explorer resource-list and single-Flow RUN-draft HTTP routes on one bounded Inspector Worker");
-            report.put("readinessBoundary", "Client HTTP round-trip ends when the RUN draft response is read; browser state update/render is not measured");
+            report.put("draftHttpBoundary", "Client HTTP round-trip ends when the HTTP 201 RUN draft response is read; this measures draft HTTP latency only");
+            report.put("effectiveRunReadinessVerified", false);
+            report.put("readinessAssertion", "none; the benchmark asserts only HTTP 201 and an R-prefixed draftId, not Run Now readiness or browser rendering");
             report.put("phaseMetricNotes", List.of(
                     "Server QUEUE is Inspector executor wait; DISPATCH includes Inspector Worker acquisition and request/response processing; STARTUP is child Worker launch.",
                     "Worker CONFIG_PARSE, CONFIG_LOAD, YAML_PARSE, INDEX_BUILD/HIT/MISS and PROCESSING are cumulative per-Worker deltas; phases can be nested and must not be summed.",
                     "The current counters do not expose source digest/closure time, draft construction/serialization separately, or browser render time."));
             report.put("coldRunFlowDraft", coldFlowDraft);
             report.put("baselineExplorer", latencySummary(baselineExplorer));
-            report.put("baselineRunFlowDraftValidation", latencySummary(baselineValidation));
+            report.put("baselineRunFlowDraftHttpLatency", latencySummary(baselineValidation));
             report.put("baselineRunFlowPhaseDeltas", baselineValidationPhases);
             report.put("mixedExplorer", latencySummary(mixedExplorer));
-            report.put("mixedRunFlowDraftValidation", latencySummary(mixedValidation));
+            report.put("mixedRunFlowDraftHttpLatency", latencySummary(mixedValidation));
             report.put("mixedPhaseDeltasPerSample", mixedPhaseSamples);
             report.put("queueDepthAtExplorerArrival", queueDepthAtExplorer);
             report.put("validationSamplesWithQueuedPredecessors", queueDepthAtExplorer.stream().filter(depth -> depth > 0).count());
