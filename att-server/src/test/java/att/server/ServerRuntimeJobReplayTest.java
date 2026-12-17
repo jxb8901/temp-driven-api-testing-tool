@@ -448,6 +448,61 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void materializedFlowPackageToolScriptRunsWithExecutableModeAndAcceptedBytes() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        Fixture fixture=fixture();
+        Path script=fixture.root.resolve("tools/loghelper.sh");
+        Files.writeString(script,"#!/bin/sh\nprintf 'SYNTHETIC_LOGHELPER_OK\n'\n");
+        Files.setPosixFilePermissions(script,java.util.Set.of(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+        Path group=Files.createDirectories(fixture.root.resolve("tools/fpp"));
+        Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: fpp\n"
+                +"name: Synthetic FPP tools\ndescription: Controlled materialization fixture\ntools: [loghelper.yaml]\n");
+        Files.writeString(group.resolve("loghelper.yaml"),"schemaVersion: att-tool/v1\nid: loghelper\n"
+                +"name: Synthetic Log Helper\ndescription: Side-effect-free executable Package Tool fixture\n"
+                +"command: [./tools/loghelper.sh]\nstdoutFormat: text\narguments: {}\n");
+        Path flow=Files.createDirectories(fixture.root.resolve("templates/flows/fpp" )).resolve("flow.yaml");
+        Files.writeString(flow,"schemaVersion: att-flow/v3.6\nid: fpp.loghelper-flow.v1\nname: Synthetic Log Helper Flow\n"
+                +"description: Calls a grouped Tool from a validated Run draft\nactions:\n"
+                +"  log:\n    type: tool\n    call: \"#{fpp.loghelper()}\"\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            Map<String,Object> draft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                    "target",Map.of("type","flow","id","fpp.loghelper-flow.v1"),"input",Map.of(),
+                    "options",Map.of("debug",false))),"alice");
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval);
+            assertEquals("validated",approval.get("status"),approval.toString());
+            String jobId=String.valueOf(runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",draft.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,jobId);
+            Map<String,Object> result=runtime.resultRecord(jobId);
+            assertEquals("PASS",runtime.jobRecord(jobId).get("status"),result.toString());
+            assertTrue(String.valueOf(result.get("result")).contains("SYNTHETIC_LOGHELPER_OK"),
+                    "The Flow result must contain the synthetic Tool stdout: "+result);
+
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
+            assertNotNull(snapshot,"A successful Flow Job must retain its accepted materialized source");
+            Path capturedScript=snapshot.packageRoot.resolve("tools/loghelper.sh");
+            assertTrue(Files.isRegularFile(capturedScript,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+            assertTrue(Files.isExecutable(capturedScript),"Materialization must retain the executable capability required by the accepted Tool");
+            assertArrayEquals(Files.readAllBytes(script),Files.readAllBytes(capturedScript),
+                    "The materialized Tool script bytes must match the validated source");
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/templates/flows/fpp/flow.yaml"));
+                assertNotNull(archive.getEntry("package/tools/fpp/tool-group.yaml"));
+                assertNotNull(archive.getEntry("package/tools/fpp/loghelper.yaml"));
+                assertNotNull(archive.getEntry("package/tools/loghelper.sh"));
+            }
+        }
+    }
+
     @Test void scheduledDebugIgnoresUnrelatedMissingFileExpression() throws Exception {
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("flows/broken"));
