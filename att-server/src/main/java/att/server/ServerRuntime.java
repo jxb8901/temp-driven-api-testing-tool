@@ -3714,8 +3714,8 @@ final class ServerRuntime implements AutoCloseable {
                     result.put("scheduleAvailable",Boolean.TRUE);result.put("draftId",draft.id);result.put("expiresAt",draft.expiresAt.toString());
                     result.put("liveSourceApproval",approvalView);
                 } catch(DraftCapacityException full) {
-                    markLoadCatalogReadinessUnavailable(result,"CURRENT","ATT-SERVER-DRAFT-CAPACITY",
-                            "Temporary Schedule draft capacity is full. Retry validation after an existing draft expires.");
+                    markLoadCatalogScheduleUnavailable(result,"ATT-SERVER-DRAFT-CAPACITY",
+                            "Temporary Schedule draft capacity is full. Retry validation after an existing draft expires.",approvalView);
                 } catch(StaleDraftException stale) {
                     markLoadCatalogReadinessUnavailable(result,"STALE","ATT-SERVER-DRAFT-STALE",
                             "Package registration changed during validation. Validate again before running or scheduling.");
@@ -3730,6 +3730,19 @@ final class ServerRuntime implements AutoCloseable {
             }
         }
         return result;
+    }
+
+    private static void markLoadCatalogScheduleUnavailable(Map<String,Object> result,String code,String summary,
+            Map<String,Object> approvedSourceView) {
+        String safeCode=code!=null&&code.matches("[A-Z0-9-]{1,128}")?code:"ATT-SERVER-DRAFT-PUBLISH-FAILED";
+        String safeSummary=summary==null||summary.isBlank()||summary.length()>512
+                ?"Schedule draft could not be created. Validate again before scheduling."
+                :summary;
+        result.put("scheduleAvailable",Boolean.FALSE);result.remove("draftId");result.remove("expiresAt");
+        result.put("scheduleReason",safeSummary);result.put("diagnostic",safeSummary);
+        result.put("diagnostics",List.of(Map.of("code",safeCode,"severity","WARN",
+                "field","schedule","message",safeSummary)));
+        if(approvedSourceView!=null)result.put("liveSourceApproval",approvedSourceView);
     }
 
     private static void markLoadCatalogReadinessUnavailable(Map<String,Object> result,String applicability,

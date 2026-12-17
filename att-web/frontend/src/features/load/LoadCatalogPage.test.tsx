@@ -177,6 +177,32 @@ describe('LoadCatalogPage', () => {
     expect(onOpenValidationRecord).toHaveBeenCalledWith('V' + '1'.repeat(32));
   });
 
+  it('keeps Run Now enabled when only Schedule draft capacity is full', async () => {
+    const prior = { ...unverifiedScenario(), validation: 'valid', validatedEnvironment: 'SIT', validationId: `V${'2'.repeat(32)}`,
+      model: 'virtualUsers', runNow: true, schedule: true, scheduleDraftId: `C${'b'.repeat(32)}`,
+      scheduleDraftExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const message = 'Temporary Schedule draft capacity is full. Retry validation after an existing draft expires.';
+    const api = {
+      listLoadCatalog: vi.fn(async () => ({ items: [prior], total: 1 })),
+      validateLoadCatalogScenario: vi.fn(async () => completedLoadValidation({ scheduleAvailable: false, scheduleReason: message,
+        diagnostic: message, diagnostics: [{ code: 'ATT-SERVER-DRAFT-CAPACITY', severity: 'WARN', field: 'schedule', message }] })),
+      listLoadJobs: vi.fn(async () => ({ items: [] })),
+    };
+    const onSchedule = vi.fn();
+    await act(async () => root.render(<LoadCatalogPage api={api as never} packages={{ status: 'ready', data: [{ packageId: 'payments' }] }}
+      inlineLoadEnabled schedulingEnabled environment="SIT" onEnvironmentChange={vi.fn()} onNewLoad={vi.fn()}
+      onQuickLoad={vi.fn()} onJobAccepted={vi.fn()} onOpenJob={vi.fn()} onSchedule={onSchedule} onOpenDetail={openDetail} />));
+    await flush();
+    const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(candidate => candidate.textContent === label)!;
+    await act(async () => button('Validate').click()); await flush();
+    expect(button('Run Now').disabled).toBe(false);
+    expect(button('Schedule').disabled).toBe(true);
+    expect(host.textContent).toContain(message);
+    expect(host.textContent).toContain('PASS / CURRENT');
+    await act(async () => button('Schedule').click());
+    expect(onSchedule).not.toHaveBeenCalled();
+  });
+
   it('disables Schedule and requests revalidation when the catalog draft is already expired', async () => {
     const api = {
       listLoadCatalog: vi.fn(async () => ({ items: [unverifiedScenario()], total: 1 })),

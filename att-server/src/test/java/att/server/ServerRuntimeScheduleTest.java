@@ -11,6 +11,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -337,7 +338,7 @@ class ServerRuntimeScheduleTest {
         }
     }
 
-    @Test void catalogValidationPreservesPassButDisablesReadinessWhenDraftCapacityIsFull() throws Exception {
+    @Test void catalogValidationKeepsRunNowWhenScheduleDraftCapacityIsFull() throws Exception {
         ScheduleRaceFixture fixture=scheduleRaceFixture("catalog-draft-capacity",true);
         try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs,builder->{
             builder.redirectError(ProcessBuilder.Redirect.INHERIT);return builder.start();
@@ -348,15 +349,16 @@ class ServerRuntimeScheduleTest {
                 assertEquals(Boolean.TRUE,admitted.get("runNow"),admitted.toString());
             }
             Map<String,Object> unavailable=runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
-            assertEquals("unverified",unavailable.get("validation"),unavailable.toString());
+            assertEquals("valid",unavailable.get("validation"),unavailable.toString());
             assertEquals("CURRENT",unavailable.get("applicability"),unavailable.toString());
-            assertEquals(Boolean.FALSE,unavailable.get("runNow"),unavailable.toString());
+            assertEquals(Boolean.TRUE,unavailable.get("runNow"),
+                    "Schedule draft capacity does not invalidate a current PASS or block Run Now");
             assertEquals(Boolean.FALSE,unavailable.get("scheduleAvailable"),unavailable.toString());
             assertFalse(unavailable.containsKey("draftId"));
             assertEquals("ATT-SERVER-DRAFT-CAPACITY",
                     ((Map<?,?>)((List<?>)unavailable.get("diagnostics")).get(0)).get("code"));
             Map<?,?> approval=(Map<?,?>)unavailable.get("liveSourceApproval");
-            assertEquals("unavailable",approval.get("status"));
+            assertEquals("validated",approval.get("status"));
             assertEquals(Boolean.FALSE,approval.get("dispatchable"));
             assertFalse(approval.toString().contains(fixture.packageRoot.toString()),
                     "An unavailable readiness view must not disclose a source path");
@@ -369,6 +371,48 @@ class ServerRuntimeScheduleTest {
                     "A later Schedule draft capacity failure must not rewrite the terminal semantic result.");
             assertNotNull(history.get("report"));
         }
+    }
+
+    @Test void catalogValidationCountsSemanticPassAndSeparateLiveSourceChecks() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "This request counter uses a controlled POSIX Java launcher wrapper");
+        ScheduleRaceFixture fixture=scheduleRaceFixture("catalog-semantic-inspection-count",true);
+        Path requestLog=temp.resolve("catalog-semantic-inspection-requests.jsonl");
+        Path realJava=Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path wrapper=temp.resolve("catalog-inspection-java.sh");
+        Files.writeString(wrapper,"#!/bin/sh\nexec tee -a "+shellQuote(requestLog.toString())+" | "+shellQuote(realJava.toString())+" \"$@\"\n");
+        Files.setPosixFilePermissions(wrapper,java.util.Set.of(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+        String original=Files.readString(fixture.config.sourceFile);
+        String oldExecutable="javaExecutable: "+ServerRuntimeTestSupport.yaml(fixture.config.javaExecutable);
+        assertTrue(original.contains(oldExecutable),"Fixture Java executable must be present in the generated Server config");
+        Path wrappedConfigFile=temp.resolve("catalog-semantic-inspection-server.yaml");
+        Files.writeString(wrappedConfigFile,original.replace(oldExecutable,
+                "javaExecutable: "+ServerRuntimeTestSupport.yaml(wrapper)));
+        ServerConfig wrappedConfig=ServerConfig.load(wrappedConfigFile);
+
+        try(ServerRuntime runtime=new ServerRuntime(wrappedConfig,fixture.libs)) {
+            Map<String,Object> result=runtime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
+            assertEquals("PASS",result.get("overallStatus"),result.toString());
+            assertEquals("CURRENT",result.get("applicability"),result.toString());
+            assertEquals(Boolean.TRUE,result.get("runNow"),result.toString());
+            assertEquals(Boolean.TRUE,result.get("scheduleAvailable"),result.toString());
+        }
+
+        List<JsonNode> requests=new ArrayList<>();
+        for(String line:Files.readAllLines(requestLog))if(!line.isBlank())requests.add(ServerRuntime.JSON.readTree(line));
+        long semanticInspections=requests.stream().filter(request->"load-scenario".equals(
+                request.path("inspectionAction").asText())).count();
+        long sourceClosureChecks=requests.stream().filter(request->"source-operation".equals(
+                        request.path("inspectionAction").asText())
+                &&"execution-source-closure".equals(request.path("sourceOperation").asText())).count();
+        assertEquals(2,semanticInspections,
+                "One Validate call performs the Catalog semantic inspection, then a separate live-source semantic revalidation");
+        assertEquals(2,sourceClosureChecks,
+                "Live-source approval resolves the selected dependency closure before and after its semantic revalidation");
     }
 
     @Test void persistedScheduleSubmitsAStandardLoadJobAfterRestartAndRejectsInvalidOrUnavailablePackages() throws Exception {
@@ -1013,6 +1057,10 @@ class ServerRuntimeScheduleTest {
 
     private ScheduleRaceFixture scheduleRaceFixture(String name) throws Exception {
         return scheduleRaceFixture(name,false);
+    }
+
+    private static String shellQuote(String value) {
+        return "'"+value.replace("'","'\\''")+"'";
     }
 
     private ScheduleRaceFixture scheduleRaceFixture(String name,boolean inspectionEnabled) throws Exception {
