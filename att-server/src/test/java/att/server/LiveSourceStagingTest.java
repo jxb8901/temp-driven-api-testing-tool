@@ -19,6 +19,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -72,6 +73,44 @@ class LiveSourceStagingTest {
             assertEquals(3,clock.readCount(),"Staging checks the trusted clock before copying, during verification, and before return");
         }
         assertFalse(Files.exists(stagedDirectory),"Closing the disposable capture removes its staging tree");
+    }
+
+    @Test void phase2StagingCanCarryAnExplicitlyApprovedWholePackageInventory() throws Exception {
+        Fixture fixture=fixture(temp.resolve("phase2-full-inventory"));
+        Files.writeString(fixture.packageRoot.resolve("package.yaml"),
+                "schemaVersion: att-package/v1\nmetadata:\n  name: synthetic-phase2-package\n");
+        Path unreferencedTool=fixture.packageRoot.resolve("tools/optional/unreferenced.sh");
+        Files.createDirectories(unreferencedTool.getParent());
+        Files.writeString(unreferencedTool,"#!/bin/sh\nprintf 'synthetic phase2 tool\\n'\n");
+        Path outputNamedSource=fixture.packageRoot.resolve("output/source-input.txt");
+        Files.createDirectories(outputNamedSource.getParent());
+        Files.writeString(outputNamedSource,"An output-named Package directory remains source unless configured as runtime output.\n");
+        Path vcsMetadata=Files.createDirectories(fixture.packageRoot.resolve(".git"));
+        Files.writeString(vcsMetadata.resolve("config"),"synthetic repository metadata is excluded\n");
+
+        List<String> fullPackagePaths=packageInventoryPaths(fixture.packageRoot);
+        assertTrue(fullPackagePaths.contains("package.yaml"));
+        assertTrue(fullPackagePaths.contains("tools/optional/unreferenced.sh"));
+        assertTrue(fullPackagePaths.contains("output/source-input.txt"));
+        assertFalse(fullPackagePaths.contains(".git/config"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=approval(
+                fixture,fullPackagePaths,CONFIG_PATHS,EXPIRY);
+        Path stagingParent=Files.createDirectories(temp.resolve("phase2-full-inventory-staging"));
+
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,stagingParent,fixedClock())) {
+            for(String logicalPath:fullPackagePaths)
+                assertTrue(Files.isRegularFile(staged.packageRoot.resolve(logicalPath)),
+                        "The complete approved inventory should stage " + logicalPath);
+            assertEquals("#!/bin/sh\nprintf 'synthetic phase2 tool\\n'\n",
+                    Files.readString(staged.packageRoot.resolve("tools/optional/unreferenced.sh")));
+            assertEquals("An output-named Package directory remains source unless configured as runtime output.\n",
+                    Files.readString(staged.packageRoot.resolve("output/source-input.txt")));
+            assertFalse(Files.exists(staged.packageRoot.resolve(".git")),
+                    "VCS metadata is not included in the Package inventory");
+            assertDoesNotThrow(()->LiveSourceIdentity.verifyCaptured(approval,
+                    staged.packageRoot,staged.configRoot,NOW));
+        }
     }
 
     @Test void stagesApprovedFileExpressionPlansAsPrivateSiblingMetadata() throws Exception {
@@ -706,6 +745,17 @@ class LiveSourceStagingTest {
         ResolvedLiveSourceContext context=new ResolvedLiveSourceContext("pkg",packageRoot,"registry-1",9,
                 configRoot,config,"SIT",null,"4.7.0","commit-a","schema-a");
         return new Fixture(packageRoot,configRoot,config,context);
+    }
+
+    private static List<String> packageInventoryPaths(Path root) throws IOException {
+        try(Stream<Path> paths=Files.walk(root)) {
+            return paths.filter(path->!path.equals(root))
+                    .filter(path->Files.isRegularFile(path,java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    .map(root::relativize)
+                    .filter(relative->relative.getNameCount()==0||!".git".equals(relative.getName(0).toString()))
+                    .map(relative->relative.toString().replace(java.io.File.separatorChar,'/'))
+                    .sorted().toList();
+        }
     }
 
     private ManagedSourcePromotionStore.FinalizedCandidate promoteFixture(Fixture fixture,

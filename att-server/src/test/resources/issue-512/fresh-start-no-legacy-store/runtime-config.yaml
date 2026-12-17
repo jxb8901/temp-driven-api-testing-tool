@@ -1,0 +1,6 @@
+schemaVersion: att-config/v2.12
+environment: SIT
+environments:
+  SIT: {}
+testcase: {root: testcase}
+templates: {root: templates}
