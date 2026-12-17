@@ -1,4 +1,4 @@
-package att.server;
+package att.exec;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -35,57 +35,155 @@ import java.util.TreeSet;
  * Capture writes only beneath an existing Job directory; this class does not authorize roots,
  * persist separate ownership state, or dispatch work.
  */
-final class JobSourceInventory {
-    static final String DIGEST_CONTRACT = "att-job-source-inventory/v2";
-    static final String EXECUTION_METADATA_CONTRACT = "posix-execute-mask-v1";
-    static final int MAX_FILES = 20_000;
-    static final int MAX_DIRECTORIES = 40_002;
-    static final int MAX_DEPTH = 63;
-    static final int MAX_SEGMENT_BYTES = 255;
-    static final int MAX_PATH_BYTES = 1_024;
-    static final long MAX_FILE_BYTES = 64L << 20;
-    static final long MAX_TOTAL_BYTES = 512L << 20;
+public final class JobSourceInventory {
+    public static final String DIGEST_CONTRACT = "att-job-source-inventory/v2";
+    public static final String EXECUTION_METADATA_CONTRACT = "posix-execute-mask-v1";
+    public static final int MAX_FILES = 20_000;
+    public static final int MAX_DIRECTORIES = 40_002;
+    public static final int MAX_DEPTH = 63;
+    public static final int MAX_SEGMENT_BYTES = 255;
+    public static final int MAX_PATH_BYTES = 1_024;
+    public static final long MAX_FILE_BYTES = 64L << 20;
+    public static final long MAX_TOTAL_BYTES = 512L << 20;
 
-    enum Type { DIRECTORY, FILE }
+    public enum Type { DIRECTORY, FILE }
 
     /** A trusted root and exact runtime subtrees that policy has excluded from capture. */
-    record Root(String namespace, Path path, List<Path> excludedSubtrees) {
-        Root {
+    public static final class Root {
+        private final String namespace;
+        private final Path path;
+        private final List<Path> excludedSubtrees;
+        private final List<String> includedFiles;
+
+        public Root(String namespace, Path path, List<Path> excludedSubtrees) {
+            this(namespace, path, excludedSubtrees, null);
+        }
+
+        public Root(String namespace, Path path, List<Path> excludedSubtrees, List<String> includedFiles) {
             if (namespace == null || !namespace.matches("[a-z][a-z0-9-]{0,31}"))
                 throw new IllegalArgumentException("Source namespace is invalid");
-            Objects.requireNonNull(path, "source root");
-            excludedSubtrees = List.copyOf(excludedSubtrees == null ? List.of() : excludedSubtrees);
+            this.namespace = namespace;
+            this.path = Objects.requireNonNull(path, "source root");
+            this.excludedSubtrees = List.copyOf(excludedSubtrees == null ? List.of() : excludedSubtrees);
+            this.includedFiles = includedFiles == null ? null : List.copyOf(includedFiles);
         }
+
+        public String namespace() { return namespace; }
+        public Path path() { return path; }
+        public List<Path> excludedSubtrees() { return excludedSubtrees; }
+        public List<String> includedFiles() { return includedFiles; }
     }
 
     /** Host-independent entry metadata. File contents are represented only in the digest. */
-    record Entry(String namespace, String logicalPath, Type type, long size, String executionMetadata) { }
+    public static final class Entry {
+        private final String namespace;
+        private final String logicalPath;
+        private final Type type;
+        private final long size;
+        private final String executionMetadata;
 
-    record Manifest(List<Entry> entries, String digest, long totalBytes, int fileCount, int directoryCount) {
-        Manifest { entries = List.copyOf(entries); }
+        public Entry(String namespace, String logicalPath, Type type, long size, String executionMetadata) {
+            this.namespace = namespace; this.logicalPath = logicalPath; this.type = type;
+            this.size = size; this.executionMetadata = executionMetadata;
+        }
+        public String namespace() { return namespace; }
+        public String logicalPath() { return logicalPath; }
+        public Type type() { return type; }
+        public long size() { return size; }
+        public String executionMetadata() { return executionMetadata; }
+        @Override public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof Entry)) return false;
+            Entry entry = (Entry) other;
+            return size == entry.size && Objects.equals(namespace, entry.namespace)
+                    && Objects.equals(logicalPath, entry.logicalPath) && type == entry.type
+                    && Objects.equals(executionMetadata, entry.executionMetadata);
+        }
+        @Override public int hashCode() { return Objects.hash(namespace, logicalPath, type, size, executionMetadata); }
     }
 
-    private record CanonicalRoot(String namespace, Path path, Set<Path> excludedSubtrees) { }
-    private record SourceEntry(String namespace, String logicalPath, Type type, Path file,
-                               BasicFileAttributes attributes, String executionMetadata) { }
-    private record InventorySnapshot(List<CanonicalRoot> roots, List<SourceEntry> entries,
-                                     long totalBytes, int fileCount, int directoryCount) {
-        InventorySnapshot { roots = List.copyOf(roots); entries = List.copyOf(entries); }
+    public static final class Manifest {
+        private final List<Entry> entries;
+        private final String digest;
+        private final long totalBytes;
+        private final int fileCount;
+        private final int directoryCount;
+        public Manifest(List<Entry> entries, String digest, long totalBytes, int fileCount, int directoryCount) {
+            this.entries = List.copyOf(entries); this.digest = digest; this.totalBytes = totalBytes;
+            this.fileCount = fileCount; this.directoryCount = directoryCount;
+        }
+        public List<Entry> entries() { return entries; }
+        public String digest() { return digest; }
+        public long totalBytes() { return totalBytes; }
+        public int fileCount() { return fileCount; }
+        public int directoryCount() { return directoryCount; }
+    }
+
+    private static final class CanonicalRoot {
+        private final String namespace; private final Path path; private final Set<Path> excludedSubtrees;
+        private final Set<Path> includedPaths; private final Set<Path> includedFiles;
+        CanonicalRoot(String namespace, Path path, Set<Path> excludedSubtrees,
+                      Set<Path> includedPaths, Set<Path> includedFiles) {
+            this.namespace = namespace; this.path = path; this.excludedSubtrees = excludedSubtrees;
+            this.includedPaths = includedPaths; this.includedFiles = includedFiles;
+        }
+        String namespace() { return namespace; }
+        Path path() { return path; }
+        Set<Path> excludedSubtrees() { return excludedSubtrees; }
+        Set<Path> includedPaths() { return includedPaths; }
+        Set<Path> includedFiles() { return includedFiles; }
+    }
+    private static final class SourceEntry {
+        private final String namespace; private final String logicalPath; private final Type type; private final Path file;
+        private final BasicFileAttributes attributes; private final String executionMetadata;
+        SourceEntry(String namespace, String logicalPath, Type type, Path file,
+                    BasicFileAttributes attributes, String executionMetadata) {
+            this.namespace = namespace; this.logicalPath = logicalPath; this.type = type; this.file = file;
+            this.attributes = attributes; this.executionMetadata = executionMetadata;
+        }
+        String namespace() { return namespace; }
+        String logicalPath() { return logicalPath; }
+        Type type() { return type; }
+        Path file() { return file; }
+        BasicFileAttributes attributes() { return attributes; }
+        String executionMetadata() { return executionMetadata; }
+    }
+    private static final class InventorySnapshot {
+        private final List<CanonicalRoot> roots; private final List<SourceEntry> entries;
+        private final long totalBytes; private final int fileCount; private final int directoryCount;
+        InventorySnapshot(List<CanonicalRoot> roots, List<SourceEntry> entries,
+                          long totalBytes, int fileCount, int directoryCount) {
+            this.roots = List.copyOf(roots); this.entries = List.copyOf(entries); this.totalBytes = totalBytes;
+            this.fileCount = fileCount; this.directoryCount = directoryCount;
+        }
+        List<CanonicalRoot> roots() { return roots; }
+        List<SourceEntry> entries() { return entries; }
+        long totalBytes() { return totalBytes; }
+        int fileCount() { return fileCount; }
+        int directoryCount() { return directoryCount; }
     }
     /**
      * A returned Capture always means the source tree was atomically published. If
      * cleanupPending is true, retry only the capture-lock cleanup; do not recapture.
      */
-    record Capture(Path sourceRoot, Manifest manifest, boolean cleanupPending) { }
+    public static final class Capture {
+        private final Path sourceRoot; private final Manifest manifest; private final boolean cleanupPending;
+        public Capture(Path sourceRoot, Manifest manifest, boolean cleanupPending) {
+            this.sourceRoot = sourceRoot; this.manifest = manifest; this.cleanupPending = cleanupPending;
+        }
+        public Path sourceRoot() { return sourceRoot; }
+        public Manifest manifest() { return manifest; }
+        public boolean cleanupPending() { return cleanupPending; }
+    }
 
     @FunctionalInterface
-    interface CaptureLockCleaner {
+    public interface CaptureLockCleaner {
         void delete(Path lock) throws IOException;
     }
 
     private JobSourceInventory() { }
 
-    static Manifest inspect(Collection<Root> requestedRoots) throws IOException {
+    public static Manifest inspect(Collection<Root> requestedRoots) throws IOException {
         InventorySnapshot snapshot = scanRoots(requestedRoots);
         List<CanonicalRoot> roots = snapshot.roots();
         List<SourceEntry> sourceEntries = new ArrayList<>(snapshot.entries());
@@ -144,7 +242,7 @@ final class JobSourceInventory {
                 || verifiedBytes != snapshot.totalBytes())
             throw new IOException("Source inventory changed while its identity was being calculated");
         verifyInventoryStable(roots, sourceEntries);
-        return new Manifest(entries, java.util.HexFormat.of().formatHex(digest.digest()), verifiedBytes,
+        return new Manifest(entries, hex(digest.digest()), verifiedBytes,
                 verifiedFiles, verifiedDirectories);
     }
 
@@ -152,12 +250,12 @@ final class JobSourceInventory {
      * Captures the supplied authorized roots under one existing Job directory. The Job lifecycle
      * owns the resulting source tree; this method does not create a durable owner record.
      */
-    static Capture capture(Collection<Root> requestedRoots, String approvedDigest, Path jobDirectory)
+    public static Capture capture(Collection<Root> requestedRoots, String approvedDigest, Path jobDirectory)
             throws IOException {
         return capture(requestedRoots, approvedDigest, jobDirectory, Files::deleteIfExists);
     }
 
-    static Capture capture(Collection<Root> requestedRoots, String approvedDigest, Path jobDirectory,
+    public static Capture capture(Collection<Root> requestedRoots, String approvedDigest, Path jobDirectory,
                            CaptureLockCleaner lockCleaner) throws IOException {
         if (approvedDigest == null || !approvedDigest.matches("[a-f0-9]{64}"))
             throw new IOException("The approved source identity is invalid");
@@ -220,7 +318,7 @@ final class JobSourceInventory {
                 if (parent == null || !Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS))
                     throw new IOException("A source file has no captured parent directory");
                 try (InputStream input = Files.newInputStream(entry.file(), LinkOption.NOFOLLOW_LINKS);
-                     var output = java.nio.channels.FileChannel.open(destination,
+                     java.nio.channels.FileChannel output = java.nio.channels.FileChannel.open(destination,
                              StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
                     for (int read; (read = input.read(buffer)) != -1;) {
                         fileBytes += read;
@@ -244,17 +342,15 @@ final class JobSourceInventory {
                 digest.update((byte) 0xff);
             }
 
-            String capturedDigest = java.util.HexFormat.of().formatHex(digest.digest());
-            if (!MessageDigest.isEqual(java.util.HexFormat.of().parseHex(approvedDigest),
-                    java.util.HexFormat.of().parseHex(capturedDigest)))
+            String capturedDigest = hex(digest.digest());
+            if (!sameDigest(approvedDigest, capturedDigest))
                 throw new IOException("Job source capture does not match the approved source identity");
             verifyInventoryStable(snapshot.roots(), new ArrayList<>(snapshot.entries()));
             Path stagedPath = staging;
             List<Root> stagedRoots = snapshot.roots().stream()
                     .map(root -> new Root(root.namespace(), stagedPath.resolve(root.namespace()), List.of())).toList();
             Manifest stagedManifest = inspect(stagedRoots);
-            if (!MessageDigest.isEqual(java.util.HexFormat.of().parseHex(approvedDigest),
-                    java.util.HexFormat.of().parseHex(stagedManifest.digest())))
+            if (!sameDigest(approvedDigest, stagedManifest.digest()))
                 throw new IOException("Staged Job source tree failed identity verification");
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
                 throw new IOException("Job source tree was created during capture");
@@ -292,7 +388,7 @@ final class JobSourceInventory {
      * Returns true if the lock remains. An absent source tree is left untouched because a lock
      * without publication may still belong to an in-flight capture.
      */
-    static boolean retryPublishedCaptureLockCleanup(Path jobDirectory) throws IOException {
+    public static boolean retryPublishedCaptureLockCleanup(Path jobDirectory) throws IOException {
         Path jobPath = jobDirectory.toAbsolutePath().normalize();
         if (Files.isSymbolicLink(jobPath) || !Files.isDirectory(jobPath, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Job directory must be a regular directory for capture-lock cleanup");
@@ -322,7 +418,7 @@ final class JobSourceInventory {
             if (!rootAttributes.isDirectory() || rootAttributes.isSymbolicLink() || rootAttributes.isOther())
                 throw new IOException("Authorized source root is not a regular directory");
 
-            Files.walkFileTree(root.path(), new SimpleFileVisitor<>() {
+            Files.walkFileTree(root.path(), new SimpleFileVisitor<Path>() {
                 @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes)
                         throws IOException {
                     if (attributes.isSymbolicLink() || attributes.isOther())
@@ -330,12 +426,16 @@ final class JobSourceInventory {
                     if (directory.equals(root.path())) return FileVisitResult.CONTINUE;
                     if (isVersionControlDirectory(directory)) return FileVisitResult.SKIP_SUBTREE;
                     if (isExcluded(directory, root.excludedSubtrees())) return FileVisitResult.SKIP_SUBTREE;
+                    if (root.includedPaths() != null && !root.includedPaths().contains(directory))
+                        return FileVisitResult.SKIP_SUBTREE;
                     addDirectory(root, directory, attributes, sourceEntries, canonicalNames, directories);
                     return FileVisitResult.CONTINUE;
                 }
 
                 @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes)
                         throws IOException {
+                    if (root.includedFiles() != null && !root.includedFiles().contains(file))
+                        return FileVisitResult.CONTINUE;
                     if (attributes.isSymbolicLink() || attributes.isOther() || !attributes.isRegularFile())
                         throw new IOException("Source inventory contains a symbolic link or special file");
                     if (isExcluded(file, root.excludedSubtrees()))
@@ -348,6 +448,16 @@ final class JobSourceInventory {
                     throw new IOException("Source inventory could not read a registered-root entry", failure);
                 }
             });
+            if (root.includedFiles() != null) {
+                Set<String> found = new HashSet<>();
+                for (SourceEntry entry : sourceEntries) if (entry.namespace().equals(root.namespace())
+                        && entry.type() == Type.FILE) found.add(entry.logicalPath());
+                for (Path included : root.includedFiles()) {
+                    String logical = logicalPath(root.path(), included);
+                    if (!found.contains(logical))
+                        throw new IOException("An approved Config projection file is missing or unreadable");
+                }
+            }
         }
         sourceEntries.sort(Comparator.comparing(SourceEntry::namespace).thenComparing(SourceEntry::logicalPath));
         return new InventorySnapshot(roots, sourceEntries, totalBytes[0], files[0], directories[0]);
@@ -360,13 +470,15 @@ final class JobSourceInventory {
         int[] files = {0};
         int[] directories = {roots.size()};
         for (CanonicalRoot root : roots) {
-            Files.walkFileTree(root.path(), new SimpleFileVisitor<>() {
+            Files.walkFileTree(root.path(), new SimpleFileVisitor<Path>() {
                 @Override public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes)
                         throws IOException {
                     if (attributes.isSymbolicLink() || attributes.isOther())
                         throw new IOException("Source inventory changed to an unsupported directory entry");
                     if (directory.equals(root.path())) return FileVisitResult.CONTINUE;
                     if (isVersionControlDirectory(directory) || isExcluded(directory, root.excludedSubtrees()))
+                        return FileVisitResult.SKIP_SUBTREE;
+                    if (root.includedPaths() != null && !root.includedPaths().contains(directory))
                         return FileVisitResult.SKIP_SUBTREE;
                     String logical = logicalPath(root.path(), directory);
                     registerName(root.namespace(), logical, names);
@@ -379,6 +491,8 @@ final class JobSourceInventory {
 
                 @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes)
                         throws IOException {
+                    if (root.includedFiles() != null && !root.includedFiles().contains(file))
+                        return FileVisitResult.CONTINUE;
                     if (attributes.isSymbolicLink() || attributes.isOther() || !attributes.isRegularFile())
                         throw new IOException("Source inventory changed to an unsupported file entry");
                     if (isExcluded(file, root.excludedSubtrees()))
@@ -438,7 +552,29 @@ final class JobSourceInventory {
                 }
                 excluded.add(normalized);
             }
-            result.add(new CanonicalRoot(root.namespace(), realPath, Set.copyOf(excluded)));
+            Set<Path> includedFiles = null;
+            Set<Path> includedPaths = null;
+            if (root.includedFiles() != null) {
+                includedFiles = new HashSet<>();
+                includedPaths = new HashSet<>();
+                includedPaths.add(realPath);
+                for (String logical : root.includedFiles()) {
+                    Path relative = safeIncludedPath(logical);
+                    Path included = realPath.resolve(relative).normalize();
+                    if (!included.startsWith(realPath) || included.equals(realPath)
+                            || !includedFiles.add(included))
+                        throw new IOException("The approved Config projection contains an invalid or duplicate path");
+                    Path ancestor = included.getParent();
+                    while (ancestor != null && ancestor.startsWith(realPath)) {
+                        includedPaths.add(ancestor);
+                        if (ancestor.equals(realPath)) break;
+                        ancestor = ancestor.getParent();
+                    }
+                }
+            }
+            result.add(new CanonicalRoot(root.namespace(), realPath, Set.copyOf(excluded),
+                    includedPaths == null ? null : Set.copyOf(includedPaths),
+                    includedFiles == null ? null : Set.copyOf(includedFiles)));
         }
         result.sort(Comparator.comparing(CanonicalRoot::namespace));
         return result;
@@ -495,7 +631,7 @@ final class JobSourceInventory {
 
     private static void deleteTree(Path root) throws IOException {
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return;
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
             @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
                 Files.deleteIfExists(file);
                 return FileVisitResult.CONTINUE;
@@ -567,10 +703,34 @@ final class JobSourceInventory {
         if (!names.add(collisionKey)) throw new IOException("Source inventory contains a normalized path collision");
     }
 
-    static String normalizedCollisionKey(String namespace, String logical) {
+    public static String normalizedCollisionKey(String namespace, String logical) {
         String nfc = Normalizer.normalize(logical, Normalizer.Form.NFC);
         String folded = Normalizer.normalize(nfc.toUpperCase(Locale.ROOT).toLowerCase(Locale.ROOT), Normalizer.Form.NFC);
         return namespace + "/" + folded;
+    }
+
+    private static Path safeIncludedPath(String logical) throws IOException {
+        if (logical == null || logical.isBlank() || logical.startsWith("/") || logical.indexOf('\\') >= 0
+                || logical.indexOf(':') >= 0 || logical.chars().anyMatch(Character::isISOControl))
+            throw new IOException("The approved Config projection contains an invalid logical path");
+        Path relative;
+        try { relative = Path.of(logical); }
+        catch (RuntimeException invalid) { throw new IOException("The approved Config projection contains an invalid logical path", invalid); }
+        if (relative.isAbsolute() || relative.getNameCount() < 1 || relative.getNameCount() > MAX_DEPTH
+                || !relative.normalize().equals(relative) || !relative.toString().replace('\\', '/').equals(logical))
+            throw new IOException("The approved Config projection contains an invalid logical path");
+        for (Path segment : relative) {
+            String value = Normalizer.normalize(segment.toString(), Normalizer.Form.NFC);
+            if (value.isEmpty() || value.equals(".") || value.equals("..") || value.endsWith(".")
+                    || value.endsWith(" ") || value.indexOf('/') >= 0 || value.indexOf('\\') >= 0
+                    || value.indexOf(':') >= 0 || value.chars().anyMatch(Character::isISOControl)
+                    || value.getBytes(StandardCharsets.UTF_8).length > MAX_SEGMENT_BYTES
+                    || isWindowsReservedName(value))
+                throw new IOException("The approved Config projection contains an invalid logical path");
+        }
+        if (logical.getBytes(StandardCharsets.UTF_8).length > MAX_PATH_BYTES)
+            throw new IOException("The approved Config projection path exceeds its limit");
+        return relative;
     }
 
     private static String executionMetadata(Path file) throws IOException {
@@ -596,7 +756,7 @@ final class JobSourceInventory {
         return false;
     }
 
-    static boolean isWindowsReservedName(String segment) {
+    public static boolean isWindowsReservedName(String segment) {
         if (segment.chars().anyMatch(c -> c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*'))
             return true;
         String base = segment;
@@ -621,6 +781,22 @@ final class JobSourceInventory {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
         digest.update(bytes);
+    }
+
+    private static String hex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray();
+        char[] encoded = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int value = bytes[i] & 0xff;
+            encoded[i * 2] = digits[value >>> 4];
+            encoded[i * 2 + 1] = digits[value & 0x0f];
+        }
+        return new String(encoded);
+    }
+
+    private static boolean sameDigest(String first, String second) {
+        return first != null && second != null && MessageDigest.isEqual(
+                first.getBytes(StandardCharsets.US_ASCII), second.getBytes(StandardCharsets.US_ASCII));
     }
 
     private static void writeRootNamespaces(MessageDigest digest, List<CanonicalRoot> roots) {

@@ -1,5 +1,6 @@
 package att.server;
 
+import att.exec.JobSourceInventory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -99,6 +100,42 @@ class JobSourceInventoryTest {
         Files.writeString(first.resolve("templates/CASE/template.yaml"), "name: changed\n", StandardCharsets.UTF_8);
         assertNotEquals(beforeContentChange, inspect("package", first).digest(),
                 "Path content changes must affect the digest even when the root path is stable");
+    }
+
+    @Test void configProjectionBindsOnlyApprovedFilesAndCapturesNoUnselectedConfig() throws Exception {
+        Path packageRoot = fixture(temp.resolve("projected-package"));
+        Path configRoot = Files.createDirectories(temp.resolve("projected-config/config"));
+        Files.writeString(configRoot.resolve("config.yaml"), "environment: SIT\n", StandardCharsets.UTF_8);
+        Path binding = Files.createDirectories(configRoot.getParent().resolve("environments/SIT"))
+                .resolve("bindings.yaml");
+        Files.writeString(binding, "bindings: []\n", StandardCharsets.UTF_8);
+        Path unselected = Files.writeString(configRoot.getParent().resolve("private-not-selected.yaml"),
+                "synthetic unrelated setting\n", StandardCharsets.UTF_8);
+        List<String> selected = List.of("config/config.yaml", "environments/SIT/bindings.yaml");
+        List<JobSourceInventory.Root> roots = List.of(
+                new JobSourceInventory.Root("package", packageRoot, List.of()),
+                new JobSourceInventory.Root("config", configRoot.getParent(), List.of(), selected));
+
+        JobSourceInventory.Manifest approved = JobSourceInventory.inspect(roots);
+        Files.writeString(unselected, "changed unrelated setting\n", StandardCharsets.UTF_8);
+        assertEquals(approved.digest(), JobSourceInventory.inspect(roots).digest(),
+                "Unselected Config must not enter the effective source projection");
+        Files.writeString(binding, "bindings: [updated]\n", StandardCharsets.UTF_8);
+        assertNotEquals(approved.digest(), JobSourceInventory.inspect(roots).digest(),
+                "Selected Config changes must change the Job source identity");
+
+        Path jobDirectory = Files.createDirectories(temp.resolve("jobs/projected"));
+        JobSourceInventory.Manifest current = JobSourceInventory.inspect(roots);
+        JobSourceInventory.Capture captured = JobSourceInventory.capture(roots, current.digest(), jobDirectory);
+        assertTrue(Files.isRegularFile(captured.sourceRoot().resolve("config/config/config.yaml")));
+        assertTrue(Files.isRegularFile(captured.sourceRoot().resolve("config/environments/SIT/bindings.yaml")));
+        assertFalse(Files.exists(captured.sourceRoot().resolve("config/private-not-selected.yaml")));
+        assertEquals(current.digest(), JobSourceInventory.inspect(List.of(
+                new JobSourceInventory.Root("package", captured.sourceRoot().resolve("package"), List.of()),
+                new JobSourceInventory.Root("config", captured.sourceRoot().resolve("config"), List.of()))).digest());
+        assertThrows(IOException.class, () -> JobSourceInventory.inspect(List.of(
+                new JobSourceInventory.Root("config", configRoot.getParent(), List.of(),
+                        List.of("config/missing.yaml")))));
     }
 
     @Test void includesOrdinaryOutputNamedDirectoriesAndEmptyDirectoriesButSkipsConfiguredRuntimeAndVcsRoots()
