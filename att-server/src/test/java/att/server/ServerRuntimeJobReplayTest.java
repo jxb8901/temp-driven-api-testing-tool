@@ -483,8 +483,9 @@ class ServerRuntimeJobReplayTest {
             await(runtime,jobId);
             Map<String,Object> result=runtime.resultRecord(jobId);
             assertEquals("PASS",runtime.jobRecord(jobId).get("status"),result.toString());
-            assertTrue(String.valueOf(result.get("result")).contains("SYNTHETIC_LOGHELPER_OK"),
-                    "The Flow result must contain the synthetic Tool stdout: "+result);
+            String flowCaseLog=awaitCaseLogText(runtime,jobId);
+            assertTrue(flowCaseLog.contains("SYNTHETIC_LOGHELPER_OK"),
+                    "The retained Flow Case log must contain the synthetic Tool stdout: "+flowCaseLog);
 
             JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
                     ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
