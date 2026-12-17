@@ -171,6 +171,82 @@ class ServerRuntimeScheduleTest {
         }
     }
 
+    @Test void reviewedScheduleKeepsExecutionIdentityAndRejectsModeOnlySourceChange() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "This regression requires POSIX executable-mode metadata");
+        ScheduleRaceFixture fixture=scheduleRaceFixture("reviewer-principal-and-mode");
+        Path script=fixture.packageRoot.resolve("tools/loghelper.sh");
+        Files.createDirectories(script.getParent());
+        Files.writeString(script,"#!/bin/sh\nprintf 'SYNTHETIC_SCHEDULE_TOOL_OK\\n'\n");
+        Files.setPosixFilePermissions(script,java.util.Set.of(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+        Path group=Files.createDirectories(fixture.packageRoot.resolve("tools/fpp"));
+        Files.writeString(group.resolve("tool-group.yaml"),"schemaVersion: att-tool-group/v3.0\nid: fpp\n"
+                +"name: Synthetic schedule tools\ndescription: Controlled executable Tool fixture\ntools: [loghelper.yaml]\n");
+        Files.writeString(group.resolve("loghelper.yaml"),"schemaVersion: att-tool/v1\nid: loghelper\n"
+                +"name: Synthetic schedule helper\ndescription: Side-effect-free schedule Tool fixture\n"
+                +"command: [./tools/loghelper.sh]\nstdoutFormat: text\narguments: {}\n");
+        Files.writeString(fixture.packageRoot.resolve("load/scenario.yaml"),"schemaVersion: att-load/v1.6\nworkloads:\n"
+                +"  - id: schedule-tool\n    target: {type: tool, id: fpp.loghelper}\n"
+                +"    load: {users: 1, duration: 1s}\n");
+        byte[] acceptedScriptBytes=Files.readAllBytes(script);
+
+        try(ServerRuntime runtime=new ServerRuntime(fixture.config,fixture.libs)) {
+            runtime.store.createAuthUser("alice","Alice","unused","USER","csrf");
+            runtime.store.createAuthUser("bob","Bob","unused","USER","csrf");
+            LoadSchedule original=fixture.createSchedule(runtime,false);
+            assertEquals("alice",original.createdBy);
+            assertEquals("alice",original.executionPrincipal);
+            assertNotNull(original.expectedRevisionDigest);
+
+            JsonNode edit=ServerRuntime.JSON.valueToTree(Map.of("expectedDefinitionVersion",original.definitionVersion,
+                    "packageEdit",Map.of("load",Map.of("duration","2s"))));
+            Map<String,Object> review=runtime.createScheduleExecutionDraft(original.id,edit,"bob");
+            JsonNode apply=ServerRuntime.JSON.readTree("{\"draftId\":\""+review.get("draftId")
+                    +"\",\"expectedDefinitionVersion\":"+original.definitionVersion+",\"confirm\":true}");
+            LoadSchedule replacement=runtime.replaceScheduleExecution(original.id,apply,"bob");
+            assertEquals("alice",replacement.createdBy);
+            assertEquals("alice",replacement.executionPrincipal,
+                    "A different reviewer must not replace the approved execution principal");
+            assertEquals("bob",replacement.updatedBy);
+            assertEquals(original.expectedRevisionDigest,replacement.expectedRevisionDigest,
+                    "A settings-only replacement must retain the reviewed Package revision");
+            assertEquals(original.snapshotVersion+1,replacement.snapshotVersion);
+
+            Map<String,Object> reviewedOccurrence=runtime.triggerLoadSchedule(original.id,"alice");
+            assertEquals("submitted",reviewedOccurrence.get("status"),reviewedOccurrence.toString());
+            String reviewedJobId=String.valueOf(reviewedOccurrence.get("jobId"));
+            ServerRuntimeTestSupport.awaitUnifiedJob(runtime,reviewedJobId);
+            assertEquals("PASS",runtime.jobRecord(reviewedJobId).get("status"),
+                    String.valueOf(runtime.resultRecord(reviewedJobId)));
+            assertEquals("alice",runtime.jobRecord(reviewedJobId).get("executionPrincipal"),
+                    "The reviewed Schedule must still execute as its original principal");
+
+            LoadSchedule modeSensitive=fixture.createSchedule(runtime,false);
+            String packageTreeBeforeModeChange=SourceRevisionStore.treeDigest(
+                    SourceRevisionDomains.PACKAGE_SOURCE,fixture.packageRoot);
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> acceptedPermissions=Files.getPosixFilePermissions(script);
+            Files.setPosixFilePermissions(script,java.util.Set.of(
+                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE));
+            assertNotEquals(acceptedPermissions,Files.getPosixFilePermissions(script),
+                    "The selected script's executable metadata must change");
+            assertArrayEquals(acceptedScriptBytes,Files.readAllBytes(script),
+                    "This acceptance changes only executable mode, not source bytes");
+            assertEquals(packageTreeBeforeModeChange,SourceRevisionStore.treeDigest(
+                    SourceRevisionDomains.PACKAGE_SOURCE,fixture.packageRoot),
+                    "The content-based Worker Package revision remains unchanged after a mode-only change");
+            List<String> jobsBeforeBlockedTrigger=runtime.store.jobIds(20);
+            Map<String,Object> blocked=runtime.triggerLoadSchedule(modeSensitive.id,"alice");
+            assertEquals("failed-to-submit",blocked.get("status"),blocked.toString());
+            assertEquals("package-revision-changed",blocked.get("reason"),blocked.toString());
+            assertNull(blocked.get("jobId"),"A changed executable mode must not admit a Job under stale approval");
+            assertEquals(jobsBeforeBlockedTrigger,runtime.store.jobIds(20));
+        }
+    }
+
     @Test void automaticOccurrenceReloadsConfigReviewAfterClaimForOrdinaryAndChangedPackages() throws Exception {
         for(boolean packageChanged:List.of(false,true)) {
             ScheduleRaceFixture fixture=scheduleRaceFixture("claim-review-"+packageChanged);
