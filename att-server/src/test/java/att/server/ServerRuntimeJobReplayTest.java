@@ -539,8 +539,12 @@ class ServerRuntimeJobReplayTest {
             @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
             assertNotNull(approval,"The ordinary Case Validate draft must carry its scoped source approval");
             assertEquals("validated",approval.get("status"),approval.toString());
+            Path runtimeConfigRoot=ServerConfig.runtimeConfigRoot(ServerConfig.load(fixture.server).runtimeConfigPath);
+            Map<String,String> legacyPinStateBeforeSubmit=legacyPinStoreState(fixture.root,runtimeConfigRoot);
             String jobId=String.valueOf(runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
                     "packageId","p","draftId",draft.get("draftId"))),"alice","alice").get("jobId"));
+            assertEquals(legacyPinStateBeforeSubmit,legacyPinStoreState(fixture.root,runtimeConfigRoot),
+                    "The accepted v4 Job must use the registered roots and retained approval without creating legacy source copies");
             await(runtime,jobId);
             Map<String,Object> result=runtime.resultRecord(jobId);
             assertEquals("PASS",runtime.jobRecord(jobId).get("status"),result.toString());
@@ -1103,6 +1107,29 @@ class ServerRuntimeJobReplayTest {
         att.server.api.ArtifactArchiveMetrics metrics=runtime.store.archiveMetrics(id);
         fail("Job artifact archive did not become READY: "+id+" status="+status+" metrics="
                 +(metrics==null?"missing":metrics.outcome+"/"+metrics.failurePhase+"/"+metrics.failureReason));
+    }
+    private static Map<String,String> legacyPinStoreState(Path... sourceRoots) throws Exception {
+        java.util.TreeMap<String,String> state=new java.util.TreeMap<>();
+        for(Path sourceRoot:sourceRoots) {
+            Path parent=sourceRoot.getParent();
+            if(parent==null||!Files.isDirectory(parent))continue;
+            String prefix="."+sourceRoot.getFileName()+".att-source-revisions-";
+            List<Path> stores;
+            try(var siblings=Files.list(parent)) {
+                stores=siblings.filter(path->path.getFileName().toString().startsWith(prefix))
+                        .collect(java.util.stream.Collectors.toList());
+            }
+            for(Path store:stores)try(var entries=Files.walk(store)) {
+                for(java.util.Iterator<Path> iterator=entries.iterator();iterator.hasNext();) {
+                    Path path=iterator.next();
+                    String key=store.getFileName()+"/"+store.relativize(path).toString();
+                    if(Files.isSymbolicLink(path))state.put(key,"symlink");
+                    else if(Files.isDirectory(path))state.put(key,"directory");
+                    else state.put(key,java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(path)));
+                }
+            }
+        }
+        return java.util.Collections.unmodifiableMap(state);
     }
     private static void awaitJobSourceReclaimed(Path jobDirectory) throws Exception {
         Instant deadline=Instant.now().plusSeconds(30);
@@ -1814,7 +1841,7 @@ class ServerRuntimeJobReplayTest {
             leasesField.setAccessible(true);
             assertTrue(((Map<?,?>)leasesField.get(closures)).isEmpty(),"A rejected source capture must not persist a Job or Schedule lease");
             assertTrue(protectedLogs.stream().anyMatch(line->line.contains("requestId=source-capture-att-source-execution-revision-stale")
-                    &&line.contains("stage=source-closure.worker")&&line.contains("Caused by:")
+                    &&line.contains("stage=inspection.worker")&&line.contains("Caused by:")
                     &&line.contains("Suppressed:")&&!line.contains("visible-canary")),protectedLogs.toString());
             var processesField=ServerRuntime.class.getDeclaredField("inspectionProcesses");
             processesField.setAccessible(true);

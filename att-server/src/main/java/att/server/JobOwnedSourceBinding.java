@@ -24,6 +24,8 @@ final class JobOwnedSourceBinding {
                     || !jobId.equals(request.jobId)
                     || request.expectedExecutionRevisionDigest == null
                     || !request.expectedExecutionRevisionDigest.matches("[a-f0-9]{64}")
+                    || request.expectedRevisionDigest != null
+                    && !request.expectedExecutionRevisionDigest.equals(request.expectedRevisionDigest)
                     || request.sourceSnapshotDirectory == null || request.sourceSnapshotConfigPath == null
                     || request.outputDirectory == null || request.sourceSnapshotArchivePath != null
                     || request.sourceSnapshotArchiveSha256 != null)

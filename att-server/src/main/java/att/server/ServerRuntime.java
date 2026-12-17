@@ -1122,12 +1122,20 @@ final class ServerRuntime implements AutoCloseable {
                                       String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
                                       JobProvenance provenance,String requestId) throws Exception {
         return submit(command,input,principal,serverIssuedDraft,scheduleOccurrenceId,scheduleIssued,rerunOfJobId,
-                replayIntent,prevalidatedSpec,fileBackedReplay,provenance,requestId,null);
+                replayIntent,prevalidatedSpec,fileBackedReplay,provenance,requestId,null,null);
     }
     private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft,
                                       String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,
                                       String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
                                       JobProvenance provenance,String requestId,ManagedCaseInput validatedCase) throws Exception {
+        return submit(command,input,principal,serverIssuedDraft,scheduleOccurrenceId,scheduleIssued,rerunOfJobId,
+                replayIntent,prevalidatedSpec,fileBackedReplay,provenance,requestId,validatedCase,null);
+    }
+    private Map<String,Object> submit(String command,JsonNode input,String principal,boolean serverIssuedDraft,
+                                      String scheduleOccurrenceId,boolean scheduleIssued,String rerunOfJobId,
+                                      String replayIntent,JobExecutionSpec prevalidatedSpec,boolean fileBackedReplay,
+                                      JobProvenance provenance,String requestId,ManagedCaseInput validatedCase,
+                                      Map<String,Object> liveSourceApproval) throws Exception {
         admissionLifecycle.readLock().lock();
         sourcePublicationBarrier.readLock().lock();
         JobSourceClosureStore.SourceProvenance sourceProvenance=null;
@@ -1149,10 +1157,30 @@ final class ServerRuntime implements AutoCloseable {
                 &&config.managedSourceDispatch.allows(packageId)
                 &&"run".equals(command)&&serverIssuedDraft&&provenance==null
                 &&scheduleOccurrenceId==null&&!scheduleIssued&&rerunOfJobId==null&&!fileBackedReplay;
-        boolean jobOwnedExecutionAdmission=List.of("run","debug","load").contains(command)
+        boolean jobOwnedExecutionCandidate=List.of("run","debug","load").contains(command)
                 &&serverIssuedDraft&&provenance==null
                 &&scheduleOccurrenceId==null&&!scheduleIssued&&rerunOfJobId==null&&!fileBackedReplay
-                &&!managedCaseAdmission;
+                &&replayIntent==null&&!managedCaseAdmission;
+        boolean jobOwnedExecutionAdmission=jobOwnedExecutionCandidate
+                &&liveSourceApproval!=null&&"validated".equals(liveSourceApproval.get("status"));
+        LiveSourceIdentity.ValidatedExecutionIdentity jobOwnedApproval=null;
+        ResolvedLiveSourceContext jobOwnedContext=null;
+        if(jobOwnedExecutionAdmission) {
+            jobOwnedApproval=identityFromApproval(liveSourceApproval);
+            if(jobOwnedApproval==null||!LiveSourceIdentity.VERSION.equals(
+                    ((Map<?,?>)liveSourceApproval.get("identity")).get("schemaVersion"))
+                    ||!packageId.equals(jobOwnedApproval.packageId())
+                    ||!jobOwnedApproval.executionFingerprint().equals(
+                            LiveSourceIdentity.executionFingerprint(jobOwnedApproval)))
+                throw new StaleDraftException();
+            LiveSourceIdentity.requireNotExpired(jobOwnedApproval,clock.instant());
+            jobOwnedContext=resolveLiveSourceContext(registry,packageId,jobOwnedApproval.environment());
+            validateLiveSourceContext(jobOwnedContext);
+            LiveSourceIdentity.verifyContextBinding(jobOwnedApproval,jobOwnedContext);
+        } else if(jobOwnedExecutionCandidate&&liveSourceApproval!=null
+                &&"validated".equals(liveSourceApproval.get("status"))) {
+            throw new StaleDraftException();
+        }
         if(managedCaseAdmission) {
             if(managedSources==null)
                 throw new JobConflictException("ATT-MANAGED-SOURCE-UNAVAILABLE",
@@ -1228,15 +1256,17 @@ final class ServerRuntime implements AutoCloseable {
             validateLiveSourceContext(validatedCase.context());
             root=validatedCase.context().packageRoot();
         }
+        else if(jobOwnedExecutionAdmission)root=jobOwnedContext.packageRoot();
         else root=pinExecutionPackageRoot(registry,packageId);
         if(root==null)throw new IllegalArgumentException("Unknown packageId");
-        if(scheduledSnapshot==null&&!managedCaseAdmission)validatePackageRoot(root);
-        // Only legacy dispatch consumes a full immutable Package tree digest.
-        // Managed dispatch verifies the approved closure at staging, ownership and launch.
-        String acceptedPackageTreeDigest=managedCaseAdmission?null:
+        if(scheduledSnapshot==null&&!managedCaseAdmission&&!jobOwnedExecutionAdmission)validatePackageRoot(root);
+        // Compatibility dispatch consumes the immutable Package tree digest. Managed and
+        // Job-owned admission bind the authorized live source separately.
+        String acceptedPackageTreeDigest=managedCaseAdmission||jobOwnedExecutionAdmission?null:
                 SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,root);
         Path sourceClosurePackageRoot=root;
-        if(scheduledSnapshot==null&&!managedCaseAdmission&&List.of("run","debug","load").contains(command)) {
+        if(scheduledSnapshot==null&&!managedCaseAdmission&&!jobOwnedExecutionAdmission
+                &&List.of("run","debug","load").contains(command)) {
             sourceClosurePackageRoot=pinPackageRoot(registry,packageId);
             if(sourceClosurePackageRoot==null||!acceptedPackageTreeDigest.equals(
                     SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,sourceClosurePackageRoot)))
@@ -1269,6 +1299,9 @@ final class ServerRuntime implements AutoCloseable {
             if(managedCaseAdmission) {
                 selectedConfiguration=managedCaseConfiguration(validatedCase,requestedEnvironment,
                         retainedConfiguration,expectedExecutionRevisionDigest);
+            } else if(jobOwnedExecutionAdmission) {
+                selectedConfiguration=jobOwnedExecutionConfiguration(jobOwnedContext,jobOwnedApproval,
+                        requestedEnvironment,retainedConfiguration,expectedExecutionRevisionDigest);
             } else selectedConfiguration=resolvePinnedExecutionConfiguration(
                     packageId,root,requestedEnvironment,retainedConfiguration,expectedExecutionRevisionDigest);
         }
@@ -1364,6 +1397,10 @@ final class ServerRuntime implements AutoCloseable {
             JSON.readerForUpdating(request).readValue(policy);
             JsonNode exact=captured.definition().path("selection").get("caseIds");
             if(exact!=null) {request.caseIds=JSON.convertValue(exact,List.class);request.tags=null;request.excludeTags=null;request.all=false;request.rerunFailed=false;}
+            if(jobOwnedExecutionAdmission
+                    &&!jobOwnedApproval.definitionDigest().equals(
+                            LiveSourceIdentity.definitionDigest(captured.definition())))
+                throw new StaleDraftException();
         }
         configuration=configurationRevision(configuration,request.expectedExecutionRevisionDigest);request.configurationProvenance=configuration;
         if(List.of("run","debug","load").contains(command)) {
@@ -1374,6 +1411,8 @@ final class ServerRuntime implements AutoCloseable {
                         scheduledSnapshot.dependencies,scheduledSnapshot.packageLogicalPaths,
                         scheduledSnapshot.configLogicalPaths,null,null);
                 else if(managedCaseAdmission)sourceProvenance=managedCaseProvenance(validatedCase,configuration,request);
+                else if(jobOwnedExecutionAdmission)sourceProvenance=jobOwnedSourceProvenance(
+                        jobOwnedContext,jobOwnedApproval,configuration,request);
                 else sourceProvenance=jobSourceProvenance(packageId,registry,sourceClosurePackageRoot,selectedConfiguration,configuration,
                         request.expectedExecutionRevisionDigest,scheduleOccurrenceId,request);
             } catch(Exception failure) {
@@ -1552,6 +1591,12 @@ final class ServerRuntime implements AutoCloseable {
                             sourceClosurePackageRoot,framework,packageConfig,request);
                     List<JobSourceInventory.Root> roots=List.of(packageRoot,
                             new JobSourceInventory.Root("config",projection.configRoot(),Collections.<Path>emptyList()));
+                    if(jobOwnedExecutionAdmission)try {
+                        verifyJobOwnedApproval(jobOwnedContext,jobOwnedApproval);
+                    } catch(StaleDraftException stale) {
+                        throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
+                                "The approved Package or Config source changed before Job capture.",stale);
+                    }
                     JobSourceInventory.Manifest approved=JobSourceInventory.inspect(roots);
                     Path jobsDirectory=config.dataDir.resolve("jobs").toAbsolutePath().normalize();
                     try (JobOwnedSourceCapacity.Reservation reservation=JobOwnedSourceCapacity.reserve(
@@ -1562,10 +1607,16 @@ final class ServerRuntime implements AutoCloseable {
                             throw new java.io.IOException("Published Job source capture lock cleanup remains pending");
                         if(!approved.digest().equals(captured.manifest().digest()))
                             throw new java.io.IOException("Published Job source identity differs from its approved inventory");
+                        if(jobOwnedExecutionAdmission)try {
+                            verifyJobOwnedApproval(jobOwnedContext,jobOwnedApproval);
+                        } catch(StaleDraftException stale) {
+                            throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
+                                    "The approved Package or Config source changed during Job capture.",stale);
+                        }
                         request.sourceSnapshotDirectory=captured.sourceRoot().toString();
                         request.sourceSnapshotConfigPath=projection.configRelativePath();
                         request.expectedExecutionRevisionDigest=approved.digest();
-                        request.expectedRevisionDigest=null;
+                        request.expectedRevisionDigest=approved.digest();
                         request.protocolVersion=WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL;
                     } catch(JobOwnedSourceCapacity.CapacityException capacity) {
                         throw new JobConflictException(capacity.code,capacity.getMessage(),capacity);
@@ -2843,7 +2894,9 @@ final class ServerRuntime implements AutoCloseable {
             synchronized(active) {
                 Map<String,Object> view=active.view();
                 view.put("pinned",false);
-                if(active.sourceLeaseId!=null)projectSnapshotAvailability(view,JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                if(active.sourceLeaseId!=null||active.request!=null
+                        &&WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(active.request.protocolVersion))
+                    projectSnapshotAvailability(view,JobSourceClosureStore.JOB_OWNER_PREFIX+id);
                 // Only terminal jobs can be pinned. Keep active polling independent
                 // of database connection/flush costs.
                 if(active.terminal()) {
@@ -4999,7 +5052,7 @@ final class ServerRuntime implements AutoCloseable {
             try {
                 String retrySourceJobId=internal.path("nativeSuiteRetry").path("sourceJobId").asText(null);
                 Map<String,Object> accepted=submit("run",internal,persistedPrincipal,true,null,false,retrySourceJobId,
-                        null,retained,false,null,requestId,validated);
+                        null,retained,false,null,requestId,validated,draft.liveSourceApproval);
                 runDrafts.remove(draft.id,draft);
                 registryBoundDrafts.remove(draft.id);
                 return accepted;
@@ -5046,7 +5099,7 @@ final class ServerRuntime implements AutoCloseable {
             bindRegistryDraftForAdmission(internal,draft.id);
             JobExecutionSpec retained=draft.containsSensitiveValues?null:capturePrevalidatedExecutionSpec("debug",internal,null);
             Map<String,Object> accepted=submit("debug",internal,persistedPrincipal,true,null,false,null,null,
-                    retained,false,null,requestId);
+                    retained,false,null,requestId,null,draft.liveSourceApproval);
             debugDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
         } catch(StaleDraftException stale) {
             debugDrafts.remove(draft.id,draft);throw stale;
@@ -5087,7 +5140,7 @@ final class ServerRuntime implements AutoCloseable {
             bindRegistryDraftForAdmission(internal,draft.id);
             JobExecutionSpec retained=draft.containsSensitiveValues?null:capturePrevalidatedExecutionSpec("load",internal,null);
             Map<String,Object> accepted=submit("load",internal,persistedPrincipal,true,null,false,null,null,
-                    retained,false,null,requestId);
+                    retained,false,null,requestId,null,draft.liveSourceApproval);
             quickLoadDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
         } catch(StaleDraftException stale) {
             quickLoadDrafts.remove(draft.id,draft);throw stale;
@@ -5129,13 +5182,14 @@ final class ServerRuntime implements AutoCloseable {
             JobExecutionSpec retained=draft.containsSensitiveValues?null:capturePrevalidatedExecutionSpec("load",internal,null);
             Map<String,Object> accepted;
             if(draft.savedScenarioId==null)accepted=submit("load",internal,persistedPrincipal,true,null,false,null,null,
-                    retained,false,null,requestId);
+                    retained,false,null,requestId,null,draft.liveSourceApproval);
             else {
                 requireLocalOperator(principal);
                 if(!draft.savedScenarioOwner.equals(savedScenarioOwner(principal)))throw new NotFoundException();
                 accepted=store.withSavedRevision(draft.savedScenarioId,draft.savedScenarioOwner,draft.savedScenarioRevision,draft.packageId,()->{
                     requireLiveDraft(draft.expiresAt);
-                    return submit("load",internal,persistedPrincipal,true,null,false,null,null,retained,false,null,requestId);
+                    return submit("load",internal,persistedPrincipal,true,null,false,null,null,retained,false,null,
+                            requestId,null,draft.liveSourceApproval);
                 });
             }
             advancedLoadDrafts.remove(draft.id,draft);registryBoundDrafts.remove(draft.id);submitted=true;return accepted;
@@ -6853,6 +6907,38 @@ final class ServerRuntime implements AutoCloseable {
                 context.globalConfigPath(),null,null);
     }
 
+    private PinnedExecutionConfiguration jobOwnedExecutionConfiguration(ResolvedLiveSourceContext context,
+            LiveSourceIdentity.ValidatedExecutionIdentity approval,String requestedEnvironment,
+            Map<String,Object> retainedConfiguration,String expectedExecutionRevisionDigest) throws Exception {
+        if(retainedConfiguration==null||expectedExecutionRevisionDigest==null)
+            throw new StaleDraftException();
+        verifyJobOwnedApproval(context,approval);
+        String selection=switch(String.valueOf(retainedConfiguration.get("environmentOrigin"))) {
+            case "global","package" -> null;
+            case "request","context" -> requestedEnvironment;
+            default -> throw new StaleDraftException();
+        };
+        Map<String,Object> evidence=resolveLiveExecutionConfiguration(context,selection,
+                expectedExecutionRevisionDigest);
+        requireSameLiveApprovalConfiguration(retainedConfiguration,evidence);
+        if(!approval.packageId().equals(evidence.get("packageId"))
+                ||!approval.environment().equals(evidence.get("environment")))
+            throw new StaleDraftException();
+        return new PinnedExecutionConfiguration(evidence,context.globalConfigPath(),context.globalConfigRoot(),
+                context.globalConfigPath(),null,null);
+    }
+
+    private void verifyJobOwnedApproval(ResolvedLiveSourceContext context,
+            LiveSourceIdentity.ValidatedExecutionIdentity approval) throws Exception {
+        LiveSourceIdentity.requireNotExpired(approval,clock.instant());
+        LiveSourceIdentity.verifyContextBinding(approval,context);
+        if(!approval.executionFingerprint().equals(LiveSourceIdentity.executionFingerprint(approval)))
+            throw new StaleDraftException();
+        String current=LiveSourceIdentity.sourceDigest(context,approval.packageLogicalPaths(),
+                approval.configLogicalPaths());
+        if(!approval.sourceDigest().equals(current))throw new StaleDraftException();
+    }
+
     JobSourceClosureStore.SourceProvenance managedCaseProvenance(ManagedCaseInput accepted,
             Map<String,Object> configuration,WorkerRequest request) throws Exception {
         var context=accepted.context();
@@ -6875,6 +6961,26 @@ final class ServerRuntime implements AutoCloseable {
                         throw failure;
                     }
                 });
+    }
+
+    private JobSourceClosureStore.SourceProvenance jobOwnedSourceProvenance(ResolvedLiveSourceContext context,
+            LiveSourceIdentity.ValidatedExecutionIdentity approval,Map<String,Object> configuration,
+            WorkerRequest request) throws Exception {
+        String revision=request.expectedExecutionRevisionDigest;
+        if(revision==null||revision.isBlank())throw new StaleDraftException();
+        verifyJobOwnedApproval(context,approval);
+        RevisionSet revisions=liveApprovalRevisions(context,configuration,revision);
+        return consumeLiveClosure(context,revisions,configuration,revision,request,(closure,payload,contents)->{
+            SelectedLiveSourcePaths paths=selectedLiveSourcePaths(closure,context,request);
+            if(!paths.packagePaths().equals(approval.packageLogicalPaths())
+                    ||!paths.configPaths().equals(approval.configLogicalPaths()))
+                throw new StaleDraftException();
+            verifyJobOwnedApproval(context,approval);
+            @SuppressWarnings("unchecked") List<Map<String,Object>> dependencies=
+                    JSON.convertValue(closure.resolution().dependencies,List.class);
+            return new JobSourceClosureStore.SourceProvenance(closure.resolution().revisions,revision,
+                    dependencies,paths.packagePaths(),paths.configPaths(),null,null);
+        });
     }
 
     private <T> T consumeLiveClosure(ResolvedLiveSourceContext context,RevisionSet revisions,
@@ -8645,6 +8751,17 @@ final class ServerRuntime implements AutoCloseable {
 
     private void projectSnapshotAvailability(Map<String,Object> view,String owner) {
         boolean available=jobSourceClosures.hasOwner(owner);
+        if(!available&&owner!=null&&owner.startsWith(JobSourceClosureStore.JOB_OWNER_PREFIX)) {
+            String jobId=owner.substring(JobSourceClosureStore.JOB_OWNER_PREFIX.length());
+            try {
+                Map<String,Object> identity=store.privateJobSourceIdentity(jobId);
+                if(identity!=null&&"job-owned-v4".equals(identity.get("sourceFormat"))) {
+                    Object rawDigest=identity.get("sourceInventoryDigest");
+                    available=rawDigest instanceof String digest
+                            &&JobOwnedSourceBinding.matchesDigest(config.dataDir.resolve("jobs"),jobId,digest);
+                }
+            } catch(Exception unavailable) { available=false; }
+        }
         view.put("sourceSnapshotAvailable",available);
         Object raw=view.get("sourceProvenance");
         if(raw instanceof Map<?,?> source) {

@@ -133,9 +133,15 @@ class ExecutionWorkerSemanticParityTest {
                     Map.of("packageId","p","draftId",runDraft.get("draftId"))),"alice","alice");
             String runId=String.valueOf(runAccepted.get("jobId"));
             Job runJob=runtime.jobs.get(runId);
-            assertEquals(WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL,runJob.request.protocolVersion,
-                    "Refreshed source-pinned RUNs require a Worker that understands the snapshot contract");
-            assertNotNull(runJob.request.sourceSnapshotArchiveSha256);
+            assertEquals(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL,runJob.request.protocolVersion,
+                    "A refreshed validated RUN uses the Job-owned source contract");
+            assertNotNull(runJob.request.sourceSnapshotDirectory);
+            assertNull(runJob.request.sourceSnapshotArchiveSha256,
+                    "The Job-owned contract does not create a legacy source archive");
+            assertEquals(runJob.request.expectedExecutionRevisionDigest,runJob.request.expectedRevisionDigest,
+                    "The rolling-upgrade Worker alias remains populated");
+            assertTrue(JobOwnedSourceBinding.matchesDigest(data.resolve("jobs"),runId,
+                    runJob.request.expectedExecutionRevisionDigest));
             Map<String,Object> runResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,runId);
             assertEquals("PASS",((Map<?,?>)runResult.get("job")).get("status"),runResult.toString());
             assertEquals("cold",workerDispatch(runResult),"A source-pinned RUN must use the isolated cold Worker after external source refresh");
@@ -150,9 +156,15 @@ class ExecutionWorkerSemanticParityTest {
                     Map.of("packageId","p","draftId",debugDraft.get("draftId"))),"alice");
             String debugId=String.valueOf(debugAccepted.get("jobId"));
             Job debugJob=runtime.jobs.get(debugId);
-            assertEquals(WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL,debugJob.request.protocolVersion,
-                    "Refreshed source-pinned DEBUGs require a Worker that understands the snapshot contract");
-            assertNotNull(debugJob.request.sourceSnapshotArchiveSha256);
+            assertEquals(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL,debugJob.request.protocolVersion,
+                    "A refreshed validated DEBUG uses the Job-owned source contract");
+            assertNotNull(debugJob.request.sourceSnapshotDirectory);
+            assertNull(debugJob.request.sourceSnapshotArchiveSha256,
+                    "The Job-owned contract does not create a legacy source archive");
+            assertEquals(debugJob.request.expectedExecutionRevisionDigest,debugJob.request.expectedRevisionDigest,
+                    "The rolling-upgrade Worker alias remains populated");
+            assertTrue(JobOwnedSourceBinding.matchesDigest(data.resolve("jobs"),debugId,
+                    debugJob.request.expectedExecutionRevisionDigest));
             Map<String,Object> debugResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,debugId);
             assertEquals("PASS",((Map<?,?>)debugResult.get("job")).get("status"),debugResult.toString());
             assertEquals("cold",workerDispatch(debugResult),"A source-pinned DEBUG must use the isolated cold Worker after external source refresh");

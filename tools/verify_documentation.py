@@ -364,6 +364,8 @@ def check_schema_references():
     documented_protocols = {
         "att-worker/v1": DOCS / "system-design/worker-protocol.md",
         "att-worker/v2": DOCS / "system-design/worker-protocol.md",
+        "att-worker/v3": DOCS / "system-design/worker-protocol.md",
+        "att-worker/v4": DOCS / "system-design/worker-protocol.md",
         "att-prewarm/v1": DOCS / "system-design/execution-prewarm.md",
     }
     for token in sorted(tokens):

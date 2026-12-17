@@ -1,6 +1,7 @@
 package att.server;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import att.server.api.WorkerRequest;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
@@ -269,8 +270,13 @@ class ServerRuntimeNativeRunTest {
             String jobId=String.valueOf(accepted.get("jobId"));
             Job job=runtime.jobs.get(jobId);
             assertEquals("native-first",job.request.runId,"The accepted Worker request preserves the explicit Native RUN ID");
-            assertNotNull(job.request.sourceSnapshotArchiveSha256,"Accepted Native RUN must pin its source closure");
-            assertEquals(revision,job.request.expectedRevisionDigest);
+            assertEquals(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL,job.request.protocolVersion);
+            assertNotNull(job.request.sourceSnapshotDirectory,"Accepted Native RUN must own its captured source tree");
+            assertNull(job.request.sourceSnapshotArchiveSha256,"Native RUN no longer creates a legacy source archive");
+            assertEquals(revision,job.request.expectedRevisionDigest,
+                    "The rolling-upgrade Worker alias remains bound to the accepted identity");
+            assertEquals(revision,job.request.expectedExecutionRevisionDigest);
+            assertTrue(JobOwnedSourceBinding.matches(runtime.config.dataDir.resolve("jobs"),jobId,job.request));
             assertEquals("testcase/payments/transfer/testcase.yaml",job.request.nativeCaseSourcePath);
             Path frozenDefinition=Path.of(job.request.sourceSnapshotDirectory).resolve("package")
                     .resolve(job.request.nativeCaseSourcePath);
