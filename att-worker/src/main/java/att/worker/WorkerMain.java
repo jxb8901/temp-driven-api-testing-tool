@@ -63,48 +63,44 @@ public final class WorkerMain {
         private static final int MAX_CONCURRENT_LINES=64;
         private final PrintStream stderr;
         private final java.util.concurrent.Semaphore lineSlots=new java.util.concurrent.Semaphore(MAX_CONCURRENT_LINES);
-        private final ThreadLocal<java.io.ByteArrayOutputStream> pending=new ThreadLocal<>();
+        private final ThreadLocal<Integer> pendingBytes=ThreadLocal.withInitial(()->0);
         private final ThreadLocal<Boolean> truncated=ThreadLocal.withInitial(()->Boolean.FALSE);
         private final ThreadLocal<Boolean> ownsSlot=ThreadLocal.withInitial(()->Boolean.FALSE);
         CorrelatedStderrOutputStream(PrintStream stderr){this.stderr=stderr;}
         @Override public void write(int value) {
             if((value&0xff)=='\n'){flushLine();return;}
-            if(truncated.get())return;
             if(!ownsSlot.get()) {
                 if(!lineSlots.tryAcquire()){truncated.set(Boolean.TRUE);return;}
                 ownsSlot.set(Boolean.TRUE);
-                pending.set(new java.io.ByteArrayOutputStream(256));
             }
-            java.io.ByteArrayOutputStream line=pending.get();
-            if(line.size()>=MAX_LINE_BYTES){line.reset();truncated.set(Boolean.TRUE);return;}
-            line.write(value);
+            int size=pendingBytes.get();
+            if(size>=MAX_LINE_BYTES){truncated.set(Boolean.TRUE);return;}
+            pendingBytes.set(size+1);
         }
         @Override public void write(byte[] bytes,int offset,int length) {
             if(bytes==null||offset<0||length<0||offset>bytes.length-length)throw new IndexOutOfBoundsException();
             for(int index=offset;index<offset+length;index++)write(bytes[index]);
         }
-        @Override public void flush(){java.io.ByteArrayOutputStream line=pending.get();if((line!=null&&line.size()>0)||truncated.get())flushLine();stderr.flush();}
+        @Override public void flush(){if(pendingBytes.get()>0||truncated.get())flushLine();stderr.flush();}
         @Override public void close(){flush();}
         private void flushLine() {
-            java.io.ByteArrayOutputStream line=pending.get();
-            if(line==null&&!truncated.get())return;
-            String body=truncated.get()?"[worker output line truncated at 16384 bytes]"
-                    :new String(line==null?new byte[0]:line.toByteArray(),StandardCharsets.UTF_8);
+            if(pendingBytes.get()==0&&!truncated.get())return;
             String request=validCorrelation(att.validation.DiagnosticLogContext.requestId());
             String packageId=validCorrelation(att.validation.DiagnosticLogContext.packageId());
             String environment=validCorrelation(att.validation.DiagnosticLogContext.environment());
             String job=validCorrelation(WorkerMain.this.jobId);
+            boolean wasTruncated=truncated.get();
             synchronized(stderr) {
-                stderr.print("ATT worker stderr requestId="+request+" jobId="+job+" packageId="+packageId
-                        +" environment="+environment+" stage=worker.stdout-redirect: ");
-                stderr.print(body.replace('\r',' '));
-                stderr.println();
+                stderr.println("ATT-WORKER-DIAG/1 type="+(wasTruncated?"stdout-redirect-truncated":"stdout-redirect")
+                        +" requestId="+request+" jobId="+job+" packageId="+packageId
+                        +" environment="+environment+" stage="+(wasTruncated?"worker.stdout-redirect-truncated":"worker.stdout-redirect")
+                        +" cause=none bytes="+pendingBytes.get());
                 stderr.flush();
             }
             if(ownsSlot.get())lineSlots.release();
-            if(line!=null)line.reset();
+            pendingBytes.remove();
             truncated.set(Boolean.FALSE);
-            pending.remove();truncated.remove();ownsSlot.remove();
+            truncated.remove();ownsSlot.remove();
         }
         private String validCorrelation(String value){return value!=null&&value.matches("[A-Za-z0-9._-]{1,128}")?value:"unavailable";}
     }
@@ -327,18 +323,11 @@ public final class WorkerMain {
                         String safeEnvironment=request.environment!=null
                                 &&request.environment.matches("[A-Za-z0-9._-]{1,128}")
                                 ?request.environment:"unavailable";
-                        String failureType=emissionFailure.getClass().getSimpleName();
-                        java.io.StringWriter failureBuffer=new java.io.StringWriter();
-                        emissionFailure.printStackTrace(new java.io.PrintWriter(failureBuffer));
-                        String failureTrace=att.security.SecretProtection.text(
-                                DiagnosticSanitizer.redactAbsolutePaths(
-                                        DiagnosticSanitizer.redactText(failureBuffer.toString())));
-                        if(failureTrace.length()>12000)
-                            failureTrace=failureTrace.substring(0,12000)+"\n... diagnostic emission trace truncated ...";
-                        System.err.println("ATT protected failure requestId="+safeRequest
+                        String failureType=safeDiagnosticType(emissionFailure);
+                        System.err.println("ATT-WORKER-DIAG/1 type=protected-failure requestId="+safeRequest
                                 +" jobId="+safeJob+" packageId="+safePackage
-                                +" environment="+safeEnvironment+" stage=diagnostic-event.emit"
-                                +" cause="+failureType+" detail="+safeStage+"\n"+failureTrace);
+                                +" environment="+safeEnvironment+" stage="+safeStage
+                                +" cause="+failureType+" bytes=0");
                     }
                 });
         long processingStarted=System.nanoTime();
@@ -531,16 +520,23 @@ public final class WorkerMain {
         WorkerSourceSnapshot snapshot=sourceSnapshot;sourceSnapshot=null;
         if(snapshot!=null)try{snapshot.close();}
         catch(Exception cleanup) {
-            java.io.StringWriter trace=new java.io.StringWriter();
-            cleanup.printStackTrace(new java.io.PrintWriter(trace));
-            String protectedTrace=att.security.SecretProtection.text(trace.toString());
-            if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
             String requestId=currentWorkerRequest==null?null:currentWorkerRequest.requestId;
             if(requestId==null||!requestId.matches("[A-Za-z0-9._-]{1,100}"))requestId="unavailable";
-            System.err.println("ATT protected failure requestId="
-                    +requestId
-                    +" stage=source-snapshot.cleanup\nworkerStackTrace:\n"+protectedTrace);
+            String job=jobId!=null&&jobId.matches("[A-Za-z0-9._-]{1,128}")?jobId:"unavailable";
+            String packageId=currentWorkerRequest==null?"unavailable":validDiagnosticCorrelation(currentWorkerRequest.registeredPackageId);
+            String environment=currentWorkerRequest==null?"unavailable":validDiagnosticCorrelation(currentWorkerRequest.environment);
+            System.err.println("ATT-WORKER-DIAG/1 type=protected-failure requestId="+requestId
+                    +" jobId="+job+" packageId="+packageId+" environment="+environment
+                    +" stage=source-snapshot.cleanup cause="+safeDiagnosticType(cleanup)+" bytes=0");
         }
+    }
+    private static String safeDiagnosticType(Throwable error) {
+        String type=error==null?"":error.getClass().getName();
+        return type.matches("[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*){0,31}")
+                ?type:"java.lang.Throwable";
+    }
+    private static String validDiagnosticCorrelation(String value) {
+        return value!=null&&value.matches("[A-Za-z0-9._-]{1,128}")?value:"unavailable";
     }
     private <T extends att.api.AttRequest> T workerRequest(T request) {
         if(sourceSnapshot!=null) request.markAcceptedExecutionSnapshot();

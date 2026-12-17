@@ -18,7 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ProcessStderrRouterTest {
     @Test void inspectorStderrUsesTheRequestWindowCorrelationAndDrainsOnClose() throws Exception {
         BlockingInputStream input = new BlockingInputStream(
-                "synthetic inspector diagnostic\n".getBytes(StandardCharsets.UTF_8));
+                ("ATT-WORKER-DIAG/1 type=protected-failure requestId=stale jobId=J-OLD packageId=stale"
+                        + " environment=stale stage=inspector.failure cause=java.lang.IllegalStateException bytes=0\n"
+                        + "ordinary inspector diagnostic token=visible-canary\n")
+                        .getBytes(StandardCharsets.UTF_8));
         Logger logger = Logger.getLogger(ExecutionWorkerPool.class.getName());
         CapturingHandler handler = new CapturingHandler();
         logger.addHandler(handler);
@@ -37,6 +40,10 @@ class ProcessStderrRouterTest {
             assertTrue(record.contains("packageId=PKG-SYNTHETIC environment=SIT component=inspector"), record);
             assertTrue(record.contains("stage=inspector.request-window.stderr"), record);
             assertFalse(record.contains("requestId=per-line"), record);
+            assertTrue(record.contains("ATT-WORKER-DIAG/1 type=protected-failure stage=inspector.failure"), record);
+            assertFalse(record.contains("J-OLD"), "Worker-provided correlation fields do not override the active Inspector request");
+            assertFalse(record.contains("visible-canary"), record);
+            assertTrue(record.contains("bytes not retained"), "Unclassifiable Inspector output is counted but omitted");
         } finally {
             router.close();
             logger.removeHandler(handler);
@@ -63,7 +70,7 @@ class ProcessStderrRouterTest {
             assertTrue(record.contains("requestId=REQ-FAILURE jobId=unavailable pid=4813"), record);
             assertTrue(record.contains("packageId=PKG-FAILURE environment=UAT component=inspector"), record);
             assertTrue(record.contains("stage=inspector.stderr-drain"), record);
-            assertTrue(record.contains("Caused by:"), record);
+            assertTrue(record.contains("cause[1] type=java.lang.IllegalStateException"), record);
             assertFalse(record.contains("visible-canary"), record);
         } finally {
             router.close();

@@ -36,11 +36,11 @@ Server 會以有界記憶體獨立讀取超限 frame，並以 UTF-8 `sizeBytes`�
 
 ## 受保護的 process 診斷
 
-Worker protocol 只使用 stdout 傳送 JSON Lines。Worker 會把一般 Java `System.out` 文字改寫成有界、附帶關聯欄位的 stderr lines，避免 library 輸出污染 protocol frame。Server 對執行中的 process 只設一個 stderr reader，並把完成 sanitization 的記錄寫到私有 Job 目錄 `data/jobs/<jobId>/logs/worker-<pid>.<index>.log`。現有 Job 儲存量度及 retention lifecycle 會計入此目錄。Public Job event、result、SSE、artifact index 及下載不會公開原始 process stderr。
+Worker protocol 只使用 stdout 傳送 JSON Lines。Worker 會把一般 Java `System.out` 文字改寫成有界、附帶關聯欄位的 stderr marker，避免 library 輸出污染 protocol frame；文字內容本身會丟棄。Server 對執行中的 process 只設一個 stderr reader，並只將符合固定格式的 Worker 診斷、Java exception type 及安全 stack frame 位置寫到私有 Job 目錄 `data/jobs/<jobId>/logs/worker-<pid>.<index>.log`。任意或無法分類的 stdout/stderr 文字及 exception message 都會省略。現有 Job 儲存量度及 retention lifecycle 會計入此目錄。Public Job event、result、SSE、artifact index 及下載不會公開原始 process stderr。
 
-每個 execution log 上限為 **每個 Job 10 MiB × 3 個檔案**；每行最多 **16 KiB**，非同步 queue 最多 **64 行**。Queue 飽和、超長行及輪替會留下明確截斷提示，前提是 sink 仍可寫。寫入前會執行 secret 和 host path 保護；POSIX 檔案及目錄設為 owner-only，其他平台沿用既有 private Job ACL。Log sink 失敗不會阻塞 stderr reader 或改變 Job 結果；Server 會記錄有界失敗 metadata，但受影響的記錄可能無法保存。Prewarm 啟動輸出保留在 64 KiB ring 中，發佈時不指派給 Job；one-shot handoff 後的輸出才帶有該 Job 關聯資訊。Inspector stderr 只排水一次，並以 request、PID、Package 及 Environment 欄位記錄有界 request-window tail。
+每個 execution log 上限為 **每個 Job 10 MiB × 3 個檔案**；每行最多 **16 KiB**，非同步 queue 最多 **64 行**。Queue 飽和、超長行、無法分類的記錄及檔案輪替會留下明確截斷提示，前提是 sink 仍可寫。系統不靠字串遮罩來保存任意 process output。POSIX 檔案及目錄設為 owner-only；其他平台必須支援 ACL view，並在寫入前設定及驗證目錄和檔案只有 owner 可讀寫。若 ACL 不受支援，sink 會 fail closed。Log sink 失敗不會阻塞 stderr reader 或改變 Job 結果；Server 會記錄有界失敗 metadata，但受影響的記錄可能無法保存。Prewarm 啟動輸出保留在 64 KiB ring 中，發佈時不指派給 Job；one-shot handoff 後只有核准記錄才帶有該 Job 關聯資訊。Inspector stderr 只排水一次，並以 request、PID、Package 及 Environment 欄位記錄有界 request-window tail。
 
-正常 process 和儲存可用時，Server 和 Worker 的意外錯誤會透過受保護診斷保留 exception type、stack、巢狀 cause 及 suppressed failures。預期的 validation rejection 和一般 cancellation 仍使用分類後的 public summary。JVM 致命終止、作業系統 kill、斷電或 Job volume 已滿／不可寫，都可能令完整診斷 tail 無法保存；截斷及 sink failure 記錄屬 best effort，並非 crash-proof log 保證。沒有新增 public log API 或下載 endpoint。
+正常 process 和儲存可用時，Server 端 drain failure 的受保護診斷會保留 exception type、安全 stack frame 位置及巢狀 cause／suppressed 關係，不含 exception message。Worker 結構化 protocol 診斷仍保留原有受保護 cause chain。預期的 validation rejection 和一般 cancellation 仍使用分類後的 public summary。JVM 致命終止、作業系統 kill、斷電或 Job volume 已滿／不可寫，都可能令完整診斷 tail 無法保存；截斷及 sink failure 記錄屬 best effort，並非 crash-proof log 保證。沒有新增 public log API 或下載 endpoint。
 
 ## Process 與輸出邊界
 

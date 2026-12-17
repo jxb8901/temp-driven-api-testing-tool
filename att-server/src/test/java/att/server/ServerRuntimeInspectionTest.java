@@ -348,8 +348,10 @@ class ServerRuntimeInspectionTest {
             String protectedLog=protectedLogs.stream().filter(value->value.contains("requestId="+requestId))
                     .findFirst().orElseThrow(()->new AssertionError("No protected log correlated to "+requestId+": "+protectedLogs));
             assertTrue(protectedLog.contains("stage=validation.executable.effective-executable"),protectedLog);
-            assertTrue(protectedLog.contains("packageRoot="+nonExecutableRoot.toRealPath()),protectedLog);
-            assertTrue(protectedLog.contains("resolvedExecutable="+nonExecutable.toRealPath()),protectedLog);
+            assertTrue(protectedLog.contains("packageRoot=$EXTERNAL/"+nonExecutableRoot.getFileName()),protectedLog);
+            assertTrue(protectedLog.contains("resolvedExecutable=$EXTERNAL/"+nonExecutable.getFileName()),protectedLog);
+            assertFalse(protectedLog.contains(nonExecutableRoot.toRealPath().toString()),protectedLog);
+            assertFalse(protectedLog.contains(nonExecutable.toRealPath().toString()),protectedLog);
             assertFalse(protectedLog.contains(decoy.toRealPath().toString()),protectedLog);
             assertTrue(protectedLog.contains("commandRole=MEMBER"),protectedLog);
             assertTrue(protectedLog.contains("workerIdentity="),protectedLog);
@@ -365,7 +367,7 @@ class ServerRuntimeInspectionTest {
             assertTrue(dispatcherReport.contains("commandRole=GROUP_DISPATCHER"),dispatcherReport);
             assertTrue(dispatcherReport.contains("field\":\"script[0]"),dispatcherReport);
             assertTrue(dispatcherReport.contains("resolvedPath=tools/dispatcher.sh"),dispatcherReport);
-            String dispatcherExecutablePath=nonExecutableDispatcher.toRealPath().toString();
+            String dispatcherExecutablePath="$EXTERNAL/"+nonExecutableDispatcher.getFileName();
             assertTrue(protectedLogs.stream().anyMatch(value->value.contains("requestId="+dispatcherRequestId)
                     &&value.contains("commandRole=GROUP_DISPATCHER")
                     &&value.contains("resolvedExecutable="+dispatcherExecutablePath)));
@@ -388,8 +390,10 @@ class ServerRuntimeInspectionTest {
                     .findFirst().orElseThrow(()->new AssertionError("No protected log correlated to request "+ungroupedRequestId));
             assertTrue(ungroupedProtectedLog.contains("stage=validation.executable.effective-executable"),ungroupedProtectedLog);
             assertTrue(ungroupedProtectedLog.contains("sourceRole=LIVE"),ungroupedProtectedLog);
-            assertTrue(ungroupedProtectedLog.contains("packageRoot="+ungroupedRoot.toRealPath()),ungroupedProtectedLog);
-            assertTrue(ungroupedProtectedLog.contains("resolvedExecutable="+ungroupedScript.toRealPath()),ungroupedProtectedLog);
+            assertTrue(ungroupedProtectedLog.contains("packageRoot=$EXTERNAL/"+ungroupedRoot.getFileName()),ungroupedProtectedLog);
+            assertTrue(ungroupedProtectedLog.contains("resolvedExecutable=$EXTERNAL/"+ungroupedScript.getFileName()),ungroupedProtectedLog);
+            assertFalse(ungroupedProtectedLog.contains(ungroupedRoot.toRealPath().toString()),ungroupedProtectedLog);
+            assertFalse(ungroupedProtectedLog.contains(ungroupedScript.toRealPath().toString()),ungroupedProtectedLog);
             assertTrue(ungroupedProtectedLog.contains("commandRole=UNGROUPED_COMMAND"),ungroupedProtectedLog);
             Files.setPosixFilePermissions(ungroupedScript,executablePermissions);
             assertArrayEquals(ungroupedBytes,Files.readAllBytes(ungroupedScript),
@@ -429,9 +433,13 @@ class ServerRuntimeInspectionTest {
                     ungroupedAfterRemovalProtectedLog);
             assertTrue(ungroupedAfterRemovalProtectedLog.contains("sourceRole=LIVE"),
                     ungroupedAfterRemovalProtectedLog);
-            assertTrue(ungroupedAfterRemovalProtectedLog.contains("packageRoot="+ungroupedRoot.toRealPath()),
+            assertTrue(ungroupedAfterRemovalProtectedLog.contains("packageRoot=$EXTERNAL/"+ungroupedRoot.getFileName()),
                     ungroupedAfterRemovalProtectedLog);
-            assertTrue(ungroupedAfterRemovalProtectedLog.contains("resolvedExecutable="+ungroupedScript.toRealPath()),
+            assertTrue(ungroupedAfterRemovalProtectedLog.contains("resolvedExecutable=$EXTERNAL/"+ungroupedScript.getFileName()),
+                    ungroupedAfterRemovalProtectedLog);
+            assertFalse(ungroupedAfterRemovalProtectedLog.contains(ungroupedRoot.toRealPath().toString()),
+                    ungroupedAfterRemovalProtectedLog);
+            assertFalse(ungroupedAfterRemovalProtectedLog.contains(ungroupedScript.toRealPath().toString()),
                     ungroupedAfterRemovalProtectedLog);
             assertTrue(ungroupedAfterRemovalProtectedLog.contains("commandRole=UNGROUPED_COMMAND"),
                     ungroupedAfterRemovalProtectedLog);

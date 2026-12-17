@@ -1,7 +1,5 @@
 package att.server;
 
-import att.server.api.internal.DiagnosticSanitizer;
-
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -11,6 +9,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.EnumSet;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -28,7 +32,6 @@ final class BoundedProtectedProcessLog implements AutoCloseable {
     private final Path directory;
     private final String filePrefix;
     private final String metadata;
-    private final Path packageRoot;
     private final long fileLimit;
     private final int retainedFiles;
     private final ArrayBlockingQueue<String> queue;
@@ -61,6 +64,14 @@ final class BoundedProtectedProcessLog implements AutoCloseable {
                 throw new IOException("Protected process log directory is not a safe directory");
         } else Files.createDirectory(logs);
         setPrivateDirectory(logs);
+        for (int index = 0; index < retainedFiles; index++) {
+            Path existing = logs.resolve(filePrefix + "." + index + ".log");
+            if (Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.isSymbolicLink(existing) || !Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Existing protected process log is not a regular file");
+                setPrivateFile(existing);
+            }
+        }
         return new BoundedProtectedProcessLog(logs, filePrefix, metadata, packageRoot,
                 fileLimit, retainedFiles, queuedLines);
     }
@@ -71,7 +82,6 @@ final class BoundedProtectedProcessLog implements AutoCloseable {
         this.directory = directory;
         this.filePrefix = filePrefix;
         this.metadata = safeMetadata(metadata, fileLimit);
-        this.packageRoot = packageRoot;
         this.fileLimit = fileLimit;
         this.retainedFiles = retainedFiles;
         this.queue = new ArrayBlockingQueue<String>(queuedLines);
@@ -122,14 +132,9 @@ final class BoundedProtectedProcessLog implements AutoCloseable {
         else {
             byte[] bytes = line.toByteArray();
             String text = new String(bytes, StandardCharsets.UTF_8);
-            text = replaceControls(text);
-            try {
-                text = att.security.SecretProtection.text(DiagnosticSanitizer.redactText(text));
-                text = DiagnosticSanitizer.redactAbsolutePaths(text, packageRoot);
-            } catch (RuntimeException protectionFailure) {
-                text = "[stderr line omitted: diagnostic protection failed]";
-            }
-            offer(text + "\n", bytes.length);
+            String safe = ProtectedProcessStderrRecord.protect(text);
+            if (safe == null) droppedBytes.addAndGet(bytes.length + 1L);
+            else offer(safe + "\n", bytes.length);
         }
         line.reset();
         droppingLongLine = false;
@@ -219,6 +224,13 @@ final class BoundedProtectedProcessLog implements AutoCloseable {
         } catch (UnsupportedOperationException unsupported) {
             Files.createFile(file);
         }
+        try { setPrivateFile(file); }
+        catch (IOException protectionFailure) {
+            try { Files.deleteIfExists(file); } catch (IOException cleanupFailure) {
+                protectionFailure.addSuppressed(cleanupFailure);
+            }
+            throw protectionFailure;
+        }
         return Files.newOutputStream(file, StandardOpenOption.WRITE);
     }
 
@@ -247,26 +259,16 @@ final class BoundedProtectedProcessLog implements AutoCloseable {
     }
 
     private static String safeMetadata(String metadata, long fileLimit) {
-        String safe = att.security.SecretProtection.text(DiagnosticSanitizer.redactText(metadata))
-                .replace('\r', ' ').replace('\n', ' ');
-        StringBuilder ascii = new StringBuilder(safe.length());
-        for (int index = 0; index < safe.length(); index++) {
-            char value = safe.charAt(index);
-            ascii.append(value < 0x20 || value > 0x7e ? '?' : value);
-        }
+        String safe = metadata.matches("requestId=(?:[A-Za-z0-9._-]{1,128}|unavailable)"
+                + " jobId=(?:[A-Za-z0-9._-]{1,128}|unavailable) pid=[0-9]{1,20}"
+                + " packageId=(?:[A-Za-z0-9._-]{1,128}|unavailable)"
+                + " environment=(?:[A-Za-z0-9._-]{1,128}|unavailable) component=(?:worker|inspector)")
+                ? metadata : "requestId=unavailable jobId=unavailable pid=0 packageId=unavailable"
+                + " environment=unavailable component=worker";
         String prefix = "ATT protected process stderr v1 ";
         int remaining = (int) Math.max(0L, fileLimit - prefix.length() - 1L - 32L);
         int limit = Math.min(512, remaining);
-        return ascii.length() > limit ? ascii.substring(0, limit) : ascii.toString();
-    }
-
-    private static String replaceControls(String value) {
-        StringBuilder safe = new StringBuilder(value.length());
-        for (int index = 0; index < value.length(); index++) {
-            char character = value.charAt(index);
-            safe.append(character < 0x20 && character != '\t' ? '\ufffd' : character);
-        }
-        return safe.toString();
+        return safe.length() > limit ? safe.substring(0, limit) : safe;
     }
 
     private static void setPrivateDirectory(Path directory) throws IOException {
@@ -274,7 +276,33 @@ final class BoundedProtectedProcessLog implements AutoCloseable {
             Files.setPosixFilePermissions(directory, EnumSet.of(PosixFilePermission.OWNER_READ,
                     PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE));
         } catch (UnsupportedOperationException unsupported) {
-            // Non-POSIX installations rely on the existing private Job directory ACL.
+            AclFileAttributeView view = Files.getFileAttributeView(directory, AclFileAttributeView.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            if (view == null) throw new IOException("Private process-log ACLs are unavailable", unsupported);
+            UserPrincipal owner = Files.getOwner(directory, LinkOption.NOFOLLOW_LINKS);
+            AclEntry ownerEntry = AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(owner)
+                    .setPermissions(EnumSet.allOf(AclEntryPermission.class))
+                    .setFlags(AclEntryFlag.DIRECTORY_INHERIT, AclEntryFlag.FILE_INHERIT).build();
+            view.setAcl(java.util.Collections.singletonList(ownerEntry));
+            if (!view.getAcl().equals(java.util.Collections.singletonList(ownerEntry)))
+                throw new IOException("Private process-log ACL verification failed");
+        }
+    }
+
+    private static void setPrivateFile(Path file) throws IOException {
+        try {
+            Files.setPosixFilePermissions(file, EnumSet.of(PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE));
+        } catch (UnsupportedOperationException unsupported) {
+            AclFileAttributeView view = Files.getFileAttributeView(file, AclFileAttributeView.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            if (view == null) throw new IOException("Private process-log file ACLs are unavailable", unsupported);
+            UserPrincipal owner = Files.getOwner(file, LinkOption.NOFOLLOW_LINKS);
+            AclEntry ownerEntry = AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(owner)
+                    .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build();
+            view.setAcl(java.util.Collections.singletonList(ownerEntry));
+            if (!view.getAcl().equals(java.util.Collections.singletonList(ownerEntry)))
+                throw new IOException("Private process-log file ACL verification failed");
         }
     }
 }

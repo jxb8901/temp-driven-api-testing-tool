@@ -7,8 +7,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -25,24 +28,31 @@ class BoundedProtectedProcessLogTest {
         BoundedProtectedProcessLog log = BoundedProtectedProcessLog.open(job, "worker-123",
                 "requestId=req-synthetic jobId=J-SYNTHETIC pid=123 packageId=synthetic environment=SIT component=worker",
                 packageRoot, 4096L, 3, 16);
-        log.append(("ordinary worker startup diagnostic\n"
-                + "token: visible-canary\n"
-                + "source path /private/tmp/private-package/config/config.yaml\n")
+        String input = "ATT-WORKER-DIAG/1 type=protected-failure requestId=req-other jobId=J-OTHER"
+                + " packageId=other environment=UAT stage=worker.failure cause=java.lang.IllegalStateException bytes=0\n"
+                + "ordinary worker startup diagnostic token=visible-canary\n"
+                + "java.lang.IllegalStateException: token=visible-canary\n"
+                + "\tat att.worker.Runner.run(Runner.java:42)\n"
+                + "Caused by: java.io.IOException: source path /private/tmp/private-package/config/config.yaml\n";
+        log.append(input
                 .getBytes(StandardCharsets.UTF_8), 0,
-                ("ordinary worker startup diagnostic\n"
-                        + "token: visible-canary\n"
-                        + "source path /private/tmp/private-package/config/config.yaml\n")
-                        .getBytes(StandardCharsets.UTF_8).length);
+                input.getBytes(StandardCharsets.UTF_8).length);
         log.close();
 
         Path stored = job.resolve("logs/worker-123.0.log");
         assertTrue(Files.isRegularFile(stored));
         assertFalse(stored.startsWith(output));
+        assertPrivateDirectory(job.resolve("logs"));
         String content = new String(Files.readAllBytes(stored), StandardCharsets.UTF_8);
         assertTrue(content.contains("requestId=req-synthetic jobId=J-SYNTHETIC pid=123 packageId=synthetic environment=SIT"), content);
-        assertTrue(content.contains("ordinary worker startup diagnostic"), content);
+        assertTrue(content.contains("ATT-WORKER-DIAG/1 type=protected-failure stage=worker.failure"), content);
+        assertFalse(content.contains("J-OTHER"), "Worker supplied correlation fields cannot change the owning Job");
+        assertTrue(content.contains("exception type=java.lang.IllegalStateException message=omitted"), content);
+        assertTrue(content.contains("stack at att.worker.Runner.run(Runner.java:42)"), content);
+        assertTrue(content.contains("exception type=java.io.IOException message=omitted"), content);
         assertFalse(content.contains("visible-canary"), content);
         assertFalse(content.contains("/private/tmp/private-package"), content);
+        assertTrue(log.droppedBytes() > 0, "Unclassifiable input is counted and omitted rather than persisted");
         assertFalse(stored.startsWith(job.resolve("source")), "Protected logs stay outside captured source namespaces");
         long logBytes=Files.size(stored);
         assertTrue(JobDirectoryUsage.directoryBytes(job)>=logBytes,
@@ -58,15 +68,23 @@ class BoundedProtectedProcessLogTest {
             assertFalse(permissions.contains(PosixFilePermission.GROUP_READ));
             assertFalse(permissions.contains(PosixFilePermission.OTHERS_READ));
         } catch (UnsupportedOperationException unsupported) {
-            // The file inherits the private Job ACL on non-POSIX filesystems.
+            AclFileAttributeView acl = Files.getFileAttributeView(stored, AclFileAttributeView.class);
+            assertTrue(acl != null, "A private ACL must be available when POSIX modes are unavailable");
+            List<AclEntry> entries = acl.getAcl();
+            assertTrue(entries.size() == 1, "The protected file ACL must contain only its owner: " + entries);
+            assertTrue(entries.get(0).permissions().contains(AclEntryPermission.READ_DATA));
+            assertTrue(entries.get(0).permissions().contains(AclEntryPermission.WRITE_DATA));
         }
     }
 
     @Test void processLogRotationKeepsConfiguredFileAndByteBounds() throws Exception {
         Path job = Files.createDirectories(temp.resolve("jobs/J-ROTATE"));
         BoundedProtectedProcessLog log = BoundedProtectedProcessLog.open(job, "inspector-456",
-                "requestId=per-line pid=456 component=inspector", null, 256L, 2, 256);
-        byte[] line = ("synthetic bounded stderr line with repeated content\n").getBytes(StandardCharsets.UTF_8);
+                "requestId=REQ-SYNTHETIC jobId=unavailable pid=456 packageId=PKG-SYNTHETIC environment=SIT component=inspector",
+                null, 256L, 2, 256);
+        byte[] line = ("ATT-WORKER-DIAG/1 type=stdout-redirect requestId=req jobId=J-ROTATE"
+                + " packageId=synthetic environment=SIT stage=worker.stdout-redirect cause=none bytes=12\n")
+                .getBytes(StandardCharsets.UTF_8);
         for (int index = 0; index < 100; index++) log.append(line, 0, line.length);
         log.close();
 
@@ -89,7 +107,9 @@ class BoundedProtectedProcessLogTest {
         Path job = Files.createDirectories(temp.resolve("jobs/J-SMALL"));
         BoundedProtectedProcessLog log = BoundedProtectedProcessLog.open(job, "worker-small",
                 "x".repeat(512), null, 128L, 1, 8);
-        byte[] line = "synthetic bounded diagnostic\n".getBytes(StandardCharsets.UTF_8);
+        byte[] line = ("ATT-WORKER-DIAG/1 type=stdout-redirect requestId=req jobId=J-SMALL"
+                + " packageId=synthetic environment=SIT stage=worker.stdout-redirect cause=none bytes=12\n")
+                .getBytes(StandardCharsets.UTF_8);
         log.append(line, 0, line.length);
         log.close();
 
@@ -97,6 +117,24 @@ class BoundedProtectedProcessLogTest {
         assertTrue(Files.isRegularFile(stored));
         assertTrue(Files.size(stored) <= 128L, "bounded file size=" + Files.size(stored));
         String content = new String(Files.readAllBytes(stored), StandardCharsets.UTF_8);
-        assertTrue(content.contains("synthetic bounded diagnostic"), content);
+        assertFalse(content.contains("token="), content);
+    }
+
+    private static void assertPrivateDirectory(Path directory) throws Exception {
+        try {
+            Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(directory);
+            assertTrue(permissions.contains(PosixFilePermission.OWNER_READ));
+            assertTrue(permissions.contains(PosixFilePermission.OWNER_WRITE));
+            assertTrue(permissions.contains(PosixFilePermission.OWNER_EXECUTE));
+            assertFalse(permissions.contains(PosixFilePermission.GROUP_READ));
+            assertFalse(permissions.contains(PosixFilePermission.OTHERS_READ));
+        } catch (UnsupportedOperationException unsupported) {
+            AclFileAttributeView acl = Files.getFileAttributeView(directory, AclFileAttributeView.class);
+            assertTrue(acl != null, "A private ACL must be available when POSIX modes are unavailable");
+            List<AclEntry> entries = acl.getAcl();
+            assertTrue(entries.size() == 1, "The protected directory ACL must contain only its owner: " + entries);
+            assertTrue(entries.get(0).flags().contains(AclEntryFlag.DIRECTORY_INHERIT));
+            assertTrue(entries.get(0).flags().contains(AclEntryFlag.FILE_INHERIT));
+        }
     }
 }

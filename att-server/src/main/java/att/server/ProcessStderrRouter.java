@@ -1,7 +1,5 @@
 package att.server;
 
-import att.server.api.internal.DiagnosticSanitizer;
-
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -162,10 +160,9 @@ final class ProcessStderrRouter implements AutoCloseable {
                 .getBytes(StandardCharsets.UTF_8));
         else {
             byte[] content = line.toByteArray();
-            byte[] record = new byte[content.length + 1];
-            System.arraycopy(content, 0, record, 0, content.length);
-            record[record.length - 1] = '\n';
-            appendStartup(record);
+            String safe = ProtectedProcessStderrRecord.protect(new String(content, StandardCharsets.UTF_8));
+            if (safe == null) startupDroppedBytes += content.length + 1L;
+            else appendStartup((safe + "\n").getBytes(StandardCharsets.UTF_8));
         }
         line.reset();
         droppingLongLine = false;
@@ -213,8 +210,6 @@ final class ProcessStderrRouter implements AutoCloseable {
         for (int index = 0; index < tailSize; index++)
             retained[index] = startupTail[(tailStart + index) % startupTail.length];
         String trace = new String(retained, StandardCharsets.UTF_8);
-        trace = DiagnosticSanitizer.redactAbsolutePaths(DiagnosticSanitizer.redactText(trace));
-        trace = att.security.SecretProtection.text(trace).replace('\r', ' ');
         if (startupDroppedBytes > 0)
             trace = "[prewarm stderr truncated; " + startupDroppedBytes + " bytes not retained]\n" + trace;
         String requestCorrelation = inspector && request != null
@@ -247,14 +242,7 @@ final class ProcessStderrRouter implements AutoCloseable {
             correlationEnvironment = inspector ? inspectorRequestActive ? inspectorEnvironment : "unavailable"
                     : jobAssigned ? environment : "unavailable";
         }
-        java.io.StringWriter trace = new java.io.StringWriter();
-        if (error != null) error.printStackTrace(new java.io.PrintWriter(trace));
-        String protectedTrace = att.security.SecretProtection.text(
-                DiagnosticSanitizer.redactText(trace.toString()));
-        protectedTrace = DiagnosticSanitizer.redactAbsolutePaths(protectedTrace)
-                .replace("\r\n", "\n").replace('\r', '\n');
-        if (protectedTrace.length() > 12000)
-            protectedTrace = protectedTrace.substring(0, 12000) + "\n... process stderr failure trace truncated ...";
+        String protectedTrace = protectedThrowableChain(error);
         Logger.getLogger(ExecutionWorkerPool.class.getName()).warning(
                 "ATT protected process stderr failure requestId=" + correlationRequest
                         + " jobId=" + correlationJob + " pid=" + pid
@@ -265,5 +253,42 @@ final class ProcessStderrRouter implements AutoCloseable {
 
     private static String safeCorrelation(String value) {
         return value != null && value.matches("[A-Za-z0-9._-]{1,128}") ? value : "unavailable";
+    }
+
+    private static String protectedThrowableChain(Throwable failure) {
+        if (failure == null) return "throwable[0] type=unavailable";
+        StringBuilder result = new StringBuilder();
+        java.util.IdentityHashMap<Throwable, Boolean> visited = new java.util.IdentityHashMap<>();
+        appendThrowable(result, failure, "throwable", 0, visited, new int[]{0});
+        return result.toString();
+    }
+
+    private static void appendThrowable(StringBuilder result, Throwable failure, String relation, int depth,
+                                        java.util.IdentityHashMap<Throwable, Boolean> visited, int[] nodes) {
+        if (failure == null || depth > 8 || nodes[0] >= 16) return;
+        if (visited.put(failure, Boolean.TRUE) != null) return;
+        int index = nodes[0]++;
+        String type = failure.getClass().getName();
+        if (!type.matches("[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*){0,31}"))
+            type = "unavailable";
+        result.append(relation).append('[').append(index).append("] type=").append(type).append('\n');
+        StackTraceElement[] frames = failure.getStackTrace();
+        for (int frame = 0; frame < Math.min(frames.length, 24); frame++) {
+            StackTraceElement element = frames[frame];
+            String owner = element.getClassName();
+            String method = element.getMethodName();
+            String file = element.getFileName();
+            if (owner.matches("[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*){0,31}")
+                    && method.matches("[A-Za-z_$][A-Za-z0-9_$]*")
+                    && (file == null || file.matches("[A-Za-z0-9_.-]{1,128}"))) {
+                result.append("  at ").append(owner).append('.').append(method).append('(')
+                        .append(file == null ? "Unknown Source" : file);
+                if (element.getLineNumber() >= 0) result.append(':').append(element.getLineNumber());
+                result.append(")\n");
+            }
+        }
+        for (Throwable suppressed : failure.getSuppressed())
+            appendThrowable(result, suppressed, "suppressed", depth + 1, visited, nodes);
+        appendThrowable(result, failure.getCause(), "cause", depth + 1, visited, nodes);
     }
 }

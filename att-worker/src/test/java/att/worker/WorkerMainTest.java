@@ -69,8 +69,8 @@ class WorkerMainTest {
         assertTrue(diagnostic.contains("jobId=J0123456789ABCDEF"),diagnostic);
         assertTrue(diagnostic.contains("packageId=PKG-SYNTHETIC environment=SIT"),diagnostic);
         assertTrue(diagnostic.contains("stage=worker.stdout-redirect"),diagnostic);
-        assertTrue(diagnostic.contains("ordinary synthetic Worker output"),diagnostic);
-        assertTrue(diagnostic.contains("worker output line truncated at 16384 bytes"),diagnostic);
+        assertTrue(diagnostic.contains("type=stdout-redirect-truncated"),diagnostic);
+        assertFalse(diagnostic.contains("ordinary synthetic Worker output"),diagnostic);
         assertTrue(diagnostic.length()<1000,"Long Worker output is replaced by one bounded marker");
         assertEquals(0,protocolBytes.size(),"Ordinary output must not corrupt JSON protocol stdout");
     }
