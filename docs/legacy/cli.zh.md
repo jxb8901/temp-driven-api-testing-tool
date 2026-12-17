@@ -20,6 +20,7 @@
 | `report` | 為已完成 run 重新生成報表 | 否 |
 | `build` | 歸檔最新已完成 run | 否 |
 | `clean` | 刪除文檔化的 ATT 生成輸出 | 否 |
+| `migrate` | 離線將符合條件的單一 Stage 舊式 suite/Template 轉成 Native Flow + Definition | 否 |
 | `remote` | 透過 ATT Server REST/SSE API 提交及管理工作 | ATT Server |
 
 上表列出舊版 CLI command。目前的 default branch 加入明確的 Native Case 和 Native Suite RUN command（`att-testcase/v1`、`att-execution/v2`）。這些 command 已整合在此。Native RUN 已在這個 branch 實作。ATT 4.7.0 line 已包含這些 command；implicit Suite 驗收仍然開啟。更廣泛的共用 vNext grammar 另列於[規劃中 proposal](../interfaces/cli/vnext-proposed.zh.md)。
@@ -65,6 +66,16 @@ mvn -DskipTests -pl att-cli -am compile
 | `./att.sh validate --package --format json` | 向 stdout 輸出單個校驗 JSON 文檔 |
 
 在 Windows 上，`att.bat snapshot`、`att.bat validate` 和 `att.bat docs` 不會調用已配置的 Testcase Tool。Validation 會檢查 `.sh` path 和文件是否存在，但不檢查 POSIX launch/executable compatibility；warning 會列出受影響的 Tool。Validation PASS 只確認這些腳本的配置，不能證明它們可在 Windows 執行。執行 `run` 前，請提供並測試 Windows-native equivalent。啟動器和 Tool 相容性見 [Windows launcher and Tool compatibility](../reference/appendices/limits-defaults.md)。
+
+### 離線遷移舊式 Package
+
+| 語法 | 說明 |
+|---|---|
+| `./att.sh migrate --package <id> --dry-run` | 盤點資格，不寫入 |
+| `./att.sh migrate --package <id> --output <dir>` | 寫入新的 Package 根目錄；不會修改來源 |
+| `./att.sh migrate --package <id> --output <dir> --format json` | 機器可讀的遷移診斷 |
+
+`--package <id>` 解析為 `ATT_HOME/packages/<id>`。MVP 範圍與診斷見[舊式 Package 遷移](migration.zh.md)。
 
 ### 執行 Testcase
 
