@@ -20,6 +20,7 @@ Use this page for compatibility commands that operate on earlier Package formats
 | `report` | Regenerate reports for a completed run | No |
 | `build` | Archive the latest completed run | No |
 | `clean` | Remove documented ATT-generated output | No |
+| `migrate` | Offline convert eligible single-stage Legacy suites/Templates to Native Flow + Definition | No |
 | `remote` | Submit and manage jobs through ATT Server's REST/SSE API | ATT Server |
 
 The compatibility CLI surface includes workbook Case, validation, snapshot, Debug, LOAD, and report commands. Native Case and Native Suite commands are documented separately in the current CLI Reference. The broader shared vNext grammar remains a separate [planned proposal](../interfaces/cli/vnext-proposed.md).
@@ -63,6 +64,16 @@ Then run `./att.sh` on macOS/Linux or `att.bat` on Windows. If required classes 
 | `./att.sh validate --package` | Validate complete package; default scope |
 | `./att.sh validate --selected <selection>` | Validate selected dependency closure |
 | `./att.sh validate --package --format json` | Emit one validation JSON document to stdout |
+
+### Migrate a Legacy Package offline
+
+| Syntax | Notes |
+|---|---|
+| `./att.sh migrate --package <id> --dry-run` | Inventory eligibility without writing |
+| `./att.sh migrate --package <id> --output <dir>` | Write a new Package root; never mutates the source |
+| `./att.sh migrate --package <id> --output <dir> --format json` | Machine-readable migration diagnostics |
+
+`--package <id>` resolves `ATT_HOME/packages/<id>`. MVP scope and diagnostics are documented in [Legacy Package migration](migration.md).
 
 On Windows, `att.bat snapshot`, `att.bat validate`, and `att.bat docs` do not invoke configured Testcase Tools. Validation checks `.sh` paths and file existence but skips POSIX launch and executable compatibility; it warns with the affected Tools. A validation PASS confirms configuration for those scripts, not that they can run on Windows. Provide and test Windows-native equivalents before `run`. See [Windows launcher and Tool compatibility](../reference/appendices/limits-defaults.md).
 

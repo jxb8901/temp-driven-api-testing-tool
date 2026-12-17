@@ -26,6 +26,7 @@ Use `./att.sh` on macOS/Linux or `att.bat` on Windows. Packaged releases contain
 | Diagnose a Tool | `./att.sh debug tool <id>` |
 | Run a Flow or Tool workload | `./att.sh load --debug flow <id> --load-template builtin:single-vu --preview` |
 | Run a declared Load scenario | `./att.sh load examples/load/closed-smoke.yaml` |
+| Offline migrate a single-stage Legacy Package | `./att.sh migrate --package <id> --dry-run` |
 | Regenerate reports for a completed Run | `./att.sh report --run-id <id>` |
 | Generate local documentation | `./att.sh docs` |
 | Archive the latest completed Run | `./att.sh build` |
@@ -72,6 +73,17 @@ A direct Load workload targets a Flow or Tool. A declared scenario can contain v
 
 List and preview operations do not start traffic. See [Load mode](execution-modes/load.md) for pacing, Testdata, evidence, thresholds, and scenario composition.
 
+## Migrate a Legacy Package (offline MVP)
+
+Convert eligible single-stage Legacy Excel Testcases and Templates into Native Flow + Definition artifacts. Dry-run inventories without writing; `--output` writes a new Package root and never mutates the source.
+
+~~~sh
+./att.sh migrate --package <id> --dry-run
+./att.sh migrate --package <id> --output /tmp/<id>-migrated
+~~~
+
+`--package <id>` resolves `ATT_HOME/packages/<id>`. See [Legacy Package migration](../legacy/migration.md) for MVP eligibility, diagnostics, and known restrictions.
+
 ## Run a Server command
 
 Local commands execute on the current machine. Add `remote` to submit supported operations to ATT Server:
@@ -94,6 +106,7 @@ Options apply only to commands that accept them.
 | `--config <file>`, `--env <name>` | Select shared Runtime Configuration and Environment |
 | `--run-id <id>`, `--debug-id <id>` | Set the Run or Debug output identity |
 | `--output-dir <dir>` | Select an output root for supported local commands |
+| `--output <dir>` | Destination Package root for `migrate` (required unless `--dry-run`) |
 | `--format human` or `--format json` | Select terminal output |
 | `--quiet`, `--verbose` | Control progress detail |
 | `--profile` | Write supported phase timings and counters |

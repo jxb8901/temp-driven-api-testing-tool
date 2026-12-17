@@ -2,6 +2,36 @@
 
 Native Case model 可與既有 Package 執行並存，逐步遷移各個 Package。
 
+## 離線 migrate CLI（MVP）
+
+Issue [#511](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/511) 提供 Package 範圍的離線轉換，適用於**單一 Stage**的舊式 Excel Testcase：
+
+```sh
+./att.sh migrate --package <id> --dry-run
+./att.sh migrate --package <id> --output /tmp/<id>-migrated
+```
+
+可選參數：`--format human|json`、`--config`、`--quiet`、`--verbose`。
+
+`--package <id>` 解析為 `ATT_HOME/packages/<id>`。Dry-run 只讀，但仍會阻擋可靜態偵測的 Native Excel / sourceWorkbook 不相容（例如數值型 Case ID 儲存格，或結果欄含公式）。實際寫入僅到尚不存在的 `--output`，並以同父目錄的 staged directory move 發佈（不可與來源重疊）。符合條件的 suite 會轉成 `att-flow/v3.6` Flow 與 `att-testcase/v1` Definition，並保留原 workbook 作為 Excel Data Source，且設定：
+
+```yaml
+report:
+  format: xlsx
+  template: sourceWorkbook
+```
+
+### MVP 限制
+
+- 恰好一個 Stage；所有 Case 必須解析到同一個 Template（允許名稱/路徑別名）。
+- 恰好一個 Excel sheet group；多 sheet sidecar 會被阻擋，避免只選第一個 sheet 而靜默遺失 Cases。
+- 不轉換 LOAD、Template Debug、多 Stage，或同一 Definition 內混用不同 Template。
+- Stage selector 超出 `name` 的 YAML overlay、不相容的 Native Case ID、以及 Flow ID 碰撞會被阻擋並給出診斷（不會靜默改名或覆寫）。
+- 目的地碰撞（testdata workbook 檔名、既有 Flow/Definition 路徑、重複 ID、大小寫不敏感路徑別名）會在寫入前拒絕。
+- 轉換後仍保守保留 Template；LOAD/Template Debug consumer 以 out-of-scope 診斷回報，不會刪除。
+- 支援的 Legacy report column key 會保留到 `package.yaml` 的 `defaults.report.columns`；不支援的 key 會標示。
+- 整體成功需要有可轉換項且沒有被阻擋的嘗試；被阻擋的 suite 會分開報告。若仍寫出 output，未遷移資源會以舊式形式留在副本中。
+
 ## 使用隔離的 Package
 
 舊有 payment、FPP 和 `V3_FLOW_EXAMPLE` asset 已集中到 `packages/legacy`。Descriptor、Workbook Case ID、Tool 和本地 dependency 仍放在一起。本地 CLI 請明確選取 Package：
@@ -13,7 +43,7 @@ ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh debug template PAYMENT_INVOKE
 ATT_PACKAGE_ROOT="$PWD/packages/legacy" ./att.sh load ../../examples/legacy/load/closed-minimal.yaml --users 1 --duration 100ms
 ```
 
-選取 `V3_FLOW_EXAMPLE` 的 LOAD 範例會繼續使用該 ID。搬移 Package 不會轉換檔案，也不會改動 Case ID。
+選取 `V3_FLOW_EXAMPLE` 的 LOAD 範例會繼續使用該 ID。搬移 Package 不會轉換檔案，也不會改動 Case ID。寫出 output 前可用 `./att.sh migrate --package legacy --dry-run` 盤點 MVP 可轉換項目。
 
 ## 選擇轉換邊界
 
