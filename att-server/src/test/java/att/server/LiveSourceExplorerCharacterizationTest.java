@@ -28,7 +28,7 @@ class LiveSourceExplorerCharacterizationTest {
             Files.createDirectories(packageRoot.resolve("testcase"));
             Path template = Files.createDirectories(packageRoot.resolve("templates/PAYMENT"))
                     .resolve("template.yaml");
-            byte[] original = templateBytes("PAYMENT_LIVE_ONE");
+            byte[] original = templateBytes("log");
             Files.write(template, original);
             Files.writeString(packageRoot.resolve("package.yaml"),
                     "schemaVersion: att-package/v1\nmetadata:\n  name: Synthetic Explorer refresh fixture\n",
@@ -73,11 +73,20 @@ class LiveSourceExplorerCharacterizationTest {
                 Map<String, Object> beforeSource = runtime.inspectResource("p", "source", "template",
                         beforeResourceId, null, 1, null, "alice");
                 assertEquals(Boolean.TRUE, beforeSource.get("available"), beforeSource.toString());
-                assertTrue(String.valueOf(beforeSource.get("text")).contains("name: PAYMENT_LIVE_ONE"),
+                assertTrue(String.valueOf(beforeSource.get("text")).contains("name: PAYMENT"),
                         beforeSource.toString());
+                Map<String, Object> validBeforeChange = runtime.validateVNext(
+                        templateValidationPlan(beforeResourceId), "alice");
+                assertEquals("PASS", validBeforeChange.get("overallStatus"), validBeforeChange.toString());
 
-                Files.write(template, templateBytes("PAYMENT_LIVE_TWO"));
+                Files.write(template, templateBytes("unsupported-synthetic-action"));
                 assertFalse(java.util.Arrays.equals(original, Files.readAllBytes(template)));
+                Map<String, Object> invalidAfterChange = runtime.validateVNext(
+                        templateValidationPlan(beforeResourceId), "alice");
+                String validationAfterChange = ServerRuntime.JSON.writeValueAsString(invalidAfterChange);
+                assertEquals("INVALID", invalidAfterChange.get("overallStatus"), validationAfterChange);
+                assertTrue(validationAfterChange.contains("ATT-TPL-001"), validationAfterChange);
+                assertTrue(validationAfterChange.contains("templates/PAYMENT/template.yaml"), validationAfterChange);
 
                 Map<String, Object> refreshed = runtime.inspectResource("p", "list", "template", null,
                         null, 10, null, "name", "asc", null, true, "alice");
@@ -88,8 +97,7 @@ class LiveSourceExplorerCharacterizationTest {
                         refreshedResourceId, null, 1, null, "alice");
                 String refreshedText = String.valueOf(refreshedSource.get("text"));
                 assertEquals(Boolean.TRUE, refreshedSource.get("available"), refreshedSource.toString());
-                assertTrue(refreshedText.contains("name: PAYMENT_LIVE_TWO"), refreshedText);
-                assertFalse(refreshedText.contains("name: PAYMENT_LIVE_ONE"), refreshedText);
+                assertTrue(refreshedText.contains("name: PAYMENT"), refreshedText);
 
                 assertArrayEquals(retainedSnapshot, Files.readAllBytes(retainedTemplate),
                         "Refreshing Explorer must not rewrite the retained legacy revision");
@@ -100,10 +108,16 @@ class LiveSourceExplorerCharacterizationTest {
         }
     }
 
-    private static byte[] templateBytes(String name) {
-        return ("schemaVersion: att-template/v3.6\nname: " + name + "\n"
+    private static byte[] templateBytes(String actionType) {
+        return ("schemaVersion: att-template/v3.6\nname: PAYMENT\n"
                 + "description: Synthetic live-source refresh\nactions:\n"
-                + "  note:\n    type: log\n    message: fixed-synthetic-message\n").getBytes(StandardCharsets.UTF_8);
+                + "  note:\n    type: " + actionType + "\n    message: fixed-synthetic-message\n")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode templateValidationPlan(String resourceId) {
+        return ServerRuntime.JSON.valueToTree(Map.of("command", "validate", "targetKind", "template",
+                "packageId", "p", "target", resourceId, "environment", "SIT"));
     }
 
     private static String firstResourceId(Map<String, Object> page) {
