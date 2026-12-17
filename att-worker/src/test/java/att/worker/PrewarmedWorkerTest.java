@@ -57,6 +57,71 @@ class PrewarmedWorkerTest {
         } finally {process.destroyForcibly();}
     }
 
+    @Test void authorizedNativeCaseWritesRuntimeWorkspaceOutsideAcceptedSourceSnapshot() throws Exception {
+        Path root=temp.resolve("native-case-workspace-"+UUID.randomUUID());
+        Path outputRoot=temp.resolve("native-case-output-"+UUID.randomUUID());
+        Path runOutput=outputRoot.resolve("synthetic-normal-case");
+        Files.createDirectories(root.resolve("config"));
+        Files.createDirectories(root.resolve("flows/payments"));
+        Files.createDirectories(root.resolve("testcase/payments"));
+        Files.createDirectories(root.resolve("tools"));
+        Files.write(root.resolve("package.yaml"),("schemaVersion: att-package/v2\nresources:\n"
+                +"  flowRoot: flows\n  testcaseRoot: testcase\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("config/config.yaml"),("schemaVersion: att-config/v2.15\nenvironment: SIT\n"
+                +"outputDirectory: output\ntestcase: {root: testcase}\ntemplates: {root: templates}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("flows/payments/flow.yaml"),("schemaVersion: att-flow/v3.6\nid: payments.offline.v1\n"
+                +"name: Synthetic offline Case\ndescription: Normal workspace output regression.\nactions:\n"
+                +"  generateWorkspace: {type: tool, call: '#{workspaceOutput()}'}\n"
+                +"  recordCase: {type: log, message: synthetic-authorized-case-pass}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("testcase/payments/testcase.yaml"),("schemaVersion: att-testcase/v1\nid: payments.offline\n"
+                +"name: Synthetic offline Case\nflow: payments.offline.v1\ndescription: One authorized synthetic Case.\ninputs: {}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        String javaBin=javaExecutable().toString();
+        String classpath=Arrays.stream(System.getProperty("java.class.path").split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
+                .map(entry->Paths.get(entry).toAbsolutePath().toString())
+                .collect(java.util.stream.Collectors.joining(java.io.File.pathSeparator));
+        Files.write(root.resolve("tools/workspace.yaml"),("schemaVersion: att-tool/v1\nid: workspaceOutput\n"
+                +"name: Synthetic workspace output\ndescription: Creates ordinary runtime artifacts outside source.\n"
+                +"command: ["+quote(javaBin)+", '-cp', "+quote(classpath)+", 'att.worker.WorkspaceOutputFixture', "+quote(runOutput.toString())+"]\n"
+                +"stdoutFormat: text\narguments: {}\n").getBytes(StandardCharsets.UTF_8));
+
+        SourceArchive accepted=sourceArchive(root);
+        Map<String,Object> request=request(root,"run");
+        request.remove("target");
+        request.put("runId","synthetic-normal-case");
+        request.put("outputDirectory",outputRoot.toString());
+        request.put("environment","SIT");
+        request.put("nativeSuiteDefinitionIds",Collections.singletonList("payments.offline"));
+        request.put("nativeSuiteQualifiedCaseIds",Collections.singletonList("payments.offline.default"));
+        request.put("nativeSuiteSourcePaths",Collections.singletonMap("payments.offline","testcase/payments/testcase.yaml"));
+        attachSnapshot(request,accepted);
+        assertFalse(runOutput.startsWith(accepted.packageRoot)||accepted.packageRoot.startsWith(runOutput));
+        assertFalse(runOutput.startsWith(accepted.configRoot)||accepted.configRoot.startsWith(runOutput));
+
+        Process process=startCold(root,accepted);
+        try {
+            String output=assign(process,mapper.writeValueAsString(request));
+            assertEquals(0,process.exitValue(),output+" "+workerError(process));
+            assertEquals(1,countResults(output));
+            assertTrue(output.contains("\"status\":\"PASS\""),output);
+            assertFalse(output.contains("WORKER_SOURCE_SNAPSHOT_CHANGED"),output);
+            for(String generated:Arrays.asList("request.xml","response.json","tool-output.log"))
+                assertTrue(Files.isRegularFile(runOutput.resolve(generated)),"Expected synthetic runtime output: "+generated);
+            try(java.util.stream.Stream<Path> files=Files.walk(outputRoot)) {
+                List<Path> paths=new ArrayList<Path>();files.filter(Files::isRegularFile).forEach(paths::add);
+                assertTrue(paths.stream().anyMatch(path->path.getFileName().toString().startsWith("synthetic-case-")
+                        &&path.getFileName().toString().endsWith(".tmp")),paths.toString());
+                assertTrue(paths.stream().anyMatch(path->"case.log".equals(path.getFileName().toString())),paths.toString());
+                assertTrue(Files.isRegularFile(runOutput.resolve("run.yaml")),paths.toString());
+                assertTrue(Files.isRegularFile(runOutput.resolve("ci/summary.json")),paths.toString());
+            }
+            assertFalse(Files.exists(accepted.packageRoot.resolve("request.xml")));
+            assertFalse(Files.exists(accepted.packageRoot.resolve("response.json")));
+        } finally {process.destroyForcibly();}
+    }
+
     @Test void acceptsLegacyExecutionRevisionAliasDuringWorkerUpgrade() throws Exception {
         Path root=fixture();
         Process process=start(root);
