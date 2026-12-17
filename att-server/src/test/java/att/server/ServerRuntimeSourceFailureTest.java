@@ -106,4 +106,22 @@ class ServerRuntimeSourceFailureTest {
         assertTrue(message.contains("Suppressed:"));
         assertFalse(message.contains("visible-canary"),message);
     }
+
+    @Test void unexpectedJobFailureRetainsCauseChainWithJobAndProcessCorrelation() {
+        IOException cause=new IOException("password=visible-canary");
+        IllegalStateException failure=new IllegalStateException("transport failed",cause);
+        failure.addSuppressed(new IOException("worker stream close failed"));
+
+        String message=ServerRuntime.protectedJobFailureText("req-job-7","J7",1234L,"payments",
+                "worker.transport",failure);
+
+        assertTrue(message.contains("requestId=req-job-7"),message);
+        assertTrue(message.contains("jobId=J7"),message);
+        assertTrue(message.contains("pid=1234"),message);
+        assertTrue(message.contains("packageId=payments"),message);
+        assertTrue(message.contains("stage=worker.transport"),message);
+        assertTrue(message.contains("Caused by:"),message);
+        assertTrue(message.contains("Suppressed:"),message);
+        assertFalse(message.contains("visible-canary"),message);
+    }
 }

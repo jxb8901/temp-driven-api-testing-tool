@@ -21,8 +21,10 @@ final class ExecutionWorkerPool implements AutoCloseable {
         final Path root;
         final long startedNanos,spawnedNanos,readyNanos;
         final Path marker;
+        final ProcessStderrRouter stderrRouter;
         Lease(Idle idle) {
             process=idle.process;fence=idle.fence;root=idle.root;marker=idle.marker;
+            stderrRouter=idle.stderrRouter;
             startedNanos=idle.startedNanos;spawnedNanos=idle.spawnedNanos;readyNanos=idle.readyNanos;
         }
         void transferred() throws Exception { Files.deleteIfExists(marker); }
@@ -33,6 +35,7 @@ final class ExecutionWorkerPool implements AutoCloseable {
         final long startedNanos=System.nanoTime();
         volatile Process process;
         volatile WorkerProcessFence fence;
+        volatile ProcessStderrRouter stderrRouter;
         volatile long spawnedNanos,readyNanos;
         int persistedIdentities;
         boolean retired;
@@ -191,10 +194,10 @@ final class ExecutionWorkerPool implements AutoCloseable {
             if(builder.environment().containsKey(key))bootstrap.put(key,builder.environment().get(key));
         builder.environment().clear();builder.environment().putAll(bootstrap);
         builder.directory(idle.root.toFile());
-        builder.redirectError(ProcessBuilder.Redirect.DISCARD);
         synchronized(this) {
             if(closed){idle.retired=true;return;}
             idle.process=starter.start(builder);idle.spawnedNanos=System.nanoTime();
+            idle.stderrRouter=new ProcessStderrRouter(idle.process.getErrorStream(),idle.packageId,idle.process.pid());
             idle.fence=new WorkerProcessFence(idle.process);starts.incrementAndGet();
             persist(idle);
         }
@@ -335,6 +338,7 @@ final class ExecutionWorkerPool implements AutoCloseable {
         idle.fence.force();
         try {idle.process.getOutputStream().close();idle.process.getInputStream().close();}catch(Exception ignored) { }
         if(!recorded||!idle.fence.stopped())return false;
+        if(idle.stderrRouter!=null)idle.stderrRouter.close();
         try {Files.deleteIfExists(idle.marker);return true;}catch(Exception failed){return false;}
     }
 

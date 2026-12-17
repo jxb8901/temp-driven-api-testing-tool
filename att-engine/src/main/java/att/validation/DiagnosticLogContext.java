@@ -33,6 +33,7 @@ public final class DiagnosticLogContext {
         if (context != null && value != null && value.matches("[a-fA-F0-9]{64}")) context.sourceRevision = value;
     }
 
+    public static String requestId() { Context value = CURRENT.get(); return value == null ? null : value.requestId; }
     public static String packageId() { Context value = CURRENT.get(); return value == null ? null : value.packageId; }
     public static String environment() { Context value = CURRENT.get(); return value == null ? null : value.environment; }
     public static String sourceRole() { Context value = CURRENT.get(); return value == null ? "unknown" : value.sourceRole; }

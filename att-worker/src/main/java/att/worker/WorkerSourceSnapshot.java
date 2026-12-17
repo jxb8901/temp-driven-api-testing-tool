@@ -501,9 +501,15 @@ final class WorkerSourceSnapshot implements AutoCloseable {
 
     static final class SourceChangedException extends IOException {
         SourceChangedException() { super("The accepted source snapshot changed during Worker execution"); }
+        SourceChangedException(Throwable cause) {
+            super("The accepted source snapshot changed during Worker execution", cause);
+        }
     }
 
     private static SourceChangedException sourceChanged() { return new SourceChangedException(); }
+    static SourceChangedException sourceChanged(Throwable original) {
+        return new SourceChangedException(original);
+    }
 
     boolean changedDuringExecution() { return changedDuringExecution; }
     String sourceRole() { return jobOwned ? "JOB" : "MATERIALIZED"; }

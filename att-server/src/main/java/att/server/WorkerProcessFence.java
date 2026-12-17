@@ -15,6 +15,10 @@ final class WorkerProcessFence {
     private final Process root;
     private final Map<Long, Identity> observed = new LinkedHashMap<>();
     private volatile boolean incomplete;
+    private volatile String incompleteReason;
+    private volatile Throwable incompleteCause;
+    private final java.util.concurrent.atomic.AtomicBoolean failureReported =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     private record Identity(ProcessHandle handle, Instant start) {
         boolean alive() {
@@ -50,7 +54,7 @@ final class WorkerProcessFence {
                 }
             }
         } catch (RuntimeException unavailable) {
-            incomplete = true;
+            markIncomplete("process-enumeration", unavailable);
         }
     }
 
@@ -63,7 +67,11 @@ final class WorkerProcessFence {
             if (start != null && !start.equals(previous.start)) observed.put(handle.pid(), new Identity(handle, start));
             return;
         }
-        if (observed.size() >= MAX_PROCESSES) { incomplete = true; return; }
+        if (observed.size() >= MAX_PROCESSES) {
+            markIncomplete("process-limit", new IllegalStateException(
+                    "Worker process evidence exceeded the " + MAX_PROCESSES + " process limit"));
+            return;
+        }
         observed.put(handle.pid(), new Identity(handle, start));
     }
 
@@ -85,7 +93,7 @@ final class WorkerProcessFence {
 
     synchronized boolean observedStopped() {
         try {return !root.isAlive() && observed.values().stream().noneMatch(Identity::alive);}
-        catch(RuntimeException unavailable){incomplete=true;return false;}
+        catch(RuntimeException unavailable){markIncomplete("process-state",unavailable);return false;}
     }
 
     boolean verified() { return !incomplete; }
@@ -94,7 +102,21 @@ final class WorkerProcessFence {
         return observed.values().stream().map(identity -> new ProcessIdentity(identity.handle.pid(), identity.start)).toList();
     }
 
-    void unverified() { incomplete = true; }
+    void unverified() { markIncomplete("unknown", null); }
+
+    void unverified(Throwable cause) { markIncomplete("process-evidence-persist", cause); }
+
+    String incompleteReason() { return incompleteReason; }
+
+    Throwable incompleteCause() { return incompleteCause; }
+
+    boolean claimFailureReport() { return failureReported.compareAndSet(false, true); }
+
+    private void markIncomplete(String reason, Throwable cause) {
+        incomplete = true;
+        if (incompleteReason == null) incompleteReason = reason;
+        if (incompleteCause == null && cause != null) incompleteCause = cause;
+    }
 
     void stop(long gracefulMillis) throws InterruptedException {
         observe();
@@ -116,10 +138,10 @@ final class WorkerProcessFence {
         for (Identity target : targets) {
             if ((target.handle.pid() == root.pid() && root.isAlive()) || !target.alive() || !target.canSignal()) continue;
             try { if (force) target.handle.destroyForcibly(); else target.handle.destroy(); }
-            catch (RuntimeException unavailable) { incomplete = true; }
+            catch (RuntimeException unavailable) { markIncomplete("process-signal", unavailable); }
         }
         try { if (root.isAlive()) { if (force) root.destroyForcibly(); else root.destroy(); } }
-        catch (RuntimeException unavailable) { incomplete = true; }
+        catch (RuntimeException unavailable) { markIncomplete("root-signal", unavailable); }
     }
 
     private boolean await(long millis) throws InterruptedException {

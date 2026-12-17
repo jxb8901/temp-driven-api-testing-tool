@@ -34,6 +34,14 @@ Server 接受的 Job 亦會以完整一組內部欄位傳入 `sourceSnapshotArch
 
 Server 會以有界記憶體獨立讀取超限 frame，並以 UTF-8 `sizeBytes`、`limitBytes` 及 allowlisted `eventType`（或 `UNKNOWN`）記錄 `ATT-SERVER-WORKER-EVENT-TOO-LARGE`，不會在診斷內保留 payload。之後到達的有效 result 仍可完成 Job。若 Worker 未送出 result 就退出，該 protocol 診斷會優先於巢狀的 `ATT-SERVER-WORKER-EXITED`，並與終端 Job 一起保存。Inspection daemon response 使用獨立的 aggregate response cap；超限時會 fail，而不會回傳被截斷的 discovery data。
 
+## 受保護的 process 診斷
+
+Worker protocol 只使用 stdout 傳送 JSON Lines。Worker 會把一般 Java `System.out` 文字改寫成有界、附帶關聯欄位的 stderr lines，避免 library 輸出污染 protocol frame。Server 對執行中的 process 只設一個 stderr reader，並把完成 sanitization 的記錄寫到私有 Job 目錄 `data/jobs/<jobId>/logs/worker-<pid>.<index>.log`。現有 Job 儲存量度及 retention lifecycle 會計入此目錄。Public Job event、result、SSE、artifact index 及下載不會公開原始 process stderr。
+
+每個 execution log 上限為 **每個 Job 10 MiB × 3 個檔案**；每行最多 **16 KiB**，非同步 queue 最多 **64 行**。Queue 飽和、超長行及輪替會留下明確截斷提示，前提是 sink 仍可寫。寫入前會執行 secret 和 host path 保護；POSIX 檔案及目錄設為 owner-only，其他平台沿用既有 private Job ACL。Log sink 失敗不會阻塞 stderr reader 或改變 Job 結果；Server 會記錄有界失敗 metadata，但受影響的記錄可能無法保存。Prewarm 啟動輸出保留在 64 KiB ring 中，發佈時不指派給 Job；one-shot handoff 後的輸出才帶有該 Job 關聯資訊。Inspector stderr 只排水一次，並以 request、PID、Package 及 Environment 欄位記錄有界 request-window tail。
+
+正常 process 和儲存可用時，Server 和 Worker 的意外錯誤會透過受保護診斷保留 exception type、stack、巢狀 cause 及 suppressed failures。預期的 validation rejection 和一般 cancellation 仍使用分類後的 public summary。JVM 致命終止、作業系統 kill、斷電或 Job volume 已滿／不可寫，都可能令完整診斷 tail 無法保存；截斷及 sink failure 記錄屬 best effort，並非 crash-proof log 保證。沒有新增 public log API 或下載 endpoint。
+
 ## Process 與輸出邊界
 
 使用 `java -cp 'lib/*' att.worker.WorkerMain` 執行 packaged Worker。終止該 process 即取消該 Job 邊界。Engine resource 依正常 cleanup 路徑釋放；command-backed Tool process 則盡力清理。Java 8 Windows 上停止 Worker 不保證一併停止外部 Tool 的所有 descendants。Worker contract 不會只為保證 descendants cleanup 而加入強制 native dependency；Server 可另行採用自己的 process supervision 和 escalation policy。Package-authored file 由呼叫者負責，僅可位於 `packageRoot` 以下或明確指定的 output location。

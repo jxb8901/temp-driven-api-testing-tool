@@ -41,6 +41,52 @@ class WorkerMainTest {
     @TempDir Path temp;
     private final ObjectMapper mapper=new ObjectMapper();
 
+    @Test void ordinaryWorkerStdoutIsCorrelatedToStderrWithoutTouchingProtocolOutput() throws Exception {
+        java.io.ByteArrayOutputStream protocolBytes=new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream stderrBytes=new java.io.ByteArrayOutputStream();
+        java.io.PrintStream protocol=new java.io.PrintStream(protocolBytes,true,StandardCharsets.UTF_8.name());
+        java.io.PrintStream stderr=new java.io.PrintStream(stderrBytes,true,StandardCharsets.UTF_8.name());
+        java.lang.reflect.Constructor<WorkerMain> constructor=WorkerMain.class.getDeclaredConstructor(java.io.PrintStream.class);
+        constructor.setAccessible(true);
+        WorkerMain worker=constructor.newInstance(protocol);
+        java.lang.reflect.Field job=WorkerMain.class.getDeclaredField("jobId");job.setAccessible(true);job.set(worker,"J0123456789ABCDEF");
+        java.lang.reflect.Method redirect=WorkerMain.class.getDeclaredMethod("correlatedStderrView",java.io.PrintStream.class);
+        redirect.setAccessible(true);
+        java.io.PrintStream view=(java.io.PrintStream)redirect.invoke(worker,stderr);
+
+        try(att.validation.DiagnosticLogContext.Scope ignored=att.validation.DiagnosticLogContext.bind(
+                "REQ-SYNTHETIC","PKG-SYNTHETIC","SIT","PACKAGE","revision",null)) {
+            view.println("ordinary synthetic Worker output");
+            char[] oversized=new char[20000];
+            java.util.Arrays.fill(oversized,'x');
+            view.write(new String(oversized).getBytes(StandardCharsets.UTF_8));
+            view.write('\n');
+            view.flush();
+        }
+
+        String diagnostic=new String(stderrBytes.toByteArray(),StandardCharsets.UTF_8);
+        assertTrue(diagnostic.contains("requestId=REQ-SYNTHETIC"),diagnostic);
+        assertTrue(diagnostic.contains("jobId=J0123456789ABCDEF"),diagnostic);
+        assertTrue(diagnostic.contains("packageId=PKG-SYNTHETIC environment=SIT"),diagnostic);
+        assertTrue(diagnostic.contains("stage=worker.stdout-redirect"),diagnostic);
+        assertTrue(diagnostic.contains("ordinary synthetic Worker output"),diagnostic);
+        assertTrue(diagnostic.contains("worker output line truncated at 16384 bytes"),diagnostic);
+        assertTrue(diagnostic.length()<1000,"Long Worker output is replaced by one bounded marker");
+        assertEquals(0,protocolBytes.size(),"Ordinary output must not corrupt JSON protocol stdout");
+    }
+
+    @Test void sourceMutationClassificationPreservesPrimaryCauseAndSuppressedCleanupFailure() {
+        java.io.IOException cleanup=new java.io.IOException("capture cleanup failed");
+        IllegalStateException primary=new IllegalStateException("execution failed");
+        primary.addSuppressed(cleanup);
+
+        WorkerSourceSnapshot.SourceChangedException classified=WorkerSourceSnapshot.sourceChanged(primary);
+
+        assertSame(primary,classified.getCause());
+        assertSame(cleanup,classified.getCause().getSuppressed()[0]);
+        assertEquals("The accepted source snapshot changed during Worker execution",classified.getMessage());
+    }
+
     @Test void retiredAuthoringSourceWorkerRequestCannotReturnRawPackageBytes() throws Exception {
         String sourceCanary="retired-authoring-source-canary";
         Path root=temp.resolve("retired-authoring-worker");

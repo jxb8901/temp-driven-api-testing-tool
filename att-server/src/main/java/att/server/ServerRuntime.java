@@ -1690,18 +1690,31 @@ final class ServerRuntime implements AutoCloseable {
     Process startWorkerProcess(ProcessBuilder builder) throws java.io.IOException {
         return withPlatformContextClassLoader(()->processLauncher.start(builder));
     }
-    private void startStderrDrainer(Process process,String name) {
+    private void startStderrDrainer(Process process,String name,BoundedProtectedProcessLog protectedLog,
+                                    Job job) {
         Thread thread=new Thread(()->{
             try(var input=process.getErrorStream()){
                 byte[] buffer=new byte[8192];int count;
-                while((count=input.read(buffer))>=0) { }
+                while((count=input.read(buffer))>=0) {
+                    if(protectedLog!=null)protectedLog.append(buffer,0,count);
+                }
             }
-            catch(Exception ignored){}
+            catch(Exception failure){
+                if(!closing)logJobFailure(job,"worker.stderr-drain",failure);
+            }
             finally {
+                if(protectedLog!=null) {
+                    protectedLog.close();
+                    if(protectedLog.failure()!=null&&!closing)
+                        logJobFailure(job,"worker.stderr-sink",protectedLog.failure());
+                }
                 stderrDrainers.remove(Thread.currentThread());
             }
         },name);
         thread.setDaemon(true);stderrDrainers.put(thread,process);thread.start();
+    }
+    private static String safeCorrelation(String value) {
+        return value!=null&&value.matches("[A-Za-z0-9._-]{1,128}")?value:"unavailable";
     }
     private void execute(Job job,Path jobPath,AdmissionLease lease) {
         job.workerStartedNanos=System.nanoTime();
@@ -1789,7 +1802,22 @@ final class ServerRuntime implements AutoCloseable {
                     if(warm!=null)warm.transferred();
                 }
             } finally {admissionLifecycle.readLock().unlock();}
-            startStderrDrainer(process,"att-server-worker-stderr");
+            BoundedProtectedProcessLog protectedLog=null;
+            try {
+                Path packageRoot=null;
+                try { packageRoot=diagnosticPackageRoot(job); } catch(Exception unavailable) { /* redact host paths without Package context */ }
+                String metadata="requestId="+safeCorrelation(job.request==null?null:job.request.requestId)
+                        +" jobId="+safeCorrelation(job.id)+" pid="+job.workerPid
+                        +" packageId="+safeCorrelation(job.packageId)
+                        +" environment="+safeCorrelation(job.request==null?null:job.request.environment)+" component=worker";
+                protectedLog=BoundedProtectedProcessLog.open(jobPath,"worker-"+job.workerPid,metadata,packageRoot);
+            } catch(Exception unavailable) {
+                logJobFailure(job,"worker.stderr-sink.open",unavailable);
+            }
+            if(warm!=null&&warm.stderrRouter!=null)
+                warm.stderrRouter.assignToJob(protectedLog,job.request==null?null:job.request.requestId,job.id,
+                        job.request==null?null:job.request.environment);
+            else startStderrDrainer(process,"att-server-worker-stderr",protectedLog,job);
             workerInput.write(managedDispatch?workerRequestBytesManaged(job.request):workerRequestBytes(job.request,warm!=null));workerInput.write('\n');workerInput.flush();
             if(!"load".equals(job.command))workerInput.close();
             else synchronized(job) {job.workerControlStream=workerInput;}
@@ -1830,7 +1858,7 @@ final class ServerRuntime implements AutoCloseable {
               if(job.cancelRequested)finishCancelled(job);
               else finishQuietly(job,"CANCELLED",143,"ATT-SERVER-CANCELLED","Worker was cancelled");
           }}
-          catch(Exception e){stopWorkerTree(job);if(!job.terminal()){
+          catch(Exception e){if(!job.cancelRequested)logJobFailure(job,"worker.transport",e);stopWorkerTree(job);if(!job.terminal()){
               // Forced-stop IOException after cancel must match clean EOF cancel event order (no ATT-SERVER-CANCELLED).
               if(job.cancelRequested)finishCancelled(job);
               else finishQuietly(job,"ERROR",3,"ATT-SERVER-WORKER-FAILED",safeMessage(e));
@@ -1838,10 +1866,17 @@ final class ServerRuntime implements AutoCloseable {
         finally {
             stopWorkerTree(job);
             OutputStream workerInput=job.workerControlStream;job.workerControlStream=null;
-            if(workerInput!=null)try{workerInput.close();}catch(Exception ignored){}
-            if(warm!=null&&job.processFence!=null&&job.processFence.stopped())try{warm.transferred();}catch(Exception ignored) { }
+            if(workerInput!=null)try{workerInput.close();}
+            catch(Exception cleanupFailure){logJobFailure(job,"worker.control-stream.close",cleanupFailure);}
+            if(warm!=null&&job.processFence!=null&&job.processFence.stopped())try{warm.transferred();}
+            catch(Exception cleanupFailure){logJobFailure(job,"worker.prewarm-marker.cleanup",cleanupFailure);}
             boolean stopped=job.processFence==null ? job.process==null||!job.process.isAlive() : job.processFence.stopped();
-            if(stopped&&job.process!=null){if(job.workerTerminatedNanos==0)job.workerTerminatedNanos=System.nanoTime();job.process=null;if(!closing)try{store.update(job);}catch(Exception ignored){}}
+            if(stopped&&job.process!=null){
+                if(job.workerTerminatedNanos==0)job.workerTerminatedNanos=System.nanoTime();
+                job.process=null;
+                if(!closing)try{store.update(job);}
+                catch(Exception persistenceFailure){logJobFailure(job,"worker.termination.persist",persistenceFailure);}
+            }
             tasks.remove(job.id);completed.incrementAndGet();
             // A terminal RESULT is not the execution cleanup fence. Publish only
             // after cleanup and admission release, never while this Job is active.
@@ -1975,7 +2010,8 @@ final class ServerRuntime implements AutoCloseable {
         }
         if(job.workerTerminatedNanos==0)job.workerTerminatedNanos=System.nanoTime();
         job.process=null;
-        if(!closing)try{store.update(job);}catch(Exception ignored){}
+        if(!closing)try{store.update(job);}
+        catch(Exception persistenceFailure){logJobFailure(job,"worker.termination.persist",persistenceFailure);}
         leases.remove(job.id,lease);lease.release();
         if(job.terminal()){jobs.remove(job.id,job);scheduleArtifactArchive(job.id);}
         return true;
@@ -2057,8 +2093,28 @@ final class ServerRuntime implements AutoCloseable {
         finally {if(!closing)rememberWorkerProcesses(job,fence);}
     }
     private void rememberWorkerProcesses(Job job,WorkerProcessFence fence) {
-        try {store.rememberWorkerProcesses(job.id,fence.identities());if(!fence.verified())store.quarantineWorker(job.id);}
-        catch(Exception unavailable){fence.unverified();}
+        try {store.rememberWorkerProcesses(job.id,fence.identities());}
+        catch(Exception unavailable) {
+            fence.unverified(unavailable);
+            if(fence.claimFailureReport())logJobFailure(job,"worker.process-fence.persist",unavailable);
+            try {store.quarantineWorker(job.id);}
+            catch(Exception quarantineFailure) {
+                logJobFailure(job,"worker.process-fence.quarantine",quarantineFailure);
+            }
+            return;
+        }
+        if(!fence.verified()) {
+            if(fence.claimFailureReport()) {
+                Throwable cause=fence.incompleteCause();
+                if(cause!=null)logJobFailure(job,"worker.process-fence."+fence.incompleteReason(),cause);
+                else java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                        "ATT protected process evidence requestId="+safeCorrelation(job.request==null?null:job.request.requestId)
+                                +" jobId="+safeCorrelation(job.id)+" pid="+job.workerPid
+                                +" component=worker stage=worker.process-fence reason="+fence.incompleteReason());
+            }
+            try {store.quarantineWorker(job.id);}
+            catch(Exception quarantineFailure){logJobFailure(job,"worker.process-fence.quarantine",quarantineFailure);}
+        }
     }
     void handleWorkerEvent(Job job,String line) throws Exception {
         JsonNode event=JSON.readTree(line);if(event==null||!event.isObject())return;
@@ -2066,7 +2122,7 @@ final class ServerRuntime implements AutoCloseable {
         if("PROTECTED_DIAGNOSTIC".equals(type)) {
             String stage=event.path("stage").asText("validation.unknown");
             String details=event.path("details").asText("");
-            if(!details.isBlank())logProtectedWorkerFailure(job.request==null?null:job.request.requestId,stage,details);
+            if(!details.isBlank())logProtectedWorkerFailure(job,stage,details);
             return;
         }
         Map<String,Object> data=JSON.convertValue(event,Map.class);data.remove("type");data.remove("jobId");Map<String,Object> safe=att.server.api.internal.DiagnosticSanitizer.sanitize(data);
@@ -2082,7 +2138,7 @@ final class ServerRuntime implements AutoCloseable {
             case "LOG"->append(job,"log",safe);case "DIAGNOSTIC"->{
                 Object protectedCause=data.get("protectedCause");
                 if(protectedCause instanceof String&&!((String)protectedCause).isBlank())
-                    logProtectedWorkerFailure(job.request.requestId,"worker.execution",(String)protectedCause);
+                    logProtectedWorkerFailure(job,"worker.execution",(String)protectedCause);
                 safe.remove("protectedCause");
                 String eventDiagnostic=JSON.writeValueAsString(safe);
                 if(hasClassifiedCause(eventDiagnostic)) {
@@ -7651,9 +7707,6 @@ final class ServerRuntime implements AutoCloseable {
             throw new InspectionLimitException(safeResourceLimitDiagnostics(envelope.get("diagnostics")));
         if(workerError!=null) {
             if("source-operation".equals(request.inspectionAction)) {
-                Object protectedCause=envelope.get("protectedCause");
-                if(protectedCause instanceof String&&!((String)protectedCause).isBlank())
-                    logProtectedWorkerFailure(request.requestId,"source-closure.worker",(String)protectedCause);
                 Object raw=envelope.get("diagnostics");
                 List<Map<String,Object>> diagnostics=raw instanceof List
                         ?safeInspectionDiagnostics((List<?>)raw,root):List.of();
@@ -8173,19 +8226,24 @@ final class ServerRuntime implements AutoCloseable {
         }
         private volatile Map<String,Object> metrics=Collections.emptyMap();
         private volatile Process process;
+        private volatile ProcessStderrRouter stderrRouter;
         private volatile InspectionProtocolReader reader;
         private volatile OutputStream writer;
+        private volatile WorkerRequest diagnosticRequest;
 
         private record WarmupStateKey(ServerConfig.WarmupKey key,String registryRevision) { }
 
         Map<String,Object> request(Path root,WorkerRequest request) throws Exception {
             request.expectedSchemaRegistryDigest=workerSchemaRegistryDigest;
+            diagnosticRequest=request;
             ensureStarted(root,Boolean.TRUE.equals(request.inspectionSharedConfiguration),request);
             java.util.concurrent.atomic.AtomicBoolean timedOut=new java.util.concurrent.atomic.AtomicBoolean();
             ScheduledFuture<?> watchdog=inspectionWatchdogs.schedule(()->{
                 timedOut.set(true);
                 kill();
             },config.inspection.timeoutMs,TimeUnit.MILLISECONDS);
+            ProcessStderrRouter activeStderr=stderrRouter;
+            if(activeStderr!=null)activeStderr.beginInspectorRequest(request);
             try {
                 writer.write(workerRequestBytes(request));
                 writer.write('\n');
@@ -8209,7 +8267,8 @@ final class ServerRuntime implements AutoCloseable {
                     if("PROTECTED_DIAGNOSTIC".equalsIgnoreCase(kind)) {
                         String details=event.path("details").asText("");
                         String stage=event.path("stage").asText("validation.unknown");
-                        if(!details.isBlank())logProtectedWorkerFailure(request.requestId,stage,details);
+                        if(!details.isBlank())logProtectedInspectorFailure(request,
+                                process==null?null:process.pid(),stage,details);
                         continue;
                     }
                     if("DIAGNOSTIC".equalsIgnoreCase(kind)) {
@@ -8235,8 +8294,11 @@ final class ServerRuntime implements AutoCloseable {
                     response.put("errorCode",errorCode);
                     if(workerDiagnostic!=null) {
                         Object protectedCause=workerDiagnostic.get("protectedCause");
-                        if("source-operation".equals(request.inspectionAction)&&protectedCause instanceof String)
-                            response.put("protectedCause",protectedCause);
+                        if(protectedCause instanceof String&&!((String)protectedCause).isBlank())
+                            logProtectedInspectorFailure(request,process==null?null:process.pid(),
+                                    workerDiagnostic.get("stage") instanceof String
+                                            ?(String)workerDiagnostic.get("stage"):"inspection.worker",
+                                    (String)protectedCause);
                         Map<String,Object> diagnostic=new LinkedHashMap<>();
                         for(String key:List.of("code","summary","detail","field","file","suggestion","resourceId","sourceFile","packageId",
                                 "limitName","scope","outcome","stage","remediationHint","artifactRef")) {
@@ -8259,11 +8321,19 @@ final class ServerRuntime implements AutoCloseable {
                 response.put("inspection",JSON.convertValue(inspection,Map.class));
                 return response;
             } catch(Exception error) {
+                Long failedPid=process==null?null:process.pid();
+                if(!timedOut.get()&&!expectedInspectorFailure(error)) {
+                    java.io.StringWriter trace=new java.io.StringWriter();
+                    error.printStackTrace(new java.io.PrintWriter(trace));
+                    logProtectedInspectorFailure(request,failedPid,"inspector.transport",trace.toString());
+                }
                 discard();
                 if(timedOut.get())throw new InspectionTimeoutException();
                 throw error;
             } finally {
                 watchdog.cancel(false);
+                ProcessStderrRouter stderr=stderrRouter;
+                if(stderr!=null)stderr.flushInspectorTail(request);
             }
         }
 
@@ -8288,11 +8358,11 @@ final class ServerRuntime implements AutoCloseable {
             Process started=startWorkerProcess(builder);
             inspectionMetrics.record(STARTUP,System.nanoTime()-startupStarted);
             process=started;
+            stderrRouter=ProcessStderrRouter.inspector(started.getErrorStream(),started.pid());
             inspectionProcesses.put(started,Boolean.TRUE);
             writer=started.getOutputStream();
             reader=new InspectionProtocolReader(new InputStreamReader(started.getInputStream(),StandardCharsets.UTF_8));
             if(closing){discard();throw new InterruptedException("Server is shutting down");}
-            startStderrDrainer(started,"att-server-inspector-stderr");
         }
 
         private void kill() {
@@ -8302,6 +8372,7 @@ final class ServerRuntime implements AutoCloseable {
 
         private void discard() {
             Process current=process;
+            Long currentPid=current==null?null:current.pid();
             process=null;
             metrics=Collections.emptyMap();
             synchronized(retained){retained.clear();}
@@ -8309,12 +8380,26 @@ final class ServerRuntime implements AutoCloseable {
             if(!warming){warmAttempts.clear();warmRetryAt=0;}
             InspectionProtocolReader input=reader;reader=null;
             OutputStream output=writer;writer=null;
+            ProcessStderrRouter stderr=stderrRouter;stderrRouter=null;
             if(current!=null) {
                 if(current.isAlive())current.destroyForcibly();
                 inspectionProcesses.remove(current);
             }
-            try { if(input!=null)input.close(); } catch(Exception ignored) { }
-            try { if(output!=null)output.close(); } catch(Exception ignored) { }
+            if(stderr!=null)stderr.close();
+            try { if(input!=null)input.close(); }
+            catch(Exception closeFailure) {
+                logInspectorCleanupFailure(diagnosticRequest,currentPid,"inspector.protocol-input.close",closeFailure);
+            }
+            try { if(output!=null)output.close(); }
+            catch(Exception closeFailure) {
+                logInspectorCleanupFailure(diagnosticRequest,currentPid,"inspector.protocol-output.close",closeFailure);
+            }
+        }
+
+        private void logInspectorCleanupFailure(WorkerRequest request,Long pid,String stage,Exception failure) {
+            java.io.StringWriter trace=new java.io.StringWriter();
+            failure.printStackTrace(new java.io.PrintWriter(trace));
+            logProtectedInspectorFailure(request,pid,stage,trace.toString());
         }
 
         @Override public void close() {
@@ -9891,8 +9976,23 @@ final class ServerRuntime implements AutoCloseable {
         }
     }
     /** Requested cancel terminal state without a synthetic ATT-SERVER-CANCELLED diagnostic event. */
-    private void finishCancelled(Job j){try{finish(j,"CANCELLED",143);}catch(Exception ignored){j.status="CANCELLED";j.exitCode=143;j.finishedAt=Instant.now();}}
-    private void finishQuietly(Job j,String status,int code,String diagnostic,String message){try{j.diagnosticJson=JSON.writeValueAsString(Map.of("code",diagnostic,"summary",message));append(j,"diagnostic",JSON.readValue(j.diagnosticJson,Map.class));finish(j,status,code);}catch(Exception ignored){j.status=status;j.exitCode=code;j.finishedAt=Instant.now();}}
+    private void finishCancelled(Job j){
+        try{finish(j,"CANCELLED",143);}
+        catch(Exception finalizationFailure){
+            logJobFailure(j,"job.cancel-finalization",finalizationFailure);
+            j.status="CANCELLED";j.exitCode=143;j.finishedAt=Instant.now();
+        }
+    }
+    private void finishQuietly(Job j,String status,int code,String diagnostic,String message){
+        try{
+            j.diagnosticJson=JSON.writeValueAsString(Map.of("code",diagnostic,"summary",message));
+            append(j,"diagnostic",JSON.readValue(j.diagnosticJson,Map.class));
+            finish(j,status,code);
+        } catch(Exception finalizationFailure){
+            logJobFailure(j,"job.finalization",finalizationFailure);
+            j.status=status;j.exitCode=code;j.finishedAt=Instant.now();
+        }
+    }
     private Map<String,Object> append(Job j,String type,Map<String,?> data) throws Exception {
         return recordAppendedEvent(j,type,j.events.append(type,prepareEventPayload(j,type,data)));
     }
@@ -9977,6 +10077,18 @@ final class ServerRuntime implements AutoCloseable {
             if(!root.isAbsolute())throw new IllegalArgumentException("Accepted Package root is unavailable");
             return root.normalize();
         } catch(Exception invalid) { throw new IllegalArgumentException("Accepted Package root is unavailable"); }
+    }
+    private Path diagnosticPackageRoot(Job job) {
+        if(job!=null&&job.request!=null
+                &&WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion)
+                &&job.request.sourceSnapshotDirectory!=null) {
+            try {
+                Path root=Paths.get(job.request.sourceSnapshotDirectory).toAbsolutePath().normalize().resolve("package");
+                if(!Files.isSymbolicLink(root)&&Files.isDirectory(root,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        &&root.toRealPath().equals(root))return root;
+            } catch(Exception unavailable) { /* Use the accepted registered root as a fallback. */ }
+        }
+        return acceptedPackageRoot(job);
     }
     private static void validateAcceptedPackageRoot(Path root) throws Exception {
         if(Files.isSymbolicLink(root)||!Files.isDirectory(root,java.nio.file.LinkOption.NOFOLLOW_LINKS)
@@ -11439,18 +11551,103 @@ final class ServerRuntime implements AutoCloseable {
                 "The approved source snapshot could not be captured or restored during admission. Revalidate the selected Package sources and retry.",failure);
     }
 
+    private void logJobFailure(Job job,String stage,Throwable failure) {
+        if(job==null||failure==null)return;
+        String message=protectedJobFailureText(job.request==null?null:job.request.requestId,job.id,
+                job.workerPid,job.packageId,stage,failure);
+        try {
+            message=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(message,diagnosticPackageRoot(job));
+        } catch(Exception unavailable) {
+            message=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(message);
+        }
+        message=att.server.api.internal.DiagnosticSanitizer.redactText(message);
+        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(message);
+    }
+
+    static String protectedJobFailureText(String requestId,String jobId,Long pid,String packageId,
+                                          String stage,Throwable failure) {
+        String request=requestId!=null&&requestId.matches("[A-Za-z0-9._-]{1,100}")?requestId:"unavailable";
+        String job=jobId!=null&&jobId.matches("[A-Za-z0-9._-]{1,100}")?jobId:"unavailable";
+        String pkg=packageId!=null&&packageId.matches("[A-Za-z0-9._-]{1,128}")?packageId:"unavailable";
+        String phase=stage!=null&&stage.matches("[A-Za-z0-9_.-]{1,100}")?stage:"unknown";
+        java.io.StringWriter buffer=new java.io.StringWriter();
+        failure.printStackTrace(new java.io.PrintWriter(buffer));
+        String trace=att.server.api.internal.DiagnosticSanitizer.redactText(
+                att.security.SecretProtection.text(buffer.toString())).replace("\r\n","\n").replace('\r','\n');
+        if(trace.length()>16000)trace=trace.substring(0,16000)+"\n... stack trace truncated ...";
+        return "ATT protected failure requestId="+request+" jobId="+job+" pid="
+                +(pid==null?"unavailable":pid)+" packageId="+pkg+" stage="+phase+"\nstackTrace:\n"+trace;
+    }
+
     private static void logProtectedWorkerFailure(String requestId,String stage,String trace) {
+        logProtectedWorkerFailure(requestId,null,stage,trace);
+    }
+
+    private static void logProtectedWorkerFailure(String requestId,String jobId,String stage,String trace) {
         java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
-                protectedWorkerFailureText(requestId,stage,trace));
+                protectedWorkerFailureText(requestId,stage,trace,jobId));
+    }
+
+    private void logProtectedWorkerFailure(Job job,String stage,String trace) {
+        if(job==null)return;
+        String requestId=job.request==null?null:job.request.requestId;
+        String environment=job.request==null?null:job.request.environment;
+        String message=protectedWorkerFailureText(requestId,stage,trace,job.id);
+        String correlation=" pid="+(job.workerPid==null?"unavailable":job.workerPid)
+                +" packageId="+safeCorrelation(job.packageId)
+                +" environment="+safeCorrelation(environment);
+        message=message.replace(" stage=",correlation+" stage=");
+        try { message=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
+                message,diagnosticPackageRoot(job)); }
+        catch(Exception unavailable) { message=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(message); }
+        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(message);
+    }
+
+    private static void logProtectedInspectorFailure(WorkerRequest request,Long pid,String stage,String trace) {
+        String requestId=request==null?null:request.requestId;
+        String packageId=request==null?null:request.registeredPackageId;
+        String environment=request==null?null:request.environment;
+        String correlation=requestId!=null&&requestId.matches("[A-Za-z0-9._-]{1,100}")?requestId:"unavailable";
+        String pkg=packageId!=null&&packageId.matches("[A-Za-z0-9._-]{1,128}")?packageId:"unavailable";
+        String env=environment!=null&&environment.matches("[A-Za-z0-9._-]{1,128}")?environment:"unavailable";
+        String phase=stage!=null&&stage.matches("[A-Za-z0-9_.-]{1,100}")?stage:"inspection.unknown";
+        String protectedTrace=att.security.SecretProtection.text(
+                att.server.api.internal.DiagnosticSanitizer.redactText(trace==null?"":trace));
+        protectedTrace=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
+                att.server.api.internal.DiagnosticSanitizer.redactText(protectedTrace));
+        protectedTrace=protectedTrace.replace("\r\n","\n").replace('\r','\n');
+        if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... inspector trace truncated ...";
+        java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning(
+                "ATT protected failure requestId="+correlation+" jobId=unavailable pid="
+                        +(pid==null?"unavailable":pid)+" packageId="+pkg+" environment="+env
+                        +" component=inspector stage="+phase+"\nworkerStackTrace:\n"+protectedTrace);
+    }
+
+    private static boolean expectedInspectorFailure(Throwable failure) {
+        return failure instanceof IllegalArgumentException
+                ||failure instanceof InspectionTimeoutException
+                ||failure instanceof InspectionCapacityException
+                ||failure instanceof InspectionResponseTooLargeException
+                ||failure instanceof InspectionConfigurationException
+                ||failure instanceof InspectionLimitException
+                ||failure instanceof InspectionValidationException
+                ||failure instanceof NotFoundException
+                ||failure instanceof StaleCursorException
+                ||failure instanceof java.util.concurrent.CancellationException;
     }
 
     static String protectedWorkerFailureText(String requestId,String stage,String trace) {
+        return protectedWorkerFailureText(requestId,stage,trace,null);
+    }
+
+    static String protectedWorkerFailureText(String requestId,String stage,String trace,String jobId) {
         String correlation=requestId!=null&&requestId.matches("[A-Za-z0-9._-]{1,100}")?requestId:"unavailable";
         String phase=stage!=null&&stage.matches("[A-Za-z0-9_.-]{1,100}")?stage:"unknown";
         String protectedTrace=att.security.SecretProtection.text(trace==null?"":trace);
         protectedTrace=protectedTrace.replace("\r\n","\n").replace('\r','\n');
         if(protectedTrace.length()>12000)protectedTrace=protectedTrace.substring(0,12000)+"\n... worker trace truncated ...";
-        return "ATT protected failure requestId="+correlation+" stage="+phase+"\nworkerStackTrace:\n"+protectedTrace;
+        String job=jobId!=null&&jobId.matches("[A-Za-z0-9._-]{1,100}")?jobId:"unavailable";
+        return "ATT protected failure requestId="+correlation+" jobId="+job+" stage="+phase+"\nworkerStackTrace:\n"+protectedTrace;
     }
 
     static String protectedSubmissionFailure(String requestId,String stage,Throwable failure) {
@@ -11459,7 +11656,9 @@ final class ServerRuntime implements AutoCloseable {
         String phase=stage!=null&&stage.matches("[A-Za-z0-9_.-]{1,100}")?stage:"unknown";
         java.io.StringWriter buffer=new java.io.StringWriter();
         failure.printStackTrace(new java.io.PrintWriter(buffer));
-        String stack=att.security.SecretProtection.text(buffer.toString()).replace("\r\n","\n").replace('\r','\n');
+        String stack=att.security.SecretProtection.text(
+                att.server.api.internal.DiagnosticSanitizer.redactText(buffer.toString()))
+                .replace("\r\n","\n").replace('\r','\n');
         if(stack.length()>16000)stack=stack.substring(0,16000)+"\n... stack trace truncated ...";
         return "ATT protected failure requestId="+correlation+" stage="+phase+"\nstackTrace:\n"+stack;
     }

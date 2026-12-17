@@ -11,6 +11,21 @@ import static org.junit.jupiter.api.Assertions.*;
 class WorkerProcessFenceTest {
     @TempDir Path temp;
 
+    @Test void processEvidencePersistenceFailureRetainsItsCauseForDiagnostics() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name", "").startsWith("Windows"));
+        Process process = new ProcessBuilder("sh", "-c", "exit 0").start();
+        assertTrue(process.waitFor(5, TimeUnit.SECONDS));
+        WorkerProcessFence fence = new WorkerProcessFence(process);
+        java.io.IOException primary = new java.io.IOException("synthetic process evidence persistence failure");
+        fence.unverified(primary);
+
+        assertFalse(fence.verified());
+        assertEquals("process-evidence-persist", fence.incompleteReason());
+        assertSame(primary, fence.incompleteCause());
+        assertTrue(fence.claimFailureReport());
+        assertFalse(fence.claimFailureReport());
+    }
+
     @Test void incompleteProofStillStopsKnownProcessesWithoutAuthorizingPublication() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name", "").startsWith("Windows"));
         Process parent = new ProcessBuilder("sh", "-c", "exec sleep 30").start();
