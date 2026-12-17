@@ -711,6 +711,50 @@ class ManagedSourceStartupRecoveryTest {
         }
     }
 
+    @Test void startupRestrictsKnownLegacyStoreModesAndRetainsJobHistory() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        ServerConfig config = config("legacy-store-modes");
+        Path root = Files.createDirectories(config.dataDir.resolve("managed-sources"));
+        Path staging = Files.createDirectories(root.resolve("staging"));
+        Path managed = Files.createDirectories(root.resolve("managed"));
+        Path metadata = Files.createDirectories(root.resolve("metadata"));
+        Path marker = metadata.resolve("retained.marker");
+        Files.writeString(marker, "legacy-data\n");
+        Set<PosixFilePermission> broad = java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
+        try {
+            Files.setPosixFilePermissions(root, broad);
+            Files.setPosixFilePermissions(staging, broad);
+            Files.setPosixFilePermissions(managed, broad);
+            Files.setPosixFilePermissions(metadata, broad);
+        } catch (UnsupportedOperationException unsupported) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false,
+                    "Legacy permission migration fixture requires POSIX mode support");
+        }
+        try (JobStore jobs = new JobStore(config)) {
+            Job history = job(config, runDefinition());
+            history.status = "PASS";
+            history.exitCode = 0;
+            history.finishedAt = NOW;
+            jobs.insert(history, "{\"environment\":\"SIT\"}");
+        }
+
+        Path libs = Files.createDirectories(temp.resolve("legacy-store-modes-libs"));
+        try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
+            assertNull(runtime.managedSourceUnavailableReason(),
+                    "A legacy mode on the known service-owned store directories must not disable managed execution");
+            assertEquals("PASS", runtime.store.get(JOB_ID).get("status"),
+                    "Startup must preserve existing Job history");
+        }
+
+        Set<PosixFilePermission> privateMode = java.nio.file.attribute.PosixFilePermissions.fromString("rwx------");
+        assertEquals(privateMode, Files.getPosixFilePermissions(root));
+        assertEquals(privateMode, Files.getPosixFilePermissions(staging));
+        assertEquals(privateMode, Files.getPosixFilePermissions(managed));
+        assertEquals(privateMode, Files.getPosixFilePermissions(metadata));
+        assertEquals("legacy-data\n", Files.readString(marker));
+    }
+
     @Test void brokenManifestIsReportedAndLegacyRecoveryContinues() throws Exception {
         ServerConfig config = config("broken-recovery");
         ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(

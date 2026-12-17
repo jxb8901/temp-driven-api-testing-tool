@@ -64,6 +64,23 @@ class LiveSourceStagingTest {
         assertEquals("legacy-data\n", Files.readString(marker));
     }
 
+    @Test void stagedTreeVerificationRejectsUnexpectedModeWithoutRepairingIt() throws Exception {
+        Fixture fixture=fixture(temp.resolve("strict-mode-verification"));
+        LiveSourceIdentity.ValidatedExecutionIdentity approval=
+                approval(fixture,PACKAGE_PATHS,CONFIG_PATHS,EXPIRY);
+        Path stagingParent=Files.createDirectories(temp.resolve("strict-mode-verification-parent"));
+        Set<PosixFilePermission> broad=java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
+        Set<PosixFilePermission> privateMode=java.nio.file.attribute.PosixFilePermissions.fromString("rwx------");
+        try(JobSourceClosureStore.StagedSourceTrees staged=JobSourceClosureStore.stageApprovedSourceForVerification(
+                approval,fixture.context,stagingParent,Clock.fixed(NOW,ZoneOffset.UTC))) {
+            Files.setPosixFilePermissions(staged.packageRoot,broad);
+            assertThrows(IOException.class,()->ManagedSourcePromotionStore.forceStagedDirectories(staged.directory));
+            assertEquals(broad,Files.getPosixFilePermissions(staged.packageRoot),
+                    "Normal snapshot verification must reject, not repair, an unexpected mode");
+            Files.setPosixFilePermissions(staged.packageRoot,privateMode);
+        }
+    }
+
     @Test void stagesOnlyApprovedFilesPreservesFullModeAndVerifiesTheApproval() throws Exception {
         Fixture fixture=fixture(temp.resolve("normal"));
         Path script=fixture.packageRoot.resolve("tools/runner.sh");
