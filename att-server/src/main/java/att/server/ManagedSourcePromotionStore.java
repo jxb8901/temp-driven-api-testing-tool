@@ -1774,11 +1774,6 @@ final class ManagedSourcePromotionStore {
         } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
             throw new IOException("Managed-source store cannot resolve the current service owner", unavailable);
         }
-        UserPrincipal parentOwner = Files.getOwner(parent, LinkOption.NOFOLLOW_LINKS);
-        if (!serviceOwner.equals(parentOwner))
-            throw new IOException("Managed-source store parent is not owned by the current service user"
-                    + " (path=" + parent + ", expectedOwner=" + serviceOwner.getName()
-                    + ", actualOwner=" + parentOwner.getName() + ")");
         return serviceOwner;
     }
 
@@ -1797,6 +1792,10 @@ final class ManagedSourcePromotionStore {
         verifyInitializationDirectoryIdentity(path, serviceOwner);
         Set<PosixFilePermission> actual = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
         if (actual.equals(PRIVATE_DIRECTORY)) return;
+        if (!Files.isReadable(path) || !Files.isWritable(path) || !Files.isExecutable(path))
+            throw new IOException("Managed-source directory cannot be repaired through normal service access"
+                    + " (path=" + path + ", expected=" + PosixFilePermissions.toString(PRIVATE_DIRECTORY)
+                    + ", actual=" + PosixFilePermissions.toString(actual) + ")");
         try {
             PosixFileAttributeView view = Files.getFileAttributeView(path,
                     PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);

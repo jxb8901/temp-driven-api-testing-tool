@@ -755,6 +755,33 @@ class ManagedSourceStartupRecoveryTest {
         assertEquals("legacy-data\n", Files.readString(marker));
     }
 
+    @Test void privateManagedStoreStartsWhenDataDirectoryParentIsNotOwnerOnly() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        ServerConfig config = config("nonprivate-data-dir");
+        Files.createDirectories(config.dataDir);
+        Set<PosixFilePermission> dataDirectoryMode =
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
+        try {
+            Files.setPosixFilePermissions(config.dataDir, dataDirectoryMode);
+        } catch (UnsupportedOperationException unsupported) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false,
+                    "Data-directory permission fixture requires POSIX mode support");
+        }
+        Path libs = Files.createDirectories(temp.resolve("nonprivate-data-dir-libs"));
+
+        try (ServerRuntime runtime = new ServerRuntime(config, libs.toString())) {
+            assertNull(runtime.managedSourceUnavailableReason(),
+                    "A service-owned private store does not require its parent dataDir to be owner-only");
+        }
+
+        assertEquals(dataDirectoryMode, Files.getPosixFilePermissions(config.dataDir),
+                "Startup must not change dataDir permissions when only the child store is private");
+        Path root = config.dataDir.resolve("managed-sources");
+        Set<PosixFilePermission> privateMode = java.nio.file.attribute.PosixFilePermissions.fromString("rwx------");
+        assertEquals(privateMode, Files.getPosixFilePermissions(root));
+    }
+
     @Test void brokenManifestIsReportedAndLegacyRecoveryContinues() throws Exception {
         ServerConfig config = config("broken-recovery");
         ManagedSourcePromotionStore store = new ManagedSourcePromotionStore(
