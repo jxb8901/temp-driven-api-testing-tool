@@ -303,32 +303,37 @@ class ServerWorkerSsePerformanceBenchmark {
                     (java.util.concurrent.ThreadPoolExecutor) inspectorField.get(runtime);
             Map<String, Object> definition = Map.of("schemaVersion", "att-execution/v1",
                     "executionType", "run", "packageId", PACKAGE_ID, "environment", "BENCHMARK",
-                    "selection", Map.of("all", true), "options", Map.of("debug", false));
+                    "target", Map.of("type", "flow", "id", "benchmark.runFlow.v1"),
+                    "input", Map.of("inputs", Map.of(), "vars", Map.of()),
+                    "options", Map.of("debug", false));
             String explorerPath = "/api/v1/packages/" + PACKAGE_ID + "/resources?type=case&limit=50";
             List<Double> baselineExplorer = new ArrayList<>();
             List<Double> baselineValidation = new ArrayList<>();
+            List<Map<String, Object>> baselineValidationPhases = new ArrayList<>();
             List<Double> mixedExplorer = new ArrayList<>();
             List<Double> mixedValidation = new ArrayList<>();
+            List<Map<String, Object>> mixedPhaseSamples = new ArrayList<>();
             List<Integer> queueDepthAtExplorer = new ArrayList<>();
             int userIndex = 0;
 
-            // Warm the same package and Inspector, then take serial request baselines.
+            // The first request after Tomcat starts is the cold-package / cold-Inspector sample.
+            Map<String, Object> coldFlowDraft = measureRunFlowDraft(mixedPort, definition,
+                    validationUser(userIndex++, validationUsers), runtime);
+
+            // Warm the same Flow, Package and Inspector, then take serial request baselines.
             for (int index = 0; index < warmups; index++) {
                 assertTrue(itemCount(getJson(mixedPort, explorerPath, "benchmark-user")) > 0,
                         "Explorer must return the synthetic Case inventory");
-                Map<String, Object> draft = postJsonExpected(mixedPort, "/api/v1/drafts/run", definition, 201,
-                        validationUser(userIndex++, validationUsers));
-                assertTrue(String.valueOf(draft.get("draftId")).startsWith("R"), "RUN validation must return a draft");
+                measureRunFlowDraft(mixedPort, definition, validationUser(userIndex++, validationUsers), runtime);
             }
             for (int index = 0; index < runs; index++) {
                 long requestStarted = System.nanoTime();
                 assertTrue(itemCount(getJson(mixedPort, explorerPath, "benchmark-user")) > 0);
                 baselineExplorer.add(nanosToMs(System.nanoTime() - requestStarted));
-                requestStarted = System.nanoTime();
-                Map<String, Object> draft = postJsonExpected(mixedPort, "/api/v1/drafts/run", definition, 201,
-                        validationUser(userIndex++, validationUsers));
-                assertTrue(String.valueOf(draft.get("draftId")).startsWith("R"));
-                baselineValidation.add(nanosToMs(System.nanoTime() - requestStarted));
+                Map<String, Object> sample = measureRunFlowDraft(mixedPort, definition,
+                        validationUser(userIndex++, validationUsers), runtime);
+                baselineValidation.add(((Number) sample.get("clientHttpRoundTripMs")).doubleValue());
+                baselineValidationPhases.add(castMap(sample.get("phaseDeltas")));
             }
             long startsBeforeMixed = inspectionCounter(runtime, "STARTUP");
             long dispatchesBeforeMixed = inspectionCounter(runtime, "DISPATCH");
@@ -349,6 +354,7 @@ class ServerWorkerSsePerformanceBenchmark {
                     }));
                 }
                 assertTrue(ready.await(10, TimeUnit.SECONDS), "Validation clients must reach the start gate");
+                Map<String, Map<String, Long>> phaseBefore = inspectionStageSnapshot(runtime);
                 start.countDown();
                 long backlogDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
                 while (inspectors.getActiveCount() == 0 && System.nanoTime() < backlogDeadline) Thread.sleep(2);
@@ -365,6 +371,7 @@ class ServerWorkerSsePerformanceBenchmark {
                     mixedExplorer.add(explorerLatency);
                     mixedValidation.addAll(validationLatency);
                     queueDepthAtExplorer.add(queuedAtExplorer);
+                    mixedPhaseSamples.add(inspectionStageDelta(phaseBefore, inspectionStageSnapshot(runtime)));
                 }
             }
             long startupsAfter = inspectionCounter(runtime, "STARTUP");
@@ -374,11 +381,21 @@ class ServerWorkerSsePerformanceBenchmark {
             report.put("validationBurstSize", validationBurst);
             report.put("warmups", warmups);
             report.put("measuredMixedSamples", runs);
-            report.put("measurementScope", "public Explorer resource-list and RUN-draft HTTP routes on one bounded Inspector Worker");
+            report.put("target", Map.of("type", "flow", "id", "benchmark.runFlow.v1"));
+            report.put("packageFixture", Map.of("syntheticCaseCount", caseCount, "syntheticFlowCount", 1));
+            report.put("measurementScope", "authenticated public Explorer resource-list and single-Flow RUN-draft HTTP routes on one bounded Inspector Worker");
+            report.put("readinessBoundary", "Client HTTP round-trip ends when the RUN draft response is read; browser state update/render is not measured");
+            report.put("phaseMetricNotes", List.of(
+                    "Server QUEUE is Inspector executor wait; DISPATCH includes Inspector Worker acquisition and request/response processing; STARTUP is child Worker launch.",
+                    "Worker CONFIG_PARSE, CONFIG_LOAD, YAML_PARSE, INDEX_BUILD/HIT/MISS and PROCESSING are cumulative per-Worker deltas; phases can be nested and must not be summed.",
+                    "The current counters do not expose source digest/closure time, draft construction/serialization separately, or browser render time."));
+            report.put("coldRunFlowDraft", coldFlowDraft);
             report.put("baselineExplorer", latencySummary(baselineExplorer));
-            report.put("baselineRunDraftValidation", latencySummary(baselineValidation));
+            report.put("baselineRunFlowDraftValidation", latencySummary(baselineValidation));
+            report.put("baselineRunFlowPhaseDeltas", baselineValidationPhases);
             report.put("mixedExplorer", latencySummary(mixedExplorer));
-            report.put("mixedRunDraftValidation", latencySummary(mixedValidation));
+            report.put("mixedRunFlowDraftValidation", latencySummary(mixedValidation));
+            report.put("mixedPhaseDeltasPerSample", mixedPhaseSamples);
             report.put("queueDepthAtExplorerArrival", queueDepthAtExplorer);
             report.put("validationSamplesWithQueuedPredecessors", queueDepthAtExplorer.stream().filter(depth -> depth > 0).count());
             report.put("inspectorWorkerStartsDuringMixedSamples", startupsAfter - startsBeforeMixed);
@@ -399,6 +416,66 @@ class ServerWorkerSsePerformanceBenchmark {
         }
     }
 
+    private Map<String, Object> measureRunFlowDraft(int port, Map<String, Object> definition,
+                                                     String username, Object runtime) throws Exception {
+        Map<String, Map<String, Long>> before = inspectionStageSnapshot(runtime);
+        long requestStarted = System.nanoTime();
+        Map<String, Object> draft = postJsonExpected(port, "/api/v1/drafts/run", definition, 201, username);
+        double clientRoundTripMs = nanosToMs(System.nanoTime() - requestStarted);
+        assertTrue(String.valueOf(draft.get("draftId")).startsWith("R"),
+                "Single-Flow RUN validation must return a draft response");
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("clientHttpRoundTripMs", clientRoundTripMs);
+        result.put("draftResponseReceived", true);
+        result.put("phaseDeltas", inspectionStageDelta(before, inspectionStageSnapshot(runtime)));
+        return result;
+    }
+
+    private static Map<String, Map<String, Long>> inspectionStageSnapshot(Object runtime) throws Exception {
+        var method = runtime.getClass().getDeclaredMethod("inspectionStatistics");
+        method.setAccessible(true);
+        Map<?, ?> statistics = (Map<?, ?>) method.invoke(runtime);
+        Map<String, Map<String, Long>> result = new LinkedHashMap<>();
+        appendInspectionStages(result, "server", (Map<?, ?>) statistics.get("server"));
+        Object workers = statistics.get("workers");
+        if (workers instanceof List<?> list) {
+            for (int index = 0; index < list.size(); index++)
+                if (list.get(index) instanceof Map<?, ?> values)
+                    appendInspectionStages(result, "worker" + index, values);
+        }
+        return result;
+    }
+
+    private static void appendInspectionStages(Map<String, Map<String, Long>> result, String prefix,
+                                                Map<?, ?> metrics) {
+        for (att.metrics.InspectionMetrics.Stage stage : att.metrics.InspectionMetrics.Stage.values()) {
+            Object raw = metrics.get(stage.name());
+            if (!(raw instanceof Map<?, ?> values)) continue;
+            Object count = values.get("count"), nanos = values.get("totalNanos");
+            if (count instanceof Number && nanos instanceof Number)
+                result.put(prefix + "." + stage.name(), Map.of("count", ((Number) count).longValue(),
+                        "totalNanos", ((Number) nanos).longValue()));
+        }
+    }
+
+    private static Map<String, Object> inspectionStageDelta(Map<String, Map<String, Long>> before,
+                                                              Map<String, Map<String, Long>> after) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, Long>> entry : after.entrySet()) {
+            Map<String, Long> previous = before.getOrDefault(entry.getKey(), Map.of("count", 0L, "totalNanos", 0L));
+            long count = entry.getValue().get("count") - previous.get("count");
+            long nanos = entry.getValue().get("totalNanos") - previous.get("totalNanos");
+            if (count != 0 || nanos != 0)
+                result.put(entry.getKey(), Map.of("count", count, "totalMs", nanosToMs(nanos)));
+        }
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Object value) {
+        return value instanceof Map<?, ?> ? (Map<String, Object>) value : Map.of();
+    }
+
     /** Measures the Quick Load and Advanced Load form/catalog/draft paths through the public WAR routes. */
     private Map<String, Object> measureAdditionalValidationRoutes(int port, Object runtime,
                                                                    int warmups, int runs, int validationUsers)
@@ -406,7 +483,11 @@ class ServerWorkerSsePerformanceBenchmark {
         List<String> routes = List.of("quickLoadForm", "quickLoadPolicy", "quickLoadDraft",
                 "advancedLoadTemplates", "advancedLoadDraft", "loadCatalog", "loadCatalogValidate");
         Map<String, List<Double>> samples = new LinkedHashMap<>();
-        for (String route : routes) samples.put(route, new ArrayList<>());
+        Map<String, List<Long>> dispatchSamples = new LinkedHashMap<>();
+        for (String route : routes) {
+            samples.put(route, new ArrayList<>());
+            dispatchSamples.put(route, new ArrayList<>());
+        }
         Map<String, Object> targetPage = getJson(port,
                 "/api/v1/packages/" + PACKAGE_ID + "/resources?type=template&limit=50", "benchmark-user");
         List<?> targetItems = targetPage.get("items") instanceof List<?> items ? items : List.of();
@@ -423,23 +504,32 @@ class ServerWorkerSsePerformanceBenchmark {
         long dispatchesBefore = inspectionCounter(runtime, "DISPATCH");
         for (int index = 0; index < runs; index++) {
             for (String route : routes) {
+                long routeDispatchesBefore = inspectionCounter(runtime, "DISPATCH");
                 long started = System.nanoTime();
                 invokeValidationRoute(port, route, templateResourceId, validationUser(requestIndex++, validationUsers));
                 samples.get(route).add(nanosToMs(System.nanoTime() - started));
+                long routeDispatches = inspectionCounter(runtime, "DISPATCH") - routeDispatchesBefore;
+                assertTrue(routeDispatches > 0, "Measured route must dispatch Inspector work: " + route);
+                dispatchSamples.get(route).add(routeDispatches);
             }
         }
         Map<String, Object> summaries = new LinkedHashMap<>();
         for (String route : routes) summaries.put(route, latencySummary(samples.get(route)));
+        Map<String, Object> dispatchSummaries = new LinkedHashMap<>();
+        for (String route : routes) dispatchSummaries.put(route, dispatchSamples.get(route));
         long workerStarts = inspectionCounter(runtime, "STARTUP") - startsBefore;
         long dispatches = inspectionCounter(runtime, "DISPATCH") - dispatchesBefore;
         assertEquals(0L, workerStarts, "Validation and draft routes must not start Inspector workers");
-        assertEquals((long) runs * routes.size(), dispatches,
-                "Each measured validation route must be accounted for by one Inspector dispatch");
+        long routeDispatchTotal = dispatchSamples.values().stream().flatMap(List::stream)
+                .mapToLong(Long::longValue).sum();
+        assertEquals(routeDispatchTotal, dispatches,
+                "Per-route Inspector dispatches must account for all measured validation work");
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("warmupsPerRoute", warmups);
         result.put("measuredSamplesPerRoute", runs);
         result.put("measurementScope", "public Quick Load and Advanced Load form, policy, template, catalog and draft routes");
         result.put("latency", summaries);
+        result.put("inspectorDispatchesPerRoute", dispatchSummaries);
         result.put("inspectorWorkerStartsDuringMeasurements", workerStarts);
         result.put("inspectorDispatchesDuringMeasurements", dispatches);
         result.put("businessJobsSubmitted", false);
@@ -820,6 +910,7 @@ class ServerWorkerSsePerformanceBenchmark {
     private void installPackageFixture(Path root, int caseCount) throws Exception {
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates/BENCH_EVENT"));
+        Path flow = Files.createDirectories(root.resolve("templates/flows/benchmark/run")).resolve("flow.yaml");
         Files.createDirectories(root.resolve("load"));
         Files.writeString(root.resolve("templates/BENCH_EVENT/template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: BENCH_EVENT\ndescription: Event-heavy Server benchmark target\n"
@@ -827,6 +918,9 @@ class ServerWorkerSsePerformanceBenchmark {
                 StandardCharsets.UTF_8);
         Files.writeString(root.resolve("templates/BENCH_EVENT/debug.yaml"),
                 "schemaVersion: att-debug/v1.2\ninputs: {}\n", StandardCharsets.UTF_8);
+        Files.writeString(flow, "schemaVersion: att-flow/v3.6\nid: benchmark.runFlow.v1\nname: Benchmark RUN Flow\n"
+                + "description: Synthetic log-only Flow for the RUN validation latency benchmark.\n"
+                + "actions:\n  note:\n    type: log\n    message: benchmark-flow-validation\n", StandardCharsets.UTF_8);
         Files.writeString(root.resolve("testcase/event-run.yaml"),
                 "schemaVersion: att-sidecar/v2.2\nid: serverEventBenchmark\nexcel:\n  sheet: Benchmark\n"
                         + "  headerRows: 2\n  caseId: Case ID\n  tags: Tags\nstages:\n  - key: main\n"
