@@ -28,9 +28,11 @@ public final class MigrateCommand {
             }
             Path packageRoot = PackageMigrator.resolvePackageRoot(options.packageId);
             Path configPath = RuntimeConfigPath.resolve(options.configPath, packageRoot);
-            FrameworkConfig config = new FrameworkConfigLoader().load(configPath, packageRoot, packageRoot, null);
-            if (!options.dryRun) PackageMigrator.rejectUnsafeOutput(packageRoot, options.output);
-            MigrationResult result = new PackageMigrator(packageRoot, config, options.dryRun, options.output, configPath)
+            Path runtimeConfigRoot = RuntimeConfigPath.root(configPath);
+            FrameworkConfig config = new FrameworkConfigLoader().load(configPath, runtimeConfigRoot, packageRoot, null);
+            Path output = options.output == null ? null : resolveInvocationPath(options.output);
+            if (!options.dryRun) PackageMigrator.rejectUnsafeOutput(packageRoot, output);
+            MigrationResult result = new PackageMigrator(packageRoot, config, options.dryRun, output, configPath)
                     .migrate();
             print(result, options);
             return result.success() ? 0 : 1;
@@ -41,6 +43,14 @@ public final class MigrateCommand {
             if (message == null || message.isEmpty()) message = failure.getClass().getSimpleName();
             return fail(options, "ATT-CLI-FAILED", message, 3);
         }
+    }
+
+    private static Path resolveInvocationPath(Path path) {
+        if (path.isAbsolute()) return path.toAbsolutePath().normalize();
+        String originalDirectory = System.getProperty("att.invocationDir");
+        if (originalDirectory == null || originalDirectory.trim().isEmpty())
+            originalDirectory = System.getProperty("user.dir", ".");
+        return Paths.get(originalDirectory).toAbsolutePath().normalize().resolve(path).normalize();
     }
 
     private static void print(MigrationResult result, Options options) {

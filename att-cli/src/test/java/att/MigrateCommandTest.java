@@ -13,6 +13,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -74,6 +75,115 @@ class MigrateCommandTest {
         }
     }
 
+    @Test void installedRuntimeConfigRootRemainsSeparateFromPackageRoot() throws Exception {
+        Path home = temp.resolve("att-home-runtime-root");
+        Path pkg = home.resolve("packages/cli_runtime_root");
+        Path output = temp.resolve("migrated-runtime-root");
+        writeFixture(home, pkg);
+        Files.createDirectories(home.resolve("config/sshhelpers"));
+        writeUtf8(home.resolve("config/config.yaml"),
+                "schemaVersion: att-config/v2.13\noutputDirectory: output\nenvironment: SIT\n"
+                        + "templates: {root: templates}\ntestcase: {root: testcase}\n"
+                        + "sshhelpers: [config/sshhelpers/synthetic.yaml]\n");
+        writeUtf8(home.resolve("config/sshhelpers/synthetic.yaml"),
+                "schemaVersion: att-sshhelper/v1.0\nid: synthetic\ndefaults: {user: test-user}\n"
+                        + "instances: [{id: local, host: example.invalid}]\n");
+        TestSchemas.install(home);
+        TestSchemas.install(pkg);
+        String previousHome = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            Captured result = capture(() -> MigrateCommand.run(new String[]{
+                    "--package", "cli_runtime_root", "--output", output.toString(), "--format", "json"}));
+            assertEquals(0, result.exitCode, result.stdout + result.stderr);
+            assertTrue(Files.isRegularFile(output.resolve("testcase/simple/testcase.yaml")));
+            assertFalse(Files.exists(pkg.resolve("config/sshhelpers/synthetic.yaml")),
+                    "Shared runtime Config files belong to ATT_HOME, not inside the Package.");
+        } finally {
+            if (previousHome == null) System.clearProperty("att.home");
+            else System.setProperty("att.home", previousHome);
+        }
+    }
+
+    @Test void relativeOutputUsesOriginalInvocationDirectory() throws Exception {
+        Path home = temp.resolve("att-home-invocation-dir");
+        Path pkg = home.resolve("packages/cli_invocation_dir");
+        Path invocation = temp.resolve("original-invocation");
+        Path output = invocation.resolve("artifacts/migrated");
+        writeFixture(home, pkg);
+        Files.createDirectories(output.getParent());
+        TestSchemas.install(home);
+        TestSchemas.install(pkg);
+        String previousHome = System.getProperty("att.home");
+        String previousInvocation = System.getProperty("att.invocationDir");
+        try {
+            System.setProperty("att.home", home.toString());
+            System.setProperty("att.invocationDir", invocation.toString());
+            Captured result = capture(() -> MigrateCommand.run(new String[]{
+                    "--package", "cli_invocation_dir", "--output", "artifacts/migrated", "--format", "json"}));
+            assertEquals(0, result.exitCode, result.stdout + result.stderr);
+            assertTrue(Files.isRegularFile(output.resolve("testcase/simple/testcase.yaml")));
+        } finally {
+            if (previousHome == null) System.clearProperty("att.home");
+            else System.setProperty("att.home", previousHome);
+            if (previousInvocation == null) System.clearProperty("att.invocationDir");
+            else System.setProperty("att.invocationDir", previousInvocation);
+        }
+    }
+
+    @Test void shellLauncherPreservesInvocationDirectoryForRelativeOutput() throws Exception {
+        Path home = temp.resolve("att-home-launcher");
+        Path pkg = home.resolve("packages/cli_launcher");
+        Path invocation = temp.resolve("launcher invocation");
+        Path output = invocation.resolve("artifacts/migrated");
+        Path log = temp.resolve("launcher.log");
+        writeFixture(home, pkg);
+        Files.createDirectories(invocation.resolve("artifacts"));
+        TestSchemas.install(home);
+        TestSchemas.install(pkg);
+
+        Path repository = findRepositoryRoot(Paths.get(System.getProperty("user.dir")));
+        ProcessBuilder builder = new ProcessBuilder("sh", repository.resolve("att.sh").toString(), "migrate",
+                "--package", "cli_launcher", "--output", "artifacts/migrated", "--format", "json");
+        builder.directory(invocation.toFile());
+        builder.redirectErrorStream(true);
+        builder.redirectOutput(log.toFile());
+        builder.environment().put("ATT_HOME", home.toString());
+        builder.environment().put("ATT_PACKAGE_ROOT", pkg.toString());
+        Process process = builder.start();
+        boolean finished = process.waitFor(90, java.util.concurrent.TimeUnit.SECONDS);
+        if (!finished) process.destroyForcibly().waitFor();
+        assertTrue(finished, "att.sh migrate must finish promptly");
+        String outputText = readUtf8(log);
+        assertEquals(0, process.exitValue(), outputText);
+        assertTrue(Files.isRegularFile(output.resolve("testcase/simple/testcase.yaml")), outputText);
+    }
+
+    @Test void relativeOutputMissingParentReportsResolvedInvocationPath() throws Exception {
+        Path home = temp.resolve("att-home-missing-output-parent");
+        Path pkg = home.resolve("packages/cli_missing_output_parent");
+        Path invocation = temp.resolve("missing-output-invocation");
+        writeFixture(home, pkg);
+        TestSchemas.install(home);
+        TestSchemas.install(pkg);
+        String previousHome = System.getProperty("att.home");
+        String previousInvocation = System.getProperty("att.invocationDir");
+        try {
+            System.setProperty("att.home", home.toString());
+            System.setProperty("att.invocationDir", invocation.toString());
+            Captured result = capture(() -> MigrateCommand.run(new String[]{
+                    "--package", "cli_missing_output_parent", "--output", "missing/migrated", "--format", "json"}));
+            assertEquals(2, result.exitCode, result.stdout + result.stderr);
+            assertTrue(result.stderr.contains(invocation.resolve("missing/migrated").toString()), result.stderr);
+            assertTrue(result.stderr.contains(invocation.resolve("missing").toString()), result.stderr);
+        } finally {
+            if (previousHome == null) System.clearProperty("att.home");
+            else System.setProperty("att.home", previousHome);
+            if (previousInvocation == null) System.clearProperty("att.invocationDir");
+            else System.setProperty("att.invocationDir", previousInvocation);
+        }
+    }
+
     @Test void rejectsMissingPackageAndOverlappingOutput() throws Exception {
         Captured missing = capture(() -> MigrateCommand.run(new String[]{"--dry-run"}));
         assertEquals(2, missing.exitCode);
@@ -129,6 +239,12 @@ class MigrateCommandTest {
 
     private static String readUtf8(Path path) throws Exception {
         return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+    }
+
+    private static Path findRepositoryRoot(Path start) {
+        for (Path current = start.toAbsolutePath().normalize(); current != null; current = current.getParent())
+            if (Files.isRegularFile(current.resolve("att.sh"))) return current;
+        throw new IllegalStateException("Unable to locate the ATT shell launcher from " + start);
     }
 
     private static void writeUtf8(Path path, String text) throws Exception {

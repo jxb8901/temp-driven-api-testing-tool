@@ -4,6 +4,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 set "ROOT_DIR=%~dp0"
 if not defined ATT_HOME set "ATT_HOME=%ROOT_DIR%"
 for %%I in ("%ATT_HOME%\.") do set "ATT_HOME=%%~fI"
+for %%I in ("%CD%\.") do set "ATT_INVOCATION_DIR=%%~fI"
 cd /d "%ROOT_DIR%" || exit /b 2
 where java >nul 2>&1
 if errorlevel 1 (echo A Java 8 or later runtime is required. 1>&2& exit /b 2)
@@ -57,7 +58,7 @@ set "CP=%CP%;%M2_REPO%\com\github\virtuald\curvesapi\1.08\curvesapi-1.08.jar"
 set "CP=%CP%;%M2_REPO%\org\yaml\snakeyaml\2.2\snakeyaml-2.2.jar"
 set "CP=%CP%;%M2_REPO%\org\apache\logging\log4j\log4j-api\2.21.1\log4j-api-2.21.1.jar"
 set "CP=%CP%;%ROOT_DIR%lib\*"
-java -Datt.home="%ATT_HOME%" -cp "%CP%" att.FrameworkRunner %*
+java -Datt.home="%ATT_HOME%" -Datt.invocationDir="%ATT_INVOCATION_DIR%" -cp "%CP%" att.FrameworkRunner %*
 exit /b %ERRORLEVEL%
 :packaged
 if defined ATT_PACKAGE_ROOT (
@@ -67,7 +68,7 @@ if defined ATT_PACKAGE_ROOT (
 )
 set "CP=%APP_JAR%"
 for %%F in ("%ATT_HOME%\lib\*.jar") do call :append_runtime_jar "%%~fF"
-java -Datt.home="%ATT_HOME%" -cp "%CP%" att.FrameworkRunner %*
+java -Datt.home="%ATT_HOME%" -Datt.invocationDir="%ATT_INVOCATION_DIR%" -cp "%CP%" att.FrameworkRunner %*
 exit /b %ERRORLEVEL%
 :select_app_jar
 if not exist "%~1" exit /b 0

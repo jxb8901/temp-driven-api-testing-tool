@@ -2,6 +2,7 @@
 # Author: Jeffrey + ChatGPT
 set -eu
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ATT_INVOCATION_DIR="$(pwd -P)"
 # ATT_HOME is the installation/deployment root (launchers + lib/). Override via environment.
 ATT_HOME="${ATT_HOME:-$ROOT_DIR}"
 export ATT_HOME
@@ -37,7 +38,7 @@ if [ -n "$APP_JAR" ]; then
     case "${jar##*/}" in att-local-*.jar) continue ;; esac
     CP="$CP:$jar"
   done
-  exec java -Datt.home="$ATT_HOME" -cp "$CP" att.FrameworkRunner "$@"
+  exec java -Datt.home="$ATT_HOME" -Datt.invocationDir="$ATT_INVOCATION_DIR" -cp "$CP" att.FrameworkRunner "$@"
 fi
 CLI_DIR="$ROOT_DIR/att-cli"
 ENGINE_DIR="$ROOT_DIR/att-engine"
@@ -93,4 +94,4 @@ if [ -z "$PACKAGE_ROOT" ] && [ -d "$ROOT_DIR/packages/default" ]; then
   PACKAGE_ROOT="$ROOT_DIR/packages/default"
 fi
 if [ -n "$PACKAGE_ROOT" ]; then cd "$PACKAGE_ROOT"; fi
-exec java -Datt.home="$ATT_HOME" -cp "$CP" att.FrameworkRunner "$@"
+exec java -Datt.home="$ATT_HOME" -Datt.invocationDir="$ATT_INVOCATION_DIR" -cp "$CP" att.FrameworkRunner "$@"
