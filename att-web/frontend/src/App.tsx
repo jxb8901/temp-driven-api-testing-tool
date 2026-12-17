@@ -547,7 +547,8 @@ function LoadResourceRouteView({ route, inlineLoadEnabled }: {
     onEnvironmentChange={onEnvironmentChange}
     onBack={() => navigation.navigate(route.returnTo || '#/advanced-load')}
     onQuickLoad={(packageId, detail) => navigation.navigate({ kind: 'quick-load', packageId,
-      templateId: detail.resourceId, model: detail.model || 'virtualUsers', environment: selectedEnvironment })} /></Suspense>;
+      templateId: detail.resourceId, model: detail.model || 'virtualUsers', environment: selectedEnvironment })}
+    onOpenValidationRecord={validationId => navigation.navigate({ kind: 'validation', validationId })} /></Suspense>;
 }
 
 export default function App() {
@@ -834,9 +835,7 @@ export default function App() {
           onSchedule={onSchedule}
           onOpenDetail={(item, environment, returnTo) => navigation.navigate({ kind: 'load-resource', packageId: item.packageId,
             resourceId: item.resourceId, environment, returnTo })}
-          onOpenValidation={(item, environment) => onValidateContext(
-            { targetKind: 'load', packageId: item.packageId, ...(environment ? { environment } : {}), target: item.path },
-            `LOAD Scenario · ${item.path}`)} />
+          onOpenValidationRecord={validationId => navigation.navigate({ kind: 'validation', validationId })} />
       </LoadTestingPage></Suspense>;
   }
   return content;

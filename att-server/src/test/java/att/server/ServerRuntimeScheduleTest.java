@@ -351,8 +351,22 @@ class ServerRuntimeScheduleTest {
             @SuppressWarnings("unchecked") List<Map<String,Object>> catalogItems=(List<Map<String,Object>>)catalog.get("items");
             Map<String,Object> discovered=catalogItems.stream().filter(item->"load/scenario.yaml".equals(item.get("path"))).findFirst().orElseThrow();
             assertEquals("unverified",discovered.get("validation"),"Catalog discovery should not resolve targets for every environment.");
-            Map<String,Object> environmentValidation=setupRuntime.validateLoadCatalogScenario("p","load/scenario.yaml","SIT","alice");
-            assertEquals("valid",environmentValidation.get("validation"));assertEquals("virtualUsers",environmentValidation.get("model"));
+            Map<String,Object> environmentValidation=setupRuntime.validateLoadCatalogScenario("p","load/scenario.yaml",null,"alice");
+            String validationId=String.valueOf(environmentValidation.get("validationId"));
+            Map<String,Object> validationRecord=setupRuntime.validationRecord(validationId,"alice");
+            assertEquals("valid",environmentValidation.get("validation"),environmentValidation+" record="+validationRecord);
+            assertEquals("virtualUsers",environmentValidation.get("model"));
+            assertEquals("SIT",validationRecord.get("environment"),"Package default must resolve to the effective Environment");
+            assertEquals("PASS",environmentValidation.get("overallStatus"));assertEquals("CURRENT",environmentValidation.get("applicability"));
+            assertEquals("COMPLETED",environmentValidation.get("validationStatus"));assertEquals(Boolean.TRUE,environmentValidation.get("runNow"));
+            assertTrue(validationId.matches("V[0-9A-F]{32}"));
+            assertEquals("load",validationRecord.get("scope"));assertEquals("p",validationRecord.get("packageId"));
+            assertEquals("load/scenario.yaml",validationRecord.get("target"));assertEquals("SIT",validationRecord.get("environment"));
+            assertEquals("COMPLETED",validationRecord.get("status"));assertEquals("PASS",validationRecord.get("overallStatus"));
+            assertEquals("CURRENT",validationRecord.get("applicability"));
+            assertEquals("att-validation/v1",((Map<?,?>)validationRecord.get("report")).get("schemaVersion"));
+            assertFalse(((Map<?,?>)validationRecord.get("report")).containsKey("normalizedScenario"));
+            assertTrue(setupRuntime.loadJobsFor("alice",0,10).isEmpty(),"Validation must not admit a business Job");
             assertEquals(Boolean.TRUE,environmentValidation.get("scheduleAvailable"));
             assertEquals("validated",((Map<?,?>)environmentValidation.get("liveSourceApproval")).get("status"),
                     "A catalog draft used to create a Schedule must retain its live-source approval");
@@ -372,7 +386,12 @@ class ServerRuntimeScheduleTest {
             assertTrue(Boolean.TRUE.equals(setupRuntime.loadScheduleView(catalogSnapshotSchedule).get("inlineSnapshot")));
             assertFalse(setupRuntime.loadScheduleView(catalogSnapshotSchedule).containsKey("inlineScenario"));
             setupRuntime.deleteLoadSchedule(catalogSnapshotSchedule.id,"alice");
-            assertThrows(Exception.class,()->setupRuntime.validateLoadCatalogScenario("p","load/bad.yaml","SIT","alice"));
+            ServerRuntime.LoadCatalogValidationException recordedInvalidValidation=assertThrows(ServerRuntime.LoadCatalogValidationException.class,
+                    ()->setupRuntime.validateLoadCatalogScenario("p","load/bad.yaml","SIT","alice"));
+            assertEquals(400,recordedInvalidValidation.status);assertTrue(recordedInvalidValidation.validationId.matches("V[0-9A-F]{32}"));
+            Map<String,Object> invalidRecord=setupRuntime.validationRecord(recordedInvalidValidation.validationId,"alice");
+            assertEquals("COMPLETED",invalidRecord.get("status"));assertEquals("INVALID",invalidRecord.get("overallStatus"));
+            assertFalse(invalidRecord.containsKey("sourceRevision"),"Invalid results without a stable source revision must remain unverified");
             Map<String,Object> runNow=setupRuntime.submit("load",ServerRuntime.JSON.readTree(
                     "{\"packageId\":\"p\",\"scenario\":\"load/scenario.yaml\",\"environment\":\"SIT\"}"),"alice");
             String runNowId=String.valueOf(runNow.get("jobId"));

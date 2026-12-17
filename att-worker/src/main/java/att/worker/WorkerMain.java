@@ -715,9 +715,19 @@ public final class WorkerMain {
                         Collections.<String,String>emptyMap(),Collections.<String,Object>singletonMap("inspection",inspected));
             }
             if("load-scenario".equals(r.inspectionAction)) {
+                String validationSourceRevisionBefore=null;
+                if(r.inspectionPath!=null)try {
+                    validationSourceRevisionBefore=inspector.validationSourceRevisionDigest(r.registeredPackageId!=null);
+                } catch(Exception unavailable) { /* Validation can finish, but its source applicability must remain unverified. */ }
                 Map<String,Object> inspected=r.inspectionPath==null
                         ?inspector.validateLoadScenario(r.inlineLoadScenario)
                         :inspector.validateLoadScenarioFile(r.inspectionPath);
+                if(r.inspectionPath!=null&&validationSourceRevisionBefore!=null
+                        &&validationSourceRevisionBefore.matches("[a-f0-9]{64}"))try {
+                    String validationSourceRevisionAfter=inspector.validationSourceRevisionDigest(r.registeredPackageId!=null);
+                    if(validationSourceRevisionBefore.equals(validationSourceRevisionAfter))
+                        inspected.put("validationSourceRevision",validationSourceRevisionBefore);
+                } catch(Exception unavailable) { /* Do not attach a currentness claim when source identity is unavailable. */ }
                 return new OperationResult(null,"PASS",0,0,Collections.<att.validation.Diagnostic>emptyList(),
                         Collections.<String,String>emptyMap(),Collections.<String,Object>singletonMap("inspection",inspected));
             }

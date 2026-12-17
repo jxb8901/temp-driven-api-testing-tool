@@ -8,7 +8,9 @@ import './load.css';
 type DetailApi = {
   getLoadCatalogDetail(packageId: string, resourceId: string, signal?: AbortSignal): Promise<LoadCatalogDetail>;
   getLoadSource(packageId: string, resourceId: string, signal?: AbortSignal): Promise<{ available: boolean; text?: string; reason?: string; redacted?: boolean }>;
-  validateLoadCatalogScenario(packageId: string, resourceId: string, environment?: string, signal?: AbortSignal): Promise<{ validation: string; model?: string }>;
+  validateLoadCatalogScenario(packageId: string, resourceId: string, environment?: string, signal?: AbortSignal): Promise<{
+    validation: string; model?: string; validationId?: string; overallStatus?: string; applicability?: string; validationStatus?: string;
+  }>;
 };
 
 function safeField(value: unknown): string | undefined {
@@ -62,7 +64,7 @@ function DetailSection({ title, value }: { title: string; value: unknown }) {
 }
 
 export function LoadResourceDetailPage({ api, packageId, resourceId, environment, environments, environmentState = 'ready',
-  environmentNotice, inlineLoadEnabled, onEnvironmentChange, onRetryEnvironments, onBack, onQuickLoad }: {
+  environmentNotice, inlineLoadEnabled, onEnvironmentChange, onRetryEnvironments, onBack, onQuickLoad, onOpenValidationRecord }: {
   api: DetailApi;
   packageId: string;
   resourceId: string;
@@ -75,16 +77,18 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
   onRetryEnvironments?(): void;
   onBack(): void;
   onQuickLoad(packageId: string, detail: LoadCatalogDetail): void;
+  onOpenValidationRecord?(validationId: string): void;
 }) {
   const [detail, setDetail] = useState<LoadCatalogDetail | null>(null);
   const [detailState, setDetailState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [detailError, setDetailError] = useState('');
   const [sourceState, setSourceState] = useState<'idle' | 'loading' | 'ready' | 'unavailable' | 'error'>('idle');
   const [source, setSource] = useState<{ text?: string; reason?: string; redacted?: boolean }>({});
-  const [validationState, setValidationState] = useState<'idle' | 'loading' | 'valid' | 'invalid' | 'error'>('idle');
+  const [validationState, setValidationState] = useState<'idle' | 'loading' | 'valid' | 'invalid' | 'unverified' | 'error'>('idle');
   const [validationDiagnostics, setValidationDiagnostics] = useState<ServerDiagnostic[]>([]);
   const [validationMessage, setValidationMessage] = useState('Validate this Scenario for the selected Environment to refresh target dependencies.');
   const [requestId, setRequestId] = useState('');
+  const [validationId, setValidationId] = useState('');
   const identity = `${packageId}\u0000${resourceId}\u0000${environment}`;
   const identityRef = useRef(identity);
   identityRef.current = identity;
@@ -101,7 +105,7 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
     validationController.current = null;
     validationSequence.current += 1;
     setSourceState('idle'); setSource({});
-    setValidationState('idle'); setValidationDiagnostics([]); setRequestId('');
+    setValidationState('idle'); setValidationDiagnostics([]); setRequestId(''); setValidationId('');
     setValidationMessage(`Validate this Scenario for ${environment || 'Package default'} to refresh target dependencies.`);
     return () => {
       sourceController.current?.abort();
@@ -149,12 +153,18 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
     validationController.current = controller;
     const requestedIdentity = identityRef.current;
     const requestedDetail = detail;
-    setValidationState('loading'); setValidationDiagnostics([]); setRequestId('');
+    setValidationState('loading'); setValidationDiagnostics([]); setRequestId(''); setValidationId('');
     setValidationMessage(`Validating for ${environment || 'Package default'}…`);
     try {
       const result = await api.validateLoadCatalogScenario(packageId, resourceId, environment || undefined, controller.signal);
       if (controller.signal.aborted || request !== validationSequence.current || requestedIdentity !== identityRef.current) return;
-      setValidationState('valid'); setValidationMessage(`Valid for ${environment || 'Package default'}.`);
+      const hasRecord = typeof result.validationId === 'string' && /^V[0-9A-F]{32}$/.test(result.validationId);
+      const currentPass = hasRecord && result.validationStatus === 'COMPLETED' && result.overallStatus === 'PASS'
+        && result.applicability === 'CURRENT' && result.validation === 'valid';
+      setValidationState(currentPass ? 'valid' : 'unverified'); setValidationId(hasRecord ? result.validationId! : '');
+      setValidationMessage(currentPass
+        ? `Valid for ${environment || 'Package default'}.`
+        : 'Validation is not current or could not be verified. Validate again before running or scheduling.');
       if (result.model && requestedDetail) setDetail({ ...requestedDetail, model: result.model as LoadCatalogDetail['model'] });
     } catch (error) {
       if (controller.signal.aborted || request !== validationSequence.current || requestedIdentity !== identityRef.current) return;
@@ -162,6 +172,7 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
       setValidationMessage(safeMessage(error instanceof Error ? error.message : 'Scenario validation failed.'));
       if (error instanceof ApiError) {
         setRequestId(error.requestId || '');
+        setValidationId(error.validationId || '');
         setValidationDiagnostics(safeDiagnostics(error.diagnostics));
       }
     } finally { if (validationController.current === controller) validationController.current = null; }
@@ -211,6 +222,8 @@ export function LoadResourceDetailPage({ api, packageId, resourceId, environment
         <p role={validationState === 'invalid' ? 'alert' : 'status'}>{validationMessage}</p>
         {validationState === 'invalid' && <DiagnosticList items={validationDiagnostics} />}
         {requestId && <p className="att-help">Request ID: <code>{requestId}</code></p>}
+        {validationId && onOpenValidationRecord && <button className="button button-quiet" type="button"
+          onClick={() => onOpenValidationRecord(validationId)}>View validation report</button>}
         <button className="button button-quiet" type="button" aria-label={`Validate for ${environment || 'Package default'}`}
           disabled={validationState === 'loading' || (environmentState !== 'ready' && Boolean(environment))} onClick={() => void validateScenario()}>
           {validationState === 'loading' ? 'Validating…' : 'Validate'}

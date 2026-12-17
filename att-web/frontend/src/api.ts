@@ -186,7 +186,7 @@ async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = parseBody(await response.text());
   if (response.status === 409 && isJobActionOutcome(body)) return body as T;
   if (!response.ok) {
-    const payload = body && typeof body === 'object' ? body as { error?: ApiErrorBody; code?: string; message?: string; detail?: string; requestId?: string; diagnostics?: unknown } : {};
+    const payload = body && typeof body === 'object' ? body as { error?: ApiErrorBody; code?: string; message?: string; detail?: string; requestId?: string; diagnostics?: unknown; validationId?: string } : {};
     const detail = payload.error;
     const message = detail?.summary || detail?.message || detail?.detail || payload.message || payload.detail;
     // A 401 must reach the active reader so it can show the session-expired
@@ -206,6 +206,7 @@ async function transport<T>(path: string, init: RequestInit = {}): Promise<T> {
       requestId: payload.requestId || response.headers.get('X-Request-Id') || undefined,
       details: detail?.detail || payload.detail,
       diagnostics: payload.diagnostics,
+      validationId: payload.validationId || detail?.validationId,
     });
   }
   if (body === undefined && response.status !== 204) {
@@ -412,7 +413,9 @@ export const api = {
   },
   validateLoadCatalogScenario(packageId: string, resourceId: string, environment?: string, signal?: AbortSignal) {
     return request<{ validation: string; model?: 'virtualUsers' | 'arrivalRate'; previewYaml?: string;
-      scheduleAvailable?: boolean; scheduleReason?: string; draftId?: string; expiresAt?: string }>(
+      validationId?: string; overallStatus?: 'PASS' | 'INVALID' | 'PARTIAL'; applicability?: 'CURRENT' | 'STALE' | 'UNVERIFIED';
+      validationStatus?: string; runNow?: boolean; scheduleAvailable?: boolean; scheduleReason?: string;
+      draftId?: string; expiresAt?: string }>(
       'packages/' + encodeURIComponent(packageId) + '/load-catalog/validate' + queryString({ resourceId, environment }), { signal });
   },
   getLoadSource(packageId: string, resourceId: string, signal?: AbortSignal) {

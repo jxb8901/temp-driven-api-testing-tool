@@ -39,13 +39,13 @@ function safeCatalogDiagnostics(value: unknown): ServerDiagnostic[] {
 }
 
 export function LoadCatalogPage({ api, packages, inlineLoadEnabled, schedulingEnabled, environment, catalogState: initialCatalogState, onEnvironmentChange,
-  onNewLoad, onQuickLoad, onJobAccepted, onSchedule, onOpenDetail, onOpenValidation }: {
+  onNewLoad, onQuickLoad, onJobAccepted, onSchedule, onOpenDetail, onOpenValidationRecord }: {
   api: CatalogApi; packages: AsyncState<PackageOption[]>; inlineLoadEnabled: boolean; schedulingEnabled: boolean;
   environment: string; catalogState?: LoadCatalogRouteState; onEnvironmentChange(value: string): void; onNewLoad(packageId?: string): void;
   onQuickLoad(packageId: string, template: LoadCatalogItem, environment: string): void; onJobAccepted(jobId: string): void;
   onOpenJob(jobId: string): void; onSchedule(intent: ScheduleIntent): void;
   onOpenDetail(item: LoadCatalogItem, environment: string, returnTo: string): void;
-  onOpenValidation?(item: LoadCatalogItem, environment: string): void;
+  onOpenValidationRecord?(validationId: string): void;
 }) {
   const workspace = useContext(AppShellContext);
   const [savedScope] = useState(() => { try { return JSON.parse(sessionStorage.getItem('att.catalog.scope') || '{}') as {mode?: string; packageId?: string; environment?: string}; } catch { return {}; } });
@@ -286,21 +286,29 @@ export function LoadCatalogPage({ api, packages, inlineLoadEnabled, schedulingEn
       const result = await api.validateLoadCatalogScenario(item.packageId, item.resourceId, requestedEnvironment || undefined);
       if (actionSequenceRef.current !== actionToken || environmentDraftRef.current !== requestedEnvironment
         || validationGenerationRef.current !== requestedGeneration) return;
+      const hasValidationRecord = typeof result.validationId === 'string' && /^V[0-9A-F]{32}$/.test(result.validationId);
+      const currentPass = hasValidationRecord && result.validationStatus === 'COMPLETED' && result.overallStatus === 'PASS'
+        && result.applicability === 'CURRENT' && result.runNow === true;
       setCatalog(current => current.map(candidate => candidate.packageId === item.packageId && candidate.resourceId === item.resourceId
-        ? { ...candidate, validation: result.validation, validatedEnvironment: requestedEnvironment, model: result.model || candidate.model,
-          diagnostic: undefined, diagnostics: undefined, requestId: undefined, runNow: true,
-          schedule: schedulingEnabled && result.scheduleAvailable === true && Boolean(result.draftId),
-          scheduleDraftId: result.draftId, schedulePreviewYaml: result.previewYaml,
-          scheduleDraftExpiresAt: result.expiresAt, scheduleReason: result.scheduleReason }
+        ? { ...candidate, validation: currentPass ? 'valid' : 'unverified', validatedEnvironment: requestedEnvironment, model: result.model || candidate.model,
+          diagnostic: undefined, diagnostics: undefined, requestId: undefined, validationId: hasValidationRecord ? result.validationId : undefined,
+          runNow: currentPass,
+          schedule: currentPass && schedulingEnabled && result.scheduleAvailable === true && Boolean(result.draftId),
+          scheduleDraftId: currentPass ? result.draftId : undefined, schedulePreviewYaml: currentPass ? result.previewYaml : undefined,
+          scheduleDraftExpiresAt: currentPass ? result.expiresAt : undefined,
+          scheduleReason: currentPass ? result.scheduleReason : result.scheduleReason || 'Validation did not finish as a current PASS. Validate again before running or scheduling.' }
         : candidate));
-      setNotice(`${item.path} validation refreshed for ${requestedEnvironment || 'the package default'}: ${result.validation}.`);
+      setNotice(`${item.path} validation refreshed for ${requestedEnvironment || 'the package default'}: ${currentPass ? 'PASS / CURRENT' : 'not current'}.
+        ${hasValidationRecord ? `Validation record ${result.validationId}.` : 'No durable validation record was returned.'}`);
     } catch (error) {
       if (actionSequenceRef.current !== actionToken || environmentDraftRef.current !== requestedEnvironment
         || validationGenerationRef.current !== requestedGeneration) return;
       if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
         setCatalog(current => current.map(candidate => candidate.packageId === item.packageId && candidate.resourceId === item.resourceId
           ? { ...candidate, validation: 'invalid', validatedEnvironment: requestedEnvironment, runNow: false, schedule: false,
-            diagnostic: error.message, diagnostics: safeCatalogDiagnostics(error.diagnostics), requestId: error.requestId }
+            validationId: error.validationId, diagnostic: error.message, diagnostics: safeCatalogDiagnostics(error.diagnostics), requestId: error.requestId,
+            scheduleDraftId: undefined, schedulePreviewYaml: undefined, scheduleDraftExpiresAt: undefined,
+            scheduleReason: undefined }
           : candidate));
       }
       setNotice(error instanceof Error ? error.message : 'The YAML resource could not be validated.');
@@ -412,7 +420,7 @@ export function LoadCatalogPage({ api, packages, inlineLoadEnabled, schedulingEn
             environmentProfilesState={environmentProfilesState} inlineLoadEnabled={inlineLoadEnabled}
             schedulingEnabled={schedulingEnabled} environmentNotApplicable={environmentNotApplicable}
             getDisabledReasons={disabledReasons} onValidate={() => void validateItem(item)}
-            onOpenValidation={onOpenValidation ? () => onOpenValidation(item, environmentDraft) : undefined}
+            onOpenValidationRecord={onOpenValidationRecord && item.validationId ? () => onOpenValidationRecord(item.validationId!) : undefined}
             onValidateTemplate={() => void validateTemplate(item)} onRunNow={() => void runNow(item)}
             onSchedule={() => onSchedule({ packageId: item.packageId, environment: environmentDraft || undefined,
               draftId: item.scheduleDraftId!, previewYaml: item.schedulePreviewYaml, expiresAt: item.scheduleDraftExpiresAt, executionType: 'load' })}
@@ -434,27 +442,24 @@ export function LoadCatalogPage({ api, packages, inlineLoadEnabled, schedulingEn
 }
 
 function CatalogActionControls({ item, actionKey, environmentDraft, environmentProfilesState, inlineLoadEnabled, locale,
-  schedulingEnabled, environmentNotApplicable, getDisabledReasons, onValidate, onOpenValidation, onValidateTemplate, onRunNow,
+  schedulingEnabled, environmentNotApplicable, getDisabledReasons, onValidate, onOpenValidationRecord, onValidateTemplate, onRunNow,
   onSchedule, onQuickLoad, onView }: {
   item: LoadCatalogItem; actionKey: string; environmentDraft: string;
   locale: 'en' | 'zh-Hant';
   environmentProfilesState: 'loading' | 'ready' | 'error'; inlineLoadEnabled: boolean; schedulingEnabled: boolean;
   environmentNotApplicable(item: LoadCatalogItem): boolean; getDisabledReasons(item: LoadCatalogItem): string[];
-  onValidate(): void; onOpenValidation?(): void; onValidateTemplate(): void; onRunNow(): void; onSchedule(): void; onQuickLoad(): void; onView(): void;
+  onValidate(): void; onOpenValidationRecord?(): void; onValidateTemplate(): void; onRunNow(): void; onSchedule(): void; onQuickLoad(): void; onView(): void;
 }): React.JSX.Element {
   const reasons = getDisabledReasons(item);
-  const readOnlyValidationLabel = locale === 'zh-Hant' ? '驗證' : 'Validate';
-  const readOnlyValidationHelp = locale === 'zh-Hant'
-    ? '唯讀檢查 Scenario，不會執行 LOAD 流量或建立 Job。' : 'Read-only Scenario inspection; it does not send LOAD traffic or create a Job.';
+  const validateLabel = locale === 'zh-Hant' ? '驗證' : 'Validate';
+  const reportLabel = locale === 'zh-Hant' ? '查看驗證報告' : 'View validation report';
   return <>
     <div className="att-load-catalog-actions">
-      {item.kind === 'scenario' && onOpenValidation && <button className="button button-quiet" type="button"
-        title={readOnlyValidationHelp}
-        aria-label={`${readOnlyValidationLabel} ${item.path} · ${environmentDraft || (locale === 'zh-Hant' ? '套件預設值' : 'Package default')}`}
-        onClick={onOpenValidation}>{readOnlyValidationLabel}</button>}
-      {item.kind === 'scenario' && <button className="button button-quiet" type="button" aria-label={`Validate ${item.path} for ${environmentDraft || 'Package default'}`}
+      {item.kind === 'scenario' && <button className="button button-quiet" type="button" aria-label={`${validateLabel} ${item.path} · ${environmentDraft || (locale === 'zh-Hant' ? '套件預設值' : 'Package default')}`}
         disabled={Boolean(actionKey) || environmentNotApplicable(item) || Boolean(environmentDraft && environmentProfilesState !== 'ready')}
-        onClick={onValidate}>{actionKey === `validate:${item.resourceId}` ? 'Validating…' : 'Validate'}</button>}
+        onClick={onValidate}>{actionKey === `validate:${item.resourceId}` ? (locale === 'zh-Hant' ? '正在驗證…' : 'Validating…') : validateLabel}</button>}
+      {item.kind === 'scenario' && onOpenValidationRecord && <button className="button button-quiet" type="button"
+        aria-label={`${reportLabel} ${item.path}`} onClick={onOpenValidationRecord}>{reportLabel}</button>}
       {item.kind === 'template' && <button className="button button-quiet" type="button" disabled={Boolean(actionKey)} onClick={onValidateTemplate}>{actionKey === `validate:${item.resourceId}` ? 'Validating…' : 'Validate'}</button>}
       {item.kind === 'scenario' && <>
         <button className="button button-primary" type="button" disabled={!item.runNow || item.validation !== 'valid' || item.validatedEnvironment !== environmentDraft || environmentNotApplicable(item) || Boolean(actionKey)} onClick={onRunNow}>{actionKey === item.resourceId ? 'Starting…' : 'Run Now'}</button>

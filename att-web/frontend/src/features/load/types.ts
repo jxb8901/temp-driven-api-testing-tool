@@ -27,6 +27,7 @@ export interface LoadCatalogItem {
   diagnostic?: string;
   diagnostics?: ServerDiagnostic[];
   requestId?: string;
+  validationId?: string;
   validatedEnvironment?: string;
   scheduleDraftId?: string;
   schedulePreviewYaml?: string;

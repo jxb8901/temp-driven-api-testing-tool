@@ -1050,14 +1050,15 @@ public final class ApiServlet extends HttpServlet {
             if(parts.length<4||parts.length>5||!"packages".equals(parts[1])||parts[2].isEmpty()||!"load-catalog".equals(parts[3]))throw new ServerRuntime.NotFoundException();
             Map<String,Object> result;
             if(parts.length==5&&"source".equals(parts[4])) result=runtime.inspectLoadSource(parts[2],req.getParameter("resourceId"),principal);
-            else if(parts.length==5&&"validate".equals(parts[4])) result=runtime.validateLoadCatalogScenario(parts[2],req.getParameter("resourceId"),req.getParameter("environment"),principal);
+            else if(parts.length==5&&"validate".equals(parts[4])) result=runtime.validateLoadCatalogScenario(parts[2],req.getParameter("resourceId"),req.getParameter("environment"),principal,requestId);
             else if(parts.length==5&&"detail".equals(parts[4])) result=runtime.inspectLoadCatalogDetail(parts[2],req.getParameter("resourceId"),principal);
             else if(parts.length==4) result=runtime.inspectLoadCatalog(parts[2],req.getParameter("query"),parseLimit(req.getParameter("limit")),req.getParameter("cursor"),principal);
             else throw new ServerRuntime.NotFoundException();
             Object cacheRevision=result.remove("_cacheRevision");
             if(cacheRevision instanceof String)res.setHeader("X-ATT-Inspection-Revision",(String)cacheRevision);
             res.setHeader("Cache-Control","no-store");result.put("requestId",requestId);json(res,200,result);
-        } catch(ServerRuntime.NotFoundException e){throw e;}
+        } catch(ServerRuntime.LoadCatalogValidationException e){error(res,e.status,e.code,e.summary(),requestId,e.diagnostics,e.validationId);}
+          catch(ServerRuntime.NotFoundException e){throw e;}
           catch(ServerRuntime.StaleCursorException e){throw e;}
           catch(ServerRuntime.InspectionCapacityException e){throw e;}
           catch(ServerRuntime.InspectionTimeoutException e){throw e;}
@@ -1282,10 +1283,16 @@ public final class ApiServlet extends HttpServlet {
                 att.server.api.LimitOutcome.SUBMISSION_REJECTED,"admission",remediation,null);
     }
     private static void error(HttpServletResponse res,int status,String code,String summary,String requestId,List<Map<String,Object>> diagnostics)throws IOException{
+        error(res,status,code,summary,requestId,diagnostics,null);
+    }
+    private static void error(HttpServletResponse res,int status,String code,String summary,String requestId,
+            List<Map<String,Object>> diagnostics,String validationId)throws IOException{
         Map<String,Object> e=new LinkedHashMap<>();e.put("code",code);e.put("summary",summary);e.put("detail",summary);e.put("requestId",requestId);
         List<Map<String,Object>> correlated=new ArrayList<>();
         if(diagnostics!=null)for(Map<String,Object> diagnostic:diagnostics){Map<String,Object> item=new LinkedHashMap<>(diagnostic);item.putIfAbsent("requestId",requestId);correlated.add(item);}
-        Map<String,Object> response=new LinkedHashMap<>();response.put("error",e);response.put("diagnostics",correlated);response.put("requestId",requestId);json(res,status,response);
+        Map<String,Object> response=new LinkedHashMap<>();response.put("error",e);response.put("diagnostics",correlated);response.put("requestId",requestId);
+        if(validationId!=null&&!validationId.isBlank()){e.put("validationId",validationId);response.put("validationId",validationId);}
+        json(res,status,response);
     }
     static String safeDetail(IllegalArgumentException e){String m=e.getMessage();if(m==null)return "Invalid request";m=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(att.server.api.internal.DiagnosticSanitizer.redactText(m));return m.length()>300?m.substring(0,300):m;}
 
