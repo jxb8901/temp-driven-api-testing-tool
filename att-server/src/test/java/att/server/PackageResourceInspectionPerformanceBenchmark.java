@@ -39,9 +39,7 @@ class PackageResourceInspectionPerformanceBenchmark {
 
         Path runtimeConfig = Files.createDirectories(temp.resolve("runtime-home/config")).resolve("config.yaml");
         writeUtf8(runtimeConfig, "schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments:\n  SIT: {}\n  UAT: {}\n"
-                + "testcase: {root: testcase}\ntemplates: {root: templates}\ntools:\n  benchmarkEcho:\n"
-                + "    name: Benchmark Echo\n    description: Resource source benchmark\n    command: [./tools/benchmark.sh]\n"
-                + "    stdoutFormat: text\n    arguments: {}\n");
+                + "testcase: {root: testcase}\ntemplates: {root: templates}\n");
         Path packageRoot = createRepresentativePackage(temp.resolve("large-package"),
                 workbookCount, casesPerWorkbook, templateCount);
         int packageCount=integerProperty("att.server.inspection.benchmark.packages", 3, 1);
@@ -80,15 +78,37 @@ class PackageResourceInspectionPerformanceBenchmark {
             startups.incrementAndGet();
             return builder.start();
         })) {
+            Map<String, Map<String, Long>> coldBefore = inspectionStageSnapshot(runtime);
             long coldStart = System.nanoTime();
             Map<String, Object> caseFirstPage = list(runtime, "case", pageSize, null);
             coldIndex.put("latencyMs", elapsedMs(coldStart));
             coldIndex.put("totalResources", caseFirstPage.get("total"));
             coldIndex.put("returnedResources", itemCount(caseFirstPage));
+            coldIndex.put("firstPackagePhaseDeltas", inspectionStageDelta(coldBefore, inspectionStageSnapshot(runtime)));
 
+            Map<String, Map<String, Long>> repeatBefore = inspectionStageSnapshot(runtime);
             long repeatStart=System.nanoTime();
             list(runtime,"case",pageSize,null);
             coldIndex.put("secondSamePackageRequestMs",elapsedMs(repeatStart));
+            coldIndex.put("secondSamePackagePhaseDeltas", inspectionStageDelta(repeatBefore, inspectionStageSnapshot(runtime)));
+            if (packageCount > 1) {
+                Map<String, Object> switchScenario = new LinkedHashMap<>();
+                Map<String, Map<String, Long>> otherPackageBefore = inspectionStageSnapshot(runtime);
+                long otherPackageStart = System.nanoTime();
+                Map<String, Object> otherPackagePage = list(runtime, "package-1", "case", pageSize, null);
+                switchScenario.put("firstUncachedPackagePageMs", elapsedMs(otherPackageStart));
+                switchScenario.put("firstUncachedPackageReturnedResources", itemCount(otherPackagePage));
+                switchScenario.put("firstUncachedPackagePhaseDeltas",
+                        inspectionStageDelta(otherPackageBefore, inspectionStageSnapshot(runtime)));
+                Map<String, Map<String, Long>> returnBefore = inspectionStageSnapshot(runtime);
+                long returnStart = System.nanoTime();
+                Map<String, Object> returnedPackagePage = list(runtime, "benchmark", "case", pageSize, null);
+                switchScenario.put("returnToFirstPackagePageMs", elapsedMs(returnStart));
+                switchScenario.put("returnToFirstPackageReturnedResources", itemCount(returnedPackagePage));
+                switchScenario.put("returnToFirstPackagePhaseDeltas",
+                        inspectionStageDelta(returnBefore, inspectionStageSnapshot(runtime)));
+                coldIndex.put("firstUncachedPackageSwitch", switchScenario);
+            }
             String caseCursor = cursor(caseFirstPage);
             String templateCursor = cursor(list(runtime, "template", pageSize, null));
             String caseId = firstResourceId(caseFirstPage);
@@ -159,7 +179,7 @@ class PackageResourceInspectionPerformanceBenchmark {
 
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("schemaVersion", "att-package-resource-discovery-benchmark/v3");
-        report.put("version", "4.3.0");
+        report.put("version", ServerBuildInfo.PRODUCT);
         report.put("workerStartups", startups.get());
         report.put("telemetry",telemetry);
         report.put("sourceRevision", System.getProperty("att.server.inspection.benchmark.revision", "unknown"));
@@ -184,6 +204,49 @@ class PackageResourceInspectionPerformanceBenchmark {
 
     private static Map<String, Object> list(ServerRuntime runtime, String type, int pageSize, String cursor) throws Exception {
         return runtime.inspectResource("benchmark", "list", type, null, null, pageSize, cursor, "benchmark");
+    }
+
+    private static Map<String, Object> list(ServerRuntime runtime, String packageId, String type,
+                                             int pageSize, String cursor) throws Exception {
+        return runtime.inspectResource(packageId, "list", type, null, null, pageSize, cursor, "benchmark");
+    }
+
+    private static Map<String, Map<String, Long>> inspectionStageSnapshot(ServerRuntime runtime) {
+        Map<String, Object> statistics = runtime.inspectionStatistics();
+        Map<String, Map<String, Long>> result = new LinkedHashMap<>();
+        appendInspectionStages(result, "server", (Map<?, ?>) statistics.get("server"));
+        Object workers = statistics.get("workers");
+        if (workers instanceof List<?> list) {
+            for (int index = 0; index < list.size(); index++)
+                if (list.get(index) instanceof Map<?, ?> values)
+                    appendInspectionStages(result, "worker" + index, values);
+        }
+        return result;
+    }
+
+    private static void appendInspectionStages(Map<String, Map<String, Long>> result, String prefix,
+                                                Map<?, ?> metrics) {
+        for (att.metrics.InspectionMetrics.Stage stage : att.metrics.InspectionMetrics.Stage.values()) {
+            Object raw = metrics.get(stage.name());
+            if (!(raw instanceof Map<?, ?> values)) continue;
+            Object count = values.get("count"), nanos = values.get("totalNanos");
+            if (count instanceof Number && nanos instanceof Number)
+                result.put(prefix + "." + stage.name(), Map.of("count", ((Number) count).longValue(),
+                        "totalNanos", ((Number) nanos).longValue()));
+        }
+    }
+
+    private static Map<String, Object> inspectionStageDelta(Map<String, Map<String, Long>> before,
+                                                              Map<String, Map<String, Long>> after) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, Long>> entry : after.entrySet()) {
+            Map<String, Long> previous = before.getOrDefault(entry.getKey(), Map.of("count", 0L, "totalNanos", 0L));
+            long count = entry.getValue().get("count") - previous.get("count");
+            long nanos = entry.getValue().get("totalNanos") - previous.get("totalNanos");
+            if (count != 0 || nanos != 0)
+                result.put(entry.getKey(), Map.of("count", count, "totalMs", nanos / 1_000_000.0));
+        }
+        return result;
     }
 
     private static void measure(List<Map<String, Object>> samples, String scenario, int warmups, int runs,
@@ -231,6 +294,9 @@ class PackageResourceInspectionPerformanceBenchmark {
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("templates"));
         writeUtf8(root.resolve("tools/benchmark.sh"), "#!/bin/sh\nprintf '%s\\n' benchmark\n");
+        writeUtf8(root.resolve("tools/benchmarkEcho.yaml"), "schemaVersion: att-tool/v1\nid: benchmarkEcho\n"
+                + "name: Benchmark Echo\ndescription: Synthetic Package resource benchmark Tool\n"
+                + "command: [./tools/benchmark.sh]\nstdoutFormat: text\narguments: {}\n");
         for (int i = 0; i < templateCount; i++) {
             String name = String.format(java.util.Locale.ROOT, "TARGET_%03d", i);
             Path descriptor = Files.createDirectories(root.resolve("templates").resolve(name)).resolve("template.yaml");
