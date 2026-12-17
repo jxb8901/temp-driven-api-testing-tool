@@ -21,6 +21,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -1785,11 +1786,30 @@ final class ManagedSourcePromotionStore {
     }
 
     private static void verifyPrivateDirectory(Path path) throws IOException {
+        if (path == null || Files.isSymbolicLink(path)
+                || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Managed-source store directory is unsafe: path=" + path);
+        Set<PosixFilePermission> actual;
         try {
-            if (!Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS).equals(PRIVATE_DIRECTORY))
-                throw new IOException("Managed-source directory permissions are not private");
+            actual = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
         } catch (UnsupportedOperationException unsupported) {
             throw new IOException("Private managed-source directory permissions are unavailable", unsupported);
+        }
+        if (actual.equals(PRIVATE_DIRECTORY)) return;
+        try {
+            PosixFileAttributeView view = Files.getFileAttributeView(path,
+                    PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view == null) throw new IOException("POSIX permission updates are unavailable");
+            view.setPermissions(PRIVATE_DIRECTORY);
+            if (Files.isSymbolicLink(path) || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Managed-source store directory changed during permission repair");
+            Set<PosixFilePermission> repaired = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
+            if (!repaired.equals(PRIVATE_DIRECTORY))
+                throw new IOException("Owner-only permission repair did not take effect");
+        } catch (IOException | UnsupportedOperationException | SecurityException failure) {
+            throw new IOException("Managed-source directory permissions require owner-only repair"
+                    + " (path=" + path + ", expected=" + PosixFilePermissions.toString(PRIVATE_DIRECTORY)
+                    + ", actual=" + PosixFilePermissions.toString(actual) + ")", failure);
         }
     }
 
