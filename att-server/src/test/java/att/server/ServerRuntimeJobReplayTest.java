@@ -504,6 +504,72 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void legacyCasePackageToolWritesThroughExecutionWorkspaceContract() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
+                "This regression requires POSIX execute permissions");
+        Fixture fixture=fixture();
+        Path script=fixture.root.resolve("tools/workspace-artifacts.sh");
+        Files.writeString(script,"#!/bin/sh\nset -eu\nworkspace=\"$1\"\nmkdir -p \"$workspace/generated\"\n"
+                +"printf '%s\\n' 'SYNTHETIC_REQUEST' > \"$workspace/generated/request.xml\"\n"
+                +"printf '%s\\n' 'SYNTHETIC_RESPONSE' > \"$workspace/generated/response.json\"\n"
+                +"printf '%s\\n' 'SYNTHETIC_TEMPORARY' > \"$workspace/generated/temporary.tmp\"\n"
+                +"printf '%s\\n' 'WORKSPACE_OUTPUT_OK'\n");
+        Files.setPosixFilePermissions(script,Set.of(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+        Files.writeString(fixture.root.resolve("tools/writeWorkspaceArtifacts.yaml"),
+                "schemaVersion: att-tool/v1\nid: writeWorkspaceArtifacts\nname: Write synthetic workspace artifacts\n"
+                +"description: Writes controlled files beneath the supplied execution workspace\n"
+                +"command:\n  - ./tools/workspace-artifacts.sh\n  - \"${input.outputDir}\"\n"
+                +"stdoutFormat: text\narguments:\n  outputDir:\n    name: Execution workspace\n"
+                +"    description: Workspace path supplied by the RUN execution context\n    required: true\n");
+        Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
+                "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Legacy Case workspace fixture\nactions:\n"
+                +"  write:\n    type: tool\n    call: \"#{writeWorkspaceArtifacts(outputDir=${EXEC.OUTPUT_DIR})}\"\n");
+
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            Map<String,Object> draft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "schemaVersion",RunDefinition.VERSION,"executionType","run","packageId","p","environment","SIT",
+                    "selection",Map.of("caseIds",List.of("cases.default.C1"),"suites",List.of("testcase/cases.xlsx")),
+                    "options",Map.of("debug",false,"failFast",true))),"alice");
+            @SuppressWarnings("unchecked") Map<String,Object> approval=(Map<String,Object>)draft.get("liveSourceApproval");
+            assertNotNull(approval,"The ordinary Case Validate draft must carry its scoped source approval");
+            assertEquals("validated",approval.get("status"),approval.toString());
+            String jobId=String.valueOf(runtime.submitRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
+                    "packageId","p","draftId",draft.get("draftId"))),"alice","alice").get("jobId"));
+            await(runtime,jobId);
+            Map<String,Object> result=runtime.resultRecord(jobId);
+            assertEquals("PASS",runtime.jobRecord(jobId).get("status"),result.toString());
+
+            Path workspace=runtime.outputDirectoryForJob(jobId);
+            assertFalse(workspace.startsWith(fixture.root),"Server RUN workspace must remain outside the Package source");
+            Path caseLogPath=findCaseLog(workspace);
+            assertNotNull(caseLogPath,"The completed legacy Case must retain its case.log under the Job output");
+            Path caseWorkspace=caseLogPath.getParent();
+            assertTrue(caseWorkspace.startsWith(workspace),"Case workspace must stay under the Job output: "+caseWorkspace);
+            assertEquals("cases.default.C1",caseWorkspace.getFileName().toString());
+            assertEquals("executions",caseWorkspace.getParent().getFileName().toString());
+            assertEquals("SYNTHETIC_REQUEST",Files.readString(caseWorkspace.resolve("generated/request.xml")).trim());
+            assertEquals("SYNTHETIC_RESPONSE",Files.readString(caseWorkspace.resolve("generated/response.json")).trim());
+            assertEquals("SYNTHETIC_TEMPORARY",Files.readString(caseWorkspace.resolve("generated/temporary.tmp")).trim());
+            String caseLog=Files.readString(caseLogPath);
+            assertTrue(caseLog.contains("WORKSPACE_OUTPUT_OK"),"Case log must retain successful Tool output: "+caseLog);
+            assertFalse(Files.exists(fixture.root.resolve("output/generated/request.xml")),
+                    "Package-relative output must not redirect execution artifacts into the accepted source tree");
+
+            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
+            assertNotNull(snapshot,"The successful Case RUN must retain its accepted source snapshot");
+            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                assertNotNull(archive.getEntry("package/testcase/cases.xlsx"));
+                assertNotNull(archive.getEntry("package/tools/writeWorkspaceArtifacts.yaml"));
+                assertNotNull(archive.getEntry("package/tools/workspace-artifacts.sh"));
+            }
+        }
+    }
+
     @Test void scheduledDebugIgnoresUnrelatedMissingFileExpression() throws Exception {
         Fixture fixture=fixture();
         Path broken=Files.createDirectories(fixture.root.resolve("flows/broken"));
