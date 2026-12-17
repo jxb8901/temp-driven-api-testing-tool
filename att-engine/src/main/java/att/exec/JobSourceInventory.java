@@ -8,6 +8,7 @@ import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -20,6 +21,7 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -64,8 +66,9 @@ public final class JobSourceInventory {
                 throw new IllegalArgumentException("Source namespace is invalid");
             this.namespace = namespace;
             this.path = Objects.requireNonNull(path, "source root");
-            this.excludedSubtrees = List.copyOf(excludedSubtrees == null ? List.of() : excludedSubtrees);
-            this.includedFiles = includedFiles == null ? null : List.copyOf(includedFiles);
+            this.excludedSubtrees = immutableList(excludedSubtrees == null
+                    ? Collections.<Path>emptyList() : excludedSubtrees);
+            this.includedFiles = includedFiles == null ? null : immutableList(includedFiles);
         }
 
         public String namespace() { return namespace; }
@@ -109,7 +112,7 @@ public final class JobSourceInventory {
         private final int fileCount;
         private final int directoryCount;
         public Manifest(List<Entry> entries, String digest, long totalBytes, int fileCount, int directoryCount) {
-            this.entries = List.copyOf(entries); this.digest = digest; this.totalBytes = totalBytes;
+            this.entries = immutableList(entries); this.digest = digest; this.totalBytes = totalBytes;
             this.fileCount = fileCount; this.directoryCount = directoryCount;
         }
         public List<Entry> entries() { return entries; }
@@ -153,7 +156,7 @@ public final class JobSourceInventory {
         private final long totalBytes; private final int fileCount; private final int directoryCount;
         InventorySnapshot(List<CanonicalRoot> roots, List<SourceEntry> entries,
                           long totalBytes, int fileCount, int directoryCount) {
-            this.roots = List.copyOf(roots); this.entries = List.copyOf(entries); this.totalBytes = totalBytes;
+            this.roots = immutableList(roots); this.entries = immutableList(entries); this.totalBytes = totalBytes;
             this.fileCount = fileCount; this.directoryCount = directoryCount;
         }
         List<CanonicalRoot> roots() { return roots; }
@@ -347,8 +350,11 @@ public final class JobSourceInventory {
                 throw new IOException("Job source capture does not match the approved source identity");
             verifyInventoryStable(snapshot.roots(), new ArrayList<>(snapshot.entries()));
             Path stagedPath = staging;
-            List<Root> stagedRoots = snapshot.roots().stream()
-                    .map(root -> new Root(root.namespace(), stagedPath.resolve(root.namespace()), List.of())).toList();
+            List<Root> stagedRootValues = new ArrayList<>();
+            for (CanonicalRoot root : snapshot.roots())
+                stagedRootValues.add(new Root(root.namespace(), stagedPath.resolve(root.namespace()),
+                        Collections.<Path>emptyList()));
+            List<Root> stagedRoots = immutableList(stagedRootValues);
             Manifest stagedManifest = inspect(stagedRoots);
             if (!sameDigest(approvedDigest, stagedManifest.digest()))
                 throw new IOException("Staged Job source tree failed identity verification");
@@ -572,9 +578,9 @@ public final class JobSourceInventory {
                     }
                 }
             }
-            result.add(new CanonicalRoot(root.namespace(), realPath, Set.copyOf(excluded),
-                    includedPaths == null ? null : Set.copyOf(includedPaths),
-                    includedFiles == null ? null : Set.copyOf(includedFiles)));
+            result.add(new CanonicalRoot(root.namespace(), realPath, immutableSet(excluded),
+                    includedPaths == null ? null : immutableSet(includedPaths),
+                    includedFiles == null ? null : immutableSet(includedFiles)));
         }
         result.sort(Comparator.comparing(CanonicalRoot::namespace));
         return result;
@@ -710,11 +716,11 @@ public final class JobSourceInventory {
     }
 
     private static Path safeIncludedPath(String logical) throws IOException {
-        if (logical == null || logical.isBlank() || logical.startsWith("/") || logical.indexOf('\\') >= 0
+        if (logical == null || isBlank(logical) || logical.startsWith("/") || logical.indexOf('\\') >= 0
                 || logical.indexOf(':') >= 0 || logical.chars().anyMatch(Character::isISOControl))
             throw new IOException("The approved Config projection contains an invalid logical path");
         Path relative;
-        try { relative = Path.of(logical); }
+        try { relative = Paths.get(logical); }
         catch (RuntimeException invalid) { throw new IOException("The approved Config projection contains an invalid logical path", invalid); }
         if (relative.isAbsolute() || relative.getNameCount() < 1 || relative.getNameCount() > MAX_DEPTH
                 || !relative.normalize().equals(relative) || !relative.toString().replace('\\', '/').equals(logical))
@@ -763,7 +769,7 @@ public final class JobSourceInventory {
         int extension = base.indexOf('.');
         if (extension >= 0) base = base.substring(0, extension);
         String upper = base.toUpperCase(Locale.ROOT);
-        if (Set.of("CON", "PRN", "AUX", "NUL").contains(upper)) return true;
+        if ("CON".equals(upper) || "PRN".equals(upper) || "AUX".equals(upper) || "NUL".equals(upper)) return true;
         if (upper.length() == 4 && (upper.startsWith("COM") || upper.startsWith("LPT"))) {
             char suffix = upper.charAt(3);
             return suffix >= '1' && suffix <= '9'
@@ -792,6 +798,29 @@ public final class JobSourceInventory {
             encoded[i * 2 + 1] = digits[value & 0x0f];
         }
         return new String(encoded);
+    }
+
+    private static boolean isBlank(String value) {
+        for (int offset = 0; offset < value.length();) {
+            int codePoint = value.codePointAt(offset);
+            if (!Character.isWhitespace(codePoint)) return false;
+            offset += Character.charCount(codePoint);
+        }
+        return true;
+    }
+
+    private static <T> List<T> immutableList(Collection<? extends T> values) {
+        Objects.requireNonNull(values, "values");
+        List<T> copy = new ArrayList<>(values.size());
+        for (T value : values) copy.add(Objects.requireNonNull(value, "collection item"));
+        return Collections.unmodifiableList(copy);
+    }
+
+    private static <T> Set<T> immutableSet(Collection<? extends T> values) {
+        Objects.requireNonNull(values, "values");
+        Set<T> copy = new HashSet<>();
+        for (T value : values) copy.add(Objects.requireNonNull(value, "collection item"));
+        return Collections.unmodifiableSet(copy);
     }
 
     private static boolean sameDigest(String first, String second) {
