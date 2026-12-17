@@ -836,6 +836,10 @@ final class ServerRuntime implements AutoCloseable {
                     definition.set("scenario",JSON.valueToTree(validated.scenario));
                     Map<String,Object> configuration=configurationRevision(resolveExecutionConfiguration(packageId,replayPackageRoot,environment),validated.revisionDigest);
                     CatalogLoadDraftState retained=new CatalogLoadDraftState("C"+UUID.randomUUID().toString().replace("-","").toUpperCase(),principal,packageId,environment,path,validated.revisionDigest,validated.model,validated.scenario,null,configuration,clock.instant().plusMillis(DRAFT_TTL_MILLIS));
+                    retained.liveSourceApproval=liveSourceApproval(replayRegistry,replayRegistry.revision,packageId,environment,configuration,
+                            principal,retained.expiresAt,loadExecutionDefinition(packageId,environment,validated.scenario),
+                            catalogLoadClosureRequest(retained),liveApprovalValidation(validated.validationRequest,
+                                    "normalizedScenario",JSON.valueToTree(validated.scenario),validated.validationPreview));
                     publishRegistryBoundDraft(retained.id,replayRegistry.revision,()->{
                         expireDrafts();checkDraftCapacity(principal);catalogLoadDrafts.put(retained.id,retained);
                     });
