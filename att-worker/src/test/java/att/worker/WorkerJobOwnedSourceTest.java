@@ -100,11 +100,79 @@ class WorkerJobOwnedSourceTest {
                         .path("qualifiedCaseId").asText(), terminal.toString());
         assertTrue(Files.isDirectory(capture.sourceRoot().resolve("package")));
         assertTrue(Files.isRegularFile(capture.sourceRoot().resolve("config/config/config.yaml")));
+        assertEquals(approved.digest(), WorkerSourceSnapshot.jobSourceDigest(
+                capture.sourceRoot().resolve("package"), capture.sourceRoot().resolve("config")),
+                "A successful Worker execution must leave the Job-owned source tree unchanged");
         assertFalse(Files.exists(capture.sourceRoot().resolve("file-plans.bin")),
                 "The direct Job source protocol must not require the legacy compiled-plan sidecar");
 
         request.setExpectedExecutionRevisionDigest(repeat('f'));
         assertThrows(java.io.IOException.class, () -> WorkerSourceSnapshot.stage(request));
+    }
+
+    @Test void measuresInventoryAndFingerprintWorkOnASyntheticJobTree() throws Exception {
+        Path packageRoot = Files.createDirectories(temp.resolve("timing/package"));
+        Path configRoot = Files.createDirectories(temp.resolve("timing/runtime"));
+        Files.createDirectories(packageRoot.resolve("synthetic"));
+        byte[] payload = new byte[1024];
+        java.util.Arrays.fill(payload, (byte) 'x');
+        for (int i = 0; i < 512; i++) {
+            Path directory = packageRoot.resolve("synthetic").resolve(String.format("group-%02d", i / 32));
+            Files.createDirectories(directory);
+            Files.write(directory.resolve(String.format("entry-%04d.dat", i)), payload);
+        }
+        Path config = Files.createDirectories(configRoot.resolve("config")).resolve("config.yaml");
+        Files.write(config, ("schemaVersion: att-config/v2.15\nenvironment: SIT\n"
+                + "templates: {root: templates}\ntestcase: {root: testcase}\n")
+                .getBytes(StandardCharsets.UTF_8));
+
+        Path job = Files.createDirectories(temp.resolve("timing/jobs/J0123456789ABCDEF"));
+        Path output = Files.createDirectories(job.resolve("output"));
+        List<JobSourceInventory.Root> roots = new ArrayList<JobSourceInventory.Root>();
+        roots.add(new JobSourceInventory.Root("package", packageRoot, Collections.<Path>emptyList()));
+        roots.add(new JobSourceInventory.Root("config", configRoot, Collections.<Path>emptyList()));
+        JobSourceInventory.Manifest approved = JobSourceInventory.inspect(roots);
+        JobSourceInventory.Capture capture = JobSourceInventory.capture(roots, approved.digest(), job);
+
+        WorkerRequest request = new WorkerRequest();
+        request.protocolVersion = WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL;
+        request.jobId = "J0123456789ABCDEF";
+        request.command = "run";
+        request.registeredPackageId = "synthetic-timing";
+        request.outputDirectory = output.toRealPath().toString();
+        request.sourceSnapshotDirectory = capture.sourceRoot().toString();
+        request.sourceSnapshotConfigPath = "config/config.yaml";
+        request.setExpectedExecutionRevisionDigest(approved.digest());
+
+        long workerStartupStarted = System.nanoTime();
+        try (WorkerSourceSnapshot snapshot = WorkerSourceSnapshot.stage(request)) {
+            long workerStartupNanos = System.nanoTime() - workerStartupStarted;
+            long startupInventoryStarted = System.nanoTime();
+            assertEquals(approved.digest(), WorkerSourceSnapshot.jobSourceDigest(
+                    snapshot.packageRoot, snapshot.configRoot));
+            long startupInventoryNanos = System.nanoTime() - startupInventoryStarted;
+            long startupFingerprintStarted = System.nanoTime();
+            String startupFingerprint = WorkerSourceSnapshot.executionTreeFingerprint(snapshot.directory);
+            long startupFingerprintNanos = System.nanoTime() - startupFingerprintStarted;
+
+            long workerFinishCheckStarted = System.nanoTime();
+            snapshot.verifyUnchanged();
+            long workerFinishCheckNanos = System.nanoTime() - workerFinishCheckStarted;
+            long finishInventoryStarted = System.nanoTime();
+            assertEquals(approved.digest(), WorkerSourceSnapshot.jobSourceDigest(
+                    snapshot.packageRoot, snapshot.configRoot));
+            long finishInventoryNanos = System.nanoTime() - finishInventoryStarted;
+            long finishFingerprintStarted = System.nanoTime();
+            assertEquals(startupFingerprint, WorkerSourceSnapshot.executionTreeFingerprint(snapshot.directory));
+            long finishFingerprintNanos = System.nanoTime() - finishFingerprintStarted;
+
+            System.out.printf("synthetic-job-source-timing files=%d bytes=%d workerStartupNs=%d "
+                            + "startupInventoryNs=%d startupFingerprintNs=%d workerFinishCheckNs=%d "
+                            + "finishInventoryNs=%d finishFingerprintNs=%d%n",
+                    approved.entries().size(), approved.totalBytes(), workerStartupNanos,
+                    startupInventoryNanos, startupFingerprintNanos, workerFinishCheckNanos,
+                    finishInventoryNanos, finishFingerprintNanos);
+        }
     }
 
     private static String repeat(char character) {

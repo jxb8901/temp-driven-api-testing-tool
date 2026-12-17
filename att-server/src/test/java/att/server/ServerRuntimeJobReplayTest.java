@@ -527,6 +527,8 @@ class ServerRuntimeJobReplayTest {
         Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),
                 "schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Legacy Case workspace fixture\nactions:\n"
                 +"  write:\n    type: tool\n    call: \"#{writeWorkspaceArtifacts(outputDir=${EXEC.OUTPUT_DIR})}\"\n");
+        String packageDigestBeforeRun=SourceRevisionStore.treeDigest(
+                SourceRevisionDomains.PACKAGE_SOURCE,fixture.root);
 
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
@@ -558,6 +560,9 @@ class ServerRuntimeJobReplayTest {
             assertTrue(caseLog.contains("WORKSPACE_OUTPUT_OK"),"Case log must retain successful Tool output: "+caseLog);
             assertFalse(Files.exists(fixture.root.resolve("output/generated/request.xml")),
                     "Package-relative output must not redirect execution artifacts into the accepted source tree");
+            assertEquals(packageDigestBeforeRun,SourceRevisionStore.treeDigest(
+                    SourceRevisionDomains.PACKAGE_SOURCE,fixture.root),
+                    "The normal Validate → Run Now path must leave the Package source unchanged");
 
             JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
                     ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);

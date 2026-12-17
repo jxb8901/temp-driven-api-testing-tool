@@ -213,7 +213,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         }
     }
 
-    private static String jobSourceDigest(Path packageRoot, Path configRoot) throws IOException {
+    static String jobSourceDigest(Path packageRoot, Path configRoot) throws IOException {
         List<JobSourceInventory.Root> roots = new ArrayList<JobSourceInventory.Root>();
         roots.add(new JobSourceInventory.Root("package", packageRoot, Collections.<Path>emptyList()));
         roots.add(new JobSourceInventory.Root("config", configRoot, Collections.<Path>emptyList()));
@@ -509,7 +509,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
     String sourceRole() { return jobOwned ? "JOB" : "MATERIALIZED"; }
 
     /** Detects transient same-identity writes even if the original content and mode are restored. */
-    private static String executionTreeFingerprint(Path root) throws IOException {
+    static String executionTreeFingerprint(Path root) throws IOException {
         final List<String> entries=new ArrayList<String>();
         Files.walkFileTree(root,new SimpleFileVisitor<Path>() {
             @Override public FileVisitResult preVisitDirectory(Path directory,BasicFileAttributes attributes)throws IOException {
