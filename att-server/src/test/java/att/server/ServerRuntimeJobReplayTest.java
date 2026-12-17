@@ -2423,6 +2423,48 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
+    @Test void syntheticRunAndRerunPersistAcceptedSourceProvenance() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(ServerBuildInfo.GIT_COMMIT.matches("[a-f0-9]{40}"),
+                "Accepted source provenance requires a known test build identity");
+        Fixture fixture=fixture();
+        java.util.logging.Logger serverLog=java.util.logging.Logger.getLogger(ServerRuntime.class.getName());
+        java.util.logging.Level previousLevel=serverLog.getLevel();
+        List<String> protectedLogs=new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler capture=new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord record){protectedLogs.add(record.getMessage());}
+            @Override public void flush(){}
+            @Override public void close(){}
+        };
+        serverLog.setLevel(java.util.logging.Level.ALL);serverLog.addHandler(capture);
+        String original;
+        try(ServerRuntime runtime=fixture.open()) {
+            users(runtime);
+            original=submitSimpleRun(runtime,"alice");
+            assertEquals("PASS",runtime.jobRecord(original).get("status"),runtime.resultRecord(original).toString());
+            JobExecutionSpec originalSpec=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec"));
+            assertNotNull(originalSpec.liveSourceProvenance(),"The accepted synthetic RUN must persist provenance");
+        }
+        try(ServerRuntime runtime=fixture.open()) {
+            assertEquals("PASS",runtime.jobRecord(original).get("status"),runtime.resultRecord(original).toString());
+            JobExecutionSpec originalSpec=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec"));
+            assertNotNull(originalSpec.liveSourceProvenance(),"The accepted provenance must survive restart");
+            Map<String,Object> review=runtime.createJobReplayDraft(original,"alice");
+            String rerun=String.valueOf(runtime.rerunJob(original,replayConfirmation(review,true,"strict"),"alice").get("jobId"));
+            await(runtime,rerun);
+            assertEquals("PASS",runtime.jobRecord(rerun).get("status"),runtime.resultRecord(rerun).toString());
+            JobExecutionSpec rerunSpec=JobExecutionSpec.parse(runtime.store.executionSpec(rerun).get("spec"));
+            assertNotNull(rerunSpec.liveSourceProvenance(),"The synthetic Rerun must persist provenance");
+            assertEquals(originalSpec.liveSourceProvenance().sourceDigest,rerunSpec.liveSourceProvenance().sourceDigest,
+                    "The synthetic Rerun must retain the accepted source identity");
+            assertEquals(originalSpec.liveSourceProvenance().definitionDigest,rerunSpec.liveSourceProvenance().definitionDigest,
+                    "The synthetic Rerun must retain the accepted definition identity");
+            assertFalse(protectedLogs.stream().anyMatch(line->line.contains("stage=accepted-source.provenance")),
+                    protectedLogs.toString());
+        } finally {
+            serverLog.removeHandler(capture);serverLog.setLevel(previousLevel);
+        }
+    }
+
     @Test void scheduleOccurrenceUsesRecordedLiveSourceAndMetadataEditKeepsIt() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(liveReplayIdentityReady(),
                 "Live-source replay provenance checks require Linux and a known build identity");
@@ -2438,10 +2480,12 @@ class ServerRuntimeJobReplayTest {
             assertNotNull(stored.liveSourceProvenance);
             JobSourceClosureStore.SourceSnapshot accepted=runtime.sourceSnapshotForOwner(
                     JobSourceClosureStore.SCHEDULE_OWNER_PREFIX+stored.id+":"+stored.snapshotVersion);
-            String acceptedDigest=LiveSourceIdentity.sourceDigest("p",accepted.packageRoot,accepted.configRoot,
-                    accepted.workerConfigPath,accepted.packageLogicalPaths,accepted.configLogicalPaths);
-            assertEquals(acceptedDigest,stored.liveSourceProvenance.get("sourceDigest"),
-                    "Schedule replay provenance must identify the captured Schedule source bytes");
+            Path runtimeConfig=fixture.server.getParent().resolve("unified-runtime/config/config.yaml");
+            String approvedLiveDigest=LiveSourceIdentity.sourceDigest("p",fixture.root,
+                    ServerConfig.runtimeConfigRoot(runtimeConfig),runtimeConfig,
+                    accepted.packageLogicalPaths,accepted.configLogicalPaths);
+            assertEquals(approvedLiveDigest,stored.liveSourceProvenance.get("sourceDigest"),
+                    "Schedule replay provenance must preserve approved live modes after accepted bytes are captured");
             Map<String,Object> publicView=runtime.loadScheduleView(stored);
             assertFalse(publicView.containsKey("liveSourceProvenance"));
             assertFalse(publicView.containsKey("packageRootIdentity"));
