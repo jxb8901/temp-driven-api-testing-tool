@@ -46,6 +46,50 @@ class FrameworkConfigLoaderTest {
         assertThrows(IllegalArgumentException.class,()->loader.load(config,tempDir,"UAT"));
     }
 
+    @Test void effectiveExecutionProjectionKeepsOnlyTheSelectedEnvironmentAndItsTypes() throws Exception {
+        Path configDirectory = Files.createDirectories(tempDir.resolve("config"));
+        Path helperDirectory = Files.createDirectories(configDirectory.resolve("dbhelpers"));
+        Path selectedHelper = helperDirectory.resolve("sit.yaml");
+        Files.write(selectedHelper, ("schemaVersion: att-dbhelper/v2.6\nid: sit-db\nname: SIT DB\n"
+                + "description: Synthetic selected helper\nconnection: {url: 'jdbc:att-test:sit'}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        Path config = configDirectory.resolve("config.yaml");
+        Files.write(config, ("schemaVersion: att-config/v2.13\nenvironment: SIT\n"
+                + "outputDirectory: synthetic-output\n"
+                + "environments:\n  SIT:\n    dbhelpers: [config/dbhelpers/sit.yaml]\n"
+                + "  UAT:\n    dbhelpers: [config/dbhelpers/uat.yaml]\n")
+                .getBytes(StandardCharsets.UTF_8));
+        Path packageRoot = Files.createDirectories(tempDir.resolve("projection-package"));
+
+        FrameworkConfigLoader loader = new FrameworkConfigLoader();
+        FrameworkConfig original = loader.load(config, tempDir, packageRoot, "sit");
+        Map<String, Object> projection = loader.effectiveExecutionProjection(config, tempDir, packageRoot, "sit");
+
+        assertEquals("SIT", projection.get("environment"));
+        assertEquals("synthetic-output", projection.get("outputDirectory"));
+        assertEquals(Collections.singletonList("config/dbhelpers/sit.yaml"), projection.get("dbhelpers"));
+        assertEquals(Collections.singleton("SIT"), ((Map<String, Object>) projection.get("environments")).keySet());
+        assertTrue(((Map<?, ?>) projection.get("environments")).get("SIT") instanceof Map);
+        assertFalse(((Map<?, ?>) projection.get("environments")).containsKey("UAT"));
+        assertThrows(UnsupportedOperationException.class, () -> projection.put("environment", "UAT"));
+        assertThrows(UnsupportedOperationException.class,
+                () -> ((List<Object>) projection.get("dbhelpers")).add("config/dbhelpers/uat.yaml"));
+
+        Path projectedRoot = Files.createDirectories(tempDir.resolve("projected-runtime-config"));
+        Path projectedConfigDirectory = Files.createDirectories(projectedRoot.resolve("config"));
+        Path projectedHelperDirectory = Files.createDirectories(projectedConfigDirectory.resolve("dbhelpers"));
+        Files.write(projectedConfigDirectory.resolve("config.yaml"),
+                att.validation.JsonSupport.mapper().writeValueAsBytes(projection));
+        Files.copy(selectedHelper, projectedHelperDirectory.resolve("sit.yaml"));
+        att.TestSchemas.install(projectedRoot);
+        FrameworkConfig projected = loader.load(projectedConfigDirectory.resolve("config.yaml"),
+                projectedRoot, packageRoot, "SIT");
+
+        assertEquals(original.effectiveConfiguration().identity(), projected.effectiveConfiguration().identity());
+        assertFalse(Files.exists(projectedHelperDirectory.resolve("uat.yaml")),
+                "The unselected Environment descriptor is not materialized");
+    }
+
     @Test void previousConfigLoadsStrictCentralSutMetricsDefinitionsAndKeepsV213Readable() throws Exception {
         String valid = "schemaVersion: att-config/v2.14\n"
                 + "sutMetrics:\n  dataSources: []\n  metricSources: []\n  groups: []\n  profiles: []\n";

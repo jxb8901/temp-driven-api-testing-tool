@@ -111,6 +111,48 @@ public final class FrameworkConfigLoader {
     }
 
     /**
+     * Returns a defensive, effective Runtime Config projection after validating it with the same
+     * loader used for execution. The caller remains responsible for authorizing both roots and
+     * for retaining the referenced descriptors needed by the selected Environment.
+     */
+    public Map<String, Object> effectiveExecutionProjection(Path path, Path runtimeConfigRoot,
+                                                             Path packageRoot, String selectedEnvironment)
+            throws IOException {
+        FrameworkConfig effective = load(path, runtimeConfigRoot, packageRoot, selectedEnvironment);
+        Object parsed = YamlSupport.load(path);
+        if (!(parsed instanceof Map)) throw new IllegalArgumentException("Config must be a YAML map: " + path);
+        Map<String, Object> selected = resolveEnvironment((Map<?, ?>) parsed, true, true, true,
+                effective.environment(), true);
+        Map<String, Object> projection = new LinkedHashMap<String, Object>(selected);
+        // Keep only the selected name in the environment declaration map. Package
+        // Testdata validation uses declared global Environment names, while all
+        // effective values and resource bindings have already been materialized
+        // into this projection. Unselected profiles and their references stay out.
+        projection.put("environments", Collections.singletonMap(effective.environment(), Collections.emptyMap()));
+        projection.put("environment", effective.environment());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> immutable = (Map<String, Object>) immutableProjectionValue(projection);
+        return immutable;
+    }
+
+    private static Object immutableProjectionValue(Object value) {
+        if (value instanceof Map) {
+            Map<?, ?> source = (Map<?, ?>) value;
+            Map<Object, Object> copy = new LinkedHashMap<Object, Object>();
+            for (Map.Entry<?, ?> entry : source.entrySet())
+                copy.put(immutableProjectionValue(entry.getKey()), immutableProjectionValue(entry.getValue()));
+            return Collections.unmodifiableMap(copy);
+        }
+        if (value instanceof List) {
+            List<?> source = (List<?>) value;
+            List<Object> copy = new ArrayList<Object>(source.size());
+            for (Object item : source) copy.add(immutableProjectionValue(item));
+            return Collections.unmodifiableList(copy);
+        }
+        return value;
+    }
+
+    /**
      * Loads runnable configuration from an accepted execution snapshot. The Server has already
      * validated the selected dependency closure; unrelated descriptors may be absent or invalid
      * because immutable Config and Tool Group manifests are retained verbatim.

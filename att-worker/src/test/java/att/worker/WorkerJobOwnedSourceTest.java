@@ -169,7 +169,7 @@ class WorkerJobOwnedSourceTest {
             System.out.printf("synthetic-job-source-timing files=%d bytes=%d workerStartupNs=%d "
                             + "startupInventoryNs=%d startupFingerprintNs=%d workerFinishCheckNs=%d "
                             + "finishInventoryNs=%d finishFingerprintNs=%d%n",
-                    approved.entries().size(), approved.totalBytes(), workerStartupNanos,
+                    approved.fileCount(), approved.totalBytes(), workerStartupNanos,
                     startupInventoryNanos, startupFingerprintNanos, workerFinishCheckNanos,
                     finishInventoryNanos, finishFingerprintNanos);
         }

@@ -680,6 +680,13 @@ final class JobSourceClosureStore implements ImmutableSourceClosureStore {
                 && snapshotAvailable(record);
     }
 
+    /** Confirms the compatibility source lease still exists for a Job-owned v4 capture. */
+    synchronized boolean verifyJobOwnedDispatch(String leaseId, String ownerReference) {
+        LeaseRecord record = leases.get(leaseId);
+        return record != null && record.owners != null && record.owners.contains(ownerReference)
+                && snapshotAvailable(record);
+    }
+
     synchronized void close() { }
 
     private boolean available(Registration registration, String domain, RevisionIdentity identity) {

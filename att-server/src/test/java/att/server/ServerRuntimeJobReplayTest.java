@@ -504,14 +504,14 @@ class ServerRuntimeJobReplayTest {
         }
     }
 
-    @Test void legacyCasePackageToolWritesThroughExecutionWorkspaceContract() throws Exception {
+    @Test void ordinaryCaseRunUsesJobOwnedSourceAndRetainsPackageToolWorkspaceArtifacts() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(temp).supportsFileAttributeView("posix"),
                 "This regression requires POSIX execute permissions");
         Fixture fixture=fixture();
         Path script=fixture.root.resolve("tools/workspace-artifacts.sh");
         Files.writeString(script,"#!/bin/sh\nset -eu\nworkspace=\"$1\"\nmkdir -p \"$workspace/generated\"\n"
                 +"printf '%s\\n' 'SYNTHETIC_REQUEST' > \"$workspace/generated/request.xml\"\n"
-                +"printf '%s\\n' 'SYNTHETIC_RESPONSE' > \"$workspace/generated/response.json\"\n"
+                +"printf '%s\\n' '{\"synthetic\":\"response\"}' > \"$workspace/generated/response.json\"\n"
                 +"printf '%s\\n' 'SYNTHETIC_TEMPORARY' > \"$workspace/generated/temporary.tmp\"\n"
                 +"printf '%s\\n' 'WORKSPACE_OUTPUT_OK'\n");
         Files.setPosixFilePermissions(script,Set.of(
@@ -544,33 +544,40 @@ class ServerRuntimeJobReplayTest {
             await(runtime,jobId);
             Map<String,Object> result=runtime.resultRecord(jobId);
             assertEquals("PASS",runtime.jobRecord(jobId).get("status"),result.toString());
+            Map<String,Object> publicJob=runtime.jobRecord(jobId);
+            assertFalse(publicJob.containsKey("sourceFormat"),"Job-owned source format is private persistence metadata");
+            assertFalse(publicJob.containsKey("sourceInventoryDigest"),"Source inventory identity is not a public Job field");
+            Map<String,Object> privateSource=runtime.store.privateJobSourceIdentity(jobId);
+            assertEquals("job-owned-v4",privateSource.get("sourceFormat"));
+            assertTrue(String.valueOf(privateSource.get("sourceInventoryDigest")).matches("[a-f0-9]{64}"));
+            awaitArtifactReady(runtime,jobId);
 
             Path workspace=runtime.outputDirectoryForJob(jobId);
             assertFalse(workspace.startsWith(fixture.root),"Server RUN workspace must remain outside the Package source");
-            Path caseLogPath=findCaseLog(workspace);
-            assertNotNull(caseLogPath,"The completed legacy Case must retain its case.log under the Job output");
-            Path caseWorkspace=caseLogPath.getParent();
-            assertTrue(caseWorkspace.startsWith(workspace),"Case workspace must stay under the Job output: "+caseWorkspace);
-            assertEquals("cases.default.C1",caseWorkspace.getFileName().toString());
-            assertEquals("executions",caseWorkspace.getParent().getFileName().toString());
-            assertEquals("SYNTHETIC_REQUEST",Files.readString(caseWorkspace.resolve("generated/request.xml")).trim());
-            assertEquals("SYNTHETIC_RESPONSE",Files.readString(caseWorkspace.resolve("generated/response.json")).trim());
-            assertEquals("SYNTHETIC_TEMPORARY",Files.readString(caseWorkspace.resolve("generated/temporary.tmp")).trim());
-            String caseLog=Files.readString(caseLogPath);
-            assertTrue(caseLog.contains("WORKSPACE_OUTPUT_OK"),"Case log must retain successful Tool output: "+caseLog);
             assertFalse(Files.exists(fixture.root.resolve("output/generated/request.xml")),
                     "Package-relative output must not redirect execution artifacts into the accepted source tree");
             assertEquals(packageDigestBeforeRun,SourceRevisionStore.treeDigest(
                     SourceRevisionDomains.PACKAGE_SOURCE,fixture.root),
                     "The normal Validate → Run Now path must leave the Package source unchanged");
-
-            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
-                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
-            assertNotNull(snapshot,"The successful Case RUN must retain its accepted source snapshot");
-            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
-                assertNotNull(archive.getEntry("package/testcase/cases.xlsx"));
-                assertNotNull(archive.getEntry("package/tools/writeWorkspaceArtifacts.yaml"));
-                assertNotNull(archive.getEntry("package/tools/workspace-artifacts.sh"));
+            Path jobDirectory=ServerConfig.load(fixture.server).dataDir.resolve("jobs").resolve(jobId);
+            awaitJobSourceReclaimed(jobDirectory);
+            assertFalse(Files.exists(jobDirectory.resolve("source")),
+                    "After verified archive publication, the terminal Job reclaims its v4 source tree");
+            try(ZipFile archive=new ZipFile(runtime.artifactArchivePath(jobId).toFile())) {
+                List<? extends ZipEntry> entries=archive.stream().toList();
+                String names=entries.stream().map(ZipEntry::getName).toList().toString();
+                ZipEntry log=entries.stream().filter(entry->entry.getName()
+                        .endsWith("/executions/cases.default.C1/case.log")).findFirst().orElse(null);
+                assertNotNull(log,"The Case log remains a published output artifact: "+names);
+                String caseLogPath="executions/cases.default.C1/case.log";
+                String executionPrefix=log.getName().substring(0,log.getName().indexOf(caseLogPath));
+                String caseLog;
+                try(InputStream input=archive.getInputStream(log)) {
+                    caseLog=new String(input.readAllBytes(),StandardCharsets.UTF_8);
+                }
+                assertNotNull(archive.getEntry(executionPrefix+"executions/cases.default.C1/generated/request.xml"),names+" caseLog="+caseLog);
+                assertNotNull(archive.getEntry(executionPrefix+"executions/cases.default.C1/generated/response.json"),names+" caseLog="+caseLog);
+                assertTrue(caseLog.contains("WORKSPACE_OUTPUT_OK"),"Case log must retain successful Tool output: "+caseLog);
             }
         }
     }
@@ -1084,6 +1091,26 @@ class ServerRuntimeJobReplayTest {
             Thread.sleep(25);
         }
         fail("Job did not finish: "+id);
+    }
+    private static void awaitArtifactReady(ServerRuntime runtime,String id) throws Exception {
+        Instant deadline=Instant.now().plusSeconds(30);
+        while(Instant.now().isBefore(deadline)) {
+            if("READY".equals(runtime.artifactOverview(id).archiveStatus()))return;
+            Thread.sleep(25);
+        }
+        Path statusFile=runtime.artifactArchivePath(id).resolveSibling("archive-status.json");
+        String status=Files.isRegularFile(statusFile)?Files.readString(statusFile):"missing";
+        att.server.api.ArtifactArchiveMetrics metrics=runtime.store.archiveMetrics(id);
+        fail("Job artifact archive did not become READY: "+id+" status="+status+" metrics="
+                +(metrics==null?"missing":metrics.outcome+"/"+metrics.failurePhase+"/"+metrics.failureReason));
+    }
+    private static void awaitJobSourceReclaimed(Path jobDirectory) throws Exception {
+        Instant deadline=Instant.now().plusSeconds(30);
+        while(Instant.now().isBefore(deadline)) {
+            if(!Files.exists(jobDirectory.resolve("source"),java.nio.file.LinkOption.NOFOLLOW_LINKS))return;
+            Thread.sleep(25);
+        }
+        fail("Terminal Job source tree was not reclaimed after archive publication: "+jobDirectory.getFileName());
     }
     private static void awaitTerminal(ServerRuntime runtime,String id) throws Exception {
         Instant deadline=Instant.now().plusSeconds(30);

@@ -379,6 +379,26 @@ final class JobStore implements AutoCloseable {
         return readSourceOwnership(jobId, null);
     }
 
+    /** Returns private source cleanup metadata without exposing it through public Job records. */
+    synchronized Map<String,Object> privateJobSourceIdentity(String jobId) throws Exception {
+        try(Connection c=connect();PreparedStatement p=c.prepareStatement(
+                "SELECT request_summary FROM jobs WHERE job_id=?")) {
+            p.setString(1,jobId);
+            try(ResultSet r=p.executeQuery()) {
+                if(!r.next())return null;
+                String summary=r.getString(1);
+                if(summary==null)return Map.of();
+                Map<?,?> details;
+                try { details=ServerRuntime.JSON.readValue(summary,Map.class); }
+                catch(Exception malformed) { throw new java.io.IOException("Private Job source metadata is unreadable",malformed); }
+                Map<String,Object> identity=new java.util.LinkedHashMap<>();
+                for(String key:List.of("sourceFormat","sourceInventoryDigest"))
+                    if(details.get(key)!=null)identity.put(key,details.get(key));
+                return identity;
+            }
+        }
+    }
+
     /** Returns BOUND only when the persisted private intent proof matches this exact retry. */
     synchronized JobSourceSnapshotOwnership.Lookup sourceOwnershipForAdmissionIntent(String jobId,
             String expectedAdmissionIntentDigest) throws Exception {

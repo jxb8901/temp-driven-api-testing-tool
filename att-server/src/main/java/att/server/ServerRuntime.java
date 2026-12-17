@@ -3,6 +3,7 @@ package att.server;
 import att.metrics.InspectionMetrics;
 import static att.metrics.InspectionMetrics.Stage.*;
 
+import att.exec.JobSourceInventory;
 import att.server.api.WorkerRequest;
 import att.server.api.source.SourceManagementContracts.RevisionIdentity;
 import att.server.api.source.SourceManagementContracts.RevisionKind;
@@ -1148,6 +1149,10 @@ final class ServerRuntime implements AutoCloseable {
                 &&config.managedSourceDispatch.allows(packageId)
                 &&"run".equals(command)&&serverIssuedDraft&&provenance==null
                 &&scheduleOccurrenceId==null&&!scheduleIssued&&rerunOfJobId==null&&!fileBackedReplay;
+        boolean jobOwnedExecutionAdmission=List.of("run","debug","load").contains(command)
+                &&serverIssuedDraft&&provenance==null
+                &&scheduleOccurrenceId==null&&!scheduleIssued&&rerunOfJobId==null&&!fileBackedReplay
+                &&!managedCaseAdmission;
         if(managedCaseAdmission) {
             if(managedSources==null)
                 throw new JobConflictException("ATT-MANAGED-SOURCE-UNAVAILABLE",
@@ -1471,7 +1476,7 @@ final class ServerRuntime implements AutoCloseable {
                 }
                 if(executionSpec!=null)
                     executionSpec=JobExecutionSpec.parse(executionSpec).withSourceProvenance(sourceProvenance.view()).json();
-            } else if(sourceProvenance!=null) {
+            } else if(sourceProvenance!=null&&!jobOwnedExecutionAdmission) {
                 JobSourceClosureStore.SourceSnapshot workerSnapshot;
                 try {
                     if(scheduledSnapshot!=null) {
@@ -1523,9 +1528,54 @@ final class ServerRuntime implements AutoCloseable {
                     if(live!=null)captured=captured.withLiveSourceProvenance(live);
                     executionSpec=captured.json();
                 }
+            } else if(jobOwnedExecutionAdmission) {
+                if(sourceProvenance==null)
+                    throw new JobConflictException("ATT-SOURCE-REVISION-STALE",
+                            "The validated Package and Config source identity is unavailable.");
+                request.protocolVersion=WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL;
+                if(executionSpec!=null)
+                    executionSpec=JobExecutionSpec.parse(executionSpec)
+                            .withSourceProvenance(sourceProvenance.view()).json();
             }
             jobPath=config.dataDir.resolve("jobs").resolve(id);Files.createDirectories(jobPath.resolve("output"));final Path activeJobPath=jobPath;
             request.outputDirectory=jobPath.resolve("output").toRealPath().toString();
+            if(jobOwnedExecutionAdmission) {
+                try (JobExecutionConfigProjection projection=JobExecutionConfigProjection.prepare(
+                        selectedConfiguration.sourceRoot,selectedConfiguration.sourceWorkerConfigPath,
+                        sourceClosurePackageRoot,String.valueOf(configuration.get("environment")),
+                        sourceProvenance.configLogicalPaths,jobPath)) {
+                    att.config.FrameworkConfig framework=new att.config.FrameworkConfigLoader().load(
+                            selectedConfiguration.sourceWorkerConfigPath,selectedConfiguration.sourceRoot,
+                            sourceClosurePackageRoot,String.valueOf(configuration.get("environment")));
+                    att.config.PackageConfig packageConfig=att.config.PackageConfig.load(sourceClosurePackageRoot);
+                    JobSourceInventory.Root packageRoot=JobOwnedPackageCapture.authorizedRoot(
+                            sourceClosurePackageRoot,framework,packageConfig,request);
+                    List<JobSourceInventory.Root> roots=List.of(packageRoot,
+                            new JobSourceInventory.Root("config",projection.configRoot(),Collections.<Path>emptyList()));
+                    JobSourceInventory.Manifest approved=JobSourceInventory.inspect(roots);
+                    Path jobsDirectory=config.dataDir.resolve("jobs").toAbsolutePath().normalize();
+                    try (JobOwnedSourceCapacity.Reservation reservation=JobOwnedSourceCapacity.reserve(
+                            jobsDirectory,jobPath,approved.totalBytes(),approved.fileCount())) {
+                        JobSourceInventory.Capture captured=JobSourceInventory.capture(roots,approved.digest(),jobPath);
+                        if(captured.cleanupPending()
+                                &&JobSourceInventory.retryPublishedCaptureLockCleanup(jobPath))
+                            throw new java.io.IOException("Published Job source capture lock cleanup remains pending");
+                        if(!approved.digest().equals(captured.manifest().digest()))
+                            throw new java.io.IOException("Published Job source identity differs from its approved inventory");
+                        request.sourceSnapshotDirectory=captured.sourceRoot().toString();
+                        request.sourceSnapshotConfigPath=projection.configRelativePath();
+                        request.expectedExecutionRevisionDigest=approved.digest();
+                        request.expectedRevisionDigest=null;
+                        request.protocolVersion=WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL;
+                    } catch(JobOwnedSourceCapacity.CapacityException capacity) {
+                        throw new JobConflictException(capacity.code,capacity.getMessage(),capacity);
+                    }
+                } catch(JobConflictException conflict) {
+                    throw conflict;
+                } catch(Exception failure) {
+                    throw sourceSnapshotAdmissionFailure(requestId,failure);
+                }
+            }
             if(sutSnapshot!=null)sutMetrics.writeSnapshot(id,sutSnapshot);
             JobEvents events=new JobEvents(jobPath.resolve("events.jsonl"),config.maxEventsPerJob,config.maxEventJournalBytes,
                     config.maxEventJournalMemoryBytes,eventCompactions,eventNotifications,this::recordCompactionFailure);
@@ -1548,6 +1598,10 @@ final class ServerRuntime implements AutoCloseable {
             Map<String,Object> summaryFields=new LinkedHashMap<>();summaryFields.put("command",command);summaryFields.put("packageId",packageId);
             summaryFields.put("configuration",configuration);
             if(sourceProvenance!=null)summaryFields.put("sourceProvenance",sourceProvenance.view());
+            if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(request.protocolVersion)) {
+                summaryFields.put("sourceFormat","job-owned-v4");
+                summaryFields.put("sourceInventoryDigest",request.expectedExecutionRevisionDigest);
+            }
             Files.write(jobPath.resolve("output/configuration.json"),JSON.writeValueAsBytes(configuration));
             if(request.scenario!=null)summaryFields.put("scenario",request.scenario);
             Object resolvedEnvironment=configuration.get("environment");
@@ -1753,7 +1807,8 @@ final class ServerRuntime implements AutoCloseable {
                         return;
                     }
                     transition(job,"PREPARING");
-                    if(job.sourceLeaseId==null&&!managedDispatch) {
+                    boolean jobOwnedDispatch=WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion);
+                    if(job.sourceLeaseId==null&&!managedDispatch&&!jobOwnedDispatch) {
                         validateAcceptedPackageRoot(approvedRoot);
                         if(job.acceptedPackageTreeDigest==null
                                 ||!job.acceptedPackageTreeDigest.equals(SourceRevisionStore.treeDigest(SourceRevisionDomains.PACKAGE_SOURCE,approvedRoot)))
@@ -1789,9 +1844,9 @@ final class ServerRuntime implements AutoCloseable {
                                 .directory(prepared.resolved().packageRoot().toFile());
                     } else if(warm==null) {
                         coldBuilder=workerBuilder(false,job.packageId,
-                                job.sourceLeaseId==null?approvedRoot:config.dataDir,
+                                job.sourceLeaseId==null&&!jobOwnedDispatch?approvedRoot:config.dataDir,
                                 job.request.sourceSnapshotDirectory,job.request.sourceSnapshotArchivePath,
-                                job.request.outputDirectory);
+                                job.request.outputDirectory,job.request.protocolVersion);
                     }
                     job.workerSpawnStartedNanos=System.nanoTime();
                     process=warm==null?startWorkerProcess(coldBuilder):warm.process;
@@ -1833,6 +1888,9 @@ final class ServerRuntime implements AutoCloseable {
                 try {
                     if(managedDispatch) {
                         if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted managed source ownership changed during Worker execution");
+                    } else if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion)) {
+                        if(!JobOwnedSourceBinding.matches(config.dataDir.resolve("jobs"),job.id,job.request))
+                            throw new java.io.IOException("Accepted Job-owned source changed during Worker execution");
                     } else if(job.sourceLeaseId!=null) {
                         if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted source snapshot archive changed during Worker execution");
                     } else {
@@ -1896,7 +1954,12 @@ final class ServerRuntime implements AutoCloseable {
     private boolean sourceDispatchValid(Job job) {
         if(!JobSourceDispatchFence.mayStartWorker(store,managedSources,job.id,
                 config.managedSourceDispatch,job.packageId))return false;
-        return job.sourceLeaseId==null||jobSourceClosures.verifyDispatch(job.sourceLeaseId,
+        if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion))
+            return (job.sourceLeaseId==null||jobSourceClosures.verifyJobOwnedDispatch(job.sourceLeaseId,
+                    JobSourceClosureStore.JOB_OWNER_PREFIX+job.id))
+                    &&JobOwnedSourceBinding.matches(config.dataDir.resolve("jobs"),job.id,job.request);
+        if(job.sourceLeaseId==null)return true;
+        return jobSourceClosures.verifyDispatch(job.sourceLeaseId,
                 JobSourceClosureStore.JOB_OWNER_PREFIX+job.id,job.request.sourceSnapshotArchivePath,
                 job.request.sourceSnapshotArchiveSha256,job.request.sourceSnapshotConfigPath);
     }
@@ -2023,15 +2086,16 @@ final class ServerRuntime implements AutoCloseable {
         return workerBuilder(prewarm,packageId,executionPackageRoot(packageId));
     }
     private ProcessBuilder workerBuilder(boolean prewarm,String packageId,Path packageRoot) {
-        return workerBuilder(prewarm,packageId,packageRoot,null,null,null);
+        return workerBuilder(prewarm,packageId,packageRoot,null,null,null,null);
     }
     private ProcessBuilder workerBuilder(boolean prewarm,String packageId,Path packageRoot,
                                          String sourceSnapshotDirectory,String sourceSnapshotArchivePath,
-                                         String outputDirectory) {
+                                         String outputDirectory,String protocolVersion) {
         List<String> command=workerCommand(prewarm);
         if(packageRoot==null)throw new NotFoundException();
         if(sourceSnapshotDirectory!=null) {
-            if(prewarm||sourceSnapshotArchivePath==null||outputDirectory==null)
+            boolean jobOwned=WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(protocolVersion);
+            if(prewarm||outputDirectory==null||(jobOwned?sourceSnapshotArchivePath!=null:sourceSnapshotArchivePath==null))
                 throw new IllegalStateException("An accepted source snapshot requires a cold Worker and complete request paths");
         }
         Path workerDirectory=packageRoot;
@@ -2057,6 +2121,10 @@ final class ServerRuntime implements AutoCloseable {
         return chars<=131072;
     }
     String prewarmRevision(Job job) throws InterruptedException {
+        if(job.sourceLeaseId!=null||WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion)) {
+            job.prewarmFallbackReason="accepted_source_snapshot";
+            return null;
+        }
         if(!config.executionPool.enabled||!config.executionPool.packageIds.contains(job.packageId)
                 ||!("run".equals(job.command)||"debug".equals(job.command)))return null;
         Path initialRoot=executionPackageRoot(job.packageId);
@@ -6349,6 +6417,10 @@ final class ServerRuntime implements AutoCloseable {
         if(ManagedWorkerSourceResolver.requested(job.request)) {
             if(!sourceDispatchValid(job))
                 throw new java.io.IOException("Accepted managed source ownership or tree changed");
+            return;
+        }
+        if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion)) {
+            if(!sourceDispatchValid(job))throw new java.io.IOException("Accepted Job-owned source tree is unavailable or changed");
             return;
         }
         if(job.sourceLeaseId!=null) {
@@ -10680,6 +10752,7 @@ final class ServerRuntime implements AutoCloseable {
             try {
                 Map<String,Object> storedJob=store.get(id);
                 if(storedJob==null||!terminal(id))return;
+                Map<String,Object> privateSourceIdentity=store.privateJobSourceIdentity(id);
                 String expectedNativeRunId=trustedArtifactRunId(id,storedJob);
                 if(jobs.containsKey(id))return;
                 var previous=store.archiveMetrics(id);
@@ -10729,6 +10802,7 @@ final class ServerRuntime implements AutoCloseable {
                 metrics.value.outcome="READY";
                 metrics.phase("cleanup");
                 try {
+                    reclaimPublishedJobOwnedSource(id,privateSourceIdentity);
                     deleteTree(output);cleanupArtifactStaging(archive.getParent());
                     store.artifactRecoveryNeeded(id,false);
                 }
@@ -10768,6 +10842,20 @@ final class ServerRuntime implements AutoCloseable {
             recordUnrecoverableArchiveFailure(id,queuedAt);
         }
     }
+    private void reclaimPublishedJobOwnedSource(String jobId,Map<String,Object> storedJob) throws IOException {
+        if(storedJob==null||!"job-owned-v4".equals(storedJob.get("sourceFormat")))return;
+        Object rawDigest=storedJob.get("sourceInventoryDigest");
+        if(!(rawDigest instanceof String digest)||!digest.matches("[a-f0-9]{64}"))
+            throw new IOException("Stored Job-owned source identity is unavailable for cleanup");
+        Path jobs=config.dataDir.resolve("jobs").toAbsolutePath().normalize();
+        Path source=jobs.resolve(jobId).resolve("source");
+        if(!Files.exists(source,java.nio.file.LinkOption.NOFOLLOW_LINKS))return;
+        if(!JobOwnedSourceBinding.matchesDigest(jobs,jobId,digest))
+            throw new IOException("Published Job-owned source no longer matches its accepted identity");
+        if(!JobDirectoryUsage.deleteJobDirectory(source))
+            throw new IOException("Published Job-owned source could not be reclaimed safely");
+    }
+
     /** When a published archive is unreadable and private source is gone, record FAILED without a writer slot. */
     private void recordUnrecoverableArchiveFailure(String id,long queuedAt) {
         try {
