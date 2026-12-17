@@ -3,6 +3,7 @@ package att.worker;
 import att.server.api.WorkerRequest;
 import att.server.api.source.SourceSnapshotLimits;
 import att.template.FileExpressionResolver;
+import att.exec.JobSourceInventory;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -47,6 +48,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
     private final String executionTreeFingerprint;
     private final AutoCloseable planRegistration;
     private final boolean managed;
+    private final boolean jobOwned;
     private final String approvedSourceDigest;
     private final String managedPlansDigest;
     private volatile WatchService mutationWatcher;
@@ -60,14 +62,25 @@ final class WorkerSourceSnapshot implements AutoCloseable {
                                  AutoCloseable planRegistration, boolean managed,
                                  String approvedSourceDigest,
                                  String managedPlansDigest) {
+        this(directory,packageRoot,configRoot,configPath,packageId,manifest,executionTreeFingerprint,
+                planRegistration,managed,approvedSourceDigest,managedPlansDigest,false);
+    }
+
+    WorkerSourceSnapshot(Path directory, Path packageRoot, Path configRoot, Path configPath,
+                                 String packageId, JsonNode manifest,String executionTreeFingerprint,
+                                 AutoCloseable planRegistration, boolean managed,
+                                 String approvedSourceDigest,
+                                 String managedPlansDigest, boolean jobOwned) {
         this.directory=directory;this.packageRoot=packageRoot;this.configRoot=configRoot;
         this.configPath=configPath;this.packageId=packageId;this.manifest=manifest;
         this.executionTreeFingerprint=executionTreeFingerprint;this.planRegistration=planRegistration;
-        this.managed=managed;this.approvedSourceDigest=approvedSourceDigest;
+        this.managed=managed;this.jobOwned=jobOwned;this.approvedSourceDigest=approvedSourceDigest;
         this.managedPlansDigest=managedPlansDigest;
     }
 
     static WorkerSourceSnapshot stage(WorkerRequest request) throws IOException {
+        if (WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(request.protocolVersion))
+            return stageJobOwned(request);
         if (request.managedSourceHandle != null || request.managedSourceDigest != null
                 || request.managedFilePlansSha256 != null)
             return stageManaged(request);
@@ -134,6 +147,77 @@ final class WorkerSourceSnapshot implements AutoCloseable {
             if(failure instanceof IOException)throw (IOException)failure;
             throw new IOException("Unable to open the accepted source snapshot",failure);
         }
+    }
+
+    /** Opens and verifies the complete source tree owned by the current Job. */
+    private static WorkerSourceSnapshot stageJobOwned(WorkerRequest request) throws IOException {
+        if (request.sourceSnapshotArchivePath != null || request.sourceSnapshotArchiveSha256 != null
+                || request.managedSourceHandle != null || request.managedSourceDigest != null
+                || request.managedFilePlansSha256 != null
+                || request.sourceSnapshotDirectory == null || request.sourceSnapshotConfigPath == null
+                || request.expectedExecutionRevisionDigest == null
+                || !request.expectedExecutionRevisionDigest.matches("[a-f0-9]{64}")
+                || request.registeredPackageId == null || request.registeredPackageId.trim().isEmpty()
+                || request.outputDirectory == null || request.jobId == null || request.jobId.trim().isEmpty())
+            throw new IOException("The Job-owned source request is incomplete");
+
+        Path suppliedDirectory = Paths.get(request.sourceSnapshotDirectory).toAbsolutePath().normalize();
+        if (Files.isSymbolicLink(suppliedDirectory)
+                || !Files.isDirectory(suppliedDirectory, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("The Job-owned source tree is unavailable");
+        Path directory = suppliedDirectory.toRealPath();
+        Path suppliedOutput = Paths.get(request.outputDirectory).toAbsolutePath().normalize();
+        if (Files.isSymbolicLink(suppliedOutput)
+                || !Files.isDirectory(suppliedOutput, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("The Job-owned source output directory is unavailable");
+        Path output = suppliedOutput.toRealPath();
+        Path jobDirectory = directory.getParent();
+        if (jobDirectory == null || !"source".equals(directory.getFileName().toString())
+                || !request.jobId.equals(jobDirectory.getFileName().toString())
+                || !"output".equals(output.getFileName().toString())
+                || !output.getParent().equals(jobDirectory)
+                || Files.isSymbolicLink(jobDirectory)
+                || !Files.isDirectory(jobDirectory, LinkOption.NOFOLLOW_LINKS)
+                || !jobDirectory.toRealPath().equals(jobDirectory))
+            throw new IOException("The source and output trees are not owned by the same Job");
+
+        Path packageRoot = directory.resolve("package");
+        Path configRoot = directory.resolve("config");
+        if (Files.isSymbolicLink(packageRoot) || Files.isSymbolicLink(configRoot)
+                || !Files.isDirectory(packageRoot, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(configRoot, LinkOption.NOFOLLOW_LINKS)
+                || !packageRoot.toRealPath().equals(packageRoot)
+                || !configRoot.toRealPath().equals(configRoot))
+            throw new IOException("The Job-owned source namespaces are unavailable");
+
+        String configRelativePath = safeLogicalPath(request.sourceSnapshotConfigPath);
+        Path configPath = configRoot.resolve(configRelativePath).normalize();
+        if (!configPath.startsWith(configRoot) || Files.isSymbolicLink(configPath)
+                || !Files.isRegularFile(configPath, LinkOption.NOFOLLOW_LINKS)
+                || !configPath.toRealPath().equals(configPath))
+            throw new IOException("The Job-owned Worker Config file is unavailable");
+
+        try {
+            String actualDigest = jobSourceDigest(packageRoot, configRoot);
+            if (!request.expectedExecutionRevisionDigest.equals(actualDigest))
+                throw new IOException("The Job-owned source tree failed its identity check");
+            JsonNode manifest = JSON.createObjectNode().put("packageId", request.registeredPackageId)
+                    .put("sourceInventoryDigest", actualDigest);
+            return new WorkerSourceSnapshot(directory, packageRoot, configRoot, configPath,
+                    request.registeredPackageId, manifest, executionTreeFingerprint(directory),
+                    null, false, actualDigest, null, true);
+        } catch (IOException failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw new IOException("The Job-owned source tree could not be verified", failure);
+        }
+    }
+
+    private static String jobSourceDigest(Path packageRoot, Path configRoot) throws IOException {
+        List<JobSourceInventory.Root> roots = new ArrayList<JobSourceInventory.Root>();
+        roots.add(new JobSourceInventory.Root("package", packageRoot, Collections.<Path>emptyList()));
+        roots.add(new JobSourceInventory.Root("config", configRoot, Collections.<Path>emptyList()));
+        return JobSourceInventory.inspect(roots).digest();
     }
 
     /** Opens the exact durably owned tree selected by the Server; it never copies or extracts source. */
@@ -319,6 +403,13 @@ final class WorkerSourceSnapshot implements AutoCloseable {
                 throw sourceChanged();
             return;
         }
+        if(jobOwned) {
+            if(changedDuringExecution
+                    ||!approvedSourceDigest.equals(jobSourceDigest(packageRoot,configRoot))
+                    ||!executionTreeFingerprint.equals(executionTreeFingerprint(directory)))
+                throw sourceChanged();
+            return;
+        }
         if(changedDuringExecution
                 ||!manifest.path("packageTreeDigest").asText().equals(treeDigest(packageRoot))
                 ||!manifest.path("configTreeDigest").asText().equals(treeDigest(configRoot))
@@ -337,6 +428,13 @@ final class WorkerSourceSnapshot implements AutoCloseable {
                 throw new IOException("The managed Worker source digest does not match the approved execution identity");
             return true;
         }
+        if(jobOwned) {
+            if(expected==null||!expected.matches("[a-f0-9]{64}")||approvedSourceDigest==null
+                    ||!java.security.MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
+                            approvedSourceDigest.getBytes(StandardCharsets.US_ASCII)))
+                throw new IOException("The Job-owned Worker source digest does not match the approved execution identity");
+            return true;
+        }
         String accepted=manifest.path("executionRevisionDigest").asText(null);
         if(accepted==null)return false; // Older v1 archives are checked from their restored tree.
         if(expected==null||!expected.matches("[a-f0-9]{64}")||!accepted.equals(expected))
@@ -349,7 +447,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
         if(executionThread==null)throw new IllegalArgumentException("Worker execution thread is required");
         WatchService watcher=FileSystems.getDefault().newWatchService();
         try {
-            if(managed)registerDirectories(directory,watcher);
+            if(managed||jobOwned)registerDirectories(directory,watcher);
             else {
                 registerDirectories(packageRoot,watcher);
                 registerDirectories(configRoot,watcher);
@@ -408,6 +506,7 @@ final class WorkerSourceSnapshot implements AutoCloseable {
     private static SourceChangedException sourceChanged() { return new SourceChangedException(); }
 
     boolean changedDuringExecution() { return changedDuringExecution; }
+    String sourceRole() { return jobOwned ? "JOB" : "MATERIALIZED"; }
 
     /** Detects transient same-identity writes even if the original content and mode are restored. */
     private static String executionTreeFingerprint(Path root) throws IOException {

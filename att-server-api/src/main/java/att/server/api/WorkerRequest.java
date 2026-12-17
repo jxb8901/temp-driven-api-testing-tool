@@ -12,6 +12,8 @@ public class WorkerRequest {
     public static final String SOURCE_SNAPSHOT_PROTOCOL = "att-worker/v2";
     /** Direct Worker access to one durably owned managed source tree. */
     public static final String MANAGED_SOURCE_PROTOCOL = "att-worker/v3";
+    /** Direct Worker access to the immutable source tree owned by this Job. */
+    public static final String JOB_OWNED_SOURCE_PROTOCOL = "att-worker/v4";
     /** Internal one-shot prewarm envelope. The Server overwrites caller values. */
     public Map<String,String> executionEnvironment;
     /** Trusted Server policy, snapshotted for each new Job. */
@@ -30,13 +32,13 @@ public class WorkerRequest {
     public Boolean diagnosticMode;
     public String packageRoot;
     public String config;
-    /** Internal immutable Package plus central Config source bundle used for accepted Jobs. */
+    /** Internal archive path for the v2 snapshot protocol; absent for v4 Job-owned trees. */
     public String sourceSnapshotArchivePath;
-    /** SHA-256 of the complete source snapshot archive; Worker verifies before extraction. */
+    /** SHA-256 of the v2 source archive; absent for v4 Job-owned trees. */
     public String sourceSnapshotArchiveSha256;
-    /** Server-materialized immutable source tree, mounted read-only for the entire Worker process tree. */
+    /** Server-materialized immutable source tree for v2 or this Job's captured tree for v4. */
     public String sourceSnapshotDirectory;
-    /** Config path relative to the Config root inside sourceSnapshotArchivePath. */
+    /** Config path relative to the Config namespace root inside sourceSnapshotDirectory. */
     public String sourceSnapshotConfigPath;
     /** Internal opaque managed-source handle. Never accepted from a public request body. */
     public String managedSourceHandle;

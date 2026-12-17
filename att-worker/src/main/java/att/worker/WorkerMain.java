@@ -31,6 +31,7 @@ public final class WorkerMain {
     private static final String PROTOCOL=WorkerRequest.PROTOCOL_V1;
     private static final String SOURCE_SNAPSHOT_PROTOCOL=WorkerRequest.SOURCE_SNAPSHOT_PROTOCOL;
     private static final String MANAGED_SOURCE_PROTOCOL=WorkerRequest.MANAGED_SOURCE_PROTOCOL;
+    private static final String JOB_OWNED_SOURCE_PROTOCOL=WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL;
     private final ObjectMapper mapper=new ObjectMapper();
     private final WorkerResourceTelemetry resourceTelemetry=new WorkerResourceTelemetry();
     private final PrintStream protocol;
@@ -161,16 +162,27 @@ public final class WorkerMain {
         if(managedFields&&snapshotFields)
             return fail("WORKER_MANAGED_SOURCE_INVALID","Managed source requests cannot also contain legacy archive fields");
         if(!PROTOCOL.equals(request.protocolVersion)&&!SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion)
-                &&!MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion))
-            return fail("WORKER_PROTOCOL_UNSUPPORTED","Unsupported protocolVersion; expected "+PROTOCOL+", "+SOURCE_SNAPSHOT_PROTOCOL+" or "+MANAGED_SOURCE_PROTOCOL);
+                &&!MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)
+                &&!JOB_OWNED_SOURCE_PROTOCOL.equals(request.protocolVersion))
+            return fail("WORKER_PROTOCOL_UNSUPPORTED","Unsupported protocolVersion; expected "+PROTOCOL+", "+SOURCE_SNAPSHOT_PROTOCOL+", "+MANAGED_SOURCE_PROTOCOL+" or "+JOB_OWNED_SOURCE_PROTOCOL);
         if(MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion)&&!managedFields)
             return fail("WORKER_MANAGED_SOURCE_INVALID",MANAGED_SOURCE_PROTOCOL+" requires a complete managed source request");
         if(managedFields&&!MANAGED_SOURCE_PROTOCOL.equals(request.protocolVersion))
             return fail("WORKER_MANAGED_SOURCE_PROTOCOL_REQUIRED","Managed source requests require protocolVersion "+MANAGED_SOURCE_PROTOCOL);
         if(SOURCE_SNAPSHOT_PROTOCOL.equals(request.protocolVersion)&&!snapshotFields)
             return fail("WORKER_SOURCE_SNAPSHOT_INVALID",SOURCE_SNAPSHOT_PROTOCOL+" requires a complete accepted source snapshot request");
+        if(JOB_OWNED_SOURCE_PROTOCOL.equals(request.protocolVersion)
+                &&(!snapshotFields||request.sourceSnapshotArchivePath!=null
+                ||request.sourceSnapshotArchiveSha256!=null
+                ||request.sourceSnapshotDirectory==null||request.sourceSnapshotConfigPath==null
+                ||request.expectedExecutionRevisionDigest==null
+                ||!request.expectedExecutionRevisionDigest.matches("[a-f0-9]{64}")))
+            return fail("WORKER_JOB_SOURCE_INVALID",JOB_OWNED_SOURCE_PROTOCOL+" requires a complete Job-owned source request");
         if(PROTOCOL.equals(request.protocolVersion)&&snapshotFields)
-            return fail("WORKER_SOURCE_SNAPSHOT_PROTOCOL_REQUIRED","Accepted source snapshots require protocolVersion "+SOURCE_SNAPSHOT_PROTOCOL);
+            return fail("WORKER_SOURCE_SNAPSHOT_PROTOCOL_REQUIRED",
+                    request.sourceSnapshotArchivePath==null&&request.sourceSnapshotArchiveSha256==null
+                            ?"Job-owned source trees require protocolVersion "+JOB_OWNED_SOURCE_PROTOCOL
+                            :"Accepted source snapshots require protocolVersion "+SOURCE_SNAPSHOT_PROTOCOL);
         try {
             sourceSnapshot=WorkerSourceSnapshot.stage(request);
             if(sourceSnapshot!=null) {
@@ -181,7 +193,9 @@ public final class WorkerMain {
         } catch(Exception invalidSnapshot) {
             att.template.FileExpressionResolver.FileExpressionPlanException filePlan=
                     att.template.FileExpressionResolver.FileExpressionPlanException.find(invalidSnapshot);
-            String code=filePlan!=null?filePlan.code:"WORKER_SOURCE_SNAPSHOT_INVALID";
+            String code=filePlan!=null?filePlan.code
+                    :JOB_OWNED_SOURCE_PROTOCOL.equals(request.protocolVersion)
+                    ?"WORKER_JOB_SOURCE_INVALID":"WORKER_SOURCE_SNAPSHOT_INVALID";
             String detail=filePlan!=null?filePlan.publicSummary():invalidSnapshot.getMessage();
             if(detail==null||detail.trim().isEmpty())detail=invalidSnapshot.getClass().getSimpleName();
             detail=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(
@@ -240,7 +254,7 @@ public final class WorkerMain {
                 request.requestId == null ? request.jobId : request.requestId,
                 request.registeredPackageId, request.environment,
                 request.inspectionSourceRole == null
-                        ? sourceSnapshot != null ? "MATERIALIZED" : request.expectedExecutionRevisionDigest != null ? "REVISION" : "unknown"
+                        ? sourceSnapshot != null ? sourceSnapshot.sourceRole() : request.expectedExecutionRevisionDigest != null ? "REVISION" : "unknown"
                         : request.inspectionSourceRole,
                 request.inspectionSourceRevision == null ? request.expectedExecutionRevisionDigest : request.inspectionSourceRevision,
                 (correlation, stage, details) -> {
