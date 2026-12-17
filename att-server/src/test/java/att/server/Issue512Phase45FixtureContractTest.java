@@ -62,7 +62,7 @@ class Issue512Phase45FixtureContractTest {
         assertTrue(sidecar.contains("caseId: CaseID"));
         assertTrue(sidecar.contains("tags: Tags"));
         assertTrue(sidecar.contains("dataColumns: message=Message"));
-        assertTrue(sidecar.contains("template: ISSUE512_SYNTHETIC"));
+        assertTrue(sidecar.contains("template: Template"));
         assertTrue(template.contains("ISSUE512_SYNTHETIC_ONLY"));
         assertFalse(template.contains("http://"));
         assertFalse(template.contains("https://"));

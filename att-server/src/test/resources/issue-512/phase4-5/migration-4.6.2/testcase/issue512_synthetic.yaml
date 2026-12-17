@@ -8,7 +8,7 @@ excel:
   dataColumns: message=Message
 stages:
   - key: main
-    template: ISSUE512_SYNTHETIC
+    template: Template
     required: true
     onFailure: stop
     runWhen: normal
