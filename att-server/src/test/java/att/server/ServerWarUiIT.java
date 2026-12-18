@@ -266,10 +266,11 @@ class ServerWarUiIT {
                     Map.of("packageId","closure","draftId",flowDraft.path("draftId").asText()),202);
             String flowId=flowAccepted.path("jobId").asText();
             JsonNode flowJob=awaitJobStatus(port,api+"/jobs/"+flowId,auth,"PASS");
-            assertEquals(Boolean.TRUE,flowJob.path("sourceSnapshotAvailable").asBoolean(false),flowJob.toString());
             assertFileCallSite(flowJob.path("sourceProvenance"),"templates/flows/quoted/Pacs008.xml",
                     "templates/flows/quoted/flow.yaml");
             awaitArchive(port,api,flowId,auth);
+            JsonNode flowRetained=getJson(port,api+"/jobs/"+flowId,auth);
+            assertEquals(Boolean.FALSE,flowRetained.path("sourceSnapshotAvailable").asBoolean(true),flowRetained.toString());
             String flowLog=readArchiveEntryText(port,api+"/jobs/"+flowId+"/artifacts/archive.zip",auth,"case.log");
             assertNotNull(flowLog,"Flow Functional Execution must publish a Case log");
             assertTrue(flowLog.contains("<quoted>flow-payload</quoted>"),
@@ -283,7 +284,6 @@ class ServerWarUiIT {
                     Map.of("packageId","closure","draftId",draft.path("draftId").asText()),202);
             String firstId=accepted.path("jobId").asText();
             JsonNode firstJob=awaitJobStatus(port,api+"/jobs/"+firstId,auth,"PASS");
-            assertEquals(Boolean.TRUE,firstJob.path("sourceSnapshotAvailable").asBoolean(false),firstJob.toString());
             JsonNode firstProvenance=firstJob.path("sourceProvenance");
             assertFileCallSite(firstProvenance,"templates/CLOSURE/Pacs008.xml","templates/CLOSURE/template.yaml");
             assertFileCallSite(firstProvenance,"templates/flows/nested/Pacs008.xml","templates/flows/nested/flow.yaml");
@@ -291,6 +291,8 @@ class ServerWarUiIT {
             String firstRevision=firstProvenance.path("revisions").path("executionRevisionDigest").path("revision").asText();
             assertTrue(firstRevision.matches("[a-f0-9]{64}"),firstProvenance.toString());
             awaitArchive(port,api,firstId,auth);
+            JsonNode firstRetained=getJson(port,api+"/jobs/"+firstId,auth);
+            assertEquals(Boolean.FALSE,firstRetained.path("sourceSnapshotAvailable").asBoolean(true),firstRetained.toString());
             String firstArchive=api+"/jobs/"+firstId+"/artifacts/archive.zip";
             assertNotNull(readArchiveEntryText(port,firstArchive,auth,"configuration.json"),
                     "Accepted Job output must publish its pinned configuration");
@@ -330,7 +332,7 @@ class ServerWarUiIT {
         }
     }
 
-    @Test void packagedWarQuickLoadRejectsChangedDraftAndRetainsAcceptedLegacySnapshot() throws Exception {
+    @Test void packagedWarQuickLoadRejectsChangedDraftAndUsesJobOwnedSource() throws Exception {
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -392,7 +394,7 @@ class ServerWarUiIT {
             JsonNode staleDraft=apiJsonResponse(port,"POST",api+"/drafts/quick-load",auth,origin,definition,201);
             assertEquals("validated",staleDraft.path("liveSourceApproval").path("status").asText(),staleDraft.toString());
             assertEquals(Boolean.FALSE,staleDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
-                    "Quick Load source approval remains review-only on the legacy execution path");
+                    "Quick Load source approval remains review-only before job-owned admission");
             Files.writeString(template,templateBText);
             JsonNode rejected=apiJsonResponse(port,"POST",api+"/jobs/load",auth,origin,
                     Map.of("packageId","quick","draftId",staleDraft.path("draftId").asText()),409);
@@ -405,7 +407,7 @@ class ServerWarUiIT {
             JsonNode freshDraft=apiJsonResponse(port,"POST",api+"/drafts/quick-load",auth,origin,definition,201);
             assertEquals("validated",freshDraft.path("liveSourceApproval").path("status").asText(),freshDraft.toString());
             assertEquals(Boolean.FALSE,freshDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
-                    "Managed Case RUN support must not silently enable managed Quick Load");
+                    "Quick Load source approval remains review-only before job-owned admission");
             JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/load",auth,origin,
                     Map.of("packageId","quick","draftId",freshDraft.path("draftId").asText()),202);
             String jobId=accepted.path("jobId").asText();
@@ -422,13 +424,17 @@ class ServerWarUiIT {
             } while(System.nanoTime()<activeDeadline);
             assertNotNull(active,"The accepted Quick Load must start its packaged Worker");
             assertFalse(active.requestSummary().path("sourceSnapshotOwnership").isObject(),
-                    "Quick Load remains on its legacy immutable snapshot path");
+                    "Quick Load uses the Job-owned source contract, not managed H2 ownership");
             JsonNode activeView=getJson(port,api+"/jobs/"+jobId,auth);
             assertEquals(Boolean.TRUE,activeView.path("sourceSnapshotAvailable").asBoolean(false),activeView.toString());
-            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
-                    "Fresh Quick Load admission must retain one immutable source archive");
-            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
-                    "Fresh Quick Load admission must bind one durable Job source owner");
+            assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
+                    "The Job-owned contract does not create a legacy source archive");
+            assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
+                    "New v4 Jobs must not retain a legacy source archive owner");
+            Path jobOwnedTemplate=data.resolve("jobs").resolve(jobId)
+                    .resolve("source/package/templates/QUICK_SOURCE/template.yaml");
+            assertEquals(templateBText,Files.readString(jobOwnedTemplate),
+                    "The active Job-owned tree must hold the validated B source");
 
             Files.writeString(template,templateCText);
             JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
@@ -438,24 +444,8 @@ class ServerWarUiIT {
             JsonNode archive=awaitArchive(port,api,jobId,auth);
             List<String> artifactPaths=java.util.stream.StreamSupport.stream(archive.path("items").spliterator(),false)
                     .map(item->item.path("path").asText()).toList();
-            JsonNode acceptedLease=sourceLeaseForOwner(leases,"job:"+jobId);
-            assertNotNull(acceptedLease,"The accepted Quick Load must retain an exact durable source lease");
-            Path acceptedSnapshot=Path.of(acceptedLease.path("snapshotArchivePath").asText()).toAbsolutePath().normalize();
-            Path realSnapshots=snapshots.toRealPath(),realAcceptedSnapshot=acceptedSnapshot.toRealPath();
-            assertTrue(realAcceptedSnapshot.startsWith(realSnapshots),realAcceptedSnapshot.toString());
-            assertEquals(acceptedLease.path("snapshotArchiveSha256").asText(),
-                    sha256(Files.readAllBytes(realAcceptedSnapshot)),
-                    "The accepted source archive must match its durable lease identity");
-            try(var snapshot=new java.util.zip.ZipFile(realAcceptedSnapshot.toFile())) {
-                var entry=snapshot.getEntry("package/templates/QUICK_SOURCE/template.yaml");
-                assertNotNull(entry,"The accepted source archive must retain the selected template");
-                String captured;
-                try(var input=snapshot.getInputStream(entry)) {
-                    captured=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
-                }
-                assertEquals(templateBText,captured,
-                        "The Worker lease must refer to the validated B source, even after the live edit to C");
-            }
+            assertFalse(Files.exists(jobOwnedTemplate,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "Published v4 artifacts reclaim the per-Job source tree");
 
             String workloadSummaryPath=artifactPaths.stream()
                     .filter(path->path.matches(".*details/v1/workloads/workload-\\d{4}/summary\\.json"))
@@ -480,11 +470,11 @@ class ServerWarUiIT {
             assertFalse(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false),
                     "Terminal Quick Load must not leave its Worker process running");
             JsonNode retained=getJson(port,api+"/jobs/"+jobId,auth);
-            assertEquals(Boolean.TRUE,retained.path("sourceSnapshotAvailable").asBoolean(false),retained.toString());
-            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
-                    "The legacy archive remains available for Job history and replay after terminal completion");
-            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
-                    "The durable Job owner remains until normal Job-history retention removes it");
+            assertEquals(Boolean.FALSE,retained.path("sourceSnapshotAvailable").asBoolean(true),retained.toString());
+            assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
+                    "The Job-owned contract does not create a legacy source archive");
+            assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
+                    "New v4 Jobs must not retain a legacy source archive owner");
             assertEquals(0,countMatchingFiles(data.resolve("managed-sources/managed"),"*"),
                     "Quick Load must not create a managed source tree");
             assertEquals(0,countMatchingFiles(data.resolve("managed-sources/metadata"),"*.json"),
@@ -514,7 +504,7 @@ class ServerWarUiIT {
         }
     }
 
-    @Test void packagedWarDebugRejectsChangedDraftAndKeepsAcceptedLegacySnapshotThroughWorkerExit() throws Exception {
+    @Test void packagedWarDebugRejectsChangedDraftAndUsesJobOwnedSourceThroughWorkerExit() throws Exception {
         Path war=Path.of(System.getProperty("att.server.war"));assertTrue(Files.isRegularFile(war));
         Path home=createScheduledLocalRuntime();
         Files.createDirectories(home.resolve("config"));
@@ -566,7 +556,7 @@ class ServerWarUiIT {
             JsonNode staleDraft=apiJsonResponse(port,"POST",api+"/drafts/debug",auth,origin,definition,201);
             assertEquals("validated",staleDraft.path("liveSourceApproval").path("status").asText(),staleDraft.toString());
             assertEquals(Boolean.FALSE,staleDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
-                    "A legacy DEBUG approval is validated for review but is not managed admission");
+                    "A DEBUG approval is validated for review before job-owned admission");
             Files.writeString(template,templateText.replace("debug-source-A","debug-source-B"));
             JsonNode rejected=apiJsonResponse(port,"POST",api+"/jobs/debug",auth,origin,
                     Map.of("packageId","managed","draftId",staleDraft.path("draftId").asText()),409);
@@ -579,7 +569,7 @@ class ServerWarUiIT {
             JsonNode freshDraft=apiJsonResponse(port,"POST",api+"/drafts/debug",auth,origin,definition,201);
             assertEquals("validated",freshDraft.path("liveSourceApproval").path("status").asText(),freshDraft.toString());
             assertEquals(Boolean.FALSE,freshDraft.path("liveSourceApproval").path("dispatchable").asBoolean(true),
-                    "Managed Case RUN opt-in does not silently enable managed DEBUG");
+                    "A DEBUG approval is validated for review before job-owned admission");
             JsonNode accepted=apiJsonResponse(port,"POST",api+"/jobs/debug",auth,origin,
                     Map.of("packageId","managed","draftId",freshDraft.path("draftId").asText()),202);
             String jobId=accepted.path("jobId").asText();
@@ -596,13 +586,18 @@ class ServerWarUiIT {
             } while(System.nanoTime()<activeDeadline);
             assertNotNull(active,"The accepted DEBUG must start a real packaged Worker");
             assertFalse(active.requestSummary().path("sourceSnapshotOwnership").isObject(),
-                    "This path is the legacy immutable snapshot, not managed H2 ownership");
+                    "DEBUG uses the Job-owned source contract, not managed H2 ownership");
             JsonNode activeView=getJson(port,api+"/jobs/"+jobId,auth);
             assertEquals(Boolean.TRUE,activeView.path("sourceSnapshotAvailable").asBoolean(false),activeView.toString());
-            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
-                    "Fresh DEBUG admission must retain one immutable source archive");
-            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
-                    "Fresh DEBUG admission must bind one durable Job source owner");
+            assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
+                    "The Job-owned contract does not create a legacy source archive");
+            assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
+                    "New v4 Jobs must not retain a legacy source archive owner");
+            Path jobOwnedTemplate=data.resolve("jobs").resolve(jobId)
+                    .resolve("source/package/templates/DEBUG_SOURCE/template.yaml");
+            assertEquals(templateText.replace("debug-source-A","debug-source-B"),
+                    Files.readString(jobOwnedTemplate),
+                    "The active Job-owned tree must hold the freshly accepted B source");
 
             Files.writeString(template,templateText.replace("debug-source-A","debug-source-C"));
             JsonNode terminal=awaitTerminalJobStatus(port,api+"/jobs/"+jobId,auth);
@@ -621,12 +616,14 @@ class ServerWarUiIT {
                     &&System.nanoTime()<exitDeadline)Thread.sleep(20);
             assertFalse(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false),
                     "Terminal DEBUG must not leave its Worker process running");
+            assertFalse(Files.exists(jobOwnedTemplate,java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                    "Published v4 artifacts reclaim the per-Job source tree");
             JsonNode retained=getJson(port,api+"/jobs/"+jobId,auth);
-            assertEquals(Boolean.TRUE,retained.path("sourceSnapshotAvailable").asBoolean(false),retained.toString());
-            assertEquals(baselineArchives+1,countMatchingFiles(snapshots,"*.zip"),
-                    "The legacy execution snapshot remains available for replay/history after terminal cleanup");
-            assertEquals(baselineLeases+1,countMatchingFiles(leases,"*.json"),
-                    "The durable Job owner remains until ordinary Job retention removes its history");
+            assertEquals(Boolean.FALSE,retained.path("sourceSnapshotAvailable").asBoolean(true),retained.toString());
+            assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
+                    "The Job-owned contract does not create a legacy source archive");
+            assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
+                    "New v4 Jobs must not retain a legacy source archive owner");
             assertEquals(0,countMatchingFiles(data.resolve("managed-sources/managed"),"*"),
                     "DEBUG must not create a managed source tree");
             assertEquals(0,countMatchingFiles(data.resolve("managed-sources/metadata"),"*.json"),
@@ -1236,19 +1233,6 @@ class ServerWarUiIT {
     private static String sha256(byte[] bytes) throws Exception {
         return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
     }
-    private static JsonNode sourceLeaseForOwner(Path leasesDirectory,String expectedOwner) throws Exception {
-        if(!Files.isDirectory(leasesDirectory))return null;
-        try(var files=Files.newDirectoryStream(leasesDirectory,"*.json")) {
-            for(Path file:files) {
-                JsonNode lease=ServerRuntime.JSON.readTree(Files.readString(file));
-                JsonNode owners=lease.path("owners");
-                if(owners.isArray())for(JsonNode owner:owners)
-                    if(expectedOwner.equals(owner.asText()))return lease;
-            }
-        }
-        return null;
-    }
-
 
     private static long countMatchingFiles(Path directory,String glob) throws Exception {
         if(!Files.isDirectory(directory))return 0;

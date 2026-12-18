@@ -7372,6 +7372,26 @@ final class ServerRuntime implements AutoCloseable {
         request.inlineLoadScenario=new LinkedHashMap<>(draft.scenario);return request;
     }
 
+    // Schedule capture must select the same closure the draft approval selected
+    // (quick/debug target, sidecar and load-policy paths), not an empty request.
+    // The per-type helpers only build a fresh WorkerRequest, so deriving one has
+    // no persistence side effects. A missing draft keeps the empty request and
+    // lets captureScheduleLiveSourceProvenance raise its existing stale error.
+    private WorkerRequest draftClosureRequest(String approvalDraftId) throws Exception {
+        if(approvalDraftId==null)return new WorkerRequest();
+        RunDraft run=runDrafts.get(approvalDraftId);
+        if(run!=null)return runClosureRequest(run);
+        DebugDraft debug=debugDrafts.get(approvalDraftId);
+        if(debug!=null)return debugClosureRequest(debug);
+        QuickLoadDraft quick=quickLoadDrafts.get(approvalDraftId);
+        if(quick!=null)return quickLoadClosureRequest(quick);
+        AdvancedLoadDraftState load=advancedLoadDrafts.get(approvalDraftId);
+        if(load!=null)return advancedLoadClosureRequest(load);
+        CatalogLoadDraftState catalog=catalogLoadDrafts.get(approvalDraftId);
+        if(catalog!=null)return catalogLoadClosureRequest(catalog);
+        return new WorkerRequest();
+    }
+
     private static List<WorkerRequest> sourceExecutionSelections(WorkerRequest request,LoadSchedule schedule) {
         List<WorkerRequest> selections=new ArrayList<>();
         if(request!=null)selections.add(selectionOnly(request));
@@ -7487,7 +7507,7 @@ final class ServerRuntime implements AutoCloseable {
                 schedule.environment,schedule.configuration);
         verifyPackageRevision(schedule.packageId,schedule.environment,schedule.expectedRevisionDigest);
         Map<String,Object> configuration=configurationRevision(selected.evidence,schedule.expectedRevisionDigest);
-        WorkerRequest request=new WorkerRequest();request.requestId=requestId;
+        WorkerRequest request=draftClosureRequest(approvalDraftId);request.requestId=requestId;
         JobSourceClosureStore.SourceProvenance provenance=buildSourceProvenance(schedule.packageId,registry,packageSnapshot,
                 selected,configuration,schedule.expectedRevisionDigest,schedule,request);
         String owner=scheduleSourceOwner(schedule.id,schedule.snapshotVersion);
