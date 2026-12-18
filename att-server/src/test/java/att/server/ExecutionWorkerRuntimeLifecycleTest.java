@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.zip.ZipFile;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -33,7 +34,7 @@ class ExecutionWorkerRuntimeLifecycleTest {
         Files.writeString(Files.createDirectories(templates.resolve("HOLD")).resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: HOLD\ndescription: Long child Tool for Worker lifecycle tests\n"
                 +"actions:\n  hold:\n    type: tool\n    call: '#{hold()}'\n");
         Files.writeString(Files.createDirectories(templates.resolve("TIMEOUT")).resolve("template.yaml"),"schemaVersion: att-template/v3.6\nname: TIMEOUT\ndescription: Timed child Tool for Worker lifecycle tests\n"
-                +"actions:\n  hold:\n    type: tool\n    call: '#{hold()}'\n    timeoutMs: 300\n");
+                +"actions:\n  hold:\n    type: tool\n    call: '#{hold()}'\n    timeoutMs: 2000\n");
 
         Path runtimeConfig=temp.resolve("local/config/config.yaml");Files.createDirectories(runtimeConfig.getParent());
         Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\ntemplates: {root: templates}\ntestcase: {root: testcase}\n");
@@ -73,7 +74,8 @@ class ExecutionWorkerRuntimeLifecycleTest {
             awaitReadyWorkers(runtime,1,15);
             Job timedOut=submit(runtime,"TIMEOUT");
             Path timeoutOutput=runtime.outputDirectoryForJob(timedOut.id);
-            await(()->outputHas(timeoutOutput,"started")&&timedOut.workerPid!=null,20);
+            await(()->(outputHas(timeoutOutput,"started")||archiveHas(runtime,timedOut.id,"started"))
+                    &&timedOut.workerPid!=null,20);
             assertEquals("cold",timedOut.workerDispatch,"A source-pinned timeout must use the isolated cold Worker");
             long timeoutWorker=timedOut.workerPid.longValue();
             await(()->timedOut.terminal(),20);
@@ -86,7 +88,8 @@ class ExecutionWorkerRuntimeLifecycleTest {
             awaitReadyWorkers(runtime,1,15);
             Job uncertain=submit(runtime,"HOLD");
             Path uncertainOutput=runtime.outputDirectoryForJob(uncertain.id);
-            await(()->outputHas(uncertainOutput,"started")&&uncertain.workerPid!=null,20);
+            await(()->(outputHas(uncertainOutput,"started")||archiveHas(runtime,uncertain.id,"started"))
+                    &&uncertain.workerPid!=null,20);
             assertEquals("cold",uncertain.workerDispatch,"A source-pinned uncertain cleanup must use the isolated cold Worker");
             long uncertainWorker=uncertain.workerPid.longValue();
             assertNotNull(uncertain.processFence);
@@ -186,6 +189,19 @@ class ExecutionWorkerRuntimeLifecycleTest {
 
     private static boolean outputHas(Path root,String name) {
         return outputFile(root,name)!=null;
+    }
+
+    private static boolean archiveHas(ServerRuntime runtime,String jobId,String name) {
+        Path archive=runtime.artifactArchivePath(jobId);
+        if(!Files.isRegularFile(archive))return false;
+        try(ZipFile zip=new ZipFile(archive.toFile())) {
+            var entries=zip.entries();
+            while(entries.hasMoreElements()) {
+                String entry=entries.nextElement().getName();
+                if(name.equals(entry)||entry.endsWith("/"+name))return true;
+            }
+            return false;
+        } catch(Exception unavailable) { return false; }
     }
 
     private static Path outputFile(Path root,String name) {

@@ -29,7 +29,7 @@ class BoundedProtectedProcessLogTest {
                 "requestId=req-synthetic jobId=J-SYNTHETIC pid=123 packageId=synthetic environment=SIT component=worker",
                 packageRoot, 4096L, 3, 16);
         String input = "ATT-WORKER-DIAG/1 type=protected-failure requestId=req-other jobId=J-OTHER"
-                + " packageId=other environment=UAT stage=worker.failure cause=java.lang.IllegalStateException bytes=0\n"
+                + " packageId=other environment=UAT stage=synthetic.untrusted.stage cause=sample.synthetic.SourceMarker bytes=0\n"
                 + "ordinary worker startup diagnostic token=visible-canary\n"
                 + "opaqueJobSyntheticMarker\n"
                 + "java.lang.IllegalStateException: token=visible-canary\n"
@@ -46,8 +46,10 @@ class BoundedProtectedProcessLogTest {
         assertPrivateDirectory(job.resolve("logs"));
         String content = new String(Files.readAllBytes(stored), StandardCharsets.UTF_8);
         assertTrue(content.contains("requestId=req-synthetic jobId=J-SYNTHETIC pid=123 packageId=synthetic environment=SIT"), content);
-        assertTrue(content.contains("ATT-WORKER-DIAG/1 type=protected-failure stage=worker.failure"
-                + " cause=java.lang.IllegalStateException bytes=0"), content);
+        assertTrue(content.contains("ATT-WORKER-DIAG/1 type=protected-failure stage=process.stderr-record"
+                + " cause=omitted bytes=0"), content);
+        assertFalse(content.contains("synthetic.untrusted.stage"), content);
+        assertFalse(content.contains("sample.synthetic.SourceMarker"), content);
         assertFalse(content.contains("J-OTHER"), "Worker supplied correlation fields cannot change the owning Job");
         assertFalse(content.contains("exception type=java.lang.IllegalStateException"), content);
         assertFalse(content.contains("stack at att.worker.Runner.run(Runner.java:42)"), content);
@@ -86,7 +88,7 @@ class BoundedProtectedProcessLogTest {
                 "requestId=REQ-SYNTHETIC jobId=unavailable pid=456 packageId=PKG-SYNTHETIC environment=SIT component=inspector",
                 null, 256L, 2, 256);
         byte[] line = ("ATT-WORKER-DIAG/1 type=stdout-redirect requestId=req jobId=J-ROTATE"
-                + " packageId=synthetic environment=SIT stage=worker.stdout-redirect cause=none bytes=12\n")
+                + " packageId=synthetic environment=SIT stage=synthetic.untrusted.stage cause=sample.synthetic.SourceMarker bytes=12\n")
                 .getBytes(StandardCharsets.UTF_8);
         for (int index = 0; index < 100; index++) log.append(line, 0, line.length);
         log.close();
@@ -111,7 +113,7 @@ class BoundedProtectedProcessLogTest {
         BoundedProtectedProcessLog log = BoundedProtectedProcessLog.open(job, "worker-small",
                 "x".repeat(512), null, 128L, 1, 8);
         byte[] line = ("ATT-WORKER-DIAG/1 type=stdout-redirect requestId=req jobId=J-SMALL"
-                + " packageId=synthetic environment=SIT stage=worker.stdout-redirect cause=none bytes=12\n")
+                + " packageId=synthetic environment=SIT stage=synthetic.untrusted.stage cause=sample.synthetic.SourceMarker bytes=12\n")
                 .getBytes(StandardCharsets.UTF_8);
         log.append(line, 0, line.length);
         log.close();

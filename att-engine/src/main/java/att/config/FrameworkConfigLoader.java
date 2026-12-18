@@ -118,7 +118,10 @@ public final class FrameworkConfigLoader {
     public Map<String, Object> effectiveExecutionProjection(Path path, Path runtimeConfigRoot,
                                                              Path packageRoot, String selectedEnvironment)
             throws IOException {
-        FrameworkConfig effective = load(path, runtimeConfigRoot, packageRoot, selectedEnvironment);
+        // Resolve the Config shape and selected Environment without loading every listed
+        // Helper descriptor. Admission materializes only the approved Config closure below;
+        // loadAcceptedExecutionSnapshot then validates those included descriptors strictly.
+        FrameworkConfig effective = loadDiscovery(path, runtimeConfigRoot, packageRoot, selectedEnvironment);
         Object parsed = YamlSupport.load(path);
         if (!(parsed instanceof Map)) throw new IllegalArgumentException("Config must be a YAML map: " + path);
         Map<String, Object> selected = resolveEnvironment((Map<?, ?>) parsed, true, true, true,

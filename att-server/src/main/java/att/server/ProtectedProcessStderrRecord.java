@@ -3,7 +3,7 @@ package att.server;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Projects process stderr onto records whose retained fields have a fixed safe grammar. */
+/** Projects process stderr onto records with receiver-defined labels and bounded numeric metadata. */
 final class ProtectedProcessStderrRecord {
     private static final String IDENTIFIER = "(?:[A-Za-z0-9._-]{1,128}|unavailable)";
     private static final String JAVA_NAME = "[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*){0,31}";
@@ -20,8 +20,11 @@ final class ProtectedProcessStderrRecord {
     static String protect(String raw) {
         if (raw == null || raw.length() > 16 * 1024) return null;
         Matcher worker = WORKER_RECORD.matcher(raw);
-        if (worker.matches()) return "ATT-WORKER-DIAG/1 type=" + worker.group(1)
-                + " stage=" + worker.group(2) + " cause=" + worker.group(3) + " bytes=" + worker.group(4);
+        if (worker.matches()) {
+            String type = worker.group(1);
+            return "ATT-WORKER-DIAG/1 type=" + type + " stage=process.stderr-record"
+                    + " cause=omitted bytes=" + worker.group(4);
+        }
         return null;
     }
 }

@@ -1163,9 +1163,14 @@ final class ServerRuntime implements AutoCloseable {
                 &&replayIntent==null&&!managedCaseAdmission;
         boolean jobOwnedExecutionAdmission=jobOwnedExecutionCandidate
                 &&liveSourceApproval!=null&&"validated".equals(liveSourceApproval.get("status"));
+        String jobOwnedExecutionRevisionDigest=null;
         LiveSourceIdentity.ValidatedExecutionIdentity jobOwnedApproval=null;
         ResolvedLiveSourceContext jobOwnedContext=null;
         if(jobOwnedExecutionAdmission) {
+            Object approvedRevision=liveSourceApproval.get("executionRevisionDigest");
+            if(!(approvedRevision instanceof String)
+                    ||!((String)approvedRevision).matches("[a-f0-9]{64}"))throw new StaleDraftException();
+            jobOwnedExecutionRevisionDigest=(String)approvedRevision;
             jobOwnedApproval=identityFromApproval(liveSourceApproval);
             if(jobOwnedApproval==null||!LiveSourceIdentity.VERSION.equals(
                     ((Map<?,?>)liveSourceApproval.get("identity")).get("schemaVersion"))
@@ -1294,7 +1299,9 @@ final class ServerRuntime implements AutoCloseable {
             WorkerRequest revisionFields=JSON.treeToValue(input,WorkerRequest.class);
             revisionFields.normalizeExpectedExecutionRevisionDigest();
             String expectedExecutionRevisionDigest=revisionFields.expectedExecutionRevisionDigest;
-            if(expectedExecutionRevisionDigest==null&&prevalidatedSpec!=null)
+            if(jobOwnedExecutionAdmission)
+                expectedExecutionRevisionDigest=jobOwnedExecutionRevisionDigest;
+            else if(expectedExecutionRevisionDigest==null&&prevalidatedSpec!=null)
                 expectedExecutionRevisionDigest=prevalidatedSpec.revision();
             if(managedCaseAdmission) {
                 selectedConfiguration=managedCaseConfiguration(validatedCase,requestedEnvironment,
@@ -1352,8 +1359,10 @@ final class ServerRuntime implements AutoCloseable {
                 throw new IllegalArgumentException("Native Suite RUN requires an exact server-validated v2 draft");
             if(request.nativeSuiteRetry!=null) {
                 att.api.NativeSuiteRetryLineage retry=att.api.NativeSuiteRetryLineage.fromMap(request.nativeSuiteRetry);
+                String retryRevision=jobOwnedExecutionAdmission
+                        ?optionalText(input,"expectedRevisionDigest"):request.expectedExecutionRevisionDigest;
                 if(retry.sourceJobId()==null||!retry.sourceJobId().equals(rerunOfJobId)
-                        ||!retry.sourceRevisionDigest().equals(request.expectedExecutionRevisionDigest)
+                        ||!retry.sourceRevisionDigest().equals(retryRevision)
                         ||!retry.failedQualifiedCaseIds().equals(request.nativeSuiteQualifiedCaseIds))
                     throw new IllegalArgumentException("Native Suite retry lineage does not match its frozen draft and source Job");
                 verifyFrozenNativeSuiteRetry(retry,principal,packageId,request.nativeSuiteDefinitionIds,
@@ -1391,7 +1400,17 @@ final class ServerRuntime implements AutoCloseable {
         }
         if(rerunOfJobId!=null&&executionSpec==null)throw new IllegalArgumentException("Safe execution snapshot is no longer available");
         if(executionSpec!=null) {
-            JobExecutionSpec captured=JobExecutionSpec.parse(executionSpec);request.setExpectedExecutionRevisionDigest(captured.revision());
+            JobExecutionSpec captured=JobExecutionSpec.parse(executionSpec);
+            if(jobOwnedExecutionAdmission) {
+                Map<String,Object> approvedConfiguration=configurationRevision(configuration,
+                        jobOwnedExecutionRevisionDigest);
+                // JobExecutionSpec.revision remains the validated replay revision. The Worker
+                // freshness fence is the live Config revision here and the captured inventory
+                // digest below; those identities serve different contracts.
+                captured.withConfiguration(approvedConfiguration);
+                executionSpec=captured.json();
+                request.setExpectedExecutionRevisionDigest(jobOwnedExecutionRevisionDigest);
+            } else request.setExpectedExecutionRevisionDigest(captured.revision());
             // Legacy direct submissions also need the policy used to compute the retained revision.
             ObjectNode policy=JSON.createObjectNode();applyInspectionPolicy(policy,packageId);
             JSON.readerForUpdating(request).readValue(policy);
@@ -1583,7 +1602,11 @@ final class ServerRuntime implements AutoCloseable {
                         selectedConfiguration.sourceRoot,selectedConfiguration.sourceWorkerConfigPath,
                         sourceClosurePackageRoot,String.valueOf(configuration.get("environment")),
                         sourceProvenance.configLogicalPaths,jobPath)) {
-                    att.config.FrameworkConfig framework=new att.config.FrameworkConfigLoader().load(
+                    // This pass supplies only Package roots and runtime output exclusions.
+                    // Selected Helper/Tool descriptors are validated against the projected
+                    // accepted Config below, so unrelated malformed descriptors must not block
+                    // a valid selected execution here.
+                    att.config.FrameworkConfig framework=new att.config.FrameworkConfigLoader().loadDiscovery(
                             selectedConfiguration.sourceWorkerConfigPath,selectedConfiguration.sourceRoot,
                             sourceClosurePackageRoot,String.valueOf(configuration.get("environment")));
                     att.config.PackageConfig packageConfig=att.config.PackageConfig.load(sourceClosurePackageRoot);
@@ -4570,10 +4593,13 @@ final class ServerRuntime implements AutoCloseable {
         Instant expiresAt=clock.instant().plusMillis(DRAFT_TTL_MILLIS);
         RunDraft draft=new RunDraft("R"+UUID.randomUUID().toString().replace("-","").toUpperCase(),principal,packageId,revision,input,
                 new LinkedHashMap<>(preview),expiresAt,resourceDebugDraft,null);
-        if(includeLiveSourceApproval)
+        if(includeLiveSourceApproval) {
+            JobExecutionSpec approvedSpec=capturePrevalidatedExecutionSpec("run",draft.workerInput,null);
+            JsonNode approvedDefinition=approvedSpec==null?runExecutionDefinition(draft):approvedSpec.definition();
             draft=draft.withLiveSourceApproval(liveSourceApproval(registry,registry.revision,packageId,
                     String.valueOf(configuration.get("environment")),configuration,principal,
-                    expiresAt,runExecutionDefinition(draft),runClosureRequest(draft),runLiveApprovalValidation(draft)));
+                    expiresAt,approvedDefinition,runClosureRequest(draft),runLiveApprovalValidation(draft)));
+        }
         RunDraft storedDraft=draft;
         publishRegistryBoundDraft(storedDraft.id,registry.revision,()->{
             expireDrafts();
@@ -6793,6 +6819,7 @@ final class ServerRuntime implements AutoCloseable {
             Map<String,Object> handoff=new LinkedHashMap<>();
             handoff.put("schemaVersion",LIVE_SOURCE_APPROVAL_SCHEMA);handoff.put("status","validated");
             handoff.put("dispatchable",Boolean.FALSE);handoff.put("identity",identity.handoffView());
+            handoff.put("executionRevisionDigest",liveExecutionRevision);
             if(verified.plans()!=null)handoff.put("casePlans",verified.plans());
             return Collections.unmodifiableMap(handoff);
         } catch(LiveSourceApprovalUnavailable unavailable) {
@@ -7295,8 +7322,12 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private static JsonNode debugExecutionDefinition(DebugDraft draft) {
-        ObjectNode definition=JSON.createObjectNode();definition.put("executionType","debug");
+        // Bind approval to the same canonical Job definition that admission retains. Debug
+        // is represented as a RUN with debug=true in JobExecutionSpec.
+        ObjectNode definition=JSON.createObjectNode();definition.put("executionType","run");
+        definition.put("schemaVersion",RunDefinition.VERSION);
         definition.put("packageId",draft.packageId);if(draft.environment!=null)definition.put("environment",draft.environment);
+        definition.putObject("options").put("debug",true);
         definition.set("target",JSON.createObjectNode().put("type",draft.targetType).put("id",draft.targetId));
         definition.set("input",JSON.valueToTree(draft.input));return definition;
     }
@@ -7314,10 +7345,10 @@ final class ServerRuntime implements AutoCloseable {
     }
 
     private static JsonNode quickLoadExecutionDefinition(QuickLoadDraft draft) {
-        ObjectNode definition=(ObjectNode)loadExecutionDefinition(draft.packageId,draft.environment,draft.scenario);
-        definition.put("model",draft.model);
-        definition.set("target",JSON.createObjectNode().put("type",draft.targetType).put("id",draft.targetId));
-        return definition;
+        // Quick Load dispatch details live in the Worker request. The retained Job
+        // definition is the validated LOAD scenario, so source approval must use that
+        // same canonical replay definition.
+        return loadExecutionDefinition(draft.packageId,draft.environment,draft.scenario);
     }
 
     private static WorkerRequest quickLoadClosureRequest(QuickLoadDraft draft) {

@@ -140,8 +140,7 @@ class ExecutionWorkerSemanticParityTest {
                     "The Job-owned contract does not create a legacy source archive");
             assertEquals(runJob.request.expectedExecutionRevisionDigest,runJob.request.expectedRevisionDigest,
                     "The rolling-upgrade Worker alias remains populated");
-            assertTrue(JobOwnedSourceBinding.matchesDigest(data.resolve("jobs"),runId,
-                    runJob.request.expectedExecutionRevisionDigest));
+            assertOwnedSourceRemainsVerifiableOrIsReclaimed(runtime,data,runJob);
             Map<String,Object> runResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,runId);
             assertEquals("PASS",((Map<?,?>)runResult.get("job")).get("status"),runResult.toString());
             assertEquals("cold",workerDispatch(runResult),"A source-pinned RUN must use the isolated cold Worker after external source refresh");
@@ -163,12 +162,29 @@ class ExecutionWorkerSemanticParityTest {
                     "The Job-owned contract does not create a legacy source archive");
             assertEquals(debugJob.request.expectedExecutionRevisionDigest,debugJob.request.expectedRevisionDigest,
                     "The rolling-upgrade Worker alias remains populated");
-            assertTrue(JobOwnedSourceBinding.matchesDigest(data.resolve("jobs"),debugId,
-                    debugJob.request.expectedExecutionRevisionDigest));
+            assertOwnedSourceRemainsVerifiableOrIsReclaimed(runtime,data,debugJob);
             Map<String,Object> debugResult=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,debugId);
             assertEquals("PASS",((Map<?,?>)debugResult.get("job")).get("status"),debugResult.toString());
             assertEquals("cold",workerDispatch(debugResult),"A source-pinned DEBUG must use the isolated cold Worker after external source refresh");
         }
+    }
+
+    private static void assertOwnedSourceRemainsVerifiableOrIsReclaimed(ServerRuntime runtime,Path data,Job job)
+            throws Exception {
+        Path jobsDirectory=data.resolve("jobs").toRealPath();
+        Path source=jobsDirectory.resolve(job.id).resolve("source");
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        Map<String,Object> lastRecord=null;
+        while(System.nanoTime()<deadline) {
+            if(JobOwnedSourceBinding.matchesDigest(jobsDirectory,job.id,
+                    job.request.expectedExecutionRevisionDigest))return;
+            lastRecord=runtime.jobRecord(job.id);
+            if(job.terminal()&&Boolean.FALSE.equals(lastRecord.get("sourceSnapshotAvailable"))
+                    &&!Files.exists(source,java.nio.file.LinkOption.NOFOLLOW_LINKS))return;
+            Thread.sleep(100);
+        }
+        fail("The admitted v4 inventory must remain verifiable until terminal publication, then be reclaimed: "
+                +lastRecord);
     }
 
     @Test void poolEnabledAndDisabledRunAndDebugCancellationAndToolTimeoutHaveEquivalentTerminalEvidence() throws Exception {

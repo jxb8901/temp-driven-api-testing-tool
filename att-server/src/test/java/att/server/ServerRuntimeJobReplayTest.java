@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -190,7 +191,7 @@ class ServerRuntimeJobReplayTest {
         return ((Number)runtime.store.queryJobs(JobQuery.parse(Map.of(),principal)).get("total")).longValue();
     }
 
-    private static void assertAcceptedFileClosure(Map<String,Object> job) {
+    private static void assertAcceptedFileClosure(Map<String,Object> job,boolean jobOwnedV4) {
         assertEquals(Boolean.TRUE,job.get("sourceSnapshotAvailable"));
         Map<?,?> provenance=(Map<?,?>)job.get("sourceProvenance");
         assertNotNull(provenance);
@@ -199,12 +200,19 @@ class ServerRuntimeJobReplayTest {
         Map<?,?> packageSource=(Map<?,?>)revisions.get("packageSourceRevision");
         Map<?,?> legacyBusinessSource=(Map<?,?>)revisions.get("businessSource");
         Map<?,?> executionRevision=(Map<?,?>)revisions.get("executionRevisionDigest");
-        assertNotNull(packageSource);assertEquals("PACKAGE_SOURCE",packageSource.get("kind"));
-        assertNotNull(legacyBusinessSource);assertEquals(packageSource.get("revision"),legacyBusinessSource.get("revision"),
-                "The persisted businessSource alias remains consistent with Package source identity");
+        if(jobOwnedV4) {
+            assertNull(packageSource,"A job-owned capture must not claim a legacy Package source revision");
+            assertNull(legacyBusinessSource,"A job-owned capture must not alias a legacy business source revision");
+            assertNotNull(revisions.get("packageRegistration"));
+            assertNotNull(revisions.get("configSource"));
+        } else {
+            assertNotNull(packageSource);assertEquals("PACKAGE_SOURCE",packageSource.get("kind"));
+            assertNotNull(legacyBusinessSource);assertEquals(packageSource.get("revision"),legacyBusinessSource.get("revision"),
+                    "The persisted businessSource alias remains consistent with Package source identity");
+        }
         assertNotNull(executionRevision);assertEquals("EXECUTION_REVISION",executionRevision.get("kind"));
         assertTrue(String.valueOf(executionRevision.get("revision")).matches("[a-f0-9]{64}"));
-        assertNotEquals(packageSource.get("revision"),executionRevision.get("revision"),
+        if(!jobOwnedV4)assertNotEquals(packageSource.get("revision"),executionRevision.get("revision"),
                 "Package source provenance must not substitute for the execution identity");
         List<?> dependencies=(List<?>)provenance.get("dependencyClosure");assertNotNull(dependencies);
         List<? extends Map<?,?>> plans=dependencies.stream().filter(Map.class::isInstance).map(value->(Map<?,?>)value)
@@ -347,11 +355,15 @@ class ServerRuntimeJobReplayTest {
             String symbolicId=String.valueOf(symbolicAccepted.get("jobId"));
             await(runtime,symbolicId);
             assertEquals("PASS",runtime.jobRecord(symbolicId).get("status"),runtime.resultRecord(symbolicId).toString());
-            JobSourceClosureStore.SourceSnapshot symbolicSnapshot=new JobSourceClosureStore(
-                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+symbolicId);
-            try(ZipFile archive=new ZipFile(symbolicSnapshot.archivePath.toFile())) {
-                assertNotNull(archive.getEntry("package/templates/payments/settle/template.yaml"),
-                        "A symbolic Template name resolves to its canonical folder");
+            if(jobUsesOwnedV4Source(runtime,symbolicId)) {
+                assertJobOwnedInventory(runtime,fixture,symbolicId);
+            } else {
+                JobSourceClosureStore.SourceSnapshot symbolicSnapshot=new JobSourceClosureStore(
+                        ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+symbolicId);
+                try(ZipFile archive=new ZipFile(symbolicSnapshot.archivePath.toFile())) {
+                    assertNotNull(archive.getEntry("package/templates/payments/settle/template.yaml"),
+                            "A symbolic Template name resolves to its canonical folder");
+                }
             }
 
             Map<String,Object> aliasDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(Map.of(
@@ -372,21 +384,25 @@ class ServerRuntimeJobReplayTest {
             await(runtime,noHelperId);
             assertEquals("PASS",runtime.jobRecord(noHelperId).get("status"),runtime.resultRecord(noHelperId).toString());
 
-            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
-                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+aliasId);
-            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
-                assertNotNull(archive.getEntry("package/tools/orders/tool-group.yaml"),
-                        "The selected Tool Group metadata must be captured");
-                assertNotNull(archive.getEntry("package/tools/orders/read.yaml"),
-                        "The selected helper-backed alias descriptor must be captured");
-                assertNotNull(archive.getEntry("config/config/dbhelpers/orders.yaml"),
-                        "The selected Helper descriptor must be captured");
-                assertNull(archive.getEntry("config/config/dbhelpers/audit.yaml"),
-                        "The valid but unused Helper is not captured");
-                assertNull(archive.getEntry("config/config/dbhelpers/broken.yaml"),
-                        "The malformed unrelated Helper is not captured");
-                assertNull(archive.getEntry("config/config/dbhelpers/missing.yaml"),
-                        "The missing unrelated Helper is not captured");
+            if(jobUsesOwnedV4Source(runtime,aliasId)) {
+                assertJobOwnedInventory(runtime,fixture,aliasId);
+            } else {
+                JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                        ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+aliasId);
+                try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                    assertNotNull(archive.getEntry("package/tools/orders/tool-group.yaml"),
+                            "The selected Tool Group metadata must be captured");
+                    assertNotNull(archive.getEntry("package/tools/orders/read.yaml"),
+                            "The selected helper-backed alias descriptor must be captured");
+                    assertNotNull(archive.getEntry("config/config/dbhelpers/orders.yaml"),
+                            "The selected Helper descriptor must be captured");
+                    assertNull(archive.getEntry("config/config/dbhelpers/audit.yaml"),
+                            "The valid but unused Helper is not captured");
+                    assertNull(archive.getEntry("config/config/dbhelpers/broken.yaml"),
+                            "The malformed unrelated Helper is not captured");
+                    assertNull(archive.getEntry("config/config/dbhelpers/missing.yaml"),
+                            "The missing unrelated Helper is not captured");
+                }
             }
         }
     }
@@ -428,13 +444,17 @@ class ServerRuntimeJobReplayTest {
                 if("flow".equals(targetType)) flowJobId=jobId;
             }
             assertNotNull(flowJobId);
-            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
-                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+flowJobId);
-            assertNotNull(snapshot,"The Flow execution must retain its accepted source closure");
-            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
-                assertNotNull(archive.getEntry("package/templates/flows/fppdb/flow.yaml"));
-                assertNotNull(archive.getEntry("package/tools/fppdb/tool-group.yaml"));
-                assertNotNull(archive.getEntry("package/tools/fppdb/getAcDate.yaml"));
+            if(jobUsesOwnedV4Source(runtime,flowJobId)) {
+                assertJobOwnedInventory(runtime,fixture,flowJobId);
+            } else {
+                JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                        ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+flowJobId);
+                assertNotNull(snapshot,"The Flow execution must retain its accepted source closure");
+                try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                    assertNotNull(archive.getEntry("package/templates/flows/fppdb/flow.yaml"));
+                    assertNotNull(archive.getEntry("package/tools/fppdb/tool-group.yaml"));
+                    assertNotNull(archive.getEntry("package/tools/fppdb/getAcDate.yaml"));
+                }
             }
             List<String> jobsBeforeMissingTool=runtime.store.jobIds(20);
             ServerRuntime.DraftValidationException missing=assertThrows(ServerRuntime.DraftValidationException.class,
@@ -487,19 +507,27 @@ class ServerRuntimeJobReplayTest {
             assertTrue(flowCaseLog.contains("SYNTHETIC_LOGHELPER_OK"),
                     "The retained Flow Case log must contain the synthetic Tool stdout: "+flowCaseLog);
 
-            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
-                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
-            assertNotNull(snapshot,"A successful Flow Job must retain its accepted materialized source");
-            Path capturedScript=snapshot.packageRoot.resolve("tools/loghelper.sh");
-            assertTrue(Files.isRegularFile(capturedScript,java.nio.file.LinkOption.NOFOLLOW_LINKS));
-            assertTrue(Files.isExecutable(capturedScript),"Materialization must retain the executable capability required by the accepted Tool");
-            assertArrayEquals(Files.readAllBytes(script),Files.readAllBytes(capturedScript),
-                    "The materialized Tool script bytes must match the validated source");
-            try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
-                assertNotNull(archive.getEntry("package/templates/flows/fpp/flow.yaml"));
-                assertNotNull(archive.getEntry("package/tools/fpp/tool-group.yaml"));
-                assertNotNull(archive.getEntry("package/tools/fpp/loghelper.yaml"));
-                assertNotNull(archive.getEntry("package/tools/loghelper.sh"));
+            if(jobUsesOwnedV4Source(runtime,jobId)) {
+                assertJobOwnedInventory(runtime,fixture,jobId);
+                awaitArtifactReady(runtime,jobId);
+                assertFalse(Files.exists(ServerConfig.load(fixture.server).dataDir.resolve("jobs")
+                        .resolve(jobId).resolve("source"),java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                        "Published v4 artifacts reclaim the per-Job source tree");
+            } else {
+                JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                        ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
+                assertNotNull(snapshot,"A successful Flow Job must retain its accepted materialized source");
+                Path capturedScript=snapshot.packageRoot.resolve("tools/loghelper.sh");
+                assertTrue(Files.isRegularFile(capturedScript,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertTrue(Files.isExecutable(capturedScript),"Materialization must retain the executable capability required by the accepted Tool");
+                assertArrayEquals(Files.readAllBytes(script),Files.readAllBytes(capturedScript),
+                        "The materialized Tool script bytes must match the validated source");
+                try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
+                    assertNotNull(archive.getEntry("package/templates/flows/fpp/flow.yaml"));
+                    assertNotNull(archive.getEntry("package/tools/fpp/tool-group.yaml"));
+                    assertNotNull(archive.getEntry("package/tools/fpp/loghelper.yaml"));
+                    assertNotNull(archive.getEntry("package/tools/loghelper.sh"));
+                }
             }
         }
     }
@@ -762,14 +790,14 @@ class ServerRuntimeJobReplayTest {
                     "packageId","p","draftId",debugDraft.get("draftId"))),"alice").get("jobId"));
             await(runtime,debugId);
             assertEquals("PASS",runtime.jobRecord(debugId).get("status"),runtime.resultRecord(debugId).toString());
-            assertInlineDebugTestdataSnapshot(fixture,debugId,"inline-only.yaml",null);
+            assertInlineDebugTestdataSnapshot(runtime,fixture,debugId,"inline-only.yaml",null);
 
             Map<String,Object> runDefinition=inlineDebugRunDefinition("OVERRIDE","testdata/inline-override.yaml");
             Map<String,Object> runDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(runDefinition),"alice");
             String runId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(runDraft.get("draftId"))),"alice","alice").get("jobId"));
             await(runtime,runId);
             assertEquals("PASS",runtime.jobRecord(runId).get("status"),runtime.resultRecord(runId).toString());
-            assertInlineDebugTestdataSnapshot(fixture,runId,"inline-override.yaml","sidecar-old.yaml");
+            assertInlineDebugTestdataSnapshot(runtime,fixture,runId,"inline-override.yaml","sidecar-old.yaml");
 
             Map<String,Object> scheduledDraft=runtime.createRunDraft(ServerRuntime.JSON.valueToTree(runDefinition),"alice");
             LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of(
@@ -779,7 +807,7 @@ class ServerRuntimeJobReplayTest {
             String scheduledId=String.valueOf(runtime.triggerLoadSchedule(schedule.id,"alice").get("jobId"));
             await(runtime,scheduledId);
             assertEquals("PASS",runtime.jobRecord(scheduledId).get("status"),runtime.resultRecord(scheduledId).toString());
-            assertInlineDebugTestdataSnapshot(fixture,scheduledId,"inline-override.yaml","sidecar-old.yaml");
+            assertInlineDebugTestdataSnapshot(runtime,fixture,scheduledId,"inline-override.yaml","sidecar-old.yaml");
         }
     }
 
@@ -843,7 +871,26 @@ class ServerRuntimeJobReplayTest {
         new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(fixture.root,runtimeConfig,"SIT",
                 List.of(second),null,Set.of(),false));
 
-        try(ServerRuntime runtime=fixture.open()) {
+        ServerConfig serverConfig=ServerConfig.load(fixture.server);
+        Path jobsDirectory=serverConfig.dataDir.toAbsolutePath().normalize().resolve("jobs");
+        java.util.concurrent.Semaphore acceptedWorkerLaunched=new java.util.concurrent.Semaphore(0);
+        java.util.concurrent.Semaphore releaseAcceptedWorker=new java.util.concurrent.Semaphore(0);
+        ServerRuntime.WorkerProcessLauncher launcher=builder->{
+            Path directory=builder.directory()==null?null:builder.directory().toPath().toAbsolutePath().normalize();
+            if(directory!=null&&directory.startsWith(jobsDirectory)) {
+                acceptedWorkerLaunched.release();
+                try {
+                    if(!releaseAcceptedWorker.tryAcquire(30,TimeUnit.SECONDS))
+                        throw new java.io.IOException("Timed out waiting to inspect the accepted Job-owned source tree");
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException("Interrupted before inspecting the accepted Job-owned source tree",interrupted);
+                }
+            }
+            return builder.start();
+        };
+        try(ServerRuntime runtime=new ServerRuntime(serverConfig,fixture.libs.toString(),launcher);
+                AutoCloseable release=()->releaseAcceptedWorker.release(2)) {
             users(runtime);
             for(Map<String,?> filter:List.of(
                     Map.of("caseIds",List.of("cases.default.C1")),
@@ -853,16 +900,22 @@ class ServerRuntimeJobReplayTest {
                 var selection=run.putObject("selection");selection.putArray("suites").add("testcase/cases.xlsx").add("testcase/second.xlsx");
                 filter.forEach((key,value)->selection.set(key,ServerRuntime.JSON.valueToTree(value)));
                 Map<String,Object> draft=runtime.createRunDraft(run,"alice");
-            String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
+                String id=String.valueOf(runtime.submitRunDraft(
+                        submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));
+                assertTrue(acceptedWorkerLaunched.tryAcquire(30,TimeUnit.SECONDS),
+                        "The accepted v4 Worker must reach the captured Package tree");
+                Job job=runtime.jobs.get(id);assertNotNull(job);
+                assertEquals(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL,job.request.protocolVersion);
+                Path packageSnapshot=acceptedPackageRoot(job);
+                assertTrue(Files.isRegularFile(packageSnapshot.resolve("testcase/second.xlsx")));
+                assertTrue(Files.isRegularFile(packageSnapshot.resolve("testcase/second.yaml")),
+                        "Every explicitly requested suite keeps its mandatory sidecar");
+                assertTrue(Files.isRegularFile(packageSnapshot.resolve("testcase/second.xml")),
+                        "Every requested suite's generated XML metadata remains available to Worker");
+                assertTrue(JobOwnedSourceBinding.matches(jobsDirectory,id,job.request));
+                releaseAcceptedWorker.release();
                 await(runtime,id);
                 assertEquals("PASS",runtime.jobRecord(id).get("status"),runtime.resultRecord(id).toString());
-                JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
-                        ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
-                try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
-                    assertNotNull(archive.getEntry("package/testcase/second.xlsx"));
-                    assertNotNull(archive.getEntry("package/testcase/second.yaml"),"Every explicitly requested suite needs its mandatory sidecar");
-                    assertNotNull(archive.getEntry("package/testcase/second.xml"),"Every explicitly requested suite needs its XML snapshot");
-                }
             }
         }
     }
@@ -872,13 +925,48 @@ class ServerRuntimeJobReplayTest {
                 "target",Map.of("type","template","id",targetId),"input",Map.of("testdata",List.of(testdataPath)));
     }
 
-    private static void assertInlineDebugTestdataSnapshot(Fixture fixture,String jobId,String included,String omitted) throws Exception {
+    private static void assertInlineDebugTestdataSnapshot(ServerRuntime runtime,Fixture fixture,String jobId,
+            String included,String omitted) throws Exception {
+        if(jobUsesOwnedV4Source(runtime,jobId)) {
+            assertJobOwnedInventory(runtime,fixture,jobId);
+            Map<String,String> retained=runtime.store.executionSpec(jobId);
+            assertNotNull(retained);
+            JsonNode effectiveTestdata=JobExecutionSpec.parse(retained.get("spec")).definition()
+                    .path("input").path("testdata");
+            assertTrue(effectiveTestdata.isArray()&&containsText(effectiveTestdata,"testdata/"+included),
+                    effectiveTestdata.toString());
+            if(omitted!=null)assertFalse(containsText(effectiveTestdata,"testdata/"+omitted),
+                    "The superseded sidecar must not remain in the effective execution definition: "+effectiveTestdata);
+            return;
+        }
         JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
                 ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId);
         try(ZipFile archive=new ZipFile(snapshot.archivePath.toFile())) {
             assertNotNull(archive.getEntry("package/testdata/"+included),"Effective inline Testdata must be retained");
             if(omitted!=null)assertNull(archive.getEntry("package/testdata/"+omitted),"Superseded sidecar Testdata must not enter the snapshot");
         }
+    }
+
+    private static boolean jobUsesOwnedV4Source(ServerRuntime runtime,String jobId) throws Exception {
+        Map<String,Object> identity=runtime.store.privateJobSourceIdentity(jobId);
+        return identity!=null&&"job-owned-v4".equals(identity.get("sourceFormat"));
+    }
+
+    private static void assertJobOwnedInventory(ServerRuntime runtime,Fixture fixture,String jobId) throws Exception {
+        Map<String,Object> identity=runtime.store.privateJobSourceIdentity(jobId);
+        assertNotNull(identity);
+        assertEquals("job-owned-v4",identity.get("sourceFormat"),String.valueOf(identity));
+        assertTrue(String.valueOf(identity.get("sourceInventoryDigest")).matches("[a-f0-9]{64}"),
+                String.valueOf(identity));
+        assertFalse(new JobSourceClosureStore(ServerConfig.load(fixture.server).dataDir)
+                .hasOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId),
+                "New v4 Jobs must not retain a legacy source archive owner");
+    }
+
+    private static boolean containsText(JsonNode values,String expected) {
+        if(values==null||!values.isArray())return false;
+        for(JsonNode value:values)if(value.isTextual()&&expected.equals(value.asText()))return true;
+        return false;
     }
 
     @Test void excelRunSelectionIgnoresUnrelatedMissingFileExpression() throws Exception {
@@ -982,8 +1070,7 @@ class ServerRuntimeJobReplayTest {
                 +"description: Unrelated missing File Expression\nactions:\n"
                 +"  missing: {type: log, message: '&{./does-not-exist.xml}'}\n");
         Files.writeString(fixture.root.resolve("tools/broken.yaml"),"schemaVersion: [invalid tool definition\n");
-        String unrelatedName=System.getProperty("os.name","").toLowerCase(java.util.Locale.ROOT).contains("win")
-                ?"unrelated-report-baseline.txt":"unrelated-report:baseline.txt";
+        String unrelatedName="unrelated-report-baseline.txt";
         Files.write(fixture.root.resolve(unrelatedName),new byte[2*1024*1024]);
         Path nativeCase=Files.createDirectories(fixture.root.resolve("testcase/native-simple"));
         Files.writeString(nativeCase.resolve("testcase.yaml"),
@@ -1013,14 +1100,28 @@ class ServerRuntimeJobReplayTest {
                     .map(value->(Map<?,?>)value)
                     .noneMatch(value->"FILE".equals(String.valueOf(value.get("kind")))
                             &&String.valueOf(value.get("canonicalPath")).contains("does-not-exist")));
-            JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
-                    ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
-            try(java.util.zip.ZipFile archive=new java.util.zip.ZipFile(snapshot.archivePath.toFile())) {
-                assertNotNull(archive.getEntry("package/testcase/native-simple/testcase.yaml"));
-                assertNotNull(archive.getEntry("package/templates/flows/simple/flow.yaml"));
-                assertNull(archive.getEntry("package/templates/flows/broken/flow.yaml"));
-                assertNull(archive.getEntry("package/tools/broken.yaml"));
-                assertNull(archive.getEntry("package/"+unrelatedName));
+            if(jobUsesOwnedV4Source(runtime,id)) {
+                Map<String,Object> sourceIdentity=runtime.store.privateJobSourceIdentity(id);
+                assertTrue(String.valueOf(sourceIdentity.get("sourceInventoryDigest")).matches("[a-f0-9]{64}"),
+                        String.valueOf(sourceIdentity));
+                awaitArtifactReady(runtime,id);
+                assertFalse(Files.exists(ServerConfig.load(fixture.server).dataDir.resolve("jobs")
+                        .resolve(id).resolve("source"),java.nio.file.LinkOption.NOFOLLOW_LINKS),
+                        "Published v4 artifacts reclaim the per-Job Package and Config source tree");
+                assertTrue(Files.isRegularFile(runtime.artifactArchivePath(id)));
+                assertFalse(new JobSourceClosureStore(ServerConfig.load(fixture.server).dataDir)
+                        .hasOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id),
+                        "New v4 Jobs must not create a duplicate legacy source archive");
+            } else {
+                JobSourceClosureStore.SourceSnapshot snapshot=new JobSourceClosureStore(
+                        ServerConfig.load(fixture.server).dataDir).snapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+id);
+                try(java.util.zip.ZipFile archive=new java.util.zip.ZipFile(snapshot.archivePath.toFile())) {
+                    assertNotNull(archive.getEntry("package/testcase/native-simple/testcase.yaml"));
+                    assertNotNull(archive.getEntry("package/templates/flows/simple/flow.yaml"));
+                    assertNull(archive.getEntry("package/templates/flows/broken/flow.yaml"));
+                    assertNull(archive.getEntry("package/tools/broken.yaml"));
+                    assertNull(archive.getEntry("package/"+unrelatedName));
+                }
             }
         }
     }
@@ -1170,7 +1271,7 @@ class ServerRuntimeJobReplayTest {
     }
 
     @Test void acceptedRunningAndQueuedJobsKeepPackagePinnedAcrossSourceRefresh() throws Exception {
-        Fixture fixture=fixture();String runningId,queuedId,newId;Path packageA,configA,packageB,configB;
+        Fixture fixture=fixture();String runningId,queuedId,newId;Path packageA,configA,packageB,configB;boolean jobOwnedV4;
         Path template=fixture.root.resolve("templates/SNAPSHOT/template.yaml");
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
@@ -1183,7 +1284,8 @@ class ServerRuntimeJobReplayTest {
             awaitRunning(runtime,runningId);
             Job running=runtime.jobs.get(runningId);assertNotNull(running);
             assertExecutionRevisionAliases(running);
-            packageA=Path.of(running.request.packageRoot);configA=Path.of(running.request.config);
+            jobOwnedV4=WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(running.request.protocolVersion);
+            packageA=acceptedPackageRoot(running);configA=acceptedConfigPath(running);
 
             var runDefinition=ServerRuntime.JSON.createObjectNode();runDefinition.put("schemaVersion",RunDefinition.VERSION);runDefinition.put("executionType","run");runDefinition.put("packageId","p");runDefinition.put("environment","SIT");
             runDefinition.putObject("options").put("debug",true);runDefinition.putObject("target").put("type","template").put("id","SNAPSHOT");runDefinition.putObject("input");
@@ -1192,33 +1294,48 @@ class ServerRuntimeJobReplayTest {
             Job queued=runtime.jobs.get(queuedId);assertNotNull(queued);
             assertExecutionRevisionAliases(queued);
             assertEquals("QUEUED",queued.status,"The second accepted Job waits behind the running LOAD Worker");
-            assertEquals(packageA,Path.of(queued.request.packageRoot));assertEquals(configA,Path.of(queued.request.config));
-            assertAcceptedFileClosure(runtime.jobRecord(runningId));
-            assertAcceptedFileClosure(runtime.jobRecord(queuedId));
+            Path queuedPackage=acceptedPackageRoot(queued),queuedConfig=acceptedConfigPath(queued);
+            if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(queued.request.protocolVersion)) {
+                assertNotEquals(packageA,queuedPackage,"Each v4 Job owns a separate captured tree");
+                assertNotEquals(configA,queuedConfig,"Each v4 Job owns a separate projected Config");
+                assertEquals(Files.readString(configA),Files.readString(queuedConfig));
+            } else {
+                assertEquals(packageA,queuedPackage);assertEquals(configA,queuedConfig);
+            }
+            assertAcceptedFileClosure(runtime.jobRecord(runningId),
+                    WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(runtime.jobs.get(runningId).request.protocolVersion));
+            assertAcceptedFileClosure(runtime.jobRecord(queuedId),
+                    WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(runtime.jobs.get(queuedId).request.protocolVersion));
 
-            Path retainedFile=packageA.resolve("files/value.txt");
-            Files.setPosixFilePermissions(retainedFile,java.util.EnumSet.of(
-                    java.nio.file.attribute.PosixFilePermission.OWNER_READ,
-                    java.nio.file.attribute.PosixFilePermission.OWNER_WRITE));
-            Files.writeString(retainedFile,"&{owner-mutated-after-acceptance}");
-
+            Files.writeString(fixture.root.resolve("files/value.txt"),"&{owner-mutated-after-acceptance}");
             Files.writeString(template,"schemaVersion: att-template/v3.6\nname: SNAPSHOT\ndescription: Package B assertion fixture\nactions:\n  show: {type: log, message: '&{../../files/value.txt}'}\n");
             Files.writeString(fixture.root.resolve("files/value.txt"),"new-B");
             runtime.packageRoot("p");
             Map<String,Object> newDraft=runtime.createRunDraft(runDefinition,"alice");
             newId=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(newDraft.get("draftId"))),"alice","alice").get("jobId"));
             Job newJob=runtime.jobs.get(newId);assertNotNull(newJob);
-            packageB=Path.of(newJob.request.packageRoot);configB=Path.of(newJob.request.config);
-            assertNotEquals(packageA,packageB);assertEquals(configA,configB);
+            packageB=acceptedPackageRoot(newJob);configB=acceptedConfigPath(newJob);
+            if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(newJob.request.protocolVersion)) {
+                assertNotEquals(packageA,packageB);assertNotEquals(configA,configB);
+                assertEquals(Files.readString(configA),Files.readString(configB));
+            } else {
+                assertNotEquals(packageA,packageB);assertEquals(configA,configB);
+            }
             assertTrue(Files.readString(packageA.resolve("templates/SNAPSHOT/template.yaml")).contains("files/value.txt"));
-            assertEquals("&{owner-mutated-after-acceptance}",Files.readString(packageA.resolve("files/value.txt")));
+            assertEquals("once",Files.readString(packageA.resolve("files/value.txt")));
             assertTrue(Files.readString(packageB.resolve("templates/SNAPSHOT/template.yaml")).contains("type: log"));
             assertEquals("new-B",Files.readString(packageB.resolve("files/value.txt")));
+            if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(running.request.protocolVersion)) {
+                assertEquals(running.request.expectedExecutionRevisionDigest,queued.request.expectedExecutionRevisionDigest);
+                assertNotEquals(running.request.expectedExecutionRevisionDigest,newJob.request.expectedExecutionRevisionDigest,
+                        "A new Job captures the refreshed Package bytes");
+            }
 
             await(runtime,runningId);await(runtime,queuedId);await(runtime,newId);
             assertEquals("PASS",runtime.jobRecord(runningId).get("status"),runtime.resultRecord(runningId).toString());
             assertEquals("PASS",runtime.jobRecord(queuedId).get("status"),runtime.resultRecord(queuedId).toString());
             assertEquals("PASS",runtime.jobRecord(newId).get("status"),runtime.resultRecord(newId).toString());
+            awaitArtifactReady(runtime,runningId);awaitArtifactReady(runtime,queuedId);awaitArtifactReady(runtime,newId);
             Path jobsDirectory=ServerConfig.load(fixture.server).dataDir.resolve("jobs");
             String runningEvents=Files.readString(jobsDirectory.resolve(runningId).resolve("events.jsonl"));
             String queuedEvents=Files.readString(jobsDirectory.resolve(queuedId).resolve("events.jsonl"));
@@ -1228,26 +1345,45 @@ class ServerRuntimeJobReplayTest {
             assertTrue(newEvents.contains("new-B"),newEvents);
             assertFalse(runningEvents.contains("owner-mutated-after-acceptance"),"The running LOAD must not read changed source bytes");
             assertFalse(queuedEvents.contains("owner-mutated-after-acceptance"),"The queued RUN must not read changed source bytes");
-            assertEquals(sourceRevision(runtime,runningId,"businessSource"),sourceRevision(runtime,queuedId,"businessSource"));
-            assertEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,queuedId,"configSource"));
-            assertNotEquals(sourceRevision(runtime,runningId,"businessSource"),sourceRevision(runtime,newId,"businessSource"));
-            assertEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,newId,"configSource"));
+            if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(running.request.protocolVersion)) {
+                assertEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,queuedId,"configSource"));
+                assertEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,newId,"configSource"));
+            } else {
+                assertEquals(sourceRevision(runtime,runningId,"businessSource"),sourceRevision(runtime,queuedId,"businessSource"));
+                assertNotEquals(sourceRevision(runtime,runningId,"businessSource"),sourceRevision(runtime,newId,"businessSource"));
+                assertEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,queuedId,"configSource"));
+                assertEquals(sourceRevision(runtime,runningId,"configSource"),sourceRevision(runtime,newId,"configSource"));
+            }
         }
         try(ServerRuntime restarted=fixture.open()) {
-            assertEquals(true,restarted.jobRecord(runningId).get("sourceSnapshotAvailable"));
-            assertEquals(true,restarted.jobRecord(queuedId).get("sourceSnapshotAvailable"));
+            if(jobOwnedV4) {
+                assertEquals(Boolean.FALSE,restarted.jobRecord(runningId).get("sourceSnapshotAvailable"),
+                        "Completed v4 Jobs retain identity metadata and artifacts, then reclaim source trees");
+                assertEquals(Boolean.FALSE,restarted.jobRecord(queuedId).get("sourceSnapshotAvailable"));
+                assertFalse(Files.exists(ServerConfig.load(fixture.server).dataDir.resolve("jobs")
+                        .resolve(runningId).resolve("source"),java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.exists(ServerConfig.load(fixture.server).dataDir.resolve("jobs")
+                        .resolve(queuedId).resolve("source"),java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertTrue(Files.isRegularFile(restarted.artifactArchivePath(runningId)));
+                assertTrue(Files.isRegularFile(restarted.artifactArchivePath(queuedId)));
+            } else {
+                assertEquals(true,restarted.jobRecord(runningId).get("sourceSnapshotAvailable"));
+                assertEquals(true,restarted.jobRecord(queuedId).get("sourceSnapshotAvailable"));
+            }
             assertNotNull(restarted.jobReplay(runningId,"alice").get("sourceProvenance"));
             assertNotNull(restarted.jobReplay(queuedId,"alice").get("sourceProvenance"));
             assertEquals("PASS",restarted.jobRecord(runningId).get("status"));
-            JobSourceClosureStore closures=new JobSourceClosureStore(ServerConfig.load(fixture.server).dataDir);
-            JobSourceClosureStore.SourceSnapshot accepted=closures.snapshotForOwner(
-                    JobSourceClosureStore.JOB_OWNER_PREFIX+runningId);
-            Files.write(accepted.archivePath,new byte[]{1,2,3});
-            Map<String,Object> unavailable=restarted.jobRecord(runningId);
-            assertEquals(Boolean.FALSE,unavailable.get("sourceSnapshotAvailable"));
-            Map<?,?> provenance=(Map<?,?>)unavailable.get("sourceProvenance");
-            assertEquals("UNAVAILABLE",provenance.get("snapshotState"));
-            assertNotNull(provenance.get("requiredAction"));
+            if(!jobOwnedV4) {
+                JobSourceClosureStore closures=new JobSourceClosureStore(ServerConfig.load(fixture.server).dataDir);
+                JobSourceClosureStore.SourceSnapshot accepted=closures.snapshotForOwner(
+                        JobSourceClosureStore.JOB_OWNER_PREFIX+runningId);
+                Files.write(accepted.archivePath,new byte[]{1,2,3});
+                Map<String,Object> unavailable=restarted.jobRecord(runningId);
+                assertEquals(Boolean.FALSE,unavailable.get("sourceSnapshotAvailable"));
+                Map<?,?> provenance=(Map<?,?>)unavailable.get("sourceProvenance");
+                assertEquals("UNAVAILABLE",provenance.get("snapshotState"));
+                assertNotNull(provenance.get("requiredAction"));
+            }
         }
     }
 
@@ -1274,7 +1410,7 @@ class ServerRuntimeJobReplayTest {
                         +"  hold:\n    type: tool\n    call: '#{hold()}'\n    timeoutMs: 130000\n"
                         +"  show: {type: log, message: '&{../../files/value.txt}'}\n");
         String runningId,queuedId,newId,scheduleId,pinnedScheduleRevision;
-        Path packageA,configA,packageB;
+        Path packageA,configA,packageB,configB;boolean jobOwnedV4;
         try(ServerRuntime runtime=fixture.open()) {
             try {
                 users(runtime);
@@ -1313,19 +1449,28 @@ class ServerRuntimeJobReplayTest {
 
                 Job running=runtime.jobs.get(runningId);
                 assertNotNull(running);
-                packageA=Path.of(running.request.packageRoot);
-                configA=Path.of(running.request.config);
-                String runningPackageRevision=sourceRevision(runtime,runningId,"packageSourceRevision");
-                String runningBusinessRevision=sourceRevision(runtime,runningId,"businessSource");
+                jobOwnedV4=WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(running.request.protocolVersion);
+                packageA=acceptedPackageRoot(running);configA=acceptedConfigPath(running);
+                String runningPackageRevision=jobOwnedV4?running.request.expectedExecutionRevisionDigest
+                        :sourceRevision(runtime,runningId,"packageSourceRevision");
+                String runningBusinessRevision=jobOwnedV4?null:sourceRevision(runtime,runningId,"businessSource");
                 String runningConfigRevision=sourceRevision(runtime,runningId,"configSource");
 
                 Map<String,Object> queuedDraft=runtime.createRunDraft(runDefinition,"alice");
                 queuedId=String.valueOf(runtime.submitRunDraft(
                         submit(String.valueOf(queuedDraft.get("draftId"))),"alice","alice").get("jobId"));
-                assertEquals("QUEUED",runtime.jobs.get(queuedId).status);
-                assertEquals(packageA,Path.of(runtime.jobs.get(queuedId).request.packageRoot));
-                assertEquals(configA,Path.of(runtime.jobs.get(queuedId).request.config));
-                assertEquals(runningPackageRevision,sourceRevision(runtime,queuedId,"packageSourceRevision"));
+                Job queued=runtime.jobs.get(queuedId);assertNotNull(queued);
+                assertEquals("QUEUED",queued.status);
+                Path queuedPackage=acceptedPackageRoot(queued),queuedConfig=acceptedConfigPath(queued);
+                if(jobOwnedV4) {
+                    assertNotEquals(packageA,queuedPackage,"Each v4 Job owns a distinct captured tree");
+                    assertNotEquals(configA,queuedConfig,"Each v4 Job owns a distinct Config projection");
+                    assertEquals(Files.readString(configA),Files.readString(queuedConfig));
+                    assertEquals(runningPackageRevision,queued.request.expectedExecutionRevisionDigest);
+                } else {
+                    assertEquals(packageA,queuedPackage);assertEquals(configA,queuedConfig);
+                    assertEquals(runningPackageRevision,sourceRevision(runtime,queuedId,"packageSourceRevision"));
+                }
 
                 Files.writeString(fixture.root.resolve("files/value.txt"),"package-refresh-B\n");
                 runtime.packageRoot("p");
@@ -1335,14 +1480,23 @@ class ServerRuntimeJobReplayTest {
                 assertEquals("QUEUED",runtime.jobs.get(queuedId).status,
                         "Refreshing the Package must not admit the queued RUN early.");
 
-                assertEquals(packageA,Path.of(runtime.jobs.get(runningId).request.packageRoot));
-                assertEquals(configA,Path.of(runtime.jobs.get(runningId).request.config));
-                assertEquals(packageA,Path.of(runtime.jobs.get(queuedId).request.packageRoot));
-                assertEquals(configA,Path.of(runtime.jobs.get(queuedId).request.config));
-                assertEquals(runningPackageRevision,sourceRevision(runtime,runningId,"packageSourceRevision"));
-                assertEquals(runningBusinessRevision,sourceRevision(runtime,runningId,"businessSource"));
                 assertEquals(runningConfigRevision,sourceRevision(runtime,runningId,"configSource"));
-                assertEquals(runningPackageRevision,sourceRevision(runtime,queuedId,"packageSourceRevision"));
+                if(jobOwnedV4) {
+                    assertEquals(packageA,acceptedPackageRoot(runtime.jobs.get(runningId)));
+                    assertEquals(configA,acceptedConfigPath(runtime.jobs.get(runningId)));
+                    assertEquals(queuedPackage,acceptedPackageRoot(runtime.jobs.get(queuedId)));
+                    assertEquals(queuedConfig,acceptedConfigPath(runtime.jobs.get(queuedId)));
+                    assertEquals(runningPackageRevision,runtime.jobs.get(runningId).request.expectedExecutionRevisionDigest);
+                    assertEquals(runningPackageRevision,runtime.jobs.get(queuedId).request.expectedExecutionRevisionDigest);
+                } else {
+                    assertEquals(packageA,acceptedPackageRoot(runtime.jobs.get(runningId)));
+                    assertEquals(configA,acceptedConfigPath(runtime.jobs.get(runningId)));
+                    assertEquals(packageA,acceptedPackageRoot(runtime.jobs.get(queuedId)));
+                    assertEquals(configA,acceptedConfigPath(runtime.jobs.get(queuedId)));
+                    assertEquals(runningPackageRevision,sourceRevision(runtime,runningId,"packageSourceRevision"));
+                    assertEquals(runningBusinessRevision,sourceRevision(runtime,runningId,"businessSource"));
+                    assertEquals(runningPackageRevision,sourceRevision(runtime,queuedId,"packageSourceRevision"));
+                }
 
                 LoadSchedule afterRefresh=runtime.loadSchedule(scheduleId);
                 assertEquals(pinnedScheduleRevision,afterRefresh.expectedRevisionDigest,
@@ -1354,6 +1508,27 @@ class ServerRuntimeJobReplayTest {
                 assertEquals(pinnedScheduleRevision,runtime.loadSchedule(scheduleId).expectedRevisionDigest);
                 assertEquals("once",Files.readString(packageA.resolve("files/value.txt")).trim(),
                         "Accepted Jobs retain their original Package bytes.");
+
+                // Admit the refreshed-source Job while the synthetic LOAD still holds the
+                // Worker slot. This keeps the per-Job v4 tree available for inspection before
+                // successful artifact publication reclaims it.
+                Map<String,Object> newDraft=runtime.createRunDraft(runDefinition,"alice");
+                newId=String.valueOf(runtime.submitRunDraft(
+                        submit(String.valueOf(newDraft.get("draftId"))),"alice","alice").get("jobId"));
+                Job newJob=runtime.jobs.get(newId);
+                assertNotNull(newJob);
+                assertEquals("QUEUED",newJob.status);
+                packageB=acceptedPackageRoot(newJob);
+                assertNotEquals(packageA,packageB,"A Job admitted after refresh must use the current Package revision.");
+                configB=acceptedConfigPath(newJob);
+                if(jobOwnedV4) {
+                    assertNotEquals(configA,configB,"Each Job owns an independent Config projection");
+                    assertEquals(Files.readString(configA),Files.readString(configB),
+                            "The Package refresh must not silently replace Central Config.");
+                    assertNotEquals(runningPackageRevision,newJob.request.expectedExecutionRevisionDigest,
+                            "A new Job must capture the refreshed Package bytes.");
+                } else assertEquals(configA,configB,"The Package refresh must not silently replace Central Config.");
+                assertEquals("package-refresh-B\n",Files.readString(packageB.resolve("files/value.txt")));
 
                 Files.writeString(releaseGate,"go");
                 await(runtime,runningId);
@@ -1372,15 +1547,6 @@ class ServerRuntimeJobReplayTest {
                 assertTrue(queuedEvents.contains("once"),queuedEvents);
                 assertFalse(queuedEvents.contains("package-refresh-B"),queuedEvents);
 
-                Map<String,Object> newDraft=runtime.createRunDraft(runDefinition,"alice");
-                newId=String.valueOf(runtime.submitRunDraft(
-                        submit(String.valueOf(newDraft.get("draftId"))),"alice","alice").get("jobId"));
-                Job newJob=runtime.jobs.get(newId);
-                assertNotNull(newJob);
-                packageB=Path.of(newJob.request.packageRoot);
-                assertNotEquals(packageA,packageB,"A Job admitted after refresh must use the current Package revision.");
-                assertEquals(configA,Path.of(newJob.request.config),"The Package refresh must not silently replace Central Config.");
-                assertEquals("package-refresh-B\n",Files.readString(packageB.resolve("files/value.txt")));
                 await(runtime,newId);
                 assertEquals("PASS",runtime.jobRecord(newId).get("status"),runtime.resultRecord(newId).toString());
                 String newEvents=Files.readString(jobsDirectory.resolve(newId).resolve("events.jsonl"));
@@ -1436,6 +1602,8 @@ class ServerRuntimeJobReplayTest {
         try(var paths=Files.walk(outputDirectory)) {
             return paths.filter(path->"case.log".equals(path.getFileName().toString())&&Files.isRegularFile(path))
                     .findFirst().orElse(null);
+        } catch(java.io.UncheckedIOException reclaimedDuringRead) {
+            return null;
         }
     }
 
@@ -1603,15 +1771,39 @@ class ServerRuntimeJobReplayTest {
         return String.valueOf(((Map<?,?>)revisions.get(kind)).get("revision"));
     }
 
+    private static Path acceptedPackageRoot(Job job) {
+        if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion)
+                &&job.request.sourceSnapshotDirectory!=null)
+            return Path.of(job.request.sourceSnapshotDirectory).resolve("package");
+        return Path.of(job.request.packageRoot);
+    }
+
+    private static Path acceptedConfigPath(Job job) {
+        if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion)
+                &&job.request.sourceSnapshotDirectory!=null&&job.request.sourceSnapshotConfigPath!=null)
+            return Path.of(job.request.sourceSnapshotDirectory).resolve("config").resolve(job.request.sourceSnapshotConfigPath);
+        return Path.of(job.request.config);
+    }
+
     private static void assertExecutionRevisionAliases(Job job) {
         String executionRevision=job.request.expectedExecutionRevisionDigest;
         assertNotNull(executionRevision);
         assertEquals(executionRevision,job.request.expectedRevisionDigest,
-                "The legacy Worker request alias remains populated for rolling upgrades");
+                "The legacy Worker request alias remains bound to the selected Worker source identity");
         assertNotNull(job.request.configurationProvenance);
-        assertEquals(executionRevision,job.request.configurationProvenance.get("executionRevisionDigest"));
-        assertEquals(executionRevision,job.request.configurationProvenance.get("packageRevision"),
-                "The legacy configuration alias remains consistent with the execution identity");
+        Object configurationRevision=job.request.configurationProvenance.get("executionRevisionDigest");
+        assertNotNull(configurationRevision);
+        assertEquals(configurationRevision,job.request.configurationProvenance.get("packageRevision"),
+                "The legacy configuration alias remains consistent with the live execution revision");
+        if(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL.equals(job.request.protocolVersion)) {
+            Path source=Path.of(job.request.sourceSnapshotDirectory);
+            Path jobs=source.getParent()==null||source.getParent().getParent()==null
+                    ?null:source.getParent().getParent();
+            assertTrue(JobOwnedSourceBinding.matches(jobs,job.request.jobId,job.request),
+                    "The Worker revision aliases must match the complete captured Job inventory");
+            assertNotEquals(executionRevision,configurationRevision,
+                    "The captured inventory identity and Inspector execution revision are distinct v4 fields");
+        } else assertEquals(executionRevision,configurationRevision);
     }
 
     @Test void managedCutoverKeepsExistingScheduleAndJobSourcesReadable() throws Exception {

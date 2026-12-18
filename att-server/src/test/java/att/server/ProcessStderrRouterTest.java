@@ -40,7 +40,8 @@ class ProcessStderrRouterTest {
             assertTrue(record.contains("packageId=unavailable environment=unavailable component=inspector"), record);
             assertTrue(record.contains("stage=inspector.process.stderr"), record);
             assertFalse(record.contains("requestId=per-line"), record);
-            assertTrue(record.contains("ATT-WORKER-DIAG/1 type=protected-failure stage=inspector.failure"), record);
+            assertTrue(record.contains("ATT-WORKER-DIAG/1 type=protected-failure stage=process.stderr-record"
+                    + " cause=omitted"), record);
             assertFalse(record.contains("J-OLD"), "Worker-provided correlation fields do not override the active Inspector request");
             assertFalse(record.contains("visible-canary"), record);
             assertFalse(record.contains("opaqueInspectorSyntheticMarker"), record);

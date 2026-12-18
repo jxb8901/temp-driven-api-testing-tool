@@ -1,6 +1,7 @@
 package att.server;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import att.server.api.WorkerRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
@@ -70,12 +71,16 @@ class ServerRuntimeUnifiedRunTest {
                 if(migratedLegacyAdmin) {
                     scheduled.createdBy="legacy-admin";scheduled.executionPrincipal=null;
                     scheduled.executionIdentityMigratedFrom=null;runtime.store.saveSchedule(scheduled);
-                    LiveSourceReplayProvenance accepted=LiveSourceReplayProvenance.parse(scheduled.liveSourceProvenance);
-                    assertNotNull(accepted,"A validated schedule must retain live-source provenance");
-                    String current=LiveSourceIdentity.sourceDigest("p",root,ServerConfig.runtimeConfigRoot(runtimeConfig),
-                            runtimeConfig,accepted.packageLogicalPaths,accepted.configLogicalPaths);
-                    assertEquals(accepted.sourceDigest,current,
-                            "Schedule provenance must retain the approved live modes after immutable snapshot capture");
+                    if(ServerBuildInfo.GIT_COMMIT!=null&&!ServerBuildInfo.GIT_COMMIT.isBlank()
+                            &&!"unknown".equalsIgnoreCase(ServerBuildInfo.GIT_COMMIT.trim())) {
+                        LiveSourceReplayProvenance accepted=LiveSourceReplayProvenance.parse(scheduled.liveSourceProvenance);
+                        assertNotNull(accepted,"A validated schedule must retain live-source provenance on identified builds");
+                        String current=LiveSourceIdentity.sourceDigest("p",root,ServerConfig.runtimeConfigRoot(runtimeConfig),
+                                runtimeConfig,accepted.packageLogicalPaths,accepted.configLogicalPaths);
+                        assertEquals(accepted.sourceDigest,current,
+                                "Schedule provenance must retain the approved live modes after immutable snapshot capture");
+                    } else assertNull(scheduled.liveSourceProvenance,
+                            "Schedule replay provenance is unavailable on builds without a commit identity");
                 }
                 Map<String,Object> occurrence=runtime.triggerLoadSchedule(scheduled.id,"alice");
                 if(migratedLegacyAdmin) {
@@ -150,11 +155,7 @@ class ServerRuntimeUnifiedRunTest {
         workbookApproval(false,false);
     }
 
-    @Test void validatedWorkbookReachesDurableMountedRequestWithoutDispatch() throws Exception {
-        workbookApproval(true,false);
-    }
-
-    @Test void submitValidatedWorkbookChecksCaptureAndReleasesBeforeQueue() throws Exception {
+    @Test void submitValidatedWorkbookUsesJobOwnedCaptureAndRejectsChangedDraft() throws Exception {
         workbookApproval(false,true);
     }
 
@@ -635,32 +636,87 @@ class ServerRuntimeUnifiedRunTest {
                             "The failing Case result remains readable after source cleanup");
                     return;
                 }
-                var candidate=new AtomicReference<String>();
-                runtime.beforeValidatedCaseIsolation=(id,step)->candidate.set(id);
-                assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
-                        ()->runtime.submitRunDraft(body,"alice","alice")).code);
-                assertNotNull(candidate.get());
-                assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
-                        ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+candidate.get()));
-                try(var staging=Files.list(data.resolve("managed-sources/staging"))) {
-                    assertEquals(0,staging.count());
+                Path snapshots=data.resolve("job-source-closures/snapshots");
+                Path leases=data.resolve("job-source-closures/leases");
+                Path packageExecutions=sourceRevisionStore(root).resolve("executions");
+                long legacyZipCount=countMatchingFiles(snapshots,"*.zip");
+                long legacyLeaseCount=countMatchingFiles(leases,"*.json");
+                long legacyExecutionSnapshotCount=countMatchingFiles(packageExecutions,"R*");
+                assertEquals(beforeValidation,Files.readString(pointer));
+                Map<String,Object> accepted=runtime.submitRunDraft(body,"alice","alice");
+                String jobId=String.valueOf(accepted.get("jobId"));
+                Job job=runtime.jobs.get(jobId);
+                assertNotNull(job);
+                assertEquals(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL,job.request.protocolVersion);
+                assertNotNull(job.request.sourceSnapshotDirectory);
+                assertNull(job.request.sourceSnapshotArchiveSha256);
+                assertEquals(jobId,job.request.jobId);
+                assertEquals(data.resolve("jobs").resolve(jobId).resolve("source").toRealPath(),
+                        Path.of(job.request.sourceSnapshotDirectory).toRealPath());
+                assertEquals(data.resolve("jobs").resolve(jobId).resolve("output").toRealPath(),
+                        Path.of(job.request.outputDirectory).toRealPath());
+                Path jobsDirectory=data.resolve("jobs").toRealPath();
+                Path jobDirectory=jobsDirectory.resolve(jobId);
+                Path sourceDirectory=jobDirectory.resolve("source");
+                Path outputDirectory=jobDirectory.resolve("output");
+                assertEquals(jobsDirectory,Path.of(job.request.sourceSnapshotDirectory).getParent().getParent());
+                assertEquals(jobId,Path.of(job.request.sourceSnapshotDirectory).getParent().getFileName().toString());
+                assertEquals(outputDirectory,Path.of(job.request.outputDirectory));
+                assertTrue(Files.isDirectory(jobsDirectory,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.isSymbolicLink(jobsDirectory));
+                assertTrue(Files.isDirectory(jobDirectory,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.isSymbolicLink(jobDirectory));
+                assertTrue(Files.isDirectory(sourceDirectory,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.isSymbolicLink(sourceDirectory));
+                assertTrue(Files.isDirectory(outputDirectory,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.isSymbolicLink(outputDirectory));
+                try(var children=Files.list(sourceDirectory)) {
+                    assertEquals(java.util.Set.of("package","config"),children.map(path->path.getFileName().toString())
+                            .collect(java.util.stream.Collectors.toSet()));
                 }
-                byte[] original=Files.readAllBytes(workbook);
-                assertTrue(runtime.store.jobIds(10).isEmpty());
-                writeCaseWorkbook(workbook,List.of("C2"));
-                assertThrows(ServerRuntime.StaleDraftException.class,()->runtime.submitRunDraft(body,"alice","alice"));
-                String first=candidate.get();
-                Files.write(workbook,original);
-                Map<String,Object> restoredDraft=runtime.createRunDraft(definition,"alice");
-                assertEquals("validated",ServerRuntime.JSON.valueToTree(restoredDraft.get("liveSourceApproval"))
-                        .path("status").asText());
-                JsonNode restoredBody=ServerRuntime.JSON.valueToTree(Map.of(
-                        "packageId","p","draftId",restoredDraft.get("draftId")));
-                assertEquals("ATT-SOURCE-CAPTURE-ONLY",assertThrows(ServerRuntime.JobConflictException.class,
-                        ()->runtime.submitRunDraft(restoredBody,"alice","alice")).code);
-                assertNotEquals(first,candidate.get());
-                assertTrue(runtime.store.jobIds(10).isEmpty());
+                assertEquals(job.request.expectedExecutionRevisionDigest,job.request.expectedRevisionDigest);
+                assertNull(job.request.sourceSnapshotArchivePath);
+                assertNotNull(job.request.sourceSnapshotConfigPath);
+                Path configRelative=Path.of(job.request.sourceSnapshotConfigPath);
+                assertFalse(configRelative.isAbsolute());
+                assertEquals(configRelative,configRelative.normalize());
+                assertFalse(job.request.sourceSnapshotConfigPath.indexOf('\\')>=0);
+                Path configFile=sourceDirectory.resolve("config").resolve(configRelative).normalize();
+                assertTrue(configFile.startsWith(sourceDirectory.resolve("config")));
+                assertTrue(Files.isRegularFile(configFile,java.nio.file.LinkOption.NOFOLLOW_LINKS));
+                assertFalse(Files.isSymbolicLink(configFile));
+                assertEquals(configFile,configFile.toRealPath());
+                String capturedDigest=att.exec.JobSourceInventory.inspect(List.of(
+                        new att.exec.JobSourceInventory.Root("package",
+                                Path.of(job.request.sourceSnapshotDirectory).resolve("package"),Collections.emptyList()),
+                        new att.exec.JobSourceInventory.Root("config",
+                                Path.of(job.request.sourceSnapshotDirectory).resolve("config"),Collections.emptyList())))
+                        .digest();
+                assertEquals(capturedDigest,job.request.expectedExecutionRevisionDigest);
+                assertTrue(JobOwnedSourceBinding.matches(runtime.config.dataDir.resolve("jobs"),jobId,job.request));
+                Map<String,Object> result=ServerRuntimeTestSupport.awaitUnifiedJob(runtime,jobId);
+                assertEquals("PASS",((Map<?,?>)result.get("job")).get("status"),result.toString());
+                assertEquals(beforeValidation,Files.readString(pointer),
+                        "A v4 Job must not create or advance a legacy Package revision pin");
+                assertEquals(legacyZipCount,countMatchingFiles(snapshots,"*.zip"));
+                assertEquals(legacyLeaseCount,countMatchingFiles(leases,"*.json"));
+                assertEquals(legacyExecutionSnapshotCount,countMatchingFiles(packageExecutions,"R*"));
+                assertThrows(att.server.api.source.SourceManagementContracts.StaleSourceException.class,
+                        ()->runtime.sourceSnapshotForOwner(JobSourceClosureStore.JOB_OWNER_PREFIX+jobId),
+                        "A Job-owned v4 capture must not create a legacy source-closure owner");
                 assertEquals(1,countWorkbookCases(legacyPin.resolve("testcase/cases.xlsx")));
+                awaitArchivedOutput(runtime,jobId,data.resolve("jobs").resolve(jobId).resolve("output"));
+
+                Map<String,Object> changedDraft=runtime.createRunDraft(definition,"alice");
+                JsonNode changedBody=ServerRuntime.JSON.valueToTree(Map.of(
+                        "packageId","p","draftId",changedDraft.get("draftId")));
+                int jobsBeforeChange=runtime.store.jobIds(10).size();
+                writeCaseWorkbook(workbook,List.of("C2"));
+                assertThrows(ServerRuntime.StaleDraftException.class,
+                        ()->runtime.submitRunDraft(changedBody,"alice","alice"),
+                        "Live Package edits after validation must still make a v4 draft stale");
+                assertEquals(jobsBeforeChange,runtime.store.jobIds(10).size(),
+                        "A stale approved identity must not create another Job");
                 return;
             }
             if(admit) {

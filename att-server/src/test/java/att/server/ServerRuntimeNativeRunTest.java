@@ -213,9 +213,11 @@ class ServerRuntimeNativeRunTest {
         CountDownLatch acceptedWorkerLaunch=new CountDownLatch(1),releaseAcceptedWorker=new CountDownLatch(1);
         ServerConfig loadedServerConfig=ServerConfig.load(serverConfig);
         Path materializedSnapshots=loadedServerConfig.dataDir.resolve("job-source-closures/materialized").normalize();
+        Path jobOwnedSources=loadedServerConfig.dataDir.resolve("jobs").toAbsolutePath().normalize();
         ServerRuntime.WorkerProcessLauncher processLauncher=builder->{
             Path workingDirectory=builder.directory()==null?null:builder.directory().toPath().toAbsolutePath().normalize();
-            if(workingDirectory!=null&&workingDirectory.startsWith(materializedSnapshots)) {
+            if(workingDirectory!=null&&(workingDirectory.startsWith(materializedSnapshots)
+                    ||workingDirectory.startsWith(jobOwnedSources))) {
                 acceptedWorkerLaunch.countDown();
                 try {
                     if(!releaseAcceptedWorker.await(10,TimeUnit.SECONDS))
@@ -273,9 +275,10 @@ class ServerRuntimeNativeRunTest {
             assertEquals(WorkerRequest.JOB_OWNED_SOURCE_PROTOCOL,job.request.protocolVersion);
             assertNotNull(job.request.sourceSnapshotDirectory,"Accepted Native RUN must own its captured source tree");
             assertNull(job.request.sourceSnapshotArchiveSha256,"Native RUN no longer creates a legacy source archive");
-            assertEquals(revision,job.request.expectedRevisionDigest,
-                    "The rolling-upgrade Worker alias remains bound to the accepted identity");
-            assertEquals(revision,job.request.expectedExecutionRevisionDigest);
+            assertNotEquals(revision,job.request.expectedExecutionRevisionDigest,
+                    "The Worker fence is the captured Job inventory digest, separate from the legacy preview token");
+            assertEquals(job.request.expectedExecutionRevisionDigest,job.request.expectedRevisionDigest,
+                    "The rolling-upgrade Worker alias remains bound to the captured Job inventory");
             assertTrue(JobOwnedSourceBinding.matches(runtime.config.dataDir.resolve("jobs"),jobId,job.request));
             assertEquals("testcase/payments/transfer/testcase.yaml",job.request.nativeCaseSourcePath);
             Path frozenDefinition=Path.of(job.request.sourceSnapshotDirectory).resolve("package")
