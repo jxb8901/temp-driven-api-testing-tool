@@ -1421,6 +1421,8 @@ final class ServerRuntime implements AutoCloseable {
                             LiveSourceIdentity.definitionDigest(captured.definition())))
                 throw new StaleDraftException();
         }
+        if(jobOwnedExecutionAdmission)
+            request.setExpectedExecutionRevisionDigest(jobOwnedExecutionRevisionDigest);
         configuration=configurationRevision(configuration,request.expectedExecutionRevisionDigest);request.configurationProvenance=configuration;
         if(List.of("run","debug","load").contains(command)) {
             try {
@@ -6448,8 +6450,8 @@ final class ServerRuntime implements AutoCloseable {
         String selection=requested;
         if(retainedEvidence!=null) {
             String origin=String.valueOf(retainedEvidence.get("environmentOrigin"));
-            if("global".equals(origin)||"package".equals(origin))selection=null;
-            else if(!"request".equals(origin)&&!"context".equals(origin))throw new StaleDraftException();
+            if("global".equals(origin)||"package".equals(origin)||"runtime-default".equals(origin))selection=null;
+            else if(!"request".equals(origin)&&!"context".equals(origin)&&!"scenario".equals(origin))throw new StaleDraftException();
         }
         Map<String,Object> resolved=resolveExecutionConfiguration(packageId,root,selection,pinnedWorkerConfig,expectedExecutionRevisionDigest);
         if(retainedEvidence!=null&&!sameConfigurationEvidence(retainedEvidence,resolved))throw new StaleDraftException();
@@ -6923,8 +6925,8 @@ final class ServerRuntime implements AutoCloseable {
         if(retainedConfiguration==null||expectedExecutionRevisionDigest==null
                 ||!context.environment().equals(requestedEnvironment))throw new StaleDraftException();
         String selection=switch(String.valueOf(retainedConfiguration.get("environmentOrigin"))) {
-            case "global","package" -> null;
-            case "request","context" -> requestedEnvironment;
+            case "global","package","runtime-default" -> null;
+            case "request","context","scenario" -> requestedEnvironment;
             default -> throw new StaleDraftException();
         };
         var evidence=resolveLiveExecutionConfiguration(context,selection,expectedExecutionRevisionDigest);
@@ -6941,8 +6943,8 @@ final class ServerRuntime implements AutoCloseable {
             throw new StaleDraftException();
         verifyJobOwnedApproval(context,approval);
         String selection=switch(String.valueOf(retainedConfiguration.get("environmentOrigin"))) {
-            case "global","package" -> null;
-            case "request","context" -> requestedEnvironment;
+            case "global","package","runtime-default" -> null;
+            case "request","context","scenario" -> requestedEnvironment;
             default -> throw new StaleDraftException();
         };
         Map<String,Object> evidence=resolveLiveExecutionConfiguration(context,selection,
@@ -7299,9 +7301,12 @@ final class ServerRuntime implements AutoCloseable {
         return definition;
     }
 
-    private JsonNode approvedDraftExecutionDefinition(String draftId,LoadSchedule schedule) {
+    private JsonNode approvedDraftExecutionDefinition(String draftId,LoadSchedule schedule) throws Exception {
         RunDraft run=runDrafts.get(draftId);
-        if(run!=null)return runExecutionDefinition(run);
+        if(run!=null) {
+            JobExecutionSpec approvedSpec=capturePrevalidatedExecutionSpec("run",run.workerInput,null);
+            return approvedSpec==null?runExecutionDefinition(run):approvedSpec.definition();
+        }
         DebugDraft debug=debugDrafts.get(draftId);
         if(debug!=null)return debugExecutionDefinition(debug);
         QuickLoadDraft quick=quickLoadDrafts.get(draftId);
