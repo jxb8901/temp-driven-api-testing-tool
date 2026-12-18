@@ -269,8 +269,7 @@ class ServerWarUiIT {
             assertFileCallSite(flowJob.path("sourceProvenance"),"templates/flows/quoted/Pacs008.xml",
                     "templates/flows/quoted/flow.yaml");
             awaitArchive(port,api,flowId,auth);
-            JsonNode flowRetained=getJson(port,api+"/jobs/"+flowId,auth);
-            assertEquals(Boolean.FALSE,flowRetained.path("sourceSnapshotAvailable").asBoolean(true),flowRetained.toString());
+            awaitSourceSnapshotUnavailable(port,api,flowId,auth);
             String flowLog=readArchiveEntryText(port,api+"/jobs/"+flowId+"/artifacts/archive.zip",auth,"case.log");
             assertNotNull(flowLog,"Flow Functional Execution must publish a Case log");
             assertTrue(flowLog.contains("<quoted>flow-payload</quoted>"),
@@ -291,8 +290,7 @@ class ServerWarUiIT {
             String firstRevision=firstProvenance.path("revisions").path("executionRevisionDigest").path("revision").asText();
             assertTrue(firstRevision.matches("[a-f0-9]{64}"),firstProvenance.toString());
             awaitArchive(port,api,firstId,auth);
-            JsonNode firstRetained=getJson(port,api+"/jobs/"+firstId,auth);
-            assertEquals(Boolean.FALSE,firstRetained.path("sourceSnapshotAvailable").asBoolean(true),firstRetained.toString());
+            awaitSourceSnapshotUnavailable(port,api,firstId,auth);
             String firstArchive=api+"/jobs/"+firstId+"/artifacts/archive.zip";
             assertNotNull(readArchiveEntryText(port,firstArchive,auth,"configuration.json"),
                     "Accepted Job output must publish its pinned configuration");
@@ -444,6 +442,9 @@ class ServerWarUiIT {
             JsonNode archive=awaitArchive(port,api,jobId,auth);
             List<String> artifactPaths=java.util.stream.StreamSupport.stream(archive.path("items").spliterator(),false)
                     .map(item->item.path("path").asText()).toList();
+            long reclaimDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            while(Files.exists(jobOwnedTemplate,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    &&System.nanoTime()<reclaimDeadline)Thread.sleep(30);
             assertFalse(Files.exists(jobOwnedTemplate,java.nio.file.LinkOption.NOFOLLOW_LINKS),
                     "Published v4 artifacts reclaim the per-Job source tree");
 
@@ -469,8 +470,7 @@ class ServerWarUiIT {
                     &&System.nanoTime()<exitDeadline)Thread.sleep(20);
             assertFalse(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false),
                     "Terminal Quick Load must not leave its Worker process running");
-            JsonNode retained=getJson(port,api+"/jobs/"+jobId,auth);
-            assertEquals(Boolean.FALSE,retained.path("sourceSnapshotAvailable").asBoolean(true),retained.toString());
+            awaitSourceSnapshotUnavailable(port,api,jobId,auth);
             assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
                     "The Job-owned contract does not create a legacy source archive");
             assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
@@ -616,10 +616,12 @@ class ServerWarUiIT {
                     &&System.nanoTime()<exitDeadline)Thread.sleep(20);
             assertFalse(ProcessHandle.of(workerPid).map(ProcessHandle::isAlive).orElse(false),
                     "Terminal DEBUG must not leave its Worker process running");
+            long reclaimDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+            while(Files.exists(jobOwnedTemplate,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    &&System.nanoTime()<reclaimDeadline)Thread.sleep(30);
             assertFalse(Files.exists(jobOwnedTemplate,java.nio.file.LinkOption.NOFOLLOW_LINKS),
                     "Published v4 artifacts reclaim the per-Job source tree");
-            JsonNode retained=getJson(port,api+"/jobs/"+jobId,auth);
-            assertEquals(Boolean.FALSE,retained.path("sourceSnapshotAvailable").asBoolean(true),retained.toString());
+            awaitSourceSnapshotUnavailable(port,api,jobId,auth);
             assertEquals(baselineArchives,countMatchingFiles(snapshots,"*.zip"),
                     "The Job-owned contract does not create a legacy source archive");
             assertEquals(baselineLeases,countMatchingFiles(leases,"*.json"),
@@ -1860,6 +1862,18 @@ class ServerWarUiIT {
             assertNotEquals("FAILED",index.path("archiveStatus").asText(),index.toString());Thread.sleep(30);
         }while(System.nanoTime()<deadline);
         fail("Archive did not become READY: "+index);return index;
+    }
+
+
+    private static JsonNode awaitSourceSnapshotUnavailable(int port,String api,String id,String auth) throws Exception {
+        // Archive READY is published before job-owned source reclaim runs, and
+        // reclaim re-hashes the tree first; poll instead of asserting at READY.
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);JsonNode job;
+        do {job=getJson(port,api+"/jobs/"+id,auth);
+            if(!job.path("sourceSnapshotAvailable").asBoolean(true))return job;
+            Thread.sleep(30);
+        }while(System.nanoTime()<deadline);
+        fail("Job-owned source was not reclaimed after archive publication: "+job);return job;
     }
 
     private static String readArchiveEntryText(int port,String route,String authorization,String suffix) throws Exception {
