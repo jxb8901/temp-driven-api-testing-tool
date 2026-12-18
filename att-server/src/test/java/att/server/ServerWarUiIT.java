@@ -316,9 +316,20 @@ class ServerWarUiIT {
             String secondRevision=secondProvenance.path("revisions").path("executionRevisionDigest").path("revision").asText();
             assertNotEquals(firstRevision,secondRevision,"Locator A→B must change the execution revision digest");
             JsonNode retained=getJson(port,api+"/jobs/"+firstId,auth).path("sourceProvenance");
-            assertEquals(firstProvenance,retained,
+            // Job-owned v4 source is reclaimed after archive publication
+            // (awaited above), so availability flips to UNAVAILABLE; the
+            // locator pins/digests themselves must survive unchanged.
+            assertEquals("UNAVAILABLE",retained.path("snapshotState").asText(),retained.toString());
+            ObjectNode retainedPins=((ObjectNode)retained.deepCopy());
+            retainedPins.remove("snapshotState");retainedPins.remove("unavailableReason");
+            retainedPins.remove("requiredAction");
+            ObjectNode firstPins=((ObjectNode)firstProvenance.deepCopy());
+            firstPins.remove("snapshotState");firstPins.remove("unavailableReason");
+            firstPins.remove("requiredAction");
+            assertEquals(firstPins,retainedPins,
                     "Accepted Job keeps locator A provenance after the authored descriptor moves to locator B");
             assertEquals(firstRevision,retained.path("revisions").path("executionRevisionDigest").path("revision").asText());
+            assertFileCallSite(retained,"templates/CLOSURE/Pacs008.xml","templates/CLOSURE/template.yaml");
             awaitArchive(port,api,secondId,auth);
             String secondLog=readArchiveEntryText(port,api+"/jobs/"+secondId+"/artifacts/archive.zip",auth,"case.log");
             assertNotNull(secondLog);assertTrue(secondLog.contains("<template>beta-payload</template>"),secondLog);
