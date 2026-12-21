@@ -38,12 +38,15 @@ class MultiWorkloadRuntimeTest {
     }
 
     @Test void coordinatesClosedVuPoolsAndKeepsDuplicateVuNamesDistinctInAggregateMetrics() throws Exception {
+        // Keep both closed pools in STEADY long enough that microsecond-scale tool iterations
+        // still overlap under CI scheduling jitter. Distinct VU counting for identical names is
+        // covered deterministically by LoadRuntimeTest.metricsCountSameVuNameInSeparateWorkloadsAsDistinctActiveUsers.
         LoadScenario scenario = load("multi-closed.yaml",
                 "schemaVersion: att-load/v1.3\nseed: 7\nworkloads:\n"
                 + "- id: one\n  target: {type: tool, id: sample.getAcDate}\n"
-                + "  load: {users: 1, duration: 250ms}\n  execution: {thinkTime: 20ms}\n"
+                + "  load: {users: 1, duration: 750ms}\n  execution: {thinkTime: 0ms}\n"
                 + "- id: two\n  target: {type: tool, id: sample.getAcDate}\n"
-                + "  load: {users: 1, duration: 250ms}\n  execution: {thinkTime: {min: 10ms, max: 30ms}}\n");
+                + "  load: {users: 1, duration: 750ms}\n  execution: {thinkTime: 0ms}\n");
         LoadRunResult result = execute(scenario, "multi-closed-test");
         assertEquals(ResultStatus.PASS, result.status());
         assertEquals(2, ((Number) result.metrics().value("configuredUsers")).intValue());
