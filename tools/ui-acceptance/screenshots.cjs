@@ -47,8 +47,8 @@ async function main() {
         wait: async page => {
           await page.getByRole('heading', { name: 'Resource details', level: 1, exact: true }).waitFor();
           await page.getByRole('heading', { name: 'checkout' }).waitFor();
-          await page.locator('.att-code-editor[aria-label="Safe resource definition"] .cm-line')
-            .filter({ hasText: '"name"' }).waitFor();
+          await page.getByRole('heading', { name: 'Actions', level: 3, exact: true }).waitFor();
+          await page.getByRole('heading', { name: 'submit', level: 3, exact: true }).waitFor();
         },
       },
       {
