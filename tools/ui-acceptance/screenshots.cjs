@@ -38,7 +38,7 @@ async function main() {
         wait: async page => {
           await page.getByRole('heading', { name: 'Package Explorer' }).waitFor();
           await page.locator('.att-explorer-table tbody tr').first().waitFor();
-          await page.getByText(/sorting applies to all matching resources/i).waitFor();
+          await page.getByText(/column sorting applies to matching resources before pagination/i).waitFor();
         },
       },
       {
