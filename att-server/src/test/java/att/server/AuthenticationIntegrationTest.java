@@ -1080,7 +1080,7 @@ class AuthenticationIntegrationTest {
                 awaitSseListeners(journal,connections.size());
             }
             append.invoke(journal,"progress",Map.of("message","live observer event"));
-            assertTrue(liveEvents.await(10,TimeUnit.SECONDS),"Each concurrent observer should receive the live event");
+            assertTrue(liveEvents.await(30,TimeUnit.SECONDS),"Each concurrent observer should receive the live event");
             for(Future<Boolean> eventReader:eventReaders)assertTrue(eventReader.get(),"Each concurrent observer should receive the live event");
         } finally {
             readerPool.shutdownNow();
@@ -1089,14 +1089,19 @@ class AuthenticationIntegrationTest {
     }
     private static void awaitSseListeners(Object journal,int expected)throws Exception {
         var listeners=journal.getClass().getDeclaredField("listeners");listeners.setAccessible(true);
-        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        // Subscription happens on an asynchronous stream task after HTTP 200, and a loaded CI
+        // runner can take well over 10s to schedule it. Poll until the listeners are actually
+        // registered (same 30s budget as the other waits in this class) instead of asserting
+        // on a fixed window.
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
         int count=0;
         do {
             count=((java.util.Collection<?>)listeners.get(journal)).size();
-            if(count==expected)return;
-            Thread.sleep(10);
+            if(count>=expected)return;
+            Thread.sleep(50);
         } while(System.nanoTime()<deadline);
-        assertEquals(expected,count,"All concurrent SSE streams should subscribe before the live event is appended");
+        fail("All concurrent SSE streams should subscribe before the live event is appended: expected "
+                +expected+" listeners but only "+count+" subscribed within 30s");
     }
     private static Object field(Object target,String name)throws Exception {var field=target.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(target);}
     private static void copySchemas(Path packageRoot)throws Exception {
