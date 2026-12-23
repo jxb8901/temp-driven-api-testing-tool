@@ -12,6 +12,10 @@ public class WorkerRequest {
     public Integer liveOutputMaxEntryLines;
     public String protocolVersion;
     public String jobId;
+    /** HTTP correlation identity, or the inspectionId when no HTTP request exists. */
+    public String requestId;
+    /** Stable identity for one Inspector request within a reusable Worker process. */
+    public String inspectionId;
     public String command;
     /** Optional RUN diagnostic detail; null preserves legacy event behavior. */
     public Boolean diagnosticMode;

@@ -28,6 +28,8 @@ import java.util.Map;
 public final class WorkerMain {
     private static final String PROTOCOL="att-worker/v1";
     private final ObjectMapper mapper=new ObjectMapper();
+    private final att.logging.OperationalLog.Sink operationalLog;
+    private final String workerRole;
     private final WorkerResourceTelemetry resourceTelemetry=new WorkerResourceTelemetry();
     private final PrintStream protocol;
     private final LinkedHashMap<InspectorKey,PackageResourceInspector> resourceInspectors =
@@ -47,7 +49,9 @@ public final class WorkerMain {
     private att.load.LoadConsoleSampler loadSampler;
     private String loadSummaryLine;
     private volatile boolean shutdownCancellationRequested;
-    private WorkerMain(PrintStream protocol) { this.protocol=protocol; }
+    private WorkerMain(PrintStream protocol,att.logging.OperationalLog.Sink operationalLog,String workerRole) {
+        this.protocol=protocol;this.operationalLog=operationalLog;this.workerRole=workerRole;
+    }
     public static void main(String[] args) throws Exception {
         // Trusted evidence retains original diagnostics. Protocol secrets are protected
         // in emit(); Server projects host paths with the package context.
@@ -55,35 +59,62 @@ public final class WorkerMain {
         // Worker-produced logs are later zipped byte-for-byte: sanitize host paths as written.
         // Local CLI remains free to retain detailed on-disk diagnostics.
         System.setProperty("att.worker.safeOutput", "true");
+        String instanceId=System.getenv("ATT_WORKER_INSTANCE_ID");
+        if(instanceId==null||!instanceId.matches("[A-Za-z0-9._-]{1,80}"))instanceId=java.util.UUID.randomUUID().toString().replace("-","");
+        String role=System.getenv("ATT_WORKER_ROLE");
+        if(role==null||!role.matches("[A-Za-z0-9._-]{1,32}"))role="execution";
+        final String workerRole=role;
+        String logLevel=System.getProperty("att.log.level",System.getenv("ATT_LOG_LEVEL"));
+        att.logging.OperationalLog.Sink operationalLog=att.logging.OperationalLog.openStderr("worker",instanceId,role,
+                att.Version.PRODUCT,att.Version.GIT_COMMIT,logLevel);
+        final att.logging.OperationalLog.Sink shutdownLog=operationalLog;
+        Runtime.getRuntime().addShutdownHook(new Thread(()->{
+            shutdownLog.info("WORKER_SHUTDOWN","Worker JVM shutdown started",fields("workerRole",workerRole));
+            shutdownLog.close();
+        },"att-worker-operational-log-shutdown"));
         PrintStream protocol=System.out;
         System.setOut(System.err);
-        WorkerMain worker=new WorkerMain(protocol);
-        if(args.length==1&&"--inspection-daemon".equals(args[0])) {
-            worker.executeInspectionDaemon();
-            return;
-        }
-        if(args.length==1&&"--prewarmed-one-shot".equals(args[0])) {
-            worker.prewarmed=true;
-            // Initialize shared machinery without loading any Package/configuration
-            // or environment secrets. stdin remains open until exactly one lease.
-            Class.forName("att.api.DefaultAttService");
-            Map<String,Object> ready=fields("type","READY","protocolVersion","att-prewarm/v1",
-                    "productVersion",att.Version.PRODUCT,"gitCommit",att.Version.GIT_COMMIT,
-                    "schemaRegistryDigest",att.validation.SchemaFiles.registryDigest(),
-                    "cwd",Paths.get("").toRealPath().toString());
-            WorkerProtocol.Frame frame=WorkerProtocol.encode(worker.mapper,ready,8192);
-            frame.writeTo(protocol);protocol.println();protocol.flush();
+        operationalLog.info("WORKER_START","Worker JVM started",fields("workerRole",role,"version",att.Version.PRODUCT,"gitCommit",att.Version.GIT_COMMIT));
+        try {
+            WorkerMain worker=new WorkerMain(protocol,operationalLog,workerRole);
+            if(args.length==1&&"--inspection-daemon".equals(args[0])) {
+                operationalLog.info("INSPECTOR_READY","Inspector Worker is ready for requests",Collections.<String,Object>emptyMap());
+                worker.executeInspectionDaemon();
+                return;
+            }
+            if(args.length==1&&"--prewarmed-one-shot".equals(args[0])) {
+                worker.prewarmed=true;
+                // Initialize shared machinery without loading any Package/configuration
+                // or environment secrets. stdin remains open until exactly one lease.
+                Class.forName("att.api.DefaultAttService");
+                Map<String,Object> ready=fields("type","READY","protocolVersion","att-prewarm/v1",
+                        "productVersion",att.Version.PRODUCT,"gitCommit",att.Version.GIT_COMMIT,
+                        "schemaRegistryDigest",att.validation.SchemaFiles.registryDigest(),
+                        "cwd",Paths.get("").toRealPath().toString());
+                WorkerProtocol.Frame frame=WorkerProtocol.encode(worker.mapper,ready,8192);
+                frame.writeTo(protocol);protocol.println();protocol.flush();
+                operationalLog.info("WORKER_READY","Prewarmed Worker is ready",fields("workerRole",role));
+                int exit=worker.execute();
+                if(exit!=0)System.exit(exit);
+                return;
+            }
+            if(args.length!=0) {
+                int invalid=worker.fail("WORKER_REQUEST_INVALID","Unsupported Worker mode");
+                if(invalid!=0)System.exit(invalid);
+                return;
+            }
             int exit=worker.execute();
-            if(exit!=0)System.exit(exit);
-            return;
+            if(exit!=0&&!worker.shutdownCancellationRequested) System.exit(exit);
+        } catch(Exception failure) {
+            operationalLog.error("WORKER_FATAL","Worker failed outside a request",Collections.<String,Object>emptyMap(),failure);
+            throw failure;
+        } catch(Error failure) {
+            operationalLog.error("WORKER_FATAL","Worker failed outside a request",Collections.<String,Object>emptyMap(),failure);
+            throw failure;
+        } finally {
+            operationalLog.info("WORKER_PROCESS_EXIT","Worker JVM main loop is exiting",Collections.<String,Object>emptyMap());
+            operationalLog.close();
         }
-        if(args.length!=0) {
-            int invalid=worker.fail("WORKER_REQUEST_INVALID","Unsupported Worker mode");
-            if(invalid!=0)System.exit(invalid);
-            return;
-        }
-        int exit=worker.execute();
-        if(exit!=0&&!worker.shutdownCancellationRequested) System.exit(exit);
     }
     private int execute() throws Exception {
         JsonNode input;
@@ -164,6 +195,15 @@ public final class WorkerMain {
             return fail("WORKER_REQUEST_INVALID","Execution environment requires the prewarm protocol");
         }
         jobId=request.jobId;
+        request.requestId=request.requestId==null?jobId:request.requestId;
+        if("inspect".equals(request.command)&&request.inspectionId==null)request.inspectionId=jobId;
+        String requestRole=prewarmed?"execution":workerRole;
+        if(prewarmed)operationalLog.info("WORKER_ASSIGNED","Prewarmed Worker accepted an execution Job",fields(
+                "workerRole","execution","workerInstanceId",System.getenv("ATT_WORKER_INSTANCE_ID"),
+                "requestId",request.requestId,"jobId",request.jobId,"command",request.command));
+        operationalLog.info("WORKER_REQUEST_START","Worker request accepted",fields("requestId",request.requestId,
+                "inspectionId",request.inspectionId,"jobId",request.jobId,"command",request.command,
+                "packageId",request.registeredPackageId,"environment",request.environment,"workerRole",requestRole));
         if(jobId==null||jobId.trim().isEmpty()) return fail("WORKER_REQUEST_INVALID","jobId is required");
         if(request.expectedSchemaRegistryDigest!=null) {
             if(!request.expectedSchemaRegistryDigest.matches("[a-f0-9]{64}"))
@@ -222,6 +262,10 @@ public final class WorkerMain {
             recordInspectionAggregate(request,processingStarted,buildsBefore,loadsBefore,bytesBefore);
             Map<String,Object> payload=new LinkedHashMap<String,Object>(); payload.put("status",result.status()); payload.put("exitCode",result.exitCode()); payload.put("durationMs",result.durationMs()); payload.put("result",serialized);
             emitResult(payload);
+            operationalLog.info("WORKER_REQUEST_COMPLETE","Worker request completed",fields("requestId",request.requestId,
+                    "inspectionId",request.inspectionId,"jobId",request.jobId,"command",request.command,
+                    "packageId",request.registeredPackageId,"environment",request.environment,
+                    "status",result.status(),"exitCode",result.exitCode(),"workerRole",requestRole));
             return result.exitCode();
         } catch(Exception error) {
             if(inspectionDaemon)InspectionMetrics.JVM.record(PROCESSING,System.nanoTime()-processingStarted);
@@ -243,9 +287,18 @@ public final class WorkerMain {
                 code=loadPreparationCode(error); message=error.getMessage();
             }
             else if(error instanceof IllegalArgumentException) { code="WORKER_REQUEST_INVALID"; exit=2; status="INVALID"; }
+            Map<String,Object> logFields=fields("requestId",request.requestId,"inspectionId",request.inspectionId,
+                    "jobId",request.jobId,"command",request.command,"packageId",request.registeredPackageId,
+                    "environment",request.environment,"code",code,"status",status,"exitCode",exit,
+                    "workerRole",requestRole);
+            if(error instanceof att.validation.DiagnosticException||error instanceof IllegalArgumentException)
+                operationalLog.warn("WORKER_REQUEST_REJECTED","Worker request was rejected",logFields);
+            else operationalLog.error("WORKER_REQUEST_FAILED","Worker request failed",logFields,error);
             Map<String,Object> diagnostic=fields("code",code,"message",DiagnosticSanitizer.redactAbsolutePaths(DiagnosticSanitizer.redactText(message==null?"ATT operation failed":message)),
                     "outcome","ERROR".equals(status)?att.server.api.LimitOutcome.EXECUTION_ERROR.name():att.server.api.LimitOutcome.SUBMISSION_REJECTED.name(),
                     "stage","ERROR".equals(status)?"execution":"validation");
+            diagnostic.put("requestId",request.requestId==null?jobId:request.requestId);
+            if(request.inspectionId!=null)diagnostic.put("inspectionId",request.inspectionId);
             if(error instanceof PackageResourceInspector.ResourceLimitException) {
                 PackageResourceInspector.ResourceLimitException limited=(PackageResourceInspector.ResourceLimitException)error;
                 if(limited.limitName!=null)diagnostic.putAll(att.server.api.LimitDiagnostic.create("ATT-RESOURCE-LIMIT",message,
@@ -279,21 +332,24 @@ public final class WorkerMain {
                 String safeMessage=DiagnosticSanitizer.redactText(message==null?"ATT operation failed":message);
                 diagnostic.put("summary",safeMessage);
             }
-            if(draftInspection&&error instanceof att.validation.DiagnosticException) {
+            if(error instanceof att.validation.DiagnosticException) {
                 att.validation.DiagnosticException typed=(att.validation.DiagnosticException)error;
-                diagnostic.put("summary",DiagnosticSanitizer.redactText(typed.summary()));
-                if(typed.detail()!=null)diagnostic.put("detail",DiagnosticSanitizer.redactText(typed.detail()));
-                if(typed.file()!=null)diagnostic.put("file",DiagnosticSanitizer.redactText(typed.file()));
-                if(typed.field()!=null)diagnostic.put("field",DiagnosticSanitizer.redactText(typed.field()));
-                if(typed.suggestion()!=null)diagnostic.put("suggestion",DiagnosticSanitizer.redactText(typed.suggestion()));
+                Map<String,Object> projected=att.server.api.internal.DiagnosticSanitizer.safeDiagnostic(
+                        typed.toDiagnostic().toMap(),request.packageRoot==null?null:Paths.get(request.packageRoot));
+                diagnostic.putAll(projected);
+                diagnostic.put("typed",Boolean.TRUE);
                 if(typed.source()!=null) {
-                    diagnostic.put("sourceFile",DiagnosticSanitizer.redactText(typed.source().file()));
+                    diagnostic.put("sourceFile",DiagnosticSanitizer.redactAbsolutePaths(typed.source().file(),
+                            request.packageRoot==null?null:Paths.get(request.packageRoot)));
                     diagnostic.put("line",typed.source().line());
                     diagnostic.put("sourceColumn",typed.source().column());
+                    diagnostic.put("endLine",typed.source().endLine());
+                    diagnostic.put("endColumn",typed.source().endColumn());
                 }
                 String resourceId=request.inspectionTargetId==null?request.inspectionResourceId:request.inspectionTargetId;
                 if(resourceId!=null)diagnostic.put("resourceId",DiagnosticSanitizer.redactText(resourceId));
             }
+            diagnostic.put("diagnostics",Collections.singletonList(new LinkedHashMap<String,Object>(diagnostic)));
             if(loadSampler!=null&&loadSummaryLine==null) loadSummaryLine=loadSampler.finish(status);
             emit(WorkerEvent.Type.DIAGNOSTIC,diagnostic);
             Map<String,Object> failedResult=fields("executionId",null,"status",status,"exitCode",exit);

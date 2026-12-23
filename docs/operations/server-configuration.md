@@ -1,8 +1,10 @@
-<!-- att-doc-status: current release=4.2.9 -->
+<!-- att-doc-status: current release=4.2.11 -->
 
 # ATT Server configuration
 
 ## Configuration
+
+Operational logs use `server.logging` and are stored under `server.dataDir/logs` by default. The Server log is under `server/`; captured Worker stderr is written to `workers/<role>/<instanceId>.log`, separately for execution and inspection Workers. Set `root` to an absolute directory outside Runtime Config and Package roots when choosing another location. `level` defaults to `INFO` (`DEBUG` enables debug records); `maxFileBytes` defaults to 10 MiB, `fileCount` to 3, `maxTotalBytes` to 512 MiB, and `retentionDays` to 7. Rotation and quota are applied before a line is appended; when capacity cannot be reclaimed, records may be dropped and the stream remains drained. On POSIX systems files are created with owner-only permissions. These logs contain no case business log or Job Events; collect a support window by `requestId`, `inspectionId`, `jobId`, PID, and Worker instance ID. CLI uses `$ATT_HOME/logs/cli/` (or `~/.att/logs/cli/` without `ATT_HOME`) and accepts `ATT_LOG_ROOT` and the `ATT_LOG_*` settings. Server and Worker also accept `ATT_LOG_LEVEL` / `-Datt.log.level` overrides. Worker logging uses stderr; stdout remains reserved for the Worker protocol. SLF4J stays bound to the existing no-op provider; Log4j API uses the built-in SimpleLogger provider and does not package `log4j-core`. Worker stderr capture retains those records under the same bounds.
 
 The Server validates `min(workers.maxConcurrent, workers.maxConcurrentLoad) <= 4`. Each Worker can reserve up to 64 initial DB/MQ sessions, so one Server process admits at most four executing LOAD Workers and caps Server-submitted LOAD preparation at 256 sessions. The bound covers LOAD jobs admitted by this Server process only. RUN/Debug, CLI or direct Engine processes, and other Server instances are not coordinated by its admission semaphore; budget their sessions separately when they share a backend.
 

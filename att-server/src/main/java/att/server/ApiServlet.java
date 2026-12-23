@@ -41,10 +41,13 @@ public final class ApiServlet extends HttpServlet {
         long requestStarted=System.nanoTime();
         long inspectionStarted=System.nanoTime();
         boolean inspection=resourcePath(path(req))||configurationPath(path(req))||path(req).matches("/packages/[^/]+/load-catalog(?:/(?:source|validate|detail))?");
+        String requestId=requestId(req,res);
+        att.logging.OperationalLog.Scope correlation=att.logging.OperationalLog.context(Map.of("requestId",requestId));
         try { serviceRequest(req,res); }
         finally {
-            runtime.recordApiRequest(res.getStatus(),System.nanoTime()-requestStarted);
+            runtime.recordApiRequest(req.getMethod(),res.getStatus(),System.nanoTime()-requestStarted);
             if(inspection)runtime.inspectionMetrics.record(att.metrics.InspectionMetrics.Stage.HTTP,System.nanoTime()-inspectionStarted);
+            correlation.close();
         }
     }
     private void serviceRequest(HttpServletRequest req,HttpServletResponse res) throws ServletException,IOException {
@@ -179,7 +182,9 @@ public final class ApiServlet extends HttpServlet {
           catch(PackageConfigurationPolicy.EnvironmentDeniedException e){error(res,403,"ATT-PACKAGE-ENVIRONMENT-DENIED",safeDetail(e),requestId);}
           catch(ResourcePageLimitException e){error(res,400,"ATT-RESOURCE-LIMIT","Resource page size exceeds the bounded listing limit",requestId,List.of(e.diagnostic));}
           catch(IllegalArgumentException e){error(res,400,"ATT-SERVER-INVALID-REQUEST",safeDetail(e),requestId);}
-          catch(Exception e){error(res,500,"ATT-SERVER-REQUEST-FAILED","The request could not be completed",requestId);getServletContext().log("ATT Server request failed id="+requestId,e);}
+          catch(Exception e){error(res,500,"ATT-SERVER-REQUEST-FAILED","The request could not be completed",requestId);runtime.operationalLog.error(
+                  "API_REQUEST_FAILED","Server API request failed",Map.of("requestId",requestId,
+                          "method",req.getMethod(),"path",path(req)),e);getServletContext().log("ATT Server request failed id="+requestId,e);}
     }
     @Override protected void doPost(HttpServletRequest req,HttpServletResponse res) throws IOException {
         String requestId=requestId(req,res),path=path(req);String authorizationPrincipal=principal(req);
@@ -920,7 +925,7 @@ public final class ApiServlet extends HttpServlet {
     private static String path(HttpServletRequest r){String p=r.getPathInfo();return p==null||p.isEmpty()?"/":p;}
     private static String segment(String path,int index){String[] parts=path.split("/");return parts.length>index?parts[index]:"";}
     static String principal(HttpServletRequest req){Object value=req.getServletContext().getAttribute(ServerBootstrap.RUNTIME);if(value instanceof ServerRuntime runtime&&"local".equals(runtime.config.authMode)){Object identity=req.getAttribute(AuthService.IDENTITY);return identity instanceof String?(String)identity:null;}if(value instanceof ServerRuntime runtime&&!runtime.config.authenticationRequired)return RequestIdentity.ANONYMOUS;Principal p=req.getUserPrincipal();if(p==null)return null;String name=p.getName();if(name==null||name.isBlank()||name.length()>256)return null;for(int i=0;i<name.length();i++)if(Character.isISOControl(name.charAt(i)))return null;return name.trim();}
-    private static String requestId(HttpServletRequest req,HttpServletResponse res){String value=req.getHeader("X-Request-ID");if(value==null||!value.matches("[A-Za-z0-9._-]{1,80}"))value=UUID.randomUUID().toString();res.setHeader("X-Request-ID",value);return value;}
+    private static String requestId(HttpServletRequest req,HttpServletResponse res){Object prior=req.getAttribute("att.requestId");String value=prior instanceof String?(String)prior:req.getHeader("X-Request-ID");if(value==null||!value.matches("[A-Za-z0-9._-]{1,80}"))value=UUID.randomUUID().toString();req.setAttribute("att.requestId",value);res.setHeader("X-Request-ID",value);return value;}
     private static void json(HttpServletResponse res,int status,Object body)throws IOException{res.setStatus(status);res.setCharacterEncoding("UTF-8");res.setContentType("application/json");ServerRuntime.JSON.writeValue(res.getOutputStream(),body);}
     static void error(HttpServletResponse res,int status,String code,String summary,String requestId)throws IOException{
         Map<String,Object> e=new LinkedHashMap<>();e.put("code",code);e.put("summary",summary);e.put("detail",summary);e.put("requestId",requestId);
@@ -971,11 +976,25 @@ public final class ApiServlet extends HttpServlet {
         return att.server.api.LimitDiagnostic.create(code,summary,limitName,null,null,"server.admission",
                 att.server.api.LimitOutcome.SUBMISSION_REJECTED,"admission",remediation,null);
     }
-    private static void error(HttpServletResponse res,int status,String code,String summary,String requestId,List<Map<String,Object>> diagnostics)throws IOException{
+    static void error(HttpServletResponse res,int status,String code,String summary,String requestId,List<Map<String,Object>> diagnostics)throws IOException{
         Map<String,Object> e=new LinkedHashMap<>();e.put("code",code);e.put("summary",summary);e.put("detail",summary);e.put("requestId",requestId);
         List<Map<String,Object>> correlated=new ArrayList<>();
-        if(diagnostics!=null)for(Map<String,Object> diagnostic:diagnostics){Map<String,Object> item=new LinkedHashMap<>(diagnostic);item.putIfAbsent("requestId",requestId);correlated.add(item);}
-        Map<String,Object> response=new LinkedHashMap<>();response.put("error",e);response.put("diagnostics",correlated);response.put("requestId",requestId);json(res,status,response);
+        int omitted=0;
+        if(diagnostics!=null)for(Map<String,Object> diagnostic:diagnostics){
+            if("ATT-DIAGNOSTICS-TRUNCATED".equals(diagnostic.get("code"))&&diagnostic.get("omittedCount") instanceof Number) {
+                omitted+=Math.max(0,((Number)diagnostic.get("omittedCount")).intValue());
+                continue;
+            }
+            if(correlated.size()>=31){omitted++;continue;}
+            Map<String,Object> item=att.server.api.internal.DiagnosticSanitizer.safeDiagnostic(diagnostic,null);
+            item.putIfAbsent("requestId",requestId);correlated.add(item);
+        }
+        if(omitted>0)
+            correlated.add(Map.of("code","ATT-DIAGNOSTICS-TRUNCATED","severity","WARNING",
+                    "summary","Additional independent diagnostics were omitted","omittedCount",omitted,"requestId",requestId));
+        Map<String,Object> response=new LinkedHashMap<>();response.put("error",e);response.put("diagnostics",correlated);response.put("requestId",requestId);
+        if(omitted>0){response.put("diagnosticsTruncated",true);response.put("diagnosticsOmitted",omitted);}
+        json(res,status,response);
     }
     static String safeDetail(IllegalArgumentException e){String m=e.getMessage();if(m==null)return "Invalid request";m=att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(att.server.api.internal.DiagnosticSanitizer.redactText(m));return m.length()>300?m.substring(0,300):m;}
 }

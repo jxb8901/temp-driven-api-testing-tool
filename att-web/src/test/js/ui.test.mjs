@@ -13,7 +13,7 @@ async function waitFor(predicate, description, timeoutMs = 2000) {
 }
 function allText(node) { return [node.textContent || '', ...(node.children || []).map(allText)].join(' '); }
 
-function boot({ hash = '', version = '1', inlineLoadEnabled = true, versionInfo = undefined, confirmCancel = true, jobMissing = false, deferHome = false, deferSubmit = false, deferCancel = false, postForbidden = false, deferArtifacts = false, deferJobLists = false, deferResult = false, deferConfiguration = false, configuration = {}, jobStatus = 'RUNNING', artifactItems = [], resourceItems = [], resourcePages = [], debugFormResponse = null, debugDraftResponses = [], debugSubmitErrors = [], quickLoadFormResponse = null, quickLoadDraftResponses = [], scheduledItems = [], schedulePreview = { timezone: 'Asia/Hong_Kong', nextRunAt: '2026-10-14T18:00:00Z' } } = {}) {
+function boot({ hash = '', version = '1', inlineLoadEnabled = true, versionInfo = undefined, confirmCancel = true, jobMissing = false, deferHome = false, deferSubmit = false, deferCancel = false, postForbidden = false, postDiagnostic = false, deferArtifacts = false, deferJobLists = false, deferResult = false, deferConfiguration = false, configuration = {}, jobStatus = 'RUNNING', artifactItems = [], resourceItems = [], resourcePages = [], debugFormResponse = null, debugDraftResponses = [], debugSubmitErrors = [], quickLoadFormResponse = null, quickLoadDraftResponses = [], scheduledItems = [], schedulePreview = { timezone: 'Asia/Hong_Kong', nextRunAt: '2026-10-14T18:00:00Z' } } = {}) {
   class Element {
     constructor() {
       this.children = []; this.listeners = {}; this.elements = {}; this.dataset = {};
@@ -124,7 +124,10 @@ function boot({ hash = '', version = '1', inlineLoadEnabled = true, versionInfo 
     if (deferHome && (path === 'packages' || path === 'jobs')) return delayedHome;
     if (postForbidden && path === 'jobs/run' && options.method === 'POST') {
       return { ok: false, status: 403, headers: { get: () => 'application/json' },
-        json: async () => ({ error: { code: 'ATT-SERVER-CROSS-ORIGIN-REQUEST', summary: 'State-changing requests must use the same origin.' } }) };
+        json: async () => ({ error: { code: 'ATT-SERVER-CROSS-ORIGIN-REQUEST', summary: 'State-changing requests must use the same origin.' },
+          requestId: postDiagnostic ? 'request-531' : undefined,
+          diagnostics: postDiagnostic ? [{ code: 'ATT-CFG-214', summary: 'Configuration version is unsupported', detail: 'Move the field to the v2.15 format.', sourceFile: 'config/package.yaml', line: 12, sourceColumn: 4, suggestion: 'Update the package configuration.' }] : undefined,
+          diagnosticsTruncated: postDiagnostic, diagnosticsOmitted: postDiagnostic ? 2 : undefined }) };
     }
     if (jobMissing && path === 'jobs/nonexistent') {
       return { ok: false, status: 404, headers: { get: () => 'application/json' },
@@ -596,6 +599,19 @@ test('shows the public API summary for a JSON 403 submission error', async () =>
   await form.listeners.submit({ preventDefault() {}, currentTarget: form });
   assert.equal(ui.node('message').textContent, 'State-changing requests must use the same origin.');
   assert.doesNotMatch(ui.node('message').textContent, /Authentication is required/);
+});
+
+test('shows bounded diagnostics and request ID for a validation failure', async () => {
+  const ui = boot({ hash: '#/packages/payments', postForbidden: true, postDiagnostic: true });
+  await waitFor(() => ui.node('package-title').textContent === 'payments', 'package form');
+  const form = ui.node('submit-form');
+  form.formValues = [['command', 'run']];
+  await form.listeners.submit({ preventDefault() {}, currentTarget: form });
+  assert.match(ui.node('message').textContent, /ATT-CFG-214/);
+  assert.match(ui.node('message').textContent, /config\/package\.yaml:12:4/);
+  assert.match(ui.node('message').textContent, /Update the package configuration/);
+  assert.match(ui.node('message').textContent, /2 additional diagnostics omitted/);
+  assert.match(ui.node('message').textContent, /Request ID: request-531/);
 });
 
 

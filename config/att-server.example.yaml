@@ -3,6 +3,15 @@
 # Copy to ATT_HOME/config/att-server.yaml or a protected external path.
 server:
   dataDir: /opt/att/data
+  # Operational logs are independent from Job output and Tomcat access logs.
+  # Keep the root outside Runtime Config and every package root. Defaults shown.
+  logging:
+    root: /opt/att/data/logs
+    level: INFO
+    maxFileBytes: 10485760
+    fileCount: 3
+    maxTotalBytes: 536870912
+    retentionDays: 7
   runtimeConfigPath: /opt/att/config/config.yaml
   auth:
     # container preserves Tomcat Realm/SSO; local enables ATT login and local accounts.

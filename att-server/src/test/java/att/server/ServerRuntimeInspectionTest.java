@@ -21,6 +21,49 @@ import static org.junit.jupiter.api.Assertions.*;
 class ServerRuntimeInspectionTest {
     @TempDir Path temp;
 
+    @Test void unsupportedSharedConfigVersionKeepsTypedDiagnosticAcrossWorkerAndServer() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("unsupported-config-packages"));
+        Path packageRoot=Files.createDirectory(allowed.resolve("p"));
+        Files.createDirectories(packageRoot.resolve("templates"));Files.createDirectories(packageRoot.resolve("testcase"));
+        Path runtimeConfig=Files.createDirectories(temp.resolve("unsupported-config-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.14\nenvironment: USMF\nenvironments: {USMF: {}}\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path configFile=temp.resolve("unsupported-config-server.yaml");
+        Files.writeString(configFile,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unsupported-config-data"))
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  inspection: {enabled: true, maxConcurrent: 1, queuedLimit: 2, timeoutMs: 30000, heapMaxMb: 256}\n"
+                +"workers: {}\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
+                +"  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+        Path libs=Files.createDirectory(temp.resolve("unsupported-config-WEB-INF-lib"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-server-api",Path.of("att-server-api/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+        ServerRuntime runtime=new ServerRuntime(ServerConfig.load(configFile),libs.toString());
+        try {
+            ServerRuntime.InspectionValidationException failure=assertThrows(ServerRuntime.InspectionValidationException.class,
+                    ()->runtime.inspectConfiguration("p","declared",null,null,"alice"));
+            assertEquals("ATT-PKG-001",failure.code);
+            assertFalse(failure.diagnostics.isEmpty());
+            Map<String,Object> diagnostic=failure.diagnostics.get(0);
+            assertEquals("ATT-PKG-001",diagnostic.get("code"));
+            assertTrue(String.valueOf(diagnostic.get("detail")).contains("att-config/v2.14"),diagnostic.toString());
+            assertEquals("config/config.yaml",diagnostic.get("file"));
+            assertEquals(1,diagnostic.get("line"));
+            assertEquals(1,diagnostic.get("sourceColumn"));
+            assertTrue(String.valueOf(diagnostic.get("suggestion")).contains("registered"));
+            assertFalse(diagnostic.toString().contains(temp.toString()));
+
+            Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.13\nenvironment: USMF\nenvironments: {USMF: {}}\n"
+                    +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+            Map<String,Object> valid=runtime.inspectConfiguration("p","declared",null,null,"alice");
+            assertEquals("declared",valid.get("state"),valid.toString());
+        } finally {runtime.close();}
+    }
+
     @Test void listsPackageResourcesThroughTheBoundedInspectorWorkerAndSignsPaginationCursors() throws Exception {
         Path packageRoot=Path.of("").toRealPath().resolve("packages/default");Path allowed=packageRoot;
         Path javaBin=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");

@@ -24,6 +24,31 @@ public final class DiagnosticSanitizer {
         return safe instanceof Map ? (Map<String,Object>)safe : java.util.Collections.<String,Object>singletonMap("value", safe);
     }
 
+    /** Secret-safe diagnostic projection that also replaces host-local paths in nested fields. */
+    @SuppressWarnings("unchecked")
+    public static Map<String,Object> safeDiagnostic(Map<?,?> source,Path packageRoot) {
+        Object safe = att.security.SecretProtection.value(source);
+        Object projected = projectDiagnosticValue(safe, packageRoot);
+        return projected instanceof Map ? (Map<String,Object>)projected
+                : java.util.Collections.<String,Object>singletonMap("value", projected);
+    }
+
+    private static Object projectDiagnosticValue(Object value,Path packageRoot) {
+        if(value instanceof String) return redactAbsolutePaths((String)value,packageRoot);
+        if(value instanceof Map<?,?>) {
+            java.util.Map<String,Object> result=new java.util.LinkedHashMap<String,Object>();
+            for(java.util.Map.Entry<?,?> entry:((Map<?,?>)value).entrySet())
+                if(entry.getKey() instanceof String)result.put((String)entry.getKey(),projectDiagnosticValue(entry.getValue(),packageRoot));
+            return result;
+        }
+        if(value instanceof Iterable<?>) {
+            java.util.List<Object> result=new java.util.ArrayList<Object>();
+            for(Object item:(Iterable<?>)value)result.add(projectDiagnosticValue(item,packageRoot));
+            return result;
+        }
+        return value;
+    }
+
     public static String redactText(String value) { return att.security.SecretProtection.text(value); }
 
     /** Hides host-local absolute paths while preserving URLs and the useful final path segment. */

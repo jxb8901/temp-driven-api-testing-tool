@@ -1,8 +1,10 @@
-<!-- att-doc-status: current release=4.2.9 -->
+<!-- att-doc-status: current release=4.2.11 -->
 
 # ATT Server 設定
 
 ## 設定
+
+Server 的 operational log 使用 `server.logging`，預設存放於 `server.dataDir/logs`；Server log 位於 `server/`，捕捉到的 Worker stderr 位於 `workers/<role>/<instanceId>.log`，execution 與 inspection Worker 分開存放。自訂 `root` 必須是絕對路徑，並與 Runtime Config 及 Package root 分離。`level` 預設為 `INFO`（`DEBUG` 會增加除錯記錄）；`maxFileBytes` 預設 10 MiB、`fileCount` 預設 3、`maxTotalBytes` 預設 512 MiB、`retentionDays` 預設 7。寫入前會先執行輪替及總量限制；容量無法回收時可丟棄 log record，但仍會持續排空 Worker stderr。POSIX 系統建立的檔案只允許 owner 存取。這些 log 不包含 case business log 或 Job Events；支援診斷時可按 `requestId`、`inspectionId`、`jobId`、PID 及 Worker instance ID 收集時間範圍。CLI 預設使用 `$ATT_HOME/logs/cli/`（未設定 `ATT_HOME` 時使用 `~/.att/logs/cli/`），並支援 `ATT_LOG_ROOT` 與 `ATT_LOG_*` 設定。Server 及 Worker 支援 `ATT_LOG_LEVEL`／`-Datt.log.level` override。Worker 使用 stderr 記錄；stdout 保留給 Worker protocol。SLF4J 維持既有 no-op binding；Log4j API 使用內建 SimpleLogger provider，沒有加入 `log4j-core`。Server 會按相同界限保存 Worker stderr。
 
 Server 會驗證 `min(workers.maxConcurrent, workers.maxConcurrentLoad) <= 4`。每個 Worker 最多預留 64 個 DB/MQ initial session，因此單一 Server process 最多同時執行四個 LOAD Worker，並將該 Server 提交的 LOAD preparation 限制在 256 個 session。此上限只涵蓋該 Server process admission 的 LOAD 工作。RUN/Debug、CLI 或直接 Engine process，以及其他 Server instance 不由同一 admission semaphore 協調；若它們共用 backend，請另行計算其 session。
 

@@ -44,12 +44,13 @@ public final class ServerConfig {
     public final LiveOutput liveOutput;
     public final ArchiveCompression archiveCompression;
     public final ExecutionPool executionPool;
+    public final Logging logging;
     final PackageConfigurationPolicy packageConfiguration;
 
     private ServerConfig(Path sourceFile, Path dataDir, Path runtimeConfigPath, Path javaExecutable, int maxConcurrent, int queuedLimit,
                          int maxConcurrentLoad, int gracefulStopMs, int jobRetentionDays,
                          int workerHeapInitialMb, int workerHeapMaxMb, int maxRequestBytes,
-                         int maxEventsPerJob, long maxEventJournalBytes, int maxArtifacts, boolean authenticationRequired, String authMode, Security security, Map<String, Path> packages, List<Path> allowedRoots, List<Path> workerLibraryDirs, Inspection inspection, InlineLoad inlineLoad, Scheduling scheduling, Authorization authorization, JobStorage jobStorage, LiveOutput liveOutput, ArchiveCompression archiveCompression, ExecutionPool executionPool, PackageConfigurationPolicy packageConfiguration) {
+                         int maxEventsPerJob, long maxEventJournalBytes, int maxArtifacts, boolean authenticationRequired, String authMode, Security security, Map<String, Path> packages, List<Path> allowedRoots, List<Path> workerLibraryDirs, Inspection inspection, InlineLoad inlineLoad, Scheduling scheduling, Authorization authorization, JobStorage jobStorage, LiveOutput liveOutput, ArchiveCompression archiveCompression, ExecutionPool executionPool, Logging logging, PackageConfigurationPolicy packageConfiguration) {
         this.sourceFile=sourceFile;this.dataDir=dataDir; this.runtimeConfigPath=runtimeConfigPath; this.javaExecutable=javaExecutable; this.maxConcurrent=maxConcurrent;
         this.queuedLimit=queuedLimit; this.maxConcurrentLoad=maxConcurrentLoad; this.gracefulStopMs=gracefulStopMs;this.jobRetentionDays=jobRetentionDays;
         this.workerHeapInitialMb=workerHeapInitialMb;this.workerHeapMaxMb=workerHeapMaxMb;
@@ -65,7 +66,7 @@ public final class ServerConfig {
         this.scheduling=scheduling;
         this.authorization=authorization;
         this.jobStorage=jobStorage;this.liveOutput=liveOutput;this.archiveCompression=archiveCompression;
-        this.executionPool=executionPool;this.packageConfiguration=packageConfiguration;
+        this.executionPool=executionPool;this.logging=logging;this.packageConfiguration=packageConfiguration;
     }
 
     public static ServerConfig load(Path file) throws Exception {
@@ -182,7 +183,41 @@ public final class ServerConfig {
         if (initializeDataDirectory) {
             privateDirectory(realData);privateDirectory(realData.resolve("db"));privateDirectory(realData.resolve("jobs"));
         }
-        return new ServerConfig(configFile,realData,runtimeConfig,java,max,queue,load,stop,retention,heapInitial,heapMax,request,events,eventJournalBytes,artifacts,authenticationRequired,authMode,security,resolved,allowed,workerLibraries,inspection,inlineLoad,scheduling,authorization,jobStorage,liveOutput,archiveCompression,executionPool,PackageConfigurationPolicy.load(server.get("packageConfiguration")));
+        Logging logging=logging(server.get("logging"),realData.resolve("logs"),runtimeConfig.getParent(),resolved);
+        return new ServerConfig(configFile,realData,runtimeConfig,java,max,queue,load,stop,retention,heapInitial,heapMax,request,events,eventJournalBytes,artifacts,authenticationRequired,authMode,security,resolved,allowed,workerLibraries,inspection,inlineLoad,scheduling,authorization,jobStorage,liveOutput,archiveCompression,executionPool,logging,PackageConfigurationPolicy.load(server.get("packageConfiguration")));
+    }
+
+    public static final class Logging {
+        public final Path root;
+        public final att.logging.OperationalLog.Settings settings;
+        Logging(Path root,att.logging.OperationalLog.Settings settings){this.root=root;this.settings=settings;}
+    }
+
+    private static Logging logging(Object raw,Path defaultRoot,Path runtimeConfigDirectory,Map<String,Path> packages) throws Exception {
+        Map<?,?> value=raw==null?Collections.emptyMap():map(raw,"server.logging");
+        for(Object key:value.keySet())if(!Set.of("root","level","maxFileBytes","fileCount","maxTotalBytes","retentionDays").contains(key))
+            throw new IllegalArgumentException("server.logging contains an unknown setting");
+        Path root;
+        if(value.get("root")!=null) {
+            root=Paths.get(string(value.get("root"),"server.logging.root"));
+            if(!root.isAbsolute())throw new IllegalArgumentException("server.logging.root must be an absolute path");
+            root=root.toAbsolutePath().normalize();
+        } else root=att.logging.OperationalLog.rootFromEnvironment(defaultRoot);
+        if(Files.exists(root,LinkOption.NOFOLLOW_LINKS)&&Files.isSymbolicLink(root))
+            throw new IllegalArgumentException("server.logging.root must not be a symlink");
+        Path canonical=canonicalFuturePath(root);
+        Path configDirectory=canonicalFuturePath(runtimeConfigDirectory);
+        if(canonical.startsWith(configDirectory)||configDirectory.startsWith(canonical))
+            throw new IllegalArgumentException("server.logging.root must be separate from the Runtime Config directory");
+        for(Path packageRoot:packages.values())if(canonical.startsWith(packageRoot)||packageRoot.startsWith(canonical))
+            throw new IllegalArgumentException("server.logging.root must be separate from configured Package roots");
+        String level=value.get("level")==null?System.getProperty("att.log.level",System.getenv().getOrDefault("ATT_LOG_LEVEL","INFO"))
+                :string(value.get("level"),"server.logging.level");
+        long maxFile=longValue(value,"maxFileBytes",att.logging.OperationalLog.DEFAULT_MAX_FILE_BYTES,1024L,1024L*1024L*1024L);
+        int count=intValue(value,"fileCount",att.logging.OperationalLog.DEFAULT_FILE_COUNT,1,100);
+        long maxTotal=longValue(value,"maxTotalBytes",att.logging.OperationalLog.DEFAULT_MAX_TOTAL_BYTES,maxFile,16L*1024L*1024L*1024L);
+        int days=intValue(value,"retentionDays",att.logging.OperationalLog.DEFAULT_RETENTION_DAYS,1,3650);
+        return new Logging(canonical,new att.logging.OperationalLog.Settings(level,maxFile,count,maxTotal,days));
     }
 
     public static final class ArchiveCompression {

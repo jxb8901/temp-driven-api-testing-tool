@@ -92,6 +92,8 @@ public final class ResourceInspection {
         public String severity;
         public String state;
         public String environment;
+        public String requestId;
+        public String inspectionId;
         public String helperType;
         public String helperId;
         public String descriptor;
@@ -100,7 +102,27 @@ public final class ResourceInspection {
 
         public String code;
         public String summary;
+        public String message;
+        public String detail;
         public String field;
+        public String file;
+        public String sheet;
+        public Integer row;
+        public Integer column;
+        public String template;
+        public String action;
+        public String sourceFile;
+        public Integer line;
+        public Integer sourceColumn;
+        public Integer endLine;
+        public Integer endColumn;
+        public Map<String, Object> source;
+        public Map<String, Object> context;
+        public List<Map<String, Object>> targets;
+        public List<Map<String, Object>> schemaViolations;
+        public Boolean typed;
+        public Integer omittedCount;
+        public String suggestion;
         public String resourceId;
         public String limitName;
         public Long configuredLimit;

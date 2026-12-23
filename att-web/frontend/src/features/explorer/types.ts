@@ -55,7 +55,20 @@ export interface ResourceReference {
 
 export interface Diagnostic {
   code?: string;
+  severity?: string;
   summary?: string;
+  message?: string;
+  detail?: string;
+  suggestion?: string;
+  file?: string;
+  sourceFile?: string;
+  line?: number;
+  column?: number;
+  sourceColumn?: number;
+  endLine?: number;
+  endColumn?: number;
+  requestId?: string;
+  inspectionId?: string;
   resourceId?: string;
   field?: string;
   environmentVariable?: string;

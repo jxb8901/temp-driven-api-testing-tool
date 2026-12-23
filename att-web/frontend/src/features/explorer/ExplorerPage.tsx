@@ -6,6 +6,7 @@ import { SourceViewer } from './SourceViewer';
 import { ActionInspector } from './ActionInspector';
 import { CodeEditor } from '../code/CodeEditor';
 import { TypedSidecarForm } from './TypedSidecarForm';
+import { apiDiagnosticSummary } from './apiDiagnosticSummary';
 import type { DebugDraftRequest, Diagnostic, DraftResponse, ExplorerApi, ExplorerPageProps, JsonObject, ResourceIdentity, ResourceReference, ResourceSortField, ResourceSummary } from './types';
 
 const MAX_DEFINITION_CHARACTERS = 100_000;
@@ -38,15 +39,17 @@ function statusOf(error: unknown): number {
 }
 function userError(error: unknown, action: string): string {
   const status = statusOf(error);
-  if (status === 401) return `Your session has expired. Sign in again, then retry ${action}.`;
-  if (status === 403) return `You do not have access to ${action}. Check your package permissions or Server configuration.`;
-  if (status === 404) return `The selected resource or ${action} draft no longer exists. Refresh the resource list.`;
-  if (status === 409) return `The package changed while ${action} was in progress. Refresh the resource and validate again.`;
-  if (status === 413) return `The Server declined ${action} because the safe projection exceeded its configured limit.`;
-  if (status === 429 || status === 503 || status === 504) return `${action} is temporarily unavailable. Wait briefly and retry.`;
-  if (status >= 500) return `The Server could not complete ${action}. Retry or refresh the resource list.`;
-  if (status) return `${action} failed (HTTP ${status}). Check the fields and access, then retry.`;
-  return `${action} could not be completed. Check the connection and retry.`;
+  let fallback: string;
+  if (status === 401) fallback = `Your session has expired. Sign in again, then retry ${action}.`;
+  else if (status === 403) fallback = `You do not have access to ${action}. Check your package permissions or Server configuration.`;
+  else if (status === 404) fallback = `The selected resource or ${action} draft no longer exists. Refresh the resource list.`;
+  else if (status === 409) fallback = `The package changed while ${action} was in progress. Refresh the resource and validate again.`;
+  else if (status === 413) fallback = `The Server declined ${action} because the safe projection exceeded its configured limit.`;
+  else if (status === 429 || status === 503 || status === 504) fallback = `${action} is temporarily unavailable. Wait briefly and retry.`;
+  else if (status >= 500) fallback = `The Server could not complete ${action}. Retry or refresh the resource list.`;
+  else if (status) fallback = `${action} failed (HTTP ${status}). Check the fields and access, then retry.`;
+  else fallback = `${action} could not be completed. Check the connection and retry.`;
+  return apiDiagnosticSummary(error, fallback);
 }
 function isRunnable(resource?: ResourceSummary | null): boolean {
   return Boolean(resource && resource.state !== 'invalid' && ['template', 'flow', 'tool'].includes(resource.type));

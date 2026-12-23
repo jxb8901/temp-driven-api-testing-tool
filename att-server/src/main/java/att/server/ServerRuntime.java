@@ -137,6 +137,7 @@ final class ServerRuntime implements AutoCloseable {
     private LoadScheduleScheduler loadScheduleScheduler;
     private final WorkerProcessLauncher processLauncher;
     private final Clock clock;
+    final att.logging.OperationalLog.Sink operationalLog;
     private final long startedAtNanos=System.nanoTime();
     private static final long MONITORING_SNAPSHOT_CACHE_NANOS=TimeUnit.SECONDS.toNanos(1);
     private final Object monitoringSnapshotLock=new Object();
@@ -162,6 +163,7 @@ final class ServerRuntime implements AutoCloseable {
     private volatile boolean closing;
     private final java.util.concurrent.locks.ReentrantReadWriteLock admissionLifecycle=new java.util.concurrent.locks.ReentrantReadWriteLock(true);
     private final ConcurrentHashMap<Thread,Process> stderrDrainers=new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Process,WorkerLogCapture> workerLogCaptures=new ConcurrentHashMap<>();
     final InspectionMetrics inspectionMetrics=new InspectionMetrics();
     private final AtomicLong inspectionWorkerSelection=new AtomicLong();
     private final AtomicLong inspectionTaskSequence=new AtomicLong();
@@ -188,7 +190,7 @@ final class ServerRuntime implements AutoCloseable {
     ServerRuntime(ServerConfig config,String workerLibs,WorkerProcessLauncher processLauncher,Clock clock,ArtifactPublisher artifactPublisher,
                   LoadProgressPersistence loadProgressPersistence) throws Exception {
         if(Runtime.version().feature()<17)throw new IllegalStateException("ATT Server requires Java 17 or later; detected Java "+Runtime.version().feature());
-        this.config=config;this.artifactPublisher=java.util.Objects.requireNonNull(artifactPublisher);this.workerLibs=workerLibs==null?null:Paths.get(workerLibs).toAbsolutePath().normalize();this.workerSchemaRegistryDigest=WorkerRuntimeClasspath.schemaRegistryDigestIfPresent(this.workerLibs);this.processLauncher=processLauncher;this.clock=java.util.Objects.requireNonNull(clock);this.store=new JobStore(config);this.loadProgressPersistence=loadProgressPersistence==null?this.store::updateLoadProgress:loadProgressPersistence;try{this.auth=new AuthService(config,store);}catch(Exception failed){store.close();throw failed;}this.loadSlots=new Semaphore(config.maxConcurrentLoad,true);this.admissionSlots=new Semaphore(config.maxConcurrent+config.queuedLimit,true);
+        this.config=config;this.artifactPublisher=java.util.Objects.requireNonNull(artifactPublisher);this.workerLibs=workerLibs==null?null:Paths.get(workerLibs).toAbsolutePath().normalize();this.workerSchemaRegistryDigest=WorkerRuntimeClasspath.schemaRegistryDigestIfPresent(this.workerLibs);this.processLauncher=processLauncher;this.clock=java.util.Objects.requireNonNull(clock);this.store=new JobStore(config);this.loadProgressPersistence=loadProgressPersistence==null?this.store::updateLoadProgress:loadProgressPersistence;this.operationalLog=openServerOperationalLog(config);try{this.auth=new AuthService(config,store);}catch(Exception failed){store.close();this.operationalLog.close();throw failed;}this.loadSlots=new Semaphore(config.maxConcurrentLoad,true);this.admissionSlots=new Semaphore(config.maxConcurrent+config.queuedLimit,true);
         manifestPublisher=new PackageManifestPublisher(config.dataDir,config.packageConfiguration,clock,
                 this::manifestEditableRoot,this::validateManifestCandidate,
                 (actor,action,packageId,detail)->store.audit(actor,action,null,packageId,detail));
@@ -228,10 +230,24 @@ final class ServerRuntime implements AutoCloseable {
         } else loadScheduleScheduler=null;
         executionWorkers=new ExecutionWorkerPool(config,id->workerBuilder(true,id),this::startWorkerProcess,
                 ()->ExecutionWorkerPool.fingerprint(this.workerLibs,config.workerLibraryDirs),workerSchemaRegistryDigest);
+        operationalLog.info("SERVER_READY","ATT Server runtime is ready",Map.of("version",ServerBuildInfo.PRODUCT,
+                "gitCommit",ServerBuildInfo.GIT_COMMIT,"packageCount",config.packages.size(),"maxConcurrent",config.maxConcurrent));
         if(inspectionWarmup!=null)inspectionWarmup.scheduleWithFixedDelay(this::warmInspectionSafely,250,250,TimeUnit.MILLISECONDS);
         if(config.inspection.enabled&&!config.inspection.redactionEnabled)java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("Inspection masking is disabled; ordinary package values are visible to authorized callers, while classified secrets remain protected");
         if(!config.security.checkCrossOrigin)java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("server.security.checkCrossOrigin is disabled; configure trusted proxy origin handling and retain local-auth CSRF protection");
         } catch(Exception failed) {close();throw failed;}
+    }
+
+    private static att.logging.OperationalLog.Sink openServerOperationalLog(ServerConfig config) {
+        String instanceId="server-"+UUID.randomUUID().toString().replace("-","");
+        try { return att.logging.OperationalLog.openFile("server",instanceId,config.logging.root,
+                Paths.get("server",instanceId+".log"),config.logging.settings,"server",
+                ServerBuildInfo.PRODUCT,ServerBuildInfo.GIT_COMMIT); }
+        catch(Exception unavailable) {
+            System.err.println("ATT Server operational log file is unavailable; logging to container stderr");
+            return att.logging.OperationalLog.openStderr("server",instanceId,"server",ServerBuildInfo.PRODUCT,
+                    ServerBuildInfo.GIT_COMMIT,config.logging.settings.level.getName());
+        }
     }
     private void recover() throws Exception {
         for(Map<String,Object> stale:store.staleWorkers()) {
@@ -812,19 +828,145 @@ final class ServerRuntime implements AutoCloseable {
         } finally {admissionLifecycle.readLock().unlock();}
     }
     Process startWorkerProcess(ProcessBuilder builder) throws java.io.IOException {
+        Map<String,String> environment=builder.environment();
+        String role=environment.get("ATT_WORKER_ROLE");
+        if(role==null||!role.matches("[A-Za-z0-9._-]{1,32}"))role="execution";
+        String instanceId=environment.get("ATT_WORKER_INSTANCE_ID");
+        if(instanceId==null||!instanceId.matches("[A-Za-z0-9._-]{1,80}"))instanceId=UUID.randomUUID().toString().replace("-","");
+        environment.put("ATT_WORKER_ROLE",role);environment.put("ATT_WORKER_INSTANCE_ID",instanceId);
+        environment.put("ATT_LOG_LEVEL",config.logging.settings.level.getName());
+        builder.redirectError(ProcessBuilder.Redirect.PIPE);builder.redirectErrorStream(false);
+        final String workerRole=role,workerInstanceId=instanceId;
         // JDK 17 process reapers inherit the spawning thread's context loader.
         // They belong to the JVM and may outlive this WAR even after every child exits.
         Thread caller=Thread.currentThread();ClassLoader previous=caller.getContextClassLoader();
         caller.setContextClassLoader(ClassLoader.getPlatformClassLoader());
-        try {return processLauncher.start(builder);}
+        try {
+            Process started=processLauncher.start(builder);
+            String jobId=environment.get("ATT_WORKER_JOB_ID");
+            operationalLog.info("WORKER_LAUNCHED","Worker process launched",Map.of("workerRole",workerRole,
+                    "workerInstanceId",workerInstanceId,"pid",started.pid(),"jobId",jobId==null?"":jobId));
+            startStderrDrainer(started,workerRole,workerInstanceId,jobId);
+            return started;
+        } catch(java.io.IOException failure) {
+            operationalLog.error("WORKER_LAUNCH_FAILED","Worker process could not be launched",Map.of(
+                    "workerRole",workerRole,"workerInstanceId",workerInstanceId,"jobId",environment.getOrDefault("ATT_WORKER_JOB_ID","")),failure);
+            throw failure;
+        }
         finally {caller.setContextClassLoader(previous);}
     }
-    private void startStderrDrainer(Process process,String name) {
+    private void startStderrDrainer(Process process,String role,String instanceId,String jobId) {
+        att.logging.OperationalLog.Sink stderrLog=null;
+        try {
+            stderrLog=att.logging.OperationalLog.openFile("worker",instanceId,config.logging.root,
+                    Paths.get("workers",role,instanceId+".log"),config.logging.settings);
+            stderrLog.info("WORKER_PROCESS_LAUNCHED","Child Worker stderr capture started",Map.of(
+                    "workerRole",role,"workerInstanceId",instanceId,"pid",process.pid(),
+                    "jobId",jobId==null?"":""+jobId,"correlationScope","process"));
+        } catch(Exception unavailable) {
+            operationalLog.warn("WORKER_LOG_UNAVAILABLE","Worker stderr will be drained without file retention",Map.of(
+                    "workerRole",role,"workerInstanceId",instanceId,"pid",process.pid()));
+        }
+        WorkerLogCapture capture=new WorkerLogCapture(role,instanceId,jobId,stderrLog);
+        workerLogCaptures.put(process,capture);
         Thread thread=new Thread(()->{
-            try(var input=process.getErrorStream()){byte[] buffer=new byte[8192];while(input.read(buffer)>=0){} }
-            catch(Exception ignored){}finally{stderrDrainers.remove(Thread.currentThread());}
-        },name);
+            java.io.ByteArrayOutputStream line=new java.io.ByteArrayOutputStream(1024);
+            long truncated=0L;
+            try(var input=process.getErrorStream()) {
+                byte[] buffer=new byte[8192];int read;
+                while((read=input.read(buffer))>=0)for(int index=0;index<read;index++) {
+                    int value=buffer[index]&0xff;
+                    if(value=='\n') {
+                        capture.write(line,truncated);
+                        line.reset();truncated=0L;
+                    } else if(line.size()<16384)line.write(value);else truncated++;
+                }
+                if(line.size()>0||truncated>0)capture.write(line,truncated);
+            } catch(Exception failure) {
+                capture.error("WORKER_STDERR_DRAIN_FAILED","Worker stderr capture stopped unexpectedly",failure);
+            } finally {
+                int exitCode=-1;try { if(!process.isAlive())exitCode=process.exitValue(); } catch(IllegalThreadStateException ignored) { }
+                capture.finish(process.pid(),exitCode);
+                operationalLog.info("WORKER_EXIT","Worker process exited",capture.exitFields(process.pid(),exitCode));
+                workerLogCaptures.remove(process,capture);
+                stderrDrainers.remove(Thread.currentThread());
+            }
+        },"att-server-"+role+"-stderr-"+instanceId);
         thread.setDaemon(true);stderrDrainers.put(thread,process);thread.start();
+    }
+    void assignWorkerLogCapture(Process process,String instanceId,String jobId,String requestId) {
+        WorkerLogCapture capture=workerLogCaptures.get(process);
+        if(instanceId==null&&capture!=null)instanceId=capture.instanceId;
+        if(capture!=null)capture.assign(instanceId,jobId,requestId);
+        operationalLog.info("WORKER_ASSIGNED","Worker was assigned to an execution Job",Map.of(
+                "workerRole","execution","workerInstanceId",instanceId==null?"unknown":instanceId,"jobId",jobId,
+                "requestId",requestId==null?jobId:requestId,"pid",process.pid()));
+    }
+
+    private final class WorkerLogCapture {
+        private String role,instanceId,jobId,requestId;
+        private att.logging.OperationalLog.Sink sink;
+        WorkerLogCapture(String role,String instanceId,String jobId,att.logging.OperationalLog.Sink sink) {
+            this.role=role;this.instanceId=instanceId;this.jobId=jobId;this.sink=sink;
+        }
+        synchronized void assign(String instanceId,String jobId,String requestId) {
+            if("execution".equals(role)) {
+                this.jobId=jobId;this.requestId=requestId;
+                if(sink!=null)sink.info("WORKER_ASSIGNED","Worker accepted an execution Job",Map.of(
+                        "workerRole","execution","workerInstanceId",this.instanceId,"jobId",jobId,
+                        "requestId",requestId==null?jobId:requestId,"correlationScope","job"));
+                return;
+            }
+            att.logging.OperationalLog.Sink replacement=null;
+            try {
+                replacement=att.logging.OperationalLog.openFile("worker",instanceId,config.logging.root,
+                        Paths.get("workers","execution",instanceId+".log"),config.logging.settings);
+            } catch(Exception unavailable) {
+                operationalLog.warn("WORKER_LOG_UNAVAILABLE","Execution Worker log retention is unavailable",Map.of(
+                        "workerRole","execution","workerInstanceId",instanceId,"jobId",jobId));
+            }
+            att.logging.OperationalLog.Sink previous=sink;
+            if(previous!=null) {
+                previous.info("WORKER_HANDOFF","Prewarmed Worker was handed to an execution Job",Map.of(
+                        "workerRole","execution","workerInstanceId",instanceId,"jobId",jobId,
+                        "requestId",requestId==null?jobId:requestId));
+                previous.close();
+            }
+            this.role="execution";this.instanceId=instanceId;this.jobId=jobId;this.requestId=requestId;
+            this.sink=replacement;
+            if(replacement!=null)replacement.info("WORKER_ASSIGNED","Worker accepted an execution Job",Map.of(
+                    "workerRole","execution","workerInstanceId",instanceId,"jobId",jobId,
+                    "requestId",requestId==null?jobId:requestId,"correlationScope","job"));
+        }
+        synchronized void write(java.io.ByteArrayOutputStream line,long truncatedBytes) {
+            if(sink==null)return;
+            String message=new String(line.toByteArray(),StandardCharsets.UTF_8);
+            if(message.endsWith("\r"))message=message.substring(0,message.length()-1);
+            if(truncatedBytes>0)message=message+" ... [line truncated; discardedBytes="+truncatedBytes+"]";
+            if(message.isEmpty())return;
+            Map<String,Object> values=new LinkedHashMap<>();values.put("workerRole",role);values.put("workerInstanceId",instanceId);
+            // Raw pipe bytes may have started before an assignment or belong to a
+            // delayed library write. Keep them process-scoped; WorkerMain's own
+            // structured records carry request/job correlation at their origin.
+            values.put("correlationScope","process");values.put("output",message);
+            sink.info("WORKER_STDERR","Worker child stderr",values);
+        }
+        synchronized void error(String operation,String message,Throwable failure) {
+            if(sink!=null)sink.error(operation,message,Map.of("workerRole",role,"workerInstanceId",instanceId,
+                    "jobId",jobId==null?"":jobId,"correlationScope","process"),failure);
+        }
+        synchronized void finish(long pid,int exitCode) {
+            if(sink==null)return;
+            sink.info("WORKER_PROCESS_EXIT","Child Worker stderr stream closed",Map.of("workerRole",role,
+                    "workerInstanceId",instanceId,"pid",pid,"jobId",jobId==null?"":jobId,
+                    "exitCode",exitCode,"droppedRecords",sink.droppedRecords(),"correlationScope","process"));
+            sink.close();sink=null;
+        }
+        synchronized Map<String,Object> exitFields(long pid,int exitCode) {
+            Map<String,Object> values=new LinkedHashMap<>();values.put("workerRole",role);values.put("workerInstanceId",instanceId);
+            values.put("pid",pid);values.put("jobId",jobId==null?"":jobId);values.put("exitCode",exitCode);
+            if(requestId!=null)values.put("requestId",requestId);return values;
+        }
     }
     private void execute(Job job,Path jobPath,AdmissionLease lease) {
         job.workerStartedNanos=System.nanoTime();
@@ -850,15 +992,16 @@ final class ServerRuntime implements AutoCloseable {
                     else job.prewarmFallbackReason="no_ready_worker";
                 }
                 ProcessBuilder coldBuilder=warm==null?workerBuilder(false,job.packageId):null;
+                if(coldBuilder!=null)coldBuilder.environment().put("ATT_WORKER_JOB_ID",job.id);
                 job.workerSpawnStartedNanos=System.nanoTime();
                 process=warm==null?startWorkerProcess(coldBuilder):warm.process;
+                assignWorkerLogCapture(process,warm==null?null:warm.workerInstanceId,job.id,job.request.requestId);
                 job.workerSpawnedNanos=System.nanoTime();job.process=process;job.processFence=warm==null?new WorkerProcessFence(process):warm.fence;
                 workerInput=process.getOutputStream();
                 if(warm!=null){job.workerDispatch="warm";job.prewarmBootstrapMs=(warm.readyNanos-warm.startedNanos)/1_000_000.0;}
                 job.workerPid=process.pid();job.workerStartTime=process.info().startInstant().orElse(Instant.now());job.startedAt=Instant.now();transition(job,"RUNNING");rememberWorkerProcesses(job,job.processFence);
                 if(warm!=null)warm.transferred();
             }
-            startStderrDrainer(process,"att-server-worker-stderr");
             workerInput.write(workerRequestBytes(job.request,warm!=null));workerInput.write('\n');workerInput.flush();
             if(!"load".equals(job.command))workerInput.close();
             else synchronized(job) {job.workerControlStream=workerInput;}
@@ -876,7 +1019,12 @@ final class ServerRuntime implements AutoCloseable {
             }
             else if(!job.terminal()) {String state=exit==0?"PASS":"FAIL";finish(job,state,exit);}
         } catch(InterruptedException e){Thread.currentThread().interrupt();stopWorkerTree(job);if(!job.terminal())finishQuietly(job,"CANCELLED",143,"ATT-SERVER-CANCELLED","Worker was cancelled");}
-          catch(Exception e){stopWorkerTree(job);if(!job.terminal()){
+          catch(Exception e){
+              operationalLog.error("WORKER_JOB_FAILED","Server Worker request failed",Map.of(
+                      "requestId",job.request.requestId==null?job.id:job.request.requestId,
+                      "jobId",job.id,"packageId",job.packageId,"command",job.command,
+                      "workerPid",job.workerPid==null?"":job.workerPid),e);
+              stopWorkerTree(job);if(!job.terminal()){
               if(job.cancelRequested)finishQuietly(job,"CANCELLED",143,"ATT-SERVER-CANCELLED","Worker was cancelled");
               else finishQuietly(job,"ERROR",3,"ATT-SERVER-WORKER-FAILED",safeMessage(e));
           }}
@@ -930,7 +1078,10 @@ final class ServerRuntime implements AutoCloseable {
         if(config.workerHeapMaxMb>0)command.add("-Xmx"+config.workerHeapMaxMb+"m");
         command.add("-cp");command.add(String.join(java.io.File.pathSeparator,workerClasspath()));command.add("att.worker.WorkerMain");
         if(prewarm)command.add("--prewarmed-one-shot");
-        return new ProcessBuilder(command).directory(packageRoot(packageId).toFile());
+        ProcessBuilder builder=new ProcessBuilder(command).directory(packageRoot(packageId).toFile());
+        builder.environment().put("ATT_WORKER_ROLE",prewarm?"prewarm":"execution");
+        builder.environment().put("ATT_WORKER_INSTANCE_ID",UUID.randomUUID().toString().replace("-",""));
+        return builder;
     }
     private boolean environmentFitsPrewarm() {
         // JVM bootstrap options cannot be applied after READY. Keep those
@@ -1046,6 +1197,10 @@ final class ServerRuntime implements AutoCloseable {
                 att.server.api.LimitOutcome.DATA_TRUNCATED,"transport",
                 "Reduce progress payloads or keep terminal results within the shared frame budget.",null));
         diagnostic.put("eventType",frame.eventType());diagnostic.put("sizeBytes",frame.sizeBytes);diagnostic.put("limitBytes",frame.limitBytes);
+        operationalLog.warn("WORKER_PROTOCOL_FRAME_TOO_LARGE","Worker protocol frame exceeded its byte limit",Map.of(
+                "requestId",job.request.requestId==null?job.id:job.request.requestId,"jobId",job.id,
+                "workerPid",job.workerPid==null?"":job.workerPid,"eventType",frame.eventType(),
+                "sizeBytes",frame.sizeBytes,"limitBytes",frame.limitBytes));
         job.protocolDiagnostic=diagnostic;
         if(!hasPrimaryForJob(job))job.diagnosticJson=JSON.writeValueAsString(diagnostic);
         store.update(job);append(job,"diagnostic",diagnostic);
@@ -1056,6 +1211,9 @@ final class ServerRuntime implements AutoCloseable {
                 "worker.processTermination",null,exit,"worker.process",att.server.api.LimitOutcome.EXECUTION_ERROR,
                 "execution","Review bounded worker diagnostics and heap pressure before changing process limits.",null));
         fallback.put("exitCode",exit);
+        operationalLog.warn("WORKER_EXIT_WITHOUT_RESULT","Worker exited without a terminal protocol result",Map.of(
+                "requestId",job.request.requestId==null?job.id:job.request.requestId,"jobId",job.id,
+                "workerPid",job.workerPid==null?"":job.workerPid,"exitCode",exit));
         Map<String,Object> diagnostic=new LinkedHashMap<>(job.protocolDiagnostic==null?fallback:job.protocolDiagnostic);
         if(job.protocolDiagnostic!=null)diagnostic.put("workerExit",fallback);
         if(hasPrimaryForJob(job))append(job,"diagnostic",diagnostic);
@@ -2383,6 +2541,8 @@ final class ServerRuntime implements AutoCloseable {
     }
     WorkerRequest inspectionRequest(String packageId,Path root,String environment) {
         WorkerRequest request=new WorkerRequest();request.protocolVersion="att-worker/v1";request.jobId="I"+UUID.randomUUID().toString().replace("-","");request.command="inspect";
+        String requestId=att.logging.OperationalLog.current("requestId");
+        request.requestId=requestId==null?request.jobId:requestId;request.inspectionId=request.jobId;
         request.packageRoot=root.toString();request.config=config.runtimeConfigPath.toString();request.environment=environment;request.registeredPackageId=packageId;
         request.maxResponseBytes=config.inspection.maxResponseBytes;request.maxSourceBytes=config.inspection.maxSourceBytes;
         request.safeTextSources=config.inspection.safeTextSources(packageId);
@@ -2939,9 +3099,17 @@ final class ServerRuntime implements AutoCloseable {
             if(!task.isCancelled())task.releaseSlot();
         }
         String workerError=(String)envelope.get("errorCode");
+        Object rawWorkerDiagnostics=envelope.get("diagnostics");
+        List<Map<String,Object>> typedDiagnostics=rawWorkerDiagnostics instanceof List
+                ?safeInspectionDiagnostics((List<?>)rawWorkerDiagnostics,root):Collections.<Map<String,Object>>emptyList();
+        if(Boolean.TRUE.equals(envelope.get("typedDiagnostic"))
+                ||(!typedDiagnostics.isEmpty()&&Boolean.TRUE.equals(typedDiagnostics.get(0).get("typed")))) {
+            String code=workerError==null?"ATT-SERVER-WORKER-DIAGNOSTIC":workerError;
+            throw new InspectionValidationException(code,typedDiagnostics);
+        }
         if("package-configuration".equals(request.inspectionType)&&"ATT-CFG-001".equals(workerError)) {
-            Object raw=envelope.get("diagnostics");
-            throw new InspectionConfigurationException(safeInspectionDiagnostics(raw instanceof List?(List<?>)raw:List.of(),root));
+            throw new InspectionConfigurationException(typedDiagnostics.isEmpty()
+                    ?safeInspectionDiagnostics(Collections.emptyList(),root):typedDiagnostics);
         }
         if("ATT-RESOURCE-NOT-FOUND".equals(workerError))throw new NotFoundException();
         if("ATT-RESOURCE-CURSOR-STALE".equals(workerError))throw new StaleCursorException();
@@ -3089,20 +3257,21 @@ final class ServerRuntime implements AutoCloseable {
     }
     static List<Map<String,Object>> safeInspectionDiagnostics(List<?> rawDiagnostics,Path root) {
         List<Map<String,Object>> diagnostics=new ArrayList<>();
+        int omitted=0;
         for(Object raw:rawDiagnostics)if(raw instanceof Map) {
+            if(diagnostics.size()>=31) {omitted++;continue;}
             @SuppressWarnings("unchecked") Map<String,Object> value=(Map<String,Object>)raw;
-            Map<String,Object> safe=new LinkedHashMap<>();
-            for(String key:List.of("code","summary","detail","field","file","sourceFile","resourceId","suggestion","packageId")) {
-                Object item=value.get(key);
-                if(item instanceof String) {
-                    String text=att.server.api.internal.DiagnosticSanitizer.redactText((String)item);
-                    safe.put(key,att.server.api.internal.DiagnosticSanitizer.redactAbsolutePaths(text,root));
-                }
-            }
-            for(String key:List.of("line","column","sourceColumn"))
-                if(value.get(key) instanceof Number)safe.put(key,value.get(key));
+            Map<String,Object> safe=att.server.api.internal.DiagnosticSanitizer.safeDiagnostic(value,root);
+            for(String key:new ArrayList<String>(safe.keySet()))
+                if(!List.of("code","severity","summary","message","detail","field","file","sheet","row","column",
+                        "template","action","source","sourceFile","line","sourceColumn","endLine","endColumn",
+                        "suggestion","resourceId","packageId","environment","requestId","inspectionId","context",
+                        "targets","schemaViolations","typed","omittedCount","limitName","configuredLimit","limit","observed",
+                        "actual","usage","scope","outcome","stage","remediationHint","artifactRef").contains(key))safe.remove(key);
             if(!safe.isEmpty())diagnostics.add(safe);
         }
+        if(omitted>0)diagnostics.add(Map.of("code","ATT-DIAGNOSTICS-TRUNCATED","severity","WARNING",
+                "summary","Additional independent diagnostics were omitted","omittedCount",omitted));
         if(diagnostics.isEmpty())diagnostics.add(Map.of("code","ATT-CFG-001","summary","Package configuration is invalid or incomplete."));
         return diagnostics;
     }
@@ -3151,6 +3320,15 @@ final class ServerRuntime implements AutoCloseable {
         try {
             Map<String,Object> response=worker.request(root,request);
             return response;
+        } catch(Exception failure) {
+            Map<String,Object> fields=Map.of("requestId",request.requestId==null?request.jobId:request.requestId,
+                    "inspectionId",request.inspectionId==null?request.jobId:request.inspectionId,
+                    "packageId",request.registeredPackageId==null?"":request.registeredPackageId,
+                    "action",request.inspectionAction==null?"unknown":request.inspectionAction);
+            if(failure instanceof InterruptedException)
+                operationalLog.debug("INSPECTION_REQUEST_INTERRUPTED","Inspection request was interrupted",fields);
+            else operationalLog.error("INSPECTION_REQUEST_FAILED","Inspection Worker request failed",fields,failure);
+            throw failure;
         }
         finally { inspectionMetrics.record(DISPATCH,System.nanoTime()-started);worker.lock.unlock(); }
     }
@@ -3235,6 +3413,8 @@ final class ServerRuntime implements AutoCloseable {
         private volatile OutputStream writer;
 
         Map<String,Object> request(Path root,WorkerRequest request) throws Exception {
+            if(request.requestId==null||request.requestId.trim().isEmpty())request.requestId=request.jobId;
+            if(request.inspectionId==null||request.inspectionId.trim().isEmpty())request.inspectionId=request.jobId;
             request.expectedSchemaRegistryDigest=workerSchemaRegistryDigest;
             ensureStarted(root,Boolean.TRUE.equals(request.inspectionSharedConfiguration));
             java.util.concurrent.atomic.AtomicBoolean timedOut=new java.util.concurrent.atomic.AtomicBoolean();
@@ -3248,7 +3428,8 @@ final class ServerRuntime implements AutoCloseable {
                 writer.flush();
                 JsonNode result=null;
                 String errorCode=null;
-                Map<String,Object> workerDiagnostic=null;
+                List<Map<String,Object>> workerDiagnostics=new ArrayList<Map<String,Object>>();
+                boolean typedDiagnostic=false;
                 long total=0;
                 while(result==null) {
                     String line=reader.readLine(config.inspection.maxResponseBytes);
@@ -3264,7 +3445,11 @@ final class ServerRuntime implements AutoCloseable {
                     String kind=event.path("type").asText("");
                     if("DIAGNOSTIC".equalsIgnoreCase(kind)) {
                         errorCode=event.path("code").asText(null);
-                        workerDiagnostic=JSON.convertValue(event,Map.class);
+                        typedDiagnostic=event.path("typed").asBoolean(false);
+                        JsonNode rawDiagnostics=event.path("diagnostics");
+                        if(rawDiagnostics.isArray())for(JsonNode item:rawDiagnostics)if(item.isObject())
+                            workerDiagnostics.add(JSON.convertValue(item,Map.class));
+                        if(workerDiagnostics.isEmpty())workerDiagnostics.add(JSON.convertValue(event,Map.class));
                     }
                     if("RESULT".equalsIgnoreCase(kind))result=event;
                 }
@@ -3283,22 +3468,9 @@ final class ServerRuntime implements AutoCloseable {
                 inspectionMetrics.add(RESPONSE_BYTES,total);
                 if(errorCode!=null) {
                     response.put("errorCode",errorCode);
-                    if(workerDiagnostic!=null) {
-                        Map<String,Object> diagnostic=new LinkedHashMap<>();
-                        for(String key:List.of("code","summary","detail","field","file","suggestion","resourceId","sourceFile","packageId",
-                                "limitName","scope","outcome","stage","remediationHint","artifactRef")) {
-                            Object value=workerDiagnostic.get(key);
-                            if(value instanceof String)diagnostic.put(key,value);
-                        }
-                        for(String key:List.of("line","column","sourceColumn","configuredLimit","limit","observed","actual","usage"))
-                            if(workerDiagnostic.get(key) instanceof Number)diagnostic.put(key,workerDiagnostic.get(key));
-                        Object summary=diagnostic.get("summary");
-                        if(!(summary instanceof String)||((String)summary).isBlank()) {
-                            Object message=workerDiagnostic.get("message");
-                            if(message instanceof String&&!((String)message).isBlank())diagnostic.put("summary",message);
-                        }
-                        if(!diagnostic.isEmpty())response.put("diagnostics",Collections.singletonList(diagnostic));
-                    }
+                    List<Map<String,Object>> diagnostics=safeInspectionDiagnostics(workerDiagnostics,root);
+                    response.put("diagnostics",diagnostics);
+                    response.put("typedDiagnostic",typedDiagnostic);
                     return response;
                 }
                 JsonNode inspection=result.path("result").path("summary").path("inspection");
@@ -3326,6 +3498,8 @@ final class ServerRuntime implements AutoCloseable {
             String cp=String.join(java.io.File.pathSeparator,classpathEntries);
             ProcessBuilder builder=new ProcessBuilder(config.javaExecutable.toString(),"-Xmx"+config.inspection.heapMaxMb+"m",
                     "-cp",cp,"att.worker.WorkerMain","--inspection-daemon");
+            builder.environment().put("ATT_WORKER_ROLE","inspector");
+            builder.environment().put("ATT_WORKER_INSTANCE_ID",UUID.randomUUID().toString().replace("-",""));
             builder.directory(root.toFile());
             long startupStarted=System.nanoTime();
             Process started=startWorkerProcess(builder);
@@ -3335,7 +3509,6 @@ final class ServerRuntime implements AutoCloseable {
             writer=started.getOutputStream();
             reader=new InspectionProtocolReader(new InputStreamReader(started.getInputStream(),StandardCharsets.UTF_8));
             if(closing){discard();throw new InterruptedException("Server is shutting down");}
-            startStderrDrainer(started,"att-server-inspector-stderr");
         }
 
         private void kill() {
@@ -4430,7 +4603,11 @@ final class ServerRuntime implements AutoCloseable {
             if(!JOB_ID.matcher(id).matches()||store.get(id)==null)throw new NotFoundException();
         } else requireJobOwner(id,principal);
     }
-    void recordApiRequest(int status,long durationNanos) { monitoringRequests.record(status,durationNanos); }
+    void recordApiRequest(String method,int status,long durationNanos) {
+        monitoringRequests.record(status,durationNanos);
+        operationalLog.info("API_REQUEST_COMPLETE","Server API request completed",Map.of(
+                "method",method==null?"UNKNOWN":method,"status",status,"durationMs",durationNanos/1_000_000.0));
+    }
     private static long stageCount(Map<String,Object> data,String stage) {Object value=data.get(stage);return value instanceof Map<?,?> row&&row.get("count") instanceof Number n?n.longValue():0L;}
     private static long stageNanos(Map<String,Object> data,String stage) {Object value=data.get(stage);return value instanceof Map<?,?> row&&row.get("totalNanos") instanceof Number n?n.longValue():0L;}
     private static int number(Map<String,Object> values,String key) {return (int)Math.max(0L,numberLong(values,key));}
@@ -5376,6 +5553,8 @@ final class ServerRuntime implements AutoCloseable {
     @Override public synchronized void close() {
         admissionLifecycle.writeLock().lock();
         try {if(closing)return;closing=true;}finally{admissionLifecycle.writeLock().unlock();}
+        operationalLog.info("SERVER_STOPPING","ATT Server runtime is stopping",Map.of("jobCount",jobs.size(),
+                "inspectionWorkerCount",inspectionWorkerPool.size()));
         if(inspectionWarmup!=null)inspectionWarmup.shutdownNow();
         manifestPublisher.close();
         if(executionWorkers!=null)executionWorkers.close();
@@ -5400,7 +5579,17 @@ final class ServerRuntime implements AutoCloseable {
         }
         long stderrDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
         for(var entry:stderrDrainers.entrySet()) {
-            try {entry.getValue().getErrorStream().close();long remaining=stderrDeadline-System.nanoTime();if(remaining>0)entry.getKey().join(Math.max(1,TimeUnit.NANOSECONDS.toMillis(remaining)));}
+            try {
+                Thread drainer=entry.getKey();Process process=entry.getValue();
+                long remaining=stderrDeadline-System.nanoTime();
+                if(remaining>0)drainer.join(Math.max(1,TimeUnit.NANOSECONDS.toMillis(remaining)));
+                // An exited child has a finite stderr stream that the drainer can
+                // still be consuming. Closing it here would turn normal shutdown
+                // into a false WORKER_STDERR_DRAIN_FAILED and discard buffered bytes.
+                if(drainer.isAlive()&&process.isAlive())process.getErrorStream().close();
+                remaining=stderrDeadline-System.nanoTime();
+                if(drainer.isAlive()&&remaining>0)drainer.join(Math.max(1,TimeUnit.NANOSECONDS.toMillis(remaining)));
+            }
             catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}catch(Exception ignored){}
         }
         // Worker/SSE producers are quiescent before artifact writers and journal compactions drain.
@@ -5408,7 +5597,12 @@ final class ServerRuntime implements AutoCloseable {
         eventNotifications.shutdown();terminateExecutor(eventNotifications,"event notifications");
         eventCompactions.shutdown();terminateExecutor(eventCompactions,"event compactions");
         synchronized(terminalEventCacheLock){terminalEventCache.clear();terminalEventCacheWeight=0L;}
-        try {store.close();}catch(Exception failed){java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"ATT database cleanup failed",failed);}
+        try {store.close();}catch(Exception failed){
+            operationalLog.error("SERVER_STORE_CLOSE_FAILED","ATT control-plane store cleanup failed",Collections.<String,Object>emptyMap(),failed);
+            java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"ATT database cleanup failed",failed);
+        }
+        operationalLog.info("SERVER_STOPPED","ATT Server runtime stopped",Collections.<String,Object>emptyMap());
+        operationalLog.close();
     }
     static void terminateExecutor(java.util.concurrent.ExecutorService executor,String name) {
         boolean interrupted=false;

@@ -8,6 +8,39 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ServerConfigTest {
+    @Test void operationalLoggingDefaultsAndValidatesSeparateBoundedConfiguration() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("logging-packages"));Path pkg=Files.createDirectory(allowed.resolve("p"));
+        Path data=temp.resolve("logging-data"),file=temp.resolve("logging-server.yaml");
+        String head="server:\n  dataDir: "+yaml(data)+"\n";
+        String tail="workers: {}\npackages:\n  allowedRoots: ["+yaml(allowed)+"]\n  entries: {p: "+yaml(pkg)+"}\n";
+        Files.writeString(file,head+tail);
+        ServerConfig defaults=ServerConfig.load(file);
+        assertEquals(temp.toRealPath().resolve("logging-data/logs"),defaults.logging.root);
+        assertEquals("INFO",defaults.logging.settings.level.getName());
+        assertEquals(10L*1024L*1024L,defaults.logging.settings.maxFileBytes);
+        assertEquals(3,defaults.logging.settings.fileCount);
+        assertEquals(512L*1024L*1024L,defaults.logging.settings.maxTotalBytes);
+        assertEquals(7,defaults.logging.settings.retentionDays);
+
+        Path root=temp.resolve("custom-logs");
+        Files.writeString(file,head+"  logging: {root: "+yaml(root)+", level: DEBUG, maxFileBytes: 4096, fileCount: 4, maxTotalBytes: 16384, retentionDays: 30}\n"+tail);
+        ServerConfig configured=ServerConfig.load(file);
+        assertEquals(temp.toRealPath().resolve("custom-logs"),configured.logging.root);
+        assertEquals("FINE",configured.logging.settings.level.getName());
+        assertEquals(4096L,configured.logging.settings.maxFileBytes);
+        assertEquals(4,configured.logging.settings.fileCount);
+        assertEquals(16384L,configured.logging.settings.maxTotalBytes);
+        assertEquals(30,configured.logging.settings.retentionDays);
+
+        for(String logging:List.of("{level: TRACE}","{root: relative/logs}","{fileCount: 0}",
+                "{maxFileBytes: 8192, maxTotalBytes: 4096}","{retentionDays: 0}","{unexpected: true}")) {
+            Files.writeString(file,head+"  logging: "+logging+"\n"+tail);
+            assertThrows(IllegalArgumentException.class,()->ServerConfig.load(file),logging);
+        }
+        Files.writeString(file,head+"  logging: {root: "+yaml(pkg.resolve("logs"))+"}\n"+tail);
+        assertThrows(IllegalArgumentException.class,()->ServerConfig.load(file),"Package roots cannot also hold operational logs");
+    }
+
     @Test void eventJournalByteBudgetDefaultsAndRejectsOutOfRangeValues() throws Exception {
         Path pkg=Files.createDirectories(temp.resolve("journal-package")),file=temp.resolve("journal-config.yaml");
         String head="server:\n  dataDir: "+yaml(temp.resolve("journal-data"))+"\n";

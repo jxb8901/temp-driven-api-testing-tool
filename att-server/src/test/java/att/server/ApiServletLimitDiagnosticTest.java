@@ -8,6 +8,10 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,6 +33,54 @@ class ApiServletLimitDiagnosticTest {
         assertTrue(response.path("diagnostics").isMissingNode(),
                 "a state-less generic error must not guess that an archive failed");
         assertFalse(response.toString().contains("/private/"));
+    }
+
+    @Test void validationErrorRetainsBoundedTypedDiagnosticsAndRequestCorrelation() throws Exception {
+        List<Map<String,Object>> diagnostics=new ArrayList<>();
+        for(int index=0;index<40;index++) {
+            Map<String,Object> diagnostic=new LinkedHashMap<>();
+            diagnostic.put("code","ATT-CFG-"+index);diagnostic.put("summary","configuration rejected");
+            diagnostic.put("detail","password=do-not-publish");
+            diagnostic.put("sourceFile","/Users/att/secrets/config.yaml");diagnostic.put("line",index+1);
+            diagnostic.put("typed",Boolean.TRUE);diagnostics.add(diagnostic);
+        }
+        CapturingResponse capture=new CapturingResponse();
+        ApiServlet.error(capture.response(),400,"ATT-SERVER-VALIDATION-FAILED","Configuration validation failed","request-531",diagnostics);
+        JsonNode response=ServerRuntime.JSON.readTree(capture.body());
+        assertEquals("request-531",response.path("requestId").asText());
+        assertTrue(response.path("diagnosticsTruncated").asBoolean());
+        assertEquals(9,response.path("diagnosticsOmitted").asInt());
+        assertEquals(32,response.path("diagnostics").size());
+        JsonNode first=response.path("diagnostics").get(0);
+        assertEquals("ATT-CFG-0",first.path("code").asText());
+        assertTrue(first.path("typed").asBoolean());
+        assertEquals("request-531",first.path("requestId").asText());
+        assertFalse(response.toString().contains("do-not-publish"));
+        assertFalse(response.toString().contains("/Users/att"));
+        assertTrue(response.toString().contains("[REDACTED_SECRET]"));
+    }
+
+    @Test void unsupportedSchemaDiagnosticKeepsActionableLocationAndSuggestion() throws Exception {
+        Map<String,Object> diagnostic=new LinkedHashMap<>();
+        diagnostic.put("code","ATT-PKG-001");diagnostic.put("severity","ERROR");
+        diagnostic.put("summary","Schema version is not registered");
+        diagnostic.put("detail","schemaVersion=att-config/v2.14");
+        diagnostic.put("sourceFile","config/config.yaml");diagnostic.put("line",1);diagnostic.put("sourceColumn",1);
+        diagnostic.put("endLine",1);diagnostic.put("endColumn",27);diagnostic.put("typed",Boolean.TRUE);
+        diagnostic.put("suggestion","Use a schemaVersion registered by this ATT package.");
+        CapturingResponse capture=new CapturingResponse();
+        ApiServlet.error(capture.response(),422,"ATT-CFG-001","Configuration inspection failed","request-531",List.of(diagnostic));
+        JsonNode response=ServerRuntime.JSON.readTree(capture.body());
+        JsonNode item=response.path("diagnostics").get(0);
+        assertEquals(422,capture.status);
+        assertEquals("request-531",response.path("requestId").asText());
+        assertEquals("ATT-PKG-001",item.path("code").asText());
+        assertEquals("Schema version is not registered",item.path("summary").asText());
+        assertEquals("schemaVersion=att-config/v2.14",item.path("detail").asText());
+        assertEquals("config/config.yaml",item.path("sourceFile").asText());
+        assertEquals(1,item.path("line").asInt());assertEquals(1,item.path("sourceColumn").asInt());
+        assertEquals("Use a schemaVersion registered by this ATT package.",item.path("suggestion").asText());
+        assertTrue(item.path("typed").asBoolean());
     }
 
     private static void assertContract(int status,String code,String limitName) throws Exception {

@@ -45,6 +45,36 @@ class FrameworkRunnerTest {
         assertTrue(stderr.contains("MISSING-RUN") || stderr.contains("run"), stderr);
     }
 
+    @Test void cliKeepsUnsupportedSchemaDiagnosticAndWritesItToProtectedOperationalLog() throws Exception {
+        Path config = temp.resolve("config/config.yaml");
+        Files.createDirectories(config.getParent());
+        Files.writeString(config,"schemaVersion: att-config/v2.14\nenvironment: USMF\nenvironments: {USMF: {}}\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path logRoot = temp.resolve("operational-logs");
+        ProcessBuilder builder = new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),
+                "-cp",System.getProperty("java.class.path"),FrameworkRunner.class.getName(),"validate","--config",config.toString());
+        builder.directory(temp.toFile());builder.environment().put("ATT_LOG_ROOT",logRoot.toString());
+        Process process=builder.start();String stdout=read(process.getInputStream());String stderr=read(process.getErrorStream());
+        assertEquals(2,process.waitFor(),stdout+"\n"+stderr);
+        assertTrue(stdout.isEmpty(),"Human CLI diagnostics must not contaminate stdout on config load failure: "+stdout);
+        assertTrue(stderr.contains("ATT-PKG-001"),stderr);
+        assertTrue(stderr.contains("Schema version is not registered"),stderr);
+        assertTrue(stderr.contains("config/config.yaml"),stderr);
+        assertTrue(stderr.contains("schemaVersion=att-config/v2.14"),stderr);
+        assertTrue(stderr.contains("Use a schemaVersion registered by this ATT package."),stderr);
+        Path cliDirectory=logRoot.resolve("cli");
+        try(java.util.stream.Stream<Path> files=Files.list(cliDirectory)) {
+            Path log=files.filter(Files::isRegularFile).findFirst().orElseThrow();
+            String contents=Files.readString(log);
+            assertTrue(contents.contains("operation=\"CLI_DIAGNOSTIC\""),contents);
+            assertTrue(contents.contains("diagnosticCode=\"ATT-PKG-001\""),contents);
+            assertTrue(contents.contains("sourceFile=\"$EXTERNAL/config.yaml\""),contents);
+            assertTrue(contents.contains("schemaVersion=att-config/v2.14"),contents);
+            assertTrue(contents.contains("Use a schemaVersion registered by this ATT package."),contents);
+            assertTrue(contents.contains("version=\"4.2.11\""),contents);
+        }
+    }
+
     private static String read(InputStream stream) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
