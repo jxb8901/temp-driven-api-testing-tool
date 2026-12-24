@@ -45,7 +45,7 @@ class ServerRuntimeInspectionTest {
         ServerRuntime runtime=new ServerRuntime(ServerConfig.load(configFile),libs.toString());
         try {
             ServerRuntime.InspectionValidationException failure=assertThrows(ServerRuntime.InspectionValidationException.class,
-                    ()->runtime.inspectConfiguration("p","effective","USMF",null,"alice"));
+                    ()->runtime.inspectPackageConfiguration("p","effective","USMF","alice"));
             assertEquals("ATT-PKG-001",failure.code);
             assertFalse(failure.diagnostics.isEmpty());
             Map<String,Object> diagnostic=failure.diagnostics.get(0);
@@ -59,8 +59,8 @@ class ServerRuntimeInspectionTest {
 
             Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.13\nenvironment: USMF\nenvironments: {USMF: {}}\n"
                     +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
-            Map<String,Object> valid=runtime.inspectConfiguration("p","effective","USMF",null,"alice");
-            assertEquals("ready",valid.get("state"),valid.toString());
+            Map<String,Object> valid=runtime.inspectPackageConfiguration("p","effective","USMF","alice");
+            assertEquals("USMF",valid.get("environment"),valid.toString());
         } finally {runtime.close();}
     }
 

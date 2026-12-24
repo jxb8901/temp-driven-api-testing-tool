@@ -121,8 +121,8 @@ class ExecutionWorkerSemanticParityTest {
         TerminalCapture coldCancel=executeInterrupted(false,allowed,pkg,runtimeConfig,libs,"HOLD",true,false,"cold-cancel");
         TerminalCapture warmCancel=executeInterrupted(true,allowed,pkg,runtimeConfig,libs,"HOLD",true,false,"warm-cancel");
         assertEquals("CANCELLED",coldCancel.status);
-        assertEquals("CANCELLED",resultStatus(coldCancel),"The cold cancellation result must be CANCELLED");
-        assertEquals("CANCELLED",resultStatus(warmCancel),"The warm cancellation result must be CANCELLED");
+        assertEquals("CANCELLED",coldCancel.resultStatus,"The cold cancellation result event must be CANCELLED");
+        assertEquals("CANCELLED",warmCancel.resultStatus,"The warm cancellation result event must be CANCELLED");
         assertEquals("cold",coldCancel.dispatch);assertEquals("warm",warmCancel.dispatch);
         assertTerminalEquivalent(coldCancel,warmCancel,"Cancellation state, event, diagnostic, archive and history must match");
 
@@ -135,8 +135,8 @@ class ExecutionWorkerSemanticParityTest {
         TerminalCapture coldDebugCancel=executeInterrupted(false,allowed,pkg,runtimeConfig,libs,"HOLD",true,true,"cold-debug-cancel");
         TerminalCapture warmDebugCancel=executeInterrupted(true,allowed,pkg,runtimeConfig,libs,"HOLD",true,true,"warm-debug-cancel");
         assertEquals("CANCELLED",coldDebugCancel.status);
-        assertEquals("CANCELLED",resultStatus(coldDebugCancel),"The cold DEBUG cancellation result must be CANCELLED");
-        assertEquals("CANCELLED",resultStatus(warmDebugCancel),"The warm DEBUG cancellation result must be CANCELLED");
+        assertEquals("CANCELLED",coldDebugCancel.resultStatus,"The cold DEBUG cancellation result event must be CANCELLED");
+        assertEquals("CANCELLED",warmDebugCancel.resultStatus,"The warm DEBUG cancellation result event must be CANCELLED");
         assertEquals("cold",coldDebugCancel.dispatch);assertEquals("warm",warmDebugCancel.dispatch);
         assertTerminalEquivalent(coldDebugCancel,warmDebugCancel,"DEBUG cancellation evidence must match across dispatch paths",true);
 
@@ -174,14 +174,10 @@ class ExecutionWorkerSemanticParityTest {
         assertTerminalEquivalent(cold,warm,message,false);
     }
 
-    private static String resultStatus(TerminalCapture capture) {
-        if(!(capture.resultPayload instanceof Map<?,?> result))return null;
-        Object status=result.get("status");return status==null?null:String.valueOf(status);
-    }
-
     private void assertTerminalEquivalent(TerminalCapture cold,TerminalCapture warm,String message,
                                           boolean allowCancellationArtifactRace) {
         assertEquals(cold.status,warm.status,message+": status");
+        assertEquals(cold.resultStatus,warm.resultStatus,message+": result event status");
         assertEquals(cold.exitCode,warm.exitCode,message+": exit code");
         assertEquals(cold.eventNames,warm.eventNames,message+": event order");
         assertEquals(cold.logMessages,warm.logMessages,message+": logs");
@@ -368,6 +364,10 @@ class ExecutionWorkerSemanticParityTest {
             String dispatch=String.valueOf(performance.get("workerDispatch"));
             List<Map<String,Object>> events=runtime.events(id).after(0);
             List<String> eventNames=events.stream().map(event->String.valueOf(event.get("event"))).toList();
+            String resultStatus=events.stream().filter(event->"result".equals(event.get("event")))
+                    .map(event->event.get("data")).filter(Map.class::isInstance).map(Map.class::cast)
+                    .map(eventPayload->eventPayload.get("status")).filter(String.class::isInstance).map(String.class::cast)
+                    .findFirst().orElse(null);
             List<String> logs=new ArrayList<>();
             for(Map<String,Object> event:events)if("log".equals(event.get("event"))) {
                 Map<?,?> payload=(Map<?,?>)event.get("data");
@@ -387,7 +387,7 @@ class ExecutionWorkerSemanticParityTest {
                     .filter(item->id.equals(item.get("jobId"))).findFirst().orElseThrow();
             return new TerminalCapture(dispatch,String.valueOf(row.get("status")),String.valueOf(row.get("exitCode")),eventNames,logs,
                     stableResult(result.get("result")),stableResult(result.get("diagnostic")),reportEntries,primaryReports,
-                    String.valueOf(history.get("status")));
+                    String.valueOf(history.get("status")),resultStatus);
         }
     }
 
@@ -445,5 +445,5 @@ class ExecutionWorkerSemanticParityTest {
                               String historyStatus) { }
     private record TerminalCapture(String dispatch,String status,String exitCode,List<String> eventNames,List<String> logMessages,
                                    Object resultPayload,Object diagnostic,List<String> reportEntries,List<String> primaryReportPaths,
-                                   String historyStatus) { }
+                                   String historyStatus,String resultStatus) { }
 }
