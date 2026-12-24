@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 public final class DiagnosticSanitizer {
     private static final Pattern URL=Pattern.compile("(?i)\\b[a-z][a-z0-9+.-]*://[^\\s<>\\\"]+");
     private static final Pattern QUOTED_ABSOLUTE_PATH=Pattern.compile("(['\\\"])((?:/[^\\r\\n'\\\"]+)|(?:[A-Za-z]:[\\\\/][^\\r\\n'\\\"]+)|(?:\\\\\\\\[^\\r\\n'\\\"]+))\\1");
-    private static final Pattern ABSOLUTE_PATH_TOKEN=Pattern.compile("(?<![A-Za-z0-9_/:.$<\\\\])(?:[A-Za-z]:[\\\\/]|\\\\\\\\|/)[^\\s'\\\"<>|,;]+");
+    private static final Pattern ABSOLUTE_PATH_TOKEN=Pattern.compile("(?<![A-Za-z0-9_:./\\\\])(?:[A-Za-z]:[\\\\/]|\\\\\\\\|/(?!/))[^\\s\\"'<>]+");
 
     private DiagnosticSanitizer() { }
 
