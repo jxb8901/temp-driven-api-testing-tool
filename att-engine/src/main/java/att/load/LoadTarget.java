@@ -55,7 +55,9 @@ public final class LoadTarget {
     }
     public Map<String, Object> toMap() {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
-        result.put("type", type); result.put("id", id); if ("template".equals(type)) result.put("template", source.name());
+        result.put("type", type);
+        result.put("id", id);
+        if ("template".equals(type)) result.put("template", source.name());
         result.put("source", source.sourceFile().toString());
         return Collections.unmodifiableMap(result);
     }

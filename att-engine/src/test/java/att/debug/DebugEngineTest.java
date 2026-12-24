@@ -56,6 +56,24 @@ class DebugEngineTest {
         assertTrue(new String(Files.readAllBytes(tool.logPath()), StandardCharsets.UTF_8).contains("hello-tool"));
     }
 
+    @Test void rejectsObsoleteFlowReferencesBeforeTheFirstAction() throws Exception {
+        Path project = fixture();
+        FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"),
+                "SIT", 10000, Paths.get("templates"), Collections.<String, ToolConfig>emptyMap(), null, null);
+        Path file = project.resolve("templates/flows/debug/echo/flow.yaml");
+        for (String path : new String[]{"META.TEMPLATE.id?", "CASE.STAGES.verify", "META.TEMPLATE.name"}) {
+            Files.write(file, ("schemaVersion: att-flow/v3.4\nid: debug.echo.v1\nname: Echo\ndescription: test\nactions:\n"
+                    + "  first: {type: log, message: must-not-execute}\n"
+                    + "  last: {type: log, message: '${" + path + "}'}\n").getBytes(StandardCharsets.UTF_8));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new DebugEngine(project, config).validateDiscoverableTarget("flow", "debug.echo.v1"));
+            DebugEngine.Result result = run(project, config, "flow", "debug.echo.v1");
+            assertEquals(ResultStatus.INVALID, result.status());
+            assertEquals(2, result.exitCode());
+            assertFalse(new String(Files.readAllBytes(result.logPath()), StandardCharsets.UTF_8).contains("ACTION first"));
+        }
+    }
+
     @Test void classifiesSensitiveValuesForSafeSchedulePersistenceWithoutMaskingOrdinaryLoadData() {
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.<String, ToolConfig>emptyMap(), null, null);

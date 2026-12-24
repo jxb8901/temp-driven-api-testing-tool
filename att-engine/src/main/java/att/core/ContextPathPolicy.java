@@ -23,6 +23,17 @@ public final class ContextPathPolicy {
         String field = firstSegment(path == null ? "" : path);
         return "STAGE".equals(field) || "STAGES".equals(field);
     }
+    public static boolean requiresStage(String path) {
+        java.util.List<CaseRuntimeContext.Segment> parts = CaseRuntimeContext.parsePath(
+                CaseRuntimeContext.requiredReferencePath(path));
+        if (parts.isEmpty()) return false;
+        String root = parts.get(0).key;
+        String child = parts.size() > 1 ? parts.get(1).key : null;
+        return isUnsupportedStagePath(root)
+                || ("META".equals(root) && "TEMPLATE".equals(child))
+                || (("CASE".equals(root) || "EXEC".equals(root)) && isUnsupportedStagePath(child));
+    }
+
     public static boolean isUnsupportedExecPath(String path) {
         String field = firstSegment(path == null ? "" : path);
         return "TOOL".equals(field) || "DB".equals(field) || "MQ".equals(field) || "OUTPUT".equals(field)

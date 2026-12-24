@@ -46,6 +46,7 @@ public final class PackageValidator {
     private final boolean windows;
     private final Set<String> skippedWindowsShellExecutableChecks = new LinkedHashSet<String>();
     private att.flow.FlowRegistry flows;
+    private boolean stageExpressionsAllowed = true;
 
     public PackageValidator(Path projectRoot, FrameworkConfig global) {
         this(projectRoot, global, att.config.RuntimeConfigPath.infer(projectRoot, global), java.io.File.separatorChar == '\\');
@@ -107,13 +108,19 @@ public final class PackageValidator {
         if (template instanceof att.flow.FlowDefinition)
             flows.validateRoot((att.flow.FlowDefinition) template);
         if (!(template instanceof StageTemplate)) {
-            att.template.UnifiedTemplateEngine parser = new att.template.UnifiedTemplateEngine(null);
+            att.template.UnifiedTemplateEngine parser = expressionEngine;
             validateTargetReferences(debugVariables, parser);
             validateTargetReferences(testCase.caseData(), parser);
             validateTargetReferences(stage.values(), parser);
         }
-        validateTemplate(template, global);
-        validateReferencedToolsClosure(template, global, new LinkedHashSet<String>());
+        boolean previous = stageExpressionsAllowed;
+        stageExpressionsAllowed = template instanceof StageTemplate;
+        try {
+            validateTemplate(template, global);
+            validateReferencedToolsClosure(template, global, new LinkedHashSet<String>());
+        } finally {
+            stageExpressionsAllowed = previous;
+        }
         validateTemplateValues(template, testCase, stage, global, debugInput, new LinkedHashSet<String>(), executionMode, legacyInputs, debugVariables);
     }
 
@@ -122,10 +129,9 @@ public final class PackageValidator {
             for (Object child : ((Map<?, ?>) value).values()) validateTargetReferences(child, parser);
         } else if (value instanceof Iterable) {
             for (Object child : (Iterable<?>) value) validateTargetReferences(child, parser);
-        } else if (value instanceof String) {
+        } else if (value instanceof String && ((String) value).contains("${")) {
             for (String path : parser.parseContextPaths((String) value)) {
-                String reference = att.core.CaseRuntimeContext.requiredReferencePath(path);
-                if (reference.matches("(META[.]TEMPLATE|CASE[.]STAGES?|STAGES?)([.\\[].*)?"))
+                if (att.core.ContextPathPolicy.requiresStage(path))
                     throw incompatibleContextPath(path, DiagnosticCodes.CONTEXT_CROSS_SCOPE,
                             "Stage and META.TEMPLATE references are unsupported for Flow and Tool targets.",
                             "Use META.TARGET.type or META.TARGET.id for the selected target.");
@@ -1799,6 +1805,7 @@ public final class PackageValidator {
                         sourceFile = payload;
                         sourceField = "actions." + action.id() + ".payload";
                         String content = att.template.PayloadCache.readUtf8(payload);
+                        if (!context.hasActiveStage()) validateTargetReferences(content, engine);
                         validateContextStructure(content, engine, context, testCase, completedActions, action.id());
                         String partial = engine.renderValidationValues(content, context);
                         validateCallArgumentsIn(content, context, engine);
@@ -2106,6 +2113,7 @@ public final class PackageValidator {
         try {
             for (String path : fileExpressions.extractReferences(text)) {
                 att.template.FileExpressionResolver.CompiledFilePlan plan = fileExpressions.compile(path, sourceDirectory);
+                if (!stageExpressionsAllowed) validateTargetReferences(plan.source(), expressionEngine);
                 for (ToolCallParser.ParsedCall call : expressionEngine.parseCalls(plan.source())) validateCall(call, config);
             }
         } catch (Exception error) {
