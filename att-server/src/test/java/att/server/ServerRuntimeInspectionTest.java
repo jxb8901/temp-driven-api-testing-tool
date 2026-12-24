@@ -51,7 +51,7 @@ class ServerRuntimeInspectionTest {
             Map<String,Object> diagnostic=failure.diagnostics.get(0);
             assertEquals("ATT-PKG-001",diagnostic.get("code"));
             assertTrue(String.valueOf(diagnostic.get("detail")).contains("att-config/v2.14"),diagnostic.toString());
-            assertEquals("config/config.yaml",diagnostic.get("file"));
+            assertEquals("$EXTERNAL/config.yaml",diagnostic.get("file"));
             assertEquals(1,diagnostic.get("line"));
             assertEquals(1,diagnostic.get("sourceColumn"));
             assertTrue(String.valueOf(diagnostic.get("suggestion")).contains("registered"));
