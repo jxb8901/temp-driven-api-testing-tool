@@ -59,15 +59,20 @@ public final class OperationalLog {
     private static final int QUEUE_CAPACITY = 256;
     private static final long CLOSE_JOIN_MILLIS = 3000L;
     private static final long CLOSE_INTERRUPT_JOIN_MILLIS = 500L;
-    // Housekeeping bounds (P2): a sweep lists only the known namespace
-    // directories, is hard-capped, runs at most once per interval (or under
-    // quota pressure / a byte threshold) and examines candidates in slices.
+    // Reconciliation bounds: a sweep lists only the known namespace
+    // directories and is hard-capped. Ordinary records never scan; a sweep
+    // runs only when the coordinated quota ledger is unknown, periodically,
+    // after a byte threshold, or under quota pressure with insufficient cached
+    // evictable candidates, and attempts are throttled by a persisted
+    // timestamp so short-lived sinks do not rescan per record.
     private static final long HOUSEKEEPING_INTERVAL_MILLIS = 60000L;
-    private static final long HOUSEKEEPING_SLICE_INTERVAL_MILLIS = 250L;
-    private static final long HOUSEKEEPING_RETRY_MILLIS = 250L;
-    private static final int HOUSEKEEPING_SLICE_ENTRIES = 512;
+    private static final long HOUSEKEEPING_MIN_RESCAN_MILLIS = 1000L;
+    private static final long QUOTA_LOCK_WAIT_MILLIS = 1500L;
+    private static final long STALE_TEMP_MILLIS = 60000L;
     private static final int MAX_INVENTORY_ENTRIES = 20000;
     private static final int MAX_WORKER_ROLE_DIRECTORIES = 256;
+    private static final int MAX_CACHED_EVICTABLE = 4096;
+    private static final int MAX_PERSISTED_EVICTABLE = 512;
     // ATT-owned namespace markers (P1). Package-private names/magics so tests in
     // this package can set up an owned root; not public API.
     static final String OWNER_MARKER_NAME = ".att-operational-owner";
@@ -75,6 +80,8 @@ public final class OperationalLog {
     static final String QUOTA_LOCK_NAME = ".att-operational-quota.lock";
     static final String QUOTA_LOCK_MAGIC = "att-operational-quota-lock/v1";
     static final String LEGACY_QUOTA_LOCK_NAME = ".operational-quota.lock";
+    static final String EVICTABLE_NAME = ".att-operational-quota.evictable";
+    static final String EVICTABLE_MAGIC = "att-operational-quota-evictable/v1";
     static final String ACTIVE_MAGIC = "att-operational-log-active/v1";
     private static final String[] SYSTEM_ROOTS = {
             "/etc", "/usr", "/var", "/var/log", "/bin", "/sbin", "/home", "/Users", "/root",
@@ -87,9 +94,11 @@ public final class OperationalLog {
             + " component=\"(cli|server|worker)\" operation=(?:\"[^\"]+\"|[A-Za-z0-9_.-]+)"
             + " instanceId=\"([^\"]+)\"(?: .*)?$");
     private static final ThreadLocal<Map<String, String>> CONTEXT = new ThreadLocal<Map<String, String>>();
-    // Serialises only housekeeping slices and rotation per root within this JVM;
-    // ordinary appends never take it.
-    private static final Map<String, Object> ROOT_LOCKS = Collections.synchronizedMap(new LinkedHashMap<String, Object>());
+    // Per-root admission state within this JVM: serialises quota admission and
+    // append per root and shares the evictable-candidate cache across
+    // short-lived sinks. Cross-process coordination is the quota file lock.
+    private static final Map<String, FileOutput.RootState> ROOT_STATES =
+            Collections.synchronizedMap(new LinkedHashMap<String, FileOutput.RootState>());
 
     private OperationalLog() { }
 
@@ -178,7 +187,11 @@ public final class OperationalLog {
      * {@code workers/<role>/<instanceId>.log}) under a dedicated log root; see
      * the FileOutput documentation for the ownership rules. Unsafe roots,
      * shared directories and foreign files fail closed with an IOException and
-     * are left untouched, so callers can fall back to stderr.
+     * are left untouched, so callers can fall back to stderr. Opening claims
+     * the stream's active marker only; the log file is created lazily on the
+     * first record admitted under the coordinated aggregate quota, and a
+     * record that cannot be admitted (quota full, quota unknown, or quota
+     * lock foreign/contended) is dropped and counted, never written.
      */
     public static Sink openFile(String component, String instanceId, Path root, Path relativeFile, Settings settings,
                                 String role,String productVersion,String gitCommit) throws IOException {
@@ -456,7 +469,7 @@ public final class OperationalLog {
         /** Dropped records not yet reported by a successfully written record. */
         public long pendingDroppedRecords() { return droppedPending.get(); }
 
-        // Test visibility into P2 housekeeping frequency; not public API.
+        // Test visibility into reconciliation-sweep frequency; not public API.
         long housekeepingSlicesForTest() {
             return output instanceof FileOutput ? ((FileOutput) output).housekeepingSlices() : 0L;
         }
@@ -596,17 +609,49 @@ public final class OperationalLog {
      * {@code workers/<role>/<instance>.log} (plus {@code .log.<n>} rotations).
      * Retention and quota only ever delete files inside that namespace whose first
      * record positively identifies them as ATT records for the component and
-     * instance named by the path. Foreign files are never deleted, moved, appended
-     * to or chmodded, wherever they sit under the root. Directories and files that
-     * already exist are never chmodded; only entries ATT creates get private
-     * permissions. Symlinked roots, namespace directories, log files and markers
-     * are rejected or skipped, never followed.
+     * instance named by the path (plus stale owned empty files, proved by a stale
+     * ATT active marker naming the stream). Foreign files are never deleted,
+     * moved, appended to or chmodded, wherever they sit under the root.
+     * Directories and files that already exist are never chmodded; only entries
+     * ATT creates get private permissions. Symlinked roots, namespace
+     * directories, log files and markers are rejected or skipped, never followed.
      *
-     * <p>Per-record work is O(1): append through an already-open channel against a
-     * tracked file size and a tracked aggregate estimate. The recursive inventory
-     * is gone; housekeeping lists only the known namespace directories, at most
-     * once per interval (or under quota pressure / after a byte threshold), and
-     * examines candidates in bounded slices across writes.
+     * <p>Aggregate quota is a cross-process coordinated budget, not an estimate.
+     * The quota-lock file carries a checksummed ledger of total owned log bytes.
+     * Every record is admitted, reserved in the ledger and appended while holding
+     * both the in-JVM per-root lock and the cross-process quota file lock, so
+     * concurrent and short-lived sinks in any process serialise against the same
+     * total and the total can never be pushed over {@code maxTotalBytes} by
+     * cooperating writers. The reservation is persisted before the append, so a
+     * crash can only over-count (conservative), never under-count. If the ledger
+     * is absent, truncated or corrupt, if a reconciliation sweep cannot complete,
+     * or if the quota lock is foreign or contended past a bounded wait, the
+     * record is dropped and counted by the queue handler instead of being
+     * written against an unknown total.
+     *
+     * <p>Ordinary records are O(1): one lock acquisition, one ledger read/write
+     * and one append, with no directory scan. A namespace reconciliation sweep
+     * (retention, stale-empty reclaim, evictable-candidate refresh, ledger
+     * rebuild) runs only when the ledger is unknown, periodically, after a byte
+     * threshold, or under quota pressure when cached evictable candidates are
+     * insufficient; attempts are throttled by a persisted timestamp so repeated
+     * short-lived sinks and quota-full records do not rescan per record. The
+     * evictable candidate cache is shared per root within the JVM and
+     * persisted (bounded, magic-checked, revalidated before deletion) under
+     * the quota lock, so a short-lived sink or process can evict candidates
+     * found by an earlier sweep without rescanning. A sweep that cannot complete (inventory cap or listing error)
+     * still deletes expired logs and, when the examined subset alone proves the
+     * quota is exceeded, evicts oldest inactive logs, but it never establishes a
+     * total: admission stays dropped until a complete sweep or a previously
+     * coordinated ledger makes the total known.
+     *
+     * <p>The log file itself is created lazily on the first record actually
+     * admitted under quota. Opening a sink claims only the active marker (the
+     * durable ownership record for the stream); a sink whose records are all
+     * level-filtered or quota-dropped creates no log file at all, and closing a
+     * sink whose file is still empty removes that empty file. An empty or partial file left
+     * by a crash is reclaimable because its stale active marker proves ATT
+     * ownership; an empty file with no such proof is foreign and left untouched.
      */
     private static final class FileOutput implements Output {
         private final Path root;
@@ -614,29 +659,54 @@ public final class OperationalLog {
         private final String component;
         private final Path activeMarker;
         private final Settings settings;
-        private final Object rootLock;
+        private final RootState rootState;
         private FileChannel activeChannel;
         private FileLock activeLock;
         private FileChannel appendChannel;
         private long currentFileBytes;
         private boolean closed;
-        private boolean warnedHousekeeping;
         private boolean warnedRotation;
-
-        // Housekeeping state. estimatedOwnedBytes is -1 until the first complete
-        // sweep; between sweeps it is maintained incrementally from this sink's own
-        // writes, rotations and deletions, so quota pressure is detected without
-        // rescanning. Other processes' writes are picked up at the next sweep.
-        private long estimatedOwnedBytes = -1L;
-        private long bytesSinceHousekeeping;
-        private long nextHousekeepingAtMillis;
         private long housekeepingSlices;
-        private final ArrayDeque<Path> pendingCandidates = new ArrayDeque<Path>();
-        private final List<Candidate> evictable = new ArrayList<Candidate>();
-        private long sweepTotalBytes;
-        private boolean sweepTruncated;
-        private boolean sweepInProgress;
-        private int sweepScannedEntries;
+        // True when the file at {@code file} is an empty file this stream owns:
+        // either created by this sink, or pre-existing empty proved owned by a
+        // reclaimed stale active marker. Only such an empty file may be appended
+        // to without a first record, or removed on close.
+        private boolean ownedEmptyFile;
+        private boolean createdFile;
+        private Object ownedFileKey;
+
+        /** Per-root state shared by every sink in this JVM for one log root. */
+        private static final class RootState {
+            // Oldest-first evictable candidates from the last reconciliation
+            // sweep, shared across short-lived sinks. Guarded by synchronizing
+            // on the RootState itself, which also serialises admission+append
+            // for the root within this JVM. Candidates are revalidated
+            // (unchanged, inactive, still identified) before any deletion.
+            final List<Candidate> evictable = new ArrayList<Candidate>();
+            long cachedEvictableBytes;
+            boolean cacheDirty;
+        }
+
+        private static final class Candidate {
+            final Path path;
+            final long size;
+            final long mtimeMillis;
+            final Object fileKey;
+            Candidate(Path path, long size, long mtimeMillis, Object fileKey) {
+                this.path = path; this.size = size; this.mtimeMillis = mtimeMillis; this.fileKey = fileKey;
+            }
+        }
+
+        private static final class ScanResult {
+            final boolean complete;
+            final long totalBytes;
+            final long deletedBytes;
+            final List<Candidate> evictable;
+            ScanResult(boolean complete, long totalBytes, long deletedBytes, List<Candidate> evictable) {
+                this.complete = complete; this.totalBytes = totalBytes;
+                this.deletedBytes = deletedBytes; this.evictable = evictable;
+            }
+        }
 
         FileOutput(String component, Path rawRoot, Path relativeFile, Settings settings) throws IOException {
             this.settings = settings;
@@ -644,30 +714,47 @@ public final class OperationalLog {
             Path relative = validateRelativeFile(component, relativeFile);
             this.root = validateRoot(rawRoot);
             this.file = root.resolve(relative).normalize();
+            String lockKey = root.toString();
+            synchronized (ROOT_STATES) {
+                RootState existing = ROOT_STATES.get(lockKey);
+                if (existing == null) { existing = new RootState(); ROOT_STATES.put(lockKey, existing); }
+                this.rootState = existing;
+            }
             ensureDedicatedRoot(root);
             ensureNamespaceDirectories(root, relative.getParent());
-            if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
-                if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
-                    throw new IOException("Operational log files must be regular non-symlink files");
-                if (!isPositivelyIdentified(root, file))
-                    throw new IOException("Operational log file already exists and is not an ATT log for this instance; refusing to append to it");
-            }
             this.activeMarker = file.resolveSibling(file.getFileName().toString() + ".active");
-            acquireActiveMarker();
+            boolean reclaimedStaleMarker = acquireActiveMarker();
             try {
-                this.appendChannel = openAppendChannel();
-                this.currentFileBytes = Files.size(file);
+                // Lazy creation: opening claims the active marker only. An
+                // existing file is validated but neither created nor opened
+                // here, so zero-record sinks leave no log file behind.
+                if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+                    if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("Operational log files must be regular non-symlink files");
+                    if (isPositivelyIdentified(root, file)) {
+                        this.currentFileBytes = Files.size(file);
+                        this.ownedFileKey = fileKey(file);
+                    } else if (Files.size(file) == 0L && reclaimedStaleMarker) {
+                        // Empty file proved owned by the stale marker just
+                        // reclaimed; it may be appended to or removed on close.
+                        this.ownedEmptyFile = true;
+                        this.currentFileBytes = 0L;
+                        this.ownedFileKey = fileKey(file);
+                    } else if (reclaimedStaleMarker) {
+                        // Non-empty but unidentified, with a reclaimed stale
+                        // marker proving ownership: a partial first record
+                        // left by a crash. Remove it and start lazily rather
+                        // than refusing the stream forever.
+                        Files.delete(file);
+                        this.currentFileBytes = 0L;
+                    } else {
+                        throw new IOException("Operational log file already exists and is not an ATT log for this instance; refusing to append to it");
+                    }
+                }
             } catch (IOException failure) {
-                releaseActiveMarker();
+                releaseActiveMarker(true);
                 throw failure;
             }
-            String lockKey = root.toString();
-            synchronized (ROOT_LOCKS) {
-                Object existing = ROOT_LOCKS.get(lockKey);
-                if (existing == null) { existing = new Object(); ROOT_LOCKS.put(lockKey, existing); }
-                this.rootLock = existing;
-            }
-            this.nextHousekeepingAtMillis = 0L; // first write runs the first slice
         }
 
         long housekeepingSlices() { return housekeepingSlices; }
@@ -681,45 +768,177 @@ public final class OperationalLog {
                 bytes = (shortened + "\n").getBytes(StandardCharsets.UTF_8);
                 if (bytes.length > settings.maxFileBytes) throw new IOException("Operational log record exceeds file limit");
             }
-            housekeepingIfDue(bytes.length);
-            if (currentFileBytes + bytes.length > settings.maxFileBytes) rotate();
-            // Rotation may have turned the active file into an evictable rotation;
-            // give housekeeping one quota-pressure pass before declaring the
-            // quota full, and refresh a stale estimate at the same time.
-            if (estimatedOwnedBytes >= 0L && estimatedOwnedBytes + bytes.length > settings.maxTotalBytes)
-                housekeepingIfDue(bytes.length);
-            if (estimatedOwnedBytes >= 0L && estimatedOwnedBytes + bytes.length > settings.maxTotalBytes)
+            synchronized (rootState) {
+                QuotaLock lock = QuotaLock.acquire(root);
+                QuotaState state = null;
+                try {
+                    state = lock.readState();
+                    writeLocked(bytes, state, lock);
+                } finally {
+                    if (state != null && state.dirty) {
+                        try { lock.persist(state); } catch (IOException ignored) { }
+                    }
+                    if (rootState.cacheDirty) {
+                        rootState.cacheDirty = false;
+                        persistEvictableLocked();
+                    }
+                    lock.close();
+                }
+            }
+        }
+
+        /** Admission, reservation and append; quota lock and root lock held. */
+        private void writeLocked(byte[] bytes, QuotaState state, QuotaLock lock) throws IOException {
+            prepareExistingFileLocked();
+            if (currentFileBytes > 0L && currentFileBytes + bytes.length > settings.maxFileBytes)
+                rotateLocked(state);
+            long now = System.currentTimeMillis();
+            if (state.known && state.totalBytes + bytes.length > settings.maxTotalBytes
+                    && rootState.evictable.isEmpty())
+                loadPersistedEvictableLocked();
+            boolean scanned = false;
+            if (scanDue(state, bytes.length, now)) {
+                reconcileLocked(bytes.length, state, now);
+                scanned = true;
+            }
+            if (!state.known)
+                throw new IOException("Operational log aggregate quota is unknown; record dropped");
+            if (state.totalBytes + bytes.length > settings.maxTotalBytes) {
+                evictCachedLocked(state, bytes.length);
+                if (state.totalBytes + bytes.length > settings.maxTotalBytes && !scanned
+                        && now - state.lastAttemptMillis >= HOUSEKEEPING_MIN_RESCAN_MILLIS) {
+                    reconcileLocked(bytes.length, state, now);
+                    if (state.known && state.totalBytes + bytes.length > settings.maxTotalBytes)
+                        evictCachedLocked(state, bytes.length);
+                }
+            }
+            if (!state.known)
+                throw new IOException("Operational log aggregate quota is unknown; record dropped");
+            if (state.totalBytes + bytes.length > settings.maxTotalBytes)
                 throw new IOException("Operational log aggregate quota is full");
-            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+            // Reserve in the persisted ledger before appending (and before
+            // creating the file), so a crash or a failed append can only
+            // over-count, and a dropped record creates no empty file.
+            state.totalBytes += bytes.length;
+            state.bytesSinceReconcile += bytes.length;
+            state.dirty = true;
             try {
-                while (buffer.hasRemaining()) appendChannel.write(buffer);
+                lock.persist(state);
+            } catch (IOException persistFailure) {
+                // Nothing was appended; do not let the finally-block retry
+                // persist a reservation for a record that will not be written.
+                // A partially written ledger is detected by checksum and
+                // rebuilt by the next sweep.
+                state.dirty = false;
+                throw persistFailure;
+            }
+            long written = 0L;
+            try {
+                ensureAppendChannelLocked(bytes.length);
+                ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                while (buffer.hasRemaining()) written += appendChannel.write(buffer);
             } catch (IOException failure) {
-                // Resync the tracked size best-effort after a partial write.
-                try { currentFileBytes = Files.size(file); } catch (IOException ignored) { }
+                long refund = bytes.length - written;
+                if (refund > 0L) {
+                    state.totalBytes = Math.max(0L, state.totalBytes - refund);
+                    state.bytesSinceReconcile = Math.max(0L, state.bytesSinceReconcile - refund);
+                    state.dirty = true;
+                }
+                resyncAfterFailedAppend(written);
                 throw failure;
             }
             currentFileBytes += bytes.length;
-            bytesSinceHousekeeping += bytes.length;
-            if (estimatedOwnedBytes >= 0L) estimatedOwnedBytes += bytes.length;
         }
 
-        private FileChannel openAppendChannel() throws IOException {
-            if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) createPrivateFile(file);
-            return FileChannel.open(file, StandardOpenOption.WRITE, StandardOpenOption.APPEND,
-                    LinkOption.NOFOLLOW_LINKS);
+        private boolean scanDue(QuotaState state, int incomingBytes, long now) {
+            if (state.lastAttemptMillis > now + HOUSEKEEPING_INTERVAL_MILLIS) return true;
+            if (!state.known)
+                return state.lastAttemptMillis == 0L
+                        || now - state.lastAttemptMillis >= HOUSEKEEPING_MIN_RESCAN_MILLIS;
+            if (now - state.lastAttemptMillis >= HOUSEKEEPING_INTERVAL_MILLIS) return true;
+            if (state.bytesSinceReconcile >= housekeepingByteThreshold()
+                    && now - state.lastAttemptMillis >= HOUSEKEEPING_MIN_RESCAN_MILLIS) return true;
+            long needed = state.totalBytes + incomingBytes - settings.maxTotalBytes;
+            return needed > 0L && rootState.cachedEvictableBytes < needed
+                    && now - state.lastAttemptMillis >= HOUSEKEEPING_MIN_RESCAN_MILLIS;
         }
 
-        // ---- rotation (own file only; infrequent, may take the root locks) ----
+        private long housekeepingByteThreshold() {
+            return Math.min(4L * 1024L * 1024L, Math.max(64L * 1024L, settings.maxTotalBytes / 8L));
+        }
 
-        private void rotate() throws IOException {
-            synchronized (rootLock) {
-                QuotaLock lock = QuotaLock.tryAcquire(root);
-                try { rotateLocked(); }
-                finally { if (lock != null) lock.close(); }
+        /**
+         * Open the append channel for a pre-existing file, validating it first.
+         * A missing file stays missing until a record is admitted.
+         */
+        private void prepareExistingFileLocked() throws IOException {
+            if (appendChannel != null) return;
+            if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+                currentFileBytes = 0L;
+                ownedEmptyFile = false;
+                createdFile = false;
+                ownedFileKey = null;
+                return;
             }
+            if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("Operational log files must be regular non-symlink files");
+            if (isPositivelyIdentified(root, file)) {
+                currentFileBytes = Files.size(file);
+                ownedFileKey = fileKey(file);
+            } else if (Files.size(file) == 0L && (ownedEmptyFile || createdFile)) {
+                currentFileBytes = 0L;
+            } else {
+                throw new IOException("Operational log file is not an ATT log for this instance; refusing to append to it");
+            }
+            appendChannel = FileChannel.open(file, StandardOpenOption.WRITE,
+                    StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
         }
 
-        private void rotateLocked() throws IOException {
+        /** Create the log file on first admitted record, then open it for append. */
+        private void ensureAppendChannelLocked(int incomingBytes) throws IOException {
+            if (appendChannel != null) return;
+            if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+                createPrivateFile(file);
+                createdFile = true;
+                ownedEmptyFile = true;
+                ownedFileKey = fileKey(file);
+                currentFileBytes = 0L;
+            } else {
+                // Appeared after prepareExistingFileLocked (foreign or legacy
+                // writer): only an identified or proved-owned empty file may
+                // be appended to, and only if the record still fits.
+                prepareExistingFileLocked();
+                if (currentFileBytes > 0L
+                        && currentFileBytes + incomingBytes > settings.maxFileBytes)
+                    throw new IOException("Operational log file exceeds the file limit; record dropped");
+                return;
+            }
+            appendChannel = FileChannel.open(file, StandardOpenOption.WRITE,
+                    StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
+        }
+
+        private void resyncAfterFailedAppend(long written) {
+            try {
+                if (appendChannel != null && written == 0L && createdFile
+                        && Files.exists(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) == 0L) {
+                    // A dropped first record must not leave an empty stream.
+                    try { appendChannel.close(); } catch (IOException ignored) { }
+                    appendChannel = null;
+                    if (Files.deleteIfExists(file)) {
+                        createdFile = false;
+                        ownedEmptyFile = false;
+                        ownedFileKey = null;
+                    }
+                    currentFileBytes = 0L;
+                    return;
+                }
+                currentFileBytes = Files.exists(file, LinkOption.NOFOLLOW_LINKS) ? Files.size(file) : 0L;
+            } catch (IOException ignored) { }
+        }
+
+        // ---- rotation (own file only; quota lock already held) ----
+
+        private void rotateLocked(QuotaState state) throws IOException {
             // Refuse to move or delete any chain entry that is not positively an
             // ATT log for this instance; a foreign file at a rotation path blocks
             // rotation (records drop, counted) instead of being destroyed.
@@ -736,14 +955,18 @@ public final class OperationalLog {
                 warnRotationOnce();
                 throw new IOException("Operational log file is no longer identifiable as an ATT log; refusing to rotate it");
             }
-            appendChannel.close();
+            invalidateCachedChainLocked();
+            if (appendChannel != null) {
+                appendChannel.close();
+                appendChannel = null;
+            }
             try {
                 if (settings.fileCount == 1) {
-                    deleteOwned(file, currentFileBytes);
+                    deleteOwnedLocked(file, currentFileBytes, state);
                 } else {
                     Path oldest = rotated(settings.fileCount - 1);
                     if (Files.exists(oldest, LinkOption.NOFOLLOW_LINKS))
-                        deleteOwned(oldest, Files.size(oldest));
+                        deleteOwnedLocked(oldest, Files.size(oldest), state);
                     for (int index = settings.fileCount - 2; index >= 1; index--) {
                         Path from = rotated(index);
                         if (Files.exists(from, LinkOption.NOFOLLOW_LINKS)) move(from, rotated(index + 1));
@@ -751,79 +974,269 @@ public final class OperationalLog {
                     if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) move(file, rotated(1));
                 }
             } finally {
-                appendChannel = openAppendChannel();
-                currentFileBytes = Files.exists(file, LinkOption.NOFOLLOW_LINKS) ? Files.size(file) : 0L;
+                // Lazy reopen: rotation creates no new empty active file.
+                createdFile = false;
+                ownedEmptyFile = false;
+                ownedFileKey = null;
+                try {
+                    if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)
+                            && isPositivelyIdentified(root, file)) {
+                        currentFileBytes = Files.size(file);
+                        ownedFileKey = fileKey(file);
+                    } else {
+                        currentFileBytes = 0L;
+                    }
+                } catch (IOException ignored) {
+                    currentFileBytes = 0L;
+                }
             }
         }
 
-        private void deleteOwned(Path candidate, long size) throws IOException {
-            if (Files.deleteIfExists(candidate) && estimatedOwnedBytes >= 0L)
-                estimatedOwnedBytes = Math.max(0L, estimatedOwnedBytes - size);
+        private void deleteOwnedLocked(Path candidate, long size, QuotaState state) throws IOException {
+            if (Files.deleteIfExists(candidate) && state.known) {
+                state.totalBytes = Math.max(0L, state.totalBytes - size);
+                state.dirty = true;
+            }
         }
 
         private Path rotated(int index) { return file.resolveSibling(file.getFileName().toString() + "." + index); }
 
         private static void move(Path from, Path to) throws IOException {
-            // No REPLACE_EXISTING: the target was verified absent or deleted above,
-            // and a file appearing in between must not be overwritten.
-            try { Files.move(from, to, StandardCopyOption.ATOMIC_MOVE); }
-            catch (java.nio.file.AtomicMoveNotSupportedException unsupported) { Files.move(from, to); }
+            // Create-new move within one directory: hard-link then unlink, so a
+            // file appearing at the target in between is never overwritten.
+            // (Files.move with ATOMIC_MOVE replaces an existing target on
+            // POSIX despite the absence of REPLACE_EXISTING.)
+            try {
+                Files.createLink(to, from);
+            } catch (UnsupportedOperationException | java.nio.file.FileSystemException linkUnsupported) {
+                if (Files.exists(to, LinkOption.NOFOLLOW_LINKS))
+                    throw new java.nio.file.FileAlreadyExistsException(to.toString());
+                Files.move(from, to);
+                return;
+            }
+            Files.delete(from);
         }
 
-        // ---- housekeeping: periodic, sliced, namespace-only ----
-
-        private void housekeepingIfDue(int incomingBytes) {
-            long now = System.currentTimeMillis();
-            boolean quotaPressure = estimatedOwnedBytes >= 0L
-                    && estimatedOwnedBytes + incomingBytes > settings.maxTotalBytes;
-            boolean byteThreshold = bytesSinceHousekeeping >= housekeepingByteThreshold();
-            if (!quotaPressure && !byteThreshold && now < nextHousekeepingAtMillis) return;
-            synchronized (rootLock) {
-                QuotaLock lock = QuotaLock.tryAcquire(root);
-                if (lock == null) {
-                    // Another process is housekeeping this root; defer instead of
-                    // blocking the writer thread on a file lock. Quota pressure is
-                    // still enforced against the tracked estimate in write().
-                    nextHousekeepingAtMillis = now + HOUSEKEEPING_RETRY_MILLIS;
-                    return;
-                }
-                try {
-                    housekeepingSlices++;
-                    bytesSinceHousekeeping = 0L;
-                    if (!sweepInProgress) startSweep();
-                    // Under proven quota pressure, finish the (hard-capped) sweep in
-                    // this write so eviction can make room; otherwise one slice.
-                    int budget = quotaPressure ? MAX_INVENTORY_ENTRIES : HOUSEKEEPING_SLICE_ENTRIES;
-                    examineCandidates(budget);
-                    if (pendingCandidates.isEmpty()) finishSweep(incomingBytes);
-                    else nextHousekeepingAtMillis = now + HOUSEKEEPING_SLICE_INTERVAL_MILLIS;
-                } catch (IOException | RuntimeException failure) {
-                    // Housekeeping failure must not take logging down with it; the
-                    // next interval retries. Quota is still enforced from the
-                    // tracked estimate when one exists.
-                    sweepInProgress = false;
-                    pendingCandidates.clear();
-                    evictable.clear();
-                    nextHousekeepingAtMillis = now + HOUSEKEEPING_INTERVAL_MILLIS;
-                    warnHousekeepingOnce();
-                } finally {
-                    lock.close();
+        private void invalidateCachedChainLocked() {
+            String stem = stemOf(file.getFileName().toString());
+            java.util.Iterator<Candidate> iterator = rootState.evictable.iterator();
+            while (iterator.hasNext()) {
+                Candidate candidate = iterator.next();
+                Path parent = candidate.path.getParent();
+                if (parent != null && parent.equals(file.getParent())
+                        && candidate.path.getFileName().toString().startsWith(stem + ".log")) {
+                    iterator.remove();
+                    rootState.cacheDirty = true;
+                    rootState.cachedEvictableBytes =
+                            Math.max(0L, rootState.cachedEvictableBytes - candidate.size);
                 }
             }
         }
 
-        private long housekeepingByteThreshold() {
-            return Math.min(4L * 1024L * 1024L, Math.max(64L * 1024L, settings.maxTotalBytes / 8L));
+        // ---- reconciliation sweep: namespace-only, throttled, quota lock held ----
+
+        private void reconcileLocked(int incomingBytes, QuotaState state, long now) {
+            housekeepingSlices++;
+            state.lastAttemptMillis = now;
+            state.dirty = true;
+            ScanResult result = scanNamespaceLocked();
+            replaceCachedEvictableLocked(result.evictable);
+            long effectiveTotal;
+            if (result.complete) {
+                state.known = true;
+                state.totalBytes = result.totalBytes;
+                state.lastReconcileMillis = now;
+                state.bytesSinceReconcile = 0L;
+                effectiveTotal = result.totalBytes;
+            } else if (state.known) {
+                // A truncated retention sweep does not invalidate a total that
+                // was established by a complete sweep and maintained by
+                // coordinated reservations; only its deletions are applied.
+                state.totalBytes = Math.max(0L, state.totalBytes - result.deletedBytes);
+                effectiveTotal = state.totalBytes;
+            } else {
+                // Examined subset only: it can prove the quota is exceeded and
+                // justify eviction, but it can never prove room for admission.
+                effectiveTotal = result.totalBytes;
+            }
+            if (effectiveTotal + incomingBytes > settings.maxTotalBytes) {
+                long reduced = evictCachedLocked(effectiveTotal, incomingBytes);
+                if (result.complete || state.known) state.totalBytes = reduced;
+            }
+            state.dirty = true;
+        }
+
+        private void replaceCachedEvictableLocked(List<Candidate> candidates) {
+            Collections.sort(candidates, new Comparator<Candidate>() {
+                @Override public int compare(Candidate left, Candidate right) {
+                    int byAge = Long.compare(left.mtimeMillis, right.mtimeMillis);
+                    return byAge != 0 ? byAge : left.path.toString().compareTo(right.path.toString());
+                }
+            });
+            rootState.evictable.clear();
+            rootState.cachedEvictableBytes = 0L;
+            rootState.cacheDirty = true;
+            for (Candidate candidate : candidates) {
+                if (rootState.evictable.size() >= MAX_CACHED_EVICTABLE) break;
+                rootState.evictable.add(candidate);
+                rootState.cachedEvictableBytes += candidate.size;
+            }
+        }
+
+        private void evictCachedLocked(QuotaState state, int incomingBytes) {
+            long reduced = evictCachedLocked(state.totalBytes, incomingBytes);
+            if (reduced != state.totalBytes) {
+                state.totalBytes = reduced;
+                state.dirty = true;
+            }
+        }
+
+        /**
+         * Evict oldest cached candidates until {@code total} has room for the
+         * incoming record. Every candidate is consumed from the cache whether
+         * it is evicted, active, changed or vanished, so quota-full records do
+         * not repeatedly recheck the same active files; a later sweep refreshes
+         * the cache. Foreign files were never cached, so they can neither
+         * trigger nor satisfy quota eviction.
+         */
+        private long evictCachedLocked(long total, int incomingBytes) {
+            java.util.Iterator<Candidate> iterator = rootState.evictable.iterator();
+            int checked = 0;
+            while (iterator.hasNext() && total + incomingBytes > settings.maxTotalBytes
+                    && checked < MAX_CACHED_EVICTABLE) {
+                Candidate candidate = iterator.next();
+                checked++;
+                iterator.remove();
+                rootState.cacheDirty = true;
+                rootState.cachedEvictableBytes =
+                        Math.max(0L, rootState.cachedEvictableBytes - candidate.size);
+                if (candidate.path.equals(file)) continue;
+                if (isActive(candidate.path)) continue;
+                if (deleteIfUnchanged(candidate))
+                    total = Math.max(0L, total - candidate.size);
+            }
+            return total;
+        }
+
+        /**
+         * Load evictable candidates persisted by an earlier sweep in another
+         * sink or process. The file is only a cache: every candidate is
+         * revalidated (unchanged size/mtime, inactive, positively identified)
+         * before deletion, and a foreign or corrupt cache file is ignored.
+         */
+        private void loadPersistedEvictableLocked() {
+            Path cachePath = root.resolve(EVICTABLE_NAME);
+            try {
+                if (Files.isSymbolicLink(cachePath)
+                        || !Files.isRegularFile(cachePath, LinkOption.NOFOLLOW_LINKS)
+                        || Files.size(cachePath) > 262144L) return;
+                String text = new String(Files.readAllBytes(cachePath), StandardCharsets.UTF_8);
+                String[] lines = text.split("\n", -1);
+                if (lines.length == 0 || !EVICTABLE_MAGIC.equals(lines[0].trim())) return;
+                for (int index = 1; index < lines.length
+                        && rootState.evictable.size() < MAX_PERSISTED_EVICTABLE; index++) {
+                    String[] fields = lines[index].trim().split("\t", -1);
+                    if (fields.length != 3) continue;
+                    Path candidatePath = resolveEvictablePath(fields[0]);
+                    if (candidatePath == null) continue;
+                    long size;
+                    long mtime;
+                    try {
+                        size = Long.parseLong(fields[1]);
+                        mtime = Long.parseLong(fields[2]);
+                    } catch (NumberFormatException corrupt) {
+                        continue;
+                    }
+                    if (size <= 0L || mtime < 0L) continue;
+                    rootState.evictable.add(new Candidate(candidatePath, size, mtime, null));
+                    rootState.cachedEvictableBytes += size;
+                }
+            } catch (IOException ignored) { }
+        }
+
+        private Path resolveEvictablePath(String relative) {
+            String[] names = relative.split("/", -1);
+            boolean shape;
+            if (names.length == 2) shape = "cli".equals(names[0]) || "server".equals(names[0]);
+            else if (names.length == 3)
+                shape = "workers".equals(names[0]) && WORKER_ROLE.matcher(names[1]).matches();
+            else shape = false;
+            if (!shape || !LOG_FILE_NAME.matcher(names[names.length - 1]).matches()) return null;
+            Path resolved = root;
+            for (String name : names) resolved = resolved.resolve(name);
+            return resolved.normalize();
+        }
+
+        /**
+         * Persist the bounded evictable cache under the quota lock. A foreign
+         * file at the cache path is never overwritten; the cache is an
+         * optimisation only and the ledger remains authoritative.
+         */
+        private void persistEvictableLocked() {
+            Path cachePath = root.resolve(EVICTABLE_NAME);
+            Path temp = null;
+            try {
+                if (Files.exists(cachePath, LinkOption.NOFOLLOW_LINKS)
+                        && (Files.isSymbolicLink(cachePath)
+                                || !Files.isRegularFile(cachePath, LinkOption.NOFOLLOW_LINKS)
+                                || !hasMagic(cachePath, EVICTABLE_MAGIC)))
+                    return;
+                StringBuilder content = new StringBuilder(EVICTABLE_MAGIC).append('\n');
+                int persisted = 0;
+                for (Candidate candidate : rootState.evictable) {
+                    if (persisted >= MAX_PERSISTED_EVICTABLE) break;
+                    Path relative;
+                    try {
+                        relative = root.relativize(candidate.path.toAbsolutePath().normalize());
+                    } catch (IllegalArgumentException outside) {
+                        continue;
+                    }
+                    StringBuilder relativeText = new StringBuilder();
+                    for (Path name : relative) {
+                        if (relativeText.length() > 0) relativeText.append('/');
+                        relativeText.append(name.toString());
+                    }
+                    if (resolveEvictablePath(relativeText.toString()) == null) continue;
+                    content.append(relativeText).append('\t').append(candidate.size)
+                            .append('\t').append(candidate.mtimeMillis).append('\n');
+                    persisted++;
+                }
+                temp = root.resolve(EVICTABLE_NAME + "." + UUID.randomUUID().toString() + ".tmp");
+                createPrivateFile(temp);
+                byte[] bytes = content.toString().getBytes(StandardCharsets.UTF_8);
+                try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE,
+                        LinkOption.NOFOLLOW_LINKS)) {
+                    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                    while (buffer.hasRemaining()) channel.write(buffer);
+                }
+                if (!Files.exists(cachePath, LinkOption.NOFOLLOW_LINKS)) {
+                    try {
+                        Files.createLink(cachePath, temp);
+                    } catch (UnsupportedOperationException | java.nio.file.FileSystemException linkUnsupported) {
+                        if (!Files.exists(cachePath, LinkOption.NOFOLLOW_LINKS))
+                            Files.move(temp, cachePath);
+                    }
+                } else {
+                    try {
+                        Files.move(temp, cachePath, StandardCopyOption.ATOMIC_MOVE,
+                                StandardCopyOption.REPLACE_EXISTING);
+                    } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                        Files.move(temp, cachePath, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    temp = null;
+                }
+            } catch (IOException ignored) {
+            } finally {
+                if (temp != null) {
+                    try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+                }
+            }
         }
 
         /** List only the known namespace directories; never walk the root. */
-        private void startSweep() throws IOException {
-            sweepInProgress = true;
-            sweepTruncated = false;
-            sweepScannedEntries = 0;
-            sweepTotalBytes = 0L;
-            evictable.clear();
-            pendingCandidates.clear();
+        private ScanResult scanNamespaceLocked() {
+            boolean complete = true;
+            int scannedEntries = 0;
             List<Path> directories = new ArrayList<Path>();
             directories.add(root.resolve("cli"));
             directories.add(root.resolve("server"));
@@ -832,89 +1245,139 @@ public final class OperationalLog {
                 int roles = 0;
                 try (DirectoryStream<Path> stream = Files.newDirectoryStream(workers)) {
                     for (Path role : stream) {
-                        if (roles >= MAX_WORKER_ROLE_DIRECTORIES
-                                || ++sweepScannedEntries > MAX_INVENTORY_ENTRIES) { sweepTruncated = true; break; }
+                        if (++scannedEntries > MAX_INVENTORY_ENTRIES
+                                || roles >= MAX_WORKER_ROLE_DIRECTORIES) { complete = false; break; }
                         if (isNamespaceDirectory(role)
                                 && WORKER_ROLE.matcher(role.getFileName().toString()).matches()) {
                             directories.add(role);
                             roles++;
                         }
                     }
+                } catch (java.nio.file.NoSuchFileException vanished) {
+                    // Directory removed concurrently; nothing to examine there.
+                } catch (IOException listingFailure) {
+                    complete = false;
                 }
             }
+            List<Path> entries = new ArrayList<Path>();
             for (Path directory : directories) {
+                if (!complete && entries.size() >= MAX_INVENTORY_ENTRIES) break;
                 if (!isNamespaceDirectory(directory)) continue;
                 try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
                     for (Path entry : stream) {
-                        if (++sweepScannedEntries > MAX_INVENTORY_ENTRIES) { sweepTruncated = true; return; }
-                        if (!LOG_FILE_NAME.matcher(entry.getFileName().toString()).matches()) continue;
-                        if (pendingCandidates.size() >= MAX_INVENTORY_ENTRIES) {
-                            sweepTruncated = true;
-                            return;
-                        }
-                        pendingCandidates.addLast(entry);
+                        if (++scannedEntries > MAX_INVENTORY_ENTRIES) { complete = false; break; }
+                        entries.add(entry);
                     }
                 } catch (java.nio.file.NoSuchFileException vanished) {
                     // Directory removed concurrently; nothing to examine there.
+                } catch (IOException listingFailure) {
+                    complete = false;
                 }
             }
-        }
-
-        private void examineCandidates(int budget) {
             long cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(settings.retentionDays);
-            int examined = 0;
-            while (examined < budget && !pendingCandidates.isEmpty()) {
-                Path candidate = pendingCandidates.pollFirst();
-                examined++;
-                Candidate examinedCandidate = examine(candidate);
-                if (examinedCandidate == null) continue; // foreign, symlink, vanished
-                if (examinedCandidate.mtimeMillis < cutoff && !candidate.equals(file)
-                        && !isActive(candidate)) {
-                    if (deleteIfUnchanged(examinedCandidate)) continue;
+            long totalBytes = 0L;
+            long deletedBytes = 0L;
+            List<Candidate> evictable = new ArrayList<Candidate>();
+            for (Path entry : entries) {
+                String name = entry.getFileName().toString();
+                if (name.endsWith(".tmp")) {
+                    deleteStaleTemp(entry);
+                    continue;
                 }
-                sweepTotalBytes += examinedCandidate.size;
-                if (!candidate.equals(file)) evictable.add(examinedCandidate);
-            }
-        }
-
-        /** Null unless the entry is a regular non-symlink file positively identified as ATT-owned. */
-        private Candidate examine(Path candidate) {
-            try {
-                BasicFileAttributes attributes = Files.readAttributes(candidate,
-                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (!attributes.isRegularFile() || Files.isSymbolicLink(candidate)) return null;
-                if (!isPositivelyIdentified(root, candidate)) return null;
-                return new Candidate(candidate, attributes.size(),
+                if (!LOG_FILE_NAME.matcher(name).matches()) continue;
+                BasicFileAttributes attributes;
+                try {
+                    attributes = Files.readAttributes(entry,
+                            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                } catch (IOException vanishedOrUnreadable) {
+                    // A log-named entry that still exists but cannot be stated
+                    // might be owned bytes we cannot account for: the sweep is
+                    // incomplete rather than silently under-counting it.
+                    if (Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) complete = false;
+                    continue;
+                }
+                if (!attributes.isRegularFile() || Files.isSymbolicLink(entry)) continue;
+                if (attributes.size() == 0L) {
+                    if (!entry.equals(file)) reclaimStaleOwnedUnidentified(entry, attributes);
+                    continue;
+                }
+                if (!isPositivelyIdentified(root, entry)) {
+                    if (!entry.equals(file))
+                        deletedBytes += reclaimStaleOwnedUnidentified(entry, attributes);
+                    continue;
+                }
+                Candidate candidate = new Candidate(entry, attributes.size(),
                         attributes.lastModifiedTime().toMillis(), attributes.fileKey());
-            } catch (IOException vanishedOrUnreadable) {
-                return null;
+                if (candidate.mtimeMillis < cutoff && !entry.equals(file) && !isActive(entry)
+                        && deleteIfUnchanged(candidate)) {
+                    deletedBytes += candidate.size;
+                    continue;
+                }
+                totalBytes += candidate.size;
+                if (!entry.equals(file)) evictable.add(candidate);
+            }
+            cleanupRootTempsBestEffort();
+            return new ScanResult(complete, totalBytes, deletedBytes, evictable);
+        }
+
+        /**
+         * Reclaim an empty or partial-first-record log (or rotation) only when
+         * a stale ATT active marker for its stream proves ownership and its
+         * lock is free. A file with no marker, a foreign marker, or a live
+         * lock is left alone. Returns the deleted size, or 0 if not reclaimed.
+         */
+        private long reclaimStaleOwnedUnidentified(Path entry, BasicFileAttributes examined) {
+            Path base = baseLogPath(entry);
+            Path marker = activeMarkerFor(base);
+            if (Files.isSymbolicLink(marker) || !hasActiveMagic(marker, base)) return 0L;
+            if (isActive(base)) return 0L;
+            try {
+                BasicFileAttributes current = Files.readAttributes(entry,
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!current.isRegularFile() || Files.isSymbolicLink(entry)
+                        || current.size() != examined.size()
+                        || current.lastModifiedTime().toMillis()
+                                != examined.lastModifiedTime().toMillis())
+                    return 0L;
+                if (examined.fileKey() != null && !examined.fileKey().equals(current.fileKey()))
+                    return 0L;
+                if (current.size() > 0L && isPositivelyIdentified(root, entry)) return 0L;
+                if (!Files.deleteIfExists(entry)) return 0L;
+                if (base.equals(entry) || !Files.exists(base, LinkOption.NOFOLLOW_LINKS))
+                    deleteStaleActiveMarker(base);
+                return current.size();
+            } catch (IOException failure) {
+                return 0L;
             }
         }
 
-        private void finishSweep(int incomingBytes) {
-            sweepInProgress = false;
-            nextHousekeepingAtMillis = System.currentTimeMillis() + HOUSEKEEPING_INTERVAL_MILLIS;
-            if (!sweepTruncated) estimatedOwnedBytes = sweepTotalBytes;
-            if (sweepTotalBytes + incomingBytes <= settings.maxTotalBytes) return;
-            // Evict oldest positively identified, inactive ATT logs first. Foreign
-            // files were never counted, so they can neither trigger nor satisfy
-            // quota eviction.
-            Collections.sort(evictable, new Comparator<Candidate>() {
-                @Override public int compare(Candidate left, Candidate right) {
-                    int byAge = Long.compare(left.mtimeMillis, right.mtimeMillis);
-                    return byAge != 0 ? byAge : left.path.toString().compareTo(right.path.toString());
+        private Path baseLogPath(Path entry) {
+            String name = entry.getFileName().toString();
+            int rotation = name.lastIndexOf(".log.");
+            if (rotation > 0 && name.substring(rotation + 5).matches("[0-9]{1,3}"))
+                return entry.resolveSibling(name.substring(0, rotation + 4));
+            return entry;
+        }
+
+        private void deleteStaleTemp(Path entry) {
+            try {
+                BasicFileAttributes attributes = Files.readAttributes(entry,
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!attributes.isRegularFile() || Files.isSymbolicLink(entry)) return;
+                if (System.currentTimeMillis() - attributes.lastModifiedTime().toMillis()
+                        < STALE_TEMP_MILLIS) return;
+                if (isAttTempFile(entry)) Files.deleteIfExists(entry);
+            } catch (IOException ignored) { }
+        }
+
+        private void cleanupRootTempsBestEffort() {
+            int examined = 0;
+            try (DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
+                for (Path entry : stream) {
+                    if (++examined > 512) break;
+                    if (entry.getFileName().toString().endsWith(".tmp")) deleteStaleTemp(entry);
                 }
-            });
-            long total = sweepTotalBytes;
-            for (Candidate candidate : evictable) {
-                if (total + incomingBytes <= settings.maxTotalBytes) break;
-                if (isActive(candidate.path)) continue;
-                if (deleteIfUnchanged(candidate)) {
-                    total -= candidate.size;
-                    if (estimatedOwnedBytes >= 0L)
-                        estimatedOwnedBytes = Math.max(0L, estimatedOwnedBytes - candidate.size);
-                }
-            }
+            } catch (IOException ignored) { }
         }
 
         /**
@@ -967,19 +1430,20 @@ public final class OperationalLog {
             return logFile.resolveSibling(logFile.getFileName().toString() + ".active");
         }
 
-        private static final class Candidate {
-            final Path path;
-            final long size;
-            final long mtimeMillis;
-            final Object fileKey;
-            Candidate(Path path, long size, long mtimeMillis, Object fileKey) {
-                this.path = path; this.size = size; this.mtimeMillis = mtimeMillis; this.fileKey = fileKey;
+        private static Object fileKey(Path path) {
+            try {
+                return Files.readAttributes(path, BasicFileAttributes.class,
+                        LinkOption.NOFOLLOW_LINKS).fileKey();
+            } catch (IOException unavailable) {
+                return null;
             }
         }
 
         // ---- active marker ----
 
-        private void acquireActiveMarker() throws IOException {
+        /** @return true when a stale ATT marker was reclaimed for this stream. */
+        private boolean acquireActiveMarker() throws IOException {
+            boolean reclaimedStale = false;
             for (int attempt = 0; attempt < 2; attempt++) {
                 try {
                     createPrivateMagicFile(activeMarker,
@@ -993,16 +1457,26 @@ public final class OperationalLog {
                             || isActive(file))
                         throw new IOException("Operational log stream is already active or its lock file is not an ATT marker");
                     Files.deleteIfExists(activeMarker);
+                    reclaimedStale = true;
                     continue;
                 }
                 FileChannel channel = FileChannel.open(activeMarker, StandardOpenOption.WRITE,
                         LinkOption.NOFOLLOW_LINKS);
                 try {
+                    Object keyBeforeLock = fileKey(activeMarker);
                     FileLock lock = channel.tryLock();
                     if (lock == null) throw new IOException("Operational log stream is already active");
+                    Object keyAfterLock = fileKey(activeMarker);
+                    if (keyBeforeLock != null && keyAfterLock != null
+                            && !keyBeforeLock.equals(keyAfterLock)) {
+                        // The marker was reclaimed and replaced while we were
+                        // acquiring it; the lock we hold is on a stale inode.
+                        try { lock.release(); } catch (IOException ignored) { }
+                        throw new IOException("Operational log stream is already active");
+                    }
                     this.activeChannel = channel;
                     this.activeLock = lock;
-                    return;
+                    return reclaimedStale;
                 } catch (OverlappingFileLockException overlap) {
                     channel.close();
                     throw new IOException("Operational log stream is already active", overlap);
@@ -1014,23 +1488,16 @@ public final class OperationalLog {
             throw new IOException("Operational log stream is already active");
         }
 
-        private void releaseActiveMarker() {
+        private void releaseActiveMarker(boolean deleteMarker) {
             try { if (activeLock != null) activeLock.release(); } catch (IOException ignored) { }
             try { if (activeChannel != null) activeChannel.close(); } catch (IOException ignored) { }
             activeLock = null;
             activeChannel = null;
+            if (!deleteMarker) return;
             try {
                 if (!Files.isSymbolicLink(activeMarker) && hasActiveMagic(activeMarker, file))
                     Files.deleteIfExists(activeMarker);
             } catch (IOException ignored) { }
-        }
-
-        private void warnHousekeepingOnce() {
-            if (!warnedHousekeeping) {
-                warnedHousekeeping = true;
-                System.err.println("ATT operational log housekeeping is unavailable for " + component
-                        + "; retention and quota will be retried");
-            }
         }
 
         private void warnRotationOnce() {
@@ -1047,44 +1514,188 @@ public final class OperationalLog {
             IOException failure = null;
             try { if (appendChannel != null) appendChannel.close(); }
             catch (IOException closeFailure) { failure = closeFailure; }
-            releaseActiveMarker();
+            appendChannel = null;
+            // Remove an empty or partial-first-record file this stream owns so
+            // zero-record and all-dropped sinks leave no unidentifiable stream
+            // behind. If it cannot be removed, keep the active marker as
+            // durable ownership proof so a later sweep can reclaim it.
+            boolean ownedUnidentifiedRemains = false;
+            try {
+                if ((createdFile || ownedEmptyFile)
+                        && Files.exists(file, LinkOption.NOFOLLOW_LINKS)
+                        && !Files.isSymbolicLink(file)
+                        && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                        && (ownedFileKey == null || ownedFileKey.equals(fileKey(file)))
+                        && (Files.size(file) == 0L || !isPositivelyIdentified(root, file))) {
+                    ownedUnidentifiedRemains = !Files.deleteIfExists(file);
+                }
+            } catch (IOException ignored) {
+                ownedUnidentifiedRemains = createdFile || ownedEmptyFile;
+            }
+            releaseActiveMarker(!ownedUnidentifiedRemains);
             if (failure != null) throw failure;
         }
     }
 
+    /** Coordinated aggregate-quota ledger state, persisted in the quota-lock file. */
+    private static final class QuotaState {
+        boolean known;
+        long totalBytes = -1L;
+        long lastReconcileMillis;
+        long lastAttemptMillis;
+        long bytesSinceReconcile;
+        boolean dirty;
+    }
+
+    private static final class QuotaUnavailable extends Exception {
+        private static final long serialVersionUID = 1L;
+        final boolean retryable;
+        QuotaUnavailable(String message, boolean retryable) {
+            super(message);
+            this.retryable = retryable;
+        }
+        QuotaUnavailable(String message, boolean retryable, Throwable cause) {
+            super(message, cause);
+            this.retryable = retryable;
+        }
+    }
+
     /**
-     * Cross-process housekeeping/rotation lock inside the dedicated root. The lock
-     * file is created privately by ATT and carries a magic line; a pre-existing
-     * file without the magic is never chmodded, written or deleted, and
-     * housekeeping simply defers. Acquisition is try-only: the writer thread
-     * never blocks on another process's housekeeping.
+     * Cross-process quota lock and ledger inside the dedicated root. The lock
+     * file is created privately by ATT and carries a magic line plus a
+     * checksummed ledger line (total owned bytes, last complete reconciliation,
+     * last sweep attempt, bytes reserved since reconciliation). A pre-existing
+     * file without the magic is foreign: it is never chmodded, written or
+     * deleted, and records drop instead of being written against an unknown
+     * total. A magic file with a missing, truncated or corrupt ledger line is
+     * treated as unknown and rebuilt by a complete sweep under the lock, never
+     * trusted as zero. Acquisition waits a bounded time for a contended lock;
+     * past that bound the record drops and is counted.
      */
     private static final class QuotaLock implements Closeable {
+        private static final Pattern STATE_LINE = Pattern.compile(
+                "att-operational-quota/v1 totalBytes=(-?[0-9]+) lastReconcileMillis=([0-9]+)"
+                + " lastAttemptMillis=([0-9]+) bytesSinceReconcile=([0-9]+) checksum=([0-9a-f]{16})");
         private final FileChannel channel;
         private final FileLock lock;
         private QuotaLock(FileChannel channel, FileLock lock) { this.channel = channel; this.lock = lock; }
 
-        static QuotaLock tryAcquire(Path root) {
+        static QuotaLock acquire(Path root) throws IOException {
+            long deadline = System.currentTimeMillis() + QUOTA_LOCK_WAIT_MILLIS;
+            long sleepMillis = 5L;
+            while (true) {
+                try {
+                    return tryAcquireOnce(root);
+                } catch (QuotaUnavailable unavailable) {
+                    long remaining = deadline - System.currentTimeMillis();
+                    if (!unavailable.retryable || remaining <= 0L)
+                        throw new IOException(unavailable.getMessage(), unavailable);
+                    try {
+                        Thread.sleep(Math.min(sleepMillis, remaining));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Operational log quota lock wait interrupted; record dropped",
+                                interrupted);
+                    }
+                    sleepMillis = Math.min(50L, sleepMillis * 2L);
+                }
+            }
+        }
+
+        private static QuotaLock tryAcquireOnce(Path root) throws QuotaUnavailable {
             Path lockPath = root.resolve(QUOTA_LOCK_NAME);
             try {
                 if (!Files.exists(lockPath, LinkOption.NOFOLLOW_LINKS)) {
-                    createPrivateMagicFile(lockPath, QUOTA_LOCK_MAGIC);
-                } else if (Files.isSymbolicLink(lockPath) || !hasMagic(lockPath, QUOTA_LOCK_MAGIC)) {
-                    return null;
+                    try {
+                        createPrivateMagicFile(lockPath, QUOTA_LOCK_MAGIC);
+                    } catch (java.nio.file.FileAlreadyExistsException race) {
+                        // Another process created it first; judged below.
+                    }
                 }
-                FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.WRITE,
-                        LinkOption.NOFOLLOW_LINKS);
+                if (Files.isSymbolicLink(lockPath)
+                        || !Files.isRegularFile(lockPath, LinkOption.NOFOLLOW_LINKS)
+                        || !hasMagic(lockPath, QUOTA_LOCK_MAGIC))
+                    throw new QuotaUnavailable(
+                            "Operational log quota lock is not an ATT lock file; record dropped", false);
+                FileChannel channel = FileChannel.open(lockPath, StandardOpenOption.READ,
+                        StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
                 try {
                     FileLock lock = channel.tryLock();
-                    if (lock == null) { channel.close(); return null; }
+                    if (lock == null) {
+                        channel.close();
+                        throw new QuotaUnavailable(
+                                "Operational log quota lock is contended; record dropped", true);
+                    }
                     return new QuotaLock(channel, lock);
                 } catch (OverlappingFileLockException activeInProcess) {
                     channel.close();
-                    return null;
+                    throw new QuotaUnavailable(
+                            "Operational log quota lock is contended; record dropped", true, activeInProcess);
                 }
+            } catch (QuotaUnavailable unavailable) {
+                throw unavailable;
             } catch (IOException unavailable) {
-                return null;
+                throw new QuotaUnavailable(
+                        "Operational log quota lock is unavailable; record dropped", false, unavailable);
             }
+        }
+
+        QuotaState readState() throws IOException {
+            long size = channel.size();
+            int length = (int) Math.min(size, 8192L);
+            ByteBuffer buffer = ByteBuffer.allocate(length);
+            channel.position(0L);
+            while (buffer.hasRemaining() && channel.read(buffer) >= 0) { }
+            String text = new String(buffer.array(), 0, buffer.position(), StandardCharsets.UTF_8);
+            String[] lines = text.split("\n", -1);
+            if (lines.length == 0 || !QUOTA_LOCK_MAGIC.equals(lines[0].trim()))
+                throw new IOException("Operational log quota lock is not an ATT lock file; record dropped");
+            QuotaState state = new QuotaState();
+            if (lines.length < 2) return state; // legacy magic-only lock: unknown
+            Matcher matcher = STATE_LINE.matcher(lines[1].trim());
+            if (!matcher.matches()) return state; // truncated/corrupt: unknown
+            try {
+                long total = Long.parseLong(matcher.group(1));
+                long lastReconcile = Long.parseLong(matcher.group(2));
+                long lastAttempt = Long.parseLong(matcher.group(3));
+                long bytesSince = Long.parseLong(matcher.group(4));
+                if (total < -1L || total > (1L << 60) || !checksum(total, lastReconcile, lastAttempt, bytesSince)
+                        .equals(matcher.group(5)))
+                    return state;
+                state.totalBytes = total;
+                state.known = total >= 0L;
+                state.lastReconcileMillis = lastReconcile;
+                state.lastAttemptMillis = lastAttempt;
+                state.bytesSinceReconcile = bytesSince;
+                return state;
+            } catch (NumberFormatException corrupt) {
+                return new QuotaState();
+            }
+        }
+
+        void persist(QuotaState state) throws IOException {
+            long total = state.known ? state.totalBytes : -1L;
+            String line = String.format(Locale.ROOT,
+                    "att-operational-quota/v1 totalBytes=%020d lastReconcileMillis=%020d"
+                    + " lastAttemptMillis=%020d bytesSinceReconcile=%020d checksum=%s",
+                    total, state.lastReconcileMillis, state.lastAttemptMillis,
+                    state.bytesSinceReconcile,
+                    checksum(total, state.lastReconcileMillis, state.lastAttemptMillis,
+                            state.bytesSinceReconcile));
+            byte[] bytes = (QUOTA_LOCK_MAGIC + "\n" + line + "\n").getBytes(StandardCharsets.UTF_8);
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+            channel.position(0L);
+            while (buffer.hasRemaining()) channel.write(buffer);
+            channel.truncate(bytes.length);
+            state.dirty = false;
+        }
+
+        private static String checksum(long total, long lastReconcile, long lastAttempt, long bytesSince) {
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            byte[] bytes = (QUOTA_LOCK_MAGIC + "|" + total + "|" + lastReconcile + "|"
+                    + lastAttempt + "|" + bytesSince).getBytes(StandardCharsets.UTF_8);
+            crc.update(bytes, 0, bytes.length);
+            return String.format(Locale.ROOT, "%016x", crc.getValue());
         }
 
         @Override public void close() {
@@ -1231,9 +1842,15 @@ public final class OperationalLog {
             for (Path entry : stream) {
                 if (--budget[0] < 0) return false;
                 String name = entry.getFileName().toString();
-                if (LEGACY_QUOTA_LOCK_NAME.equals(name)) {
+                if (LEGACY_QUOTA_LOCK_NAME.equals(name) || QUOTA_LOCK_NAME.equals(name)
+                        || EVICTABLE_NAME.equals(name)) {
                     if (Files.isSymbolicLink(entry)
                             || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) return false;
+                    if (QUOTA_LOCK_NAME.equals(name) && !hasMagic(entry, QUOTA_LOCK_MAGIC)) return false;
+                    if (EVICTABLE_NAME.equals(name) && !hasMagic(entry, EVICTABLE_MAGIC)) return false;
+                } else if (isAttTempFile(entry)) {
+                    // Leftover from a crashed atomic marker creation.
+                    continue;
                 } else if ("cli".equals(name) || "server".equals(name)) {
                     if (!isAdoptableNamespaceDirectory(root, entry, budget)) return false;
                 } else if ("workers".equals(name)) {
@@ -1263,7 +1880,18 @@ public final class OperationalLog {
                 if (Files.isSymbolicLink(entry)
                         || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) return false;
                 if (LOG_FILE_NAME.matcher(name).matches()) {
-                    if (!isPositivelyIdentified(root, entry)) return false;
+                    if (isPositivelyIdentified(root, entry)) continue;
+                    // An empty log is adoptable only when its stream's active
+                    // marker proves ATT ownership; a bare empty file is foreign.
+                    String baseName = name;
+                    int rotation = name.lastIndexOf(".log.");
+                    if (rotation > 0 && name.substring(rotation + 5).matches("[0-9]{1,3}"))
+                        baseName = name.substring(0, rotation + 4);
+                    Path marker = directory.resolve(baseName + ".active");
+                    if (Files.size(entry) != 0L || Files.isSymbolicLink(marker)
+                            || !hasActiveMagic(marker, directory.resolve(baseName))) return false;
+                } else if (isAttTempFile(entry)) {
+                    continue;
                 } else if (name.endsWith(".log.active")
                         && LOG_FILE_NAME.matcher(name.substring(0, name.length() - ".active".length())).matches()) {
                     if (!hasActiveMagic(entry, directory.resolve(
@@ -1353,20 +1981,70 @@ public final class OperationalLog {
         catch (UnsupportedOperationException ignored) { }
     }
 
-    /** Create-new a private magic file; removes the file again if writing fails. */
+    /**
+     * Create-new a private magic file atomically: the magic is written to a
+     * private temp file in the same directory and hard-linked into place
+     * without replacing anything, so a crash can never leave an empty or truncated
+     * marker/lock file at the real path. A leftover temp file is recognisable
+     * by name and magic ({@link #isAttTempFile}) and reclaimed when stale.
+     * Throws FileAlreadyExistsException if the target is present.
+     */
     private static void createPrivateMagicFile(Path file, String magic) throws IOException {
-        createPrivateFile(file);
-        try {
-            byte[] bytes = (magic + "\n").getBytes(StandardCharsets.UTF_8);
-            try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE,
-                    LinkOption.NOFOLLOW_LINKS)) {
-                ByteBuffer buffer = ByteBuffer.wrap(bytes);
-                while (buffer.hasRemaining()) channel.write(buffer);
+        Path parent = file.getParent();
+        if (parent == null) parent = Paths.get(".");
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Path temp = parent.resolve(file.getFileName().toString() + "."
+                    + UUID.randomUUID().toString() + ".tmp");
+            try {
+                createPrivateFile(temp);
+                byte[] bytes = (magic + "\n").getBytes(StandardCharsets.UTF_8);
+                try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE,
+                        LinkOption.NOFOLLOW_LINKS)) {
+                    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                    while (buffer.hasRemaining()) channel.write(buffer);
+                }
+                // Hard-link into place: atomic and create-new. Files.move
+                // with ATOMIC_MOVE would replace an existing marker/lock on
+                // POSIX, silently breaking stream and quota-lock ownership.
+                try {
+                    Files.createLink(file, temp);
+                } catch (UnsupportedOperationException | java.nio.file.FileSystemException linkUnsupported) {
+                    if (Files.exists(file, LinkOption.NOFOLLOW_LINKS))
+                        throw new java.nio.file.FileAlreadyExistsException(file.toString());
+                    Files.move(temp, file);
+                    return;
+                }
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+                return;
+            } catch (java.nio.file.FileAlreadyExistsException exists) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+                throw exists;
+            } catch (java.nio.file.NoSuchFileException tempReclaimed) {
+                // A stale-temp sweep removed our temp before linking; retry
+                // with a fresh temp name.
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+                if (attempt == 2) throw tempReclaimed;
+            } catch (IOException failure) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+                throw failure;
             }
-        } catch (IOException failure) {
-            try { Files.deleteIfExists(file); } catch (IOException ignored) { }
-            throw failure;
         }
+    }
+
+    /**
+     * True only for a regular non-symlink temp file whose name and magic line
+     * both identify it as an ATT atomic-creation leftover.
+     */
+    private static boolean isAttTempFile(Path entry) {
+        String name = entry.getFileName().toString();
+        if (!name.endsWith(".tmp")) return false;
+        if (name.startsWith(OWNER_MARKER_NAME + ".")) return hasMagic(entry, OWNER_MAGIC);
+        if (name.startsWith(QUOTA_LOCK_NAME + ".")) return hasMagic(entry, QUOTA_LOCK_MAGIC);
+        if (name.startsWith(EVICTABLE_NAME + ".")) return hasMagic(entry, EVICTABLE_MAGIC);
+        int active = name.indexOf(".log.active.");
+        if (active > 0)
+            return hasActiveMagic(entry, entry.resolveSibling(name.substring(0, active) + ".log"));
+        return false;
     }
 
     private static boolean hasActiveMagic(Path marker, Path logFile) {

@@ -364,7 +364,297 @@ class OperationalLogTest {
         sink.close(); // idempotent
     }
 
+    // ---- P1 re-review: coordinated aggregate quota ----
+
+    @Test void simultaneousWritersNeverExceedSmallAggregateQuota() throws Exception {
+        Path root=temp.resolve("simultaneous");
+        OperationalLog.Settings settings=new OperationalLog.Settings("INFO",4096,3,8192,7);
+        int writers=8;
+        List<OperationalLog.Sink> sinks=new ArrayList<OperationalLog.Sink>();
+        for(int index=0;index<writers;index++)
+            sinks.add(OperationalLog.openFile("server","writer-"+index,root,
+                    Paths.get("server","writer-"+index+".log"),settings));
+        CountDownLatch start=new CountDownLatch(1);
+        List<Thread> threads=new ArrayList<Thread>();
+        for(final OperationalLog.Sink sink:sinks) {
+            Thread thread=new Thread(new Runnable() {
+                @Override public void run() {
+                    try { start.await(); }
+                    catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
+                    for(int index=0;index<60;index++)
+                        sink.info("SIMULTANEOUS_TEST","record "+index+" "+repeat("x",80),
+                                Collections.<String,Object>emptyMap());
+                }
+            });
+            threads.add(thread);
+            thread.start();
+        }
+        start.countDown();
+        for(Thread thread:threads) thread.join(10000L);
+        long dropped=0L;
+        for(OperationalLog.Sink sink:sinks) {
+            sink.close();
+            dropped+=sink.droppedRecords();
+        }
+        long total=totalLogBytes(root);
+        assertTrue(total>0L,"Some records must be retained");
+        assertTrue(total<=settings.maxTotalBytes,
+                "Simultaneous writers must never exceed the aggregate quota: "+total);
+        assertTrue(dropped>0L,"Records beyond the quota must be dropped and counted");
+    }
+
+    @Test void repeatedShortLivedSinksAfterMoreThan512ExistingLogsEnforceQuota() throws Exception {
+        Path root=temp.resolve("many-existing");
+        writeOwnerMarker(root);
+        Path server=Files.createDirectories(root.resolve("server"));
+        long base=System.currentTimeMillis()-TimeUnit.DAYS.toMillis(30);
+        for(int index=0;index<600;index++) {
+            Path old=server.resolve("old-"+index+".log");
+            Files.write(old,attRecord("server","old-"+index).getBytes(StandardCharsets.UTF_8));
+            Files.setLastModifiedTime(old,FileTime.fromMillis(base+index*1000L));
+        }
+        assertTrue(totalLogBytes(root)>8192L,"Fixture must start over quota");
+        OperationalLog.Settings settings=new OperationalLog.Settings("INFO",1024,3,8192,3650);
+        for(int index=0;index<20;index++) {
+            OperationalLog.Sink sink=OperationalLog.openFile("server","short-"+index,root,
+                    Paths.get("server","short-"+index+".log"),settings);
+            sink.info("SHORT_LIVED_TEST","record "+index+" "+repeat("x",80),
+                    Collections.<String,Object>emptyMap());
+            sink.close();
+            assertEquals(0L,sink.droppedRecords(),
+                    "Short-lived sink "+index+" must evict oldest inactive logs, not drop or overrun");
+            assertTrue(totalLogBytes(root)<=settings.maxTotalBytes,
+                    "Total must stay within quota after short-lived sink "+index
+                            +": "+totalLogBytes(root));
+        }
+        int remainingOld=0;
+        for(int index=0;index<600;index++)
+            if(Files.exists(server.resolve("old-"+index+".log"))) remainingOld++;
+        assertTrue(remainingOld<600,"Oldest inactive logs must have been evicted");
+        for(int index=0;index<20;index++)
+            assertTrue(Files.exists(server.resolve("short-"+index+".log")),
+                    "New short-lived log must be retained: short-"+index);
+    }
+
+    @Test void foreignQuotaLockDropsRecordsAndCreatesNoFile() throws Exception {
+        Path root=temp.resolve("foreign-lock");
+        writeOwnerMarker(root);
+        Path lock=root.resolve(OperationalLog.QUOTA_LOCK_NAME);
+        Files.write(lock,"foreign lock\n".getBytes(StandardCharsets.UTF_8));
+        OperationalLog.Settings settings=new OperationalLog.Settings("INFO",1024,3,8192,7);
+        OperationalLog.Sink sink=OperationalLog.openFile("server","foreign-lock-instance",root,
+                Paths.get("server","foreign-lock-instance.log"),settings);
+        sink.info("FOREIGN_LOCK_TEST","must drop, not write against an unknown total",
+                Collections.<String,Object>emptyMap());
+        sink.close();
+        assertTrue(sink.droppedRecords()>=1L,"Record must be dropped and counted");
+        assertFalse(Files.exists(root.resolve("server/foreign-lock-instance.log")),
+                "A quota-dropped first record must not create an empty log file");
+        assertEquals("foreign lock\n",read(lock),"Foreign lock file must be untouched");
+        assertEquals(0L,totalLogBytes(root));
+    }
+
+    @Test void contendedQuotaLockDropsThenRecoversAfterRelease() throws Exception {
+        Path root=temp.resolve("contended-lock");
+        OperationalLog.Settings settings=new OperationalLog.Settings("INFO",1024,3,8192,7);
+        OperationalLog.Sink first=OperationalLog.openFile("server","first-instance",root,
+                Paths.get("server","first-instance.log"),settings);
+        first.info("CONTENDED_LOCK_TEST","before contention",Collections.<String,Object>emptyMap());
+        first.close();
+        assertEquals(0L,first.droppedRecords());
+        long totalBefore=totalLogBytes(root);
+        assertTrue(totalBefore>0L);
+
+        Path lockPath=root.resolve(OperationalLog.QUOTA_LOCK_NAME);
+        FileChannel channel=FileChannel.open(lockPath,StandardOpenOption.WRITE);
+        FileLock held=channel.lock();
+        OperationalLog.Sink contended=OperationalLog.openFile("server","contended-instance",root,
+                Paths.get("server","contended-instance.log"),settings);
+        try {
+            contended.info("CONTENDED_LOCK_TEST","during contention",
+                    Collections.<String,Object>emptyMap());
+            awaitPending(contended,1L);
+            assertFalse(Files.exists(root.resolve("server/contended-instance.log")),
+                    "Contended admission must drop without creating a file");
+            assertEquals(totalBefore,totalLogBytes(root),
+                    "Contended admission must not change total log bytes");
+        } finally {
+            held.release();
+            channel.close();
+        }
+        contended.close();
+        assertEquals(1L,contended.droppedRecords());
+        assertTrue(totalLogBytes(root)<=settings.maxTotalBytes);
+        assertTrue(read(root.resolve("server/contended-instance.log")).contains("LOG_QUEUE_DROPPED"),
+                "Final drop report must be written once the lock is released");
+
+        OperationalLog.Sink recovered=OperationalLog.openFile("server","recovered-instance",root,
+                Paths.get("server","recovered-instance.log"),settings);
+        recovered.info("CONTENDED_LOCK_TEST","after contention",Collections.<String,Object>emptyMap());
+        recovered.close();
+        assertEquals(0L,recovered.droppedRecords());
+        assertTrue(totalLogBytes(root)<=settings.maxTotalBytes);
+    }
+
+    @Test void truncatedQuotaLedgerIsRebuiltBySweepNotTrustedAsZero() throws Exception {
+        Path root=temp.resolve("truncated-ledger");
+        writeOwnerMarker(root);
+        Path server=Files.createDirectories(root.resolve("server"));
+        long base=System.currentTimeMillis()-TimeUnit.DAYS.toMillis(30);
+        for(int index=0;index<40;index++) {
+            Path old=server.resolve("old-"+index+".log");
+            Files.write(old,attRecord("server","old-"+index).getBytes(StandardCharsets.UTF_8));
+            Files.setLastModifiedTime(old,FileTime.fromMillis(base+index*1000L));
+        }
+        Files.write(root.resolve(OperationalLog.QUOTA_LOCK_NAME),
+                (OperationalLog.QUOTA_LOCK_MAGIC+"\n"
+                        +"att-operational-quota/v1 totalBytes=0 truncated\n")
+                        .getBytes(StandardCharsets.UTF_8));
+        OperationalLog.Settings settings=new OperationalLog.Settings("INFO",1024,3,4096,3650);
+        OperationalLog.Sink sink=OperationalLog.openFile("server","truncated-instance",root,
+                Paths.get("server","truncated-instance.log"),settings);
+        for(int index=0;index<20;index++)
+            sink.info("TRUNCATED_LEDGER_TEST","record "+index+" "+repeat("x",80),
+                    Collections.<String,Object>emptyMap());
+        sink.close();
+        assertTrue(Files.exists(server.resolve("truncated-instance.log")));
+        assertTrue(totalLogBytes(root)<=settings.maxTotalBytes,
+                "Rebuilt ledger must account for existing logs: "+totalLogBytes(root));
+        int remainingOld=0;
+        for(int index=0;index<40;index++)
+            if(Files.exists(server.resolve("old-"+index+".log"))) remainingOld++;
+        assertTrue(remainingOld<40,"Existing inactive logs must be evicted to make room");
+    }
+
+    // ---- P2 re-review: empty streams ----
+
+    @Test void manyErrorThresholdZeroRecordSinksCreateNoLogFiles() throws Exception {
+        Path root=temp.resolve("error-zero-record");
+        OperationalLog.Settings settings=new OperationalLog.Settings("ERROR",1024,3,8192,7);
+        for(int index=0;index<100;index++) {
+            OperationalLog.Sink sink=OperationalLog.openFile("server","error-"+index,root,
+                    Paths.get("server","error-"+index+".log"),settings);
+            sink.info("FILTERED_TEST","below threshold",Collections.<String,Object>emptyMap());
+            sink.warn("FILTERED_TEST","below threshold",Collections.<String,Object>emptyMap());
+            sink.close();
+            assertEquals(0L,sink.droppedRecords(),"Level-filtered records are not drops");
+        }
+        assertEquals(0,countFilesEnding(root,".log"),
+                "Zero-record sinks must not accumulate empty log files");
+        assertEquals(0,countFilesEnding(root,".active"),
+                "Zero-record sinks must not accumulate active markers");
+
+        OperationalLog.Sink lazy=OperationalLog.openFile("server","lazy-instance",root,
+                Paths.get("server","lazy-instance.log"),settings);
+        assertFalse(Files.exists(root.resolve("server/lazy-instance.log")),
+                "Log file must not exist before the first admitted record");
+        lazy.error("LAZY_TEST","first admitted record",Collections.<String,Object>emptyMap(),null);
+        lazy.close();
+        assertTrue(Files.exists(root.resolve("server/lazy-instance.log")));
+        assertTrue(read(root.resolve("server/lazy-instance.log")).contains("LAZY_TEST"));
+    }
+
+    @Test void duplicateActiveStreamIsRefusedWithoutDisturbingTheOwner() throws Exception {
+        Path root=temp.resolve("duplicate-active");
+        OperationalLog.Settings settings=new OperationalLog.Settings("INFO",1024,3,8192,7);
+        OperationalLog.Sink owner=OperationalLog.openFile("server","dup-instance",root,
+                Paths.get("server","dup-instance.log"),settings);
+        assertThrows(IOException.class,()->OperationalLog.openFile("server","dup-instance",root,
+                Paths.get("server","dup-instance.log"),settings),
+                "A second sink for an active stream must fail closed");
+        owner.info("DUPLICATE_TEST","owner still writes",Collections.<String,Object>emptyMap());
+        owner.close();
+        assertEquals(0L,owner.droppedRecords());
+        assertTrue(read(root.resolve("server/dup-instance.log")).contains("DUPLICATE_TEST"));
+        assertFalse(Files.exists(root.resolve("server/dup-instance.log.active")));
+    }
+
+    @Test void staleOwnedEmptyLogsAreReclaimedAndForeignEmptyLogsAreLeft() throws Exception {
+        Path root=temp.resolve("stale-empty");
+        writeOwnerMarker(root);
+        Path server=Files.createDirectories(root.resolve("server"));
+        // Crash leftovers: empty log plus stale ATT active marker proving ownership.
+        for(String instance:new String[] {"direct-instance","stale-instance"}) {
+            Path empty=Files.createFile(server.resolve(instance+".log"));
+            Path marker=Files.write(server.resolve(instance+".log.active"),
+                    (OperationalLog.ACTIVE_MAGIC+" "+instance+"\n").getBytes(StandardCharsets.UTF_8));
+            setOld(empty);
+            setOld(marker);
+        }
+        // Crash during the first append: partial record plus stale marker.
+        for(String instance:new String[] {"partial-direct-instance","partial-stale-instance"}) {
+            Path partial=Files.write(server.resolve(instance+".log"),
+                    "timestamp=\"partial".getBytes(StandardCharsets.UTF_8));
+            Path marker=Files.write(server.resolve(instance+".log.active"),
+                    (OperationalLog.ACTIVE_MAGIC+" "+instance+"\n").getBytes(StandardCharsets.UTF_8));
+            setOld(partial);
+            setOld(marker);
+        }
+        Path foreignEmpty=Files.createFile(server.resolve("keep-instance.log"));
+        setOld(foreignEmpty);
+
+        OperationalLog.Settings settings=new OperationalLog.Settings("INFO",1024,3,8192,3650);
+        // Reopening the crashed stream reclaims its marker and reuses its empty file.
+        OperationalLog.Sink direct=OperationalLog.openFile("server","direct-instance",root,
+                Paths.get("server","direct-instance.log"),settings);
+        direct.info("STALE_EMPTY_TEST","reused",Collections.<String,Object>emptyMap());
+        direct.close();
+        assertTrue(read(server.resolve("direct-instance.log")).contains("STALE_EMPTY_TEST"));
+
+        OperationalLog.Sink partialDirect=OperationalLog.openFile("server","partial-direct-instance",root,
+                Paths.get("server","partial-direct-instance.log"),settings);
+        partialDirect.info("STALE_EMPTY_TEST","restarted",Collections.<String,Object>emptyMap());
+        partialDirect.close();
+        assertTrue(read(server.resolve("partial-direct-instance.log")).contains("restarted"));
+        assertFalse(read(server.resolve("partial-direct-instance.log")).contains("timestamp=\"partial"));
+
+        // Another sink's reconciliation sweep reclaims the other stale owned empty.
+        OperationalLog.Sink sweeper=OperationalLog.openFile("server","sweeper-instance",root,
+                Paths.get("server","sweeper-instance.log"),settings);
+        sweeper.info("STALE_EMPTY_TEST","sweep",Collections.<String,Object>emptyMap());
+        sweeper.close();
+        assertEquals(0L,sweeper.droppedRecords());
+        assertFalse(Files.exists(server.resolve("stale-instance.log")),
+                "Stale owned empty log must be reclaimed");
+        assertFalse(Files.exists(server.resolve("stale-instance.log.active")),
+                "Stale owned empty log's marker must be reclaimed with it");
+        assertFalse(Files.exists(server.resolve("partial-stale-instance.log")),
+                "Stale owned partial log must be reclaimed");
+        assertFalse(Files.exists(server.resolve("partial-stale-instance.log.active")));
+        assertTrue(Files.exists(foreignEmpty),"Foreign empty log must be left untouched");
+        assertEquals(0L,Files.size(foreignEmpty));
+
+        assertThrows(IOException.class,()->OperationalLog.openFile("server","keep-instance",root,
+                Paths.get("server","keep-instance.log"),settings),
+                "A bare empty file has no ownership proof and must not be appended to");
+        assertTrue(Files.exists(foreignEmpty));
+        assertEquals(0L,Files.size(foreignEmpty));
+        assertFalse(Files.exists(server.resolve("keep-instance.log.active")));
+    }
+
     // ---- helpers ----
+
+
+    private static long totalLogBytes(Path root) throws IOException {
+        if(!Files.exists(root)) return 0L;
+        List<Path> logs;
+        try(java.util.stream.Stream<Path> paths=Files.walk(root)) {
+            logs=paths.filter(Files::isRegularFile)
+                    .filter(path->path.getFileName().toString().matches(".*\\.log(?:\\.[0-9]+)?"))
+                    .collect(java.util.stream.Collectors.toList());
+        }
+        long total=0L;
+        for(Path log:logs) total+=Files.size(log);
+        return total;
+    }
+
+    private static int countFilesEnding(Path root,String suffix) throws IOException {
+        if(!Files.exists(root)) return 0;
+        try(java.util.stream.Stream<Path> paths=Files.walk(root)) {
+            return (int)paths.filter(Files::isRegularFile)
+                    .filter(path->path.getFileName().toString().endsWith(suffix)).count();
+        }
+    }
 
     private static String attRecord(String component,String instanceId) {
         return "timestamp=\"2026-01-01T00:00:00Z\" level=\"INFO\" component=\""+component
@@ -568,6 +858,130 @@ class OperationalLogTest {
     }
 
     private static String filled(char value,int count) {
+        StringBuilder result=new StringBuilder(count);
+        for(int index=0;index<count;index++)result.append(value);
+        return result.toString();
+    }
+
+
+    @Test void boundedRenderingReservesPrimaryCauseWhenSuppressedFillThrowableLimit() {
+        IOException cause=new IOException("primary cause password=hidden-password");
+        cause.setStackTrace(rendererShortStack());
+        IllegalStateException failure=new IllegalStateException(
+                "root failure at /Users/host/private/server.yaml token=hidden-token");
+        failure.initCause(cause);
+        failure.setStackTrace(rendererShortStack());
+        for(int index=0;index<15;index++) {
+            IllegalArgumentException suppressed=
+                    new IllegalArgumentException("suppressed-"+index);
+            suppressed.setStackTrace(rendererShortStack());
+            failure.addSuppressed(suppressed);
+        }
+
+        String rendered=SafeExceptionRenderer.boundedStackTrace(
+                failure,Collections.singletonList("hidden-token"));
+
+        // Root + reserved cause leave 14 of the 16 throwable slots for
+        // suppressed failures; the 15th is omitted explicitly, never silently,
+        // and the primary cause is present despite coming after them.
+        assertTrue(rendered.contains("Caused by: java.io.IOException"),rendered);
+        assertTrue(rendered.contains("primary cause"),rendered);
+        assertEquals(14,rendererOccurrences(rendered,"Suppressed:"),rendered);
+        assertTrue(rendered.contains("1 throwable(s) omitted"),rendered);
+        assertTrue(rendered.contains("... stack trace truncated ..."),rendered);
+        assertTrue(rendered.contains("$EXTERNAL/server.yaml"),rendered);
+        assertFalse(rendered.contains("hidden-token"),rendered);
+        assertFalse(rendered.contains("hidden-password"),rendered);
+        assertFalse(rendered.contains("/Users/host/private"),rendered);
+        assertRendererBounds(rendered);
+    }
+
+    @Test void boundedRenderingCapsVeryLargeStackAndKeepsCause() {
+        IOException cause=new IOException("cause after huge stack");
+        cause.setStackTrace(rendererShortStack());
+        RuntimeException failure=new RuntimeException("huge failure token=hidden-token");
+        failure.initCause(cause);
+        StackTraceElement[] frames=new StackTraceElement[100000];
+        for(int index=0;index<frames.length;index++)
+            frames[index]=new StackTraceElement(
+                    "example.Frame"+index,"run","Frame.java",index);
+        failure.setStackTrace(frames);
+
+        String rendered=SafeExceptionRenderer.boundedStackTrace(
+                failure,Collections.singletonList("hidden-token"));
+
+        assertTrue(rendered.contains("example.Frame0"),rendered);
+        assertFalse(rendered.contains("example.Frame99999"),rendered);
+        assertTrue(rendered.contains(" more"),rendered);
+        assertTrue(rendered.contains("Caused by: java.io.IOException"),rendered);
+        assertTrue(rendered.contains("cause after huge stack"),rendered);
+        assertTrue(rendered.contains("... stack trace truncated ..."),rendered);
+        assertFalse(rendered.contains("hidden-token"),rendered);
+        assertRendererBounds(rendered);
+    }
+
+    @Test void boundedRenderingMarksCircularCauseExplicitly() {
+        Exception first=new Exception("first");
+        Exception second=new Exception("second");
+        first.initCause(second);
+        second.initCause(first);
+        first.setStackTrace(rendererShortStack());
+        second.setStackTrace(rendererShortStack());
+
+        String rendered=SafeExceptionRenderer.boundedStackTrace(
+                first,Collections.<String>emptyList());
+
+        assertTrue(rendered.contains("Caused by: java.lang.Exception: second"),rendered);
+        assertTrue(rendered.contains("[CIRCULAR REFERENCE omitted:"),rendered);
+        assertTrue(rendered.contains("... stack trace truncated ..."),rendered);
+        assertRendererBounds(rendered);
+    }
+
+    @Test void boundedRenderingKeepsHeadersWithinBoundsWhenMessagesAreLong() {
+        IOException cause=new IOException("primary cause "+rendererRepeat('c',2000));
+        cause.setStackTrace(rendererShortStack());
+        IllegalStateException failure=new IllegalStateException(
+                "root "+rendererRepeat('r',5000)+" token=hidden-token");
+        failure.initCause(cause);
+        failure.setStackTrace(rendererShortStack());
+        for(int index=0;index<15;index++) {
+            IllegalArgumentException suppressed=new IllegalArgumentException(
+                    "suppressed-"+index+" "+rendererRepeat('s',2000));
+            suppressed.setStackTrace(rendererShortStack());
+            failure.addSuppressed(suppressed);
+        }
+
+        String rendered=SafeExceptionRenderer.boundedStackTrace(
+                failure,Collections.singletonList("hidden-token"));
+
+        assertTrue(rendered.contains("Caused by: java.io.IOException"),rendered);
+        assertTrue(rendered.contains("primary cause"),rendered);
+        assertEquals(14,rendererOccurrences(rendered,"Suppressed:"),rendered);
+        assertTrue(rendered.contains("1 throwable(s) omitted"),rendered);
+        assertFalse(rendered.contains("hidden-token"),rendered);
+        assertRendererBounds(rendered);
+    }
+
+    private static StackTraceElement[] rendererShortStack() {
+        return new StackTraceElement[] {
+                new StackTraceElement("example.Worker","run","Worker.java",42) };
+    }
+
+    private static void assertRendererBounds(String rendered) {
+        assertTrue(rendered.length()<=SafeExceptionRenderer.DEFAULT_MAX_CHARS,
+                "Rendered length "+rendered.length()+" exceeds the character bound");
+        assertTrue(rendered.split("\\n",-1).length<=SafeExceptionRenderer.DEFAULT_MAX_LINES,
+                "Rendered line count exceeds the line bound: "+rendered);
+    }
+
+    private static int rendererOccurrences(String text,String needle) {
+        int count=0;
+        for(int index=text.indexOf(needle);index>=0;index=text.indexOf(needle,index+needle.length()))
+            count++;
+        return count;
+    }
+
+    private static String rendererRepeat(char value,int count) {
         StringBuilder result=new StringBuilder(count);
         for(int index=0;index<count;index++)result.append(value);
         return result.toString();
