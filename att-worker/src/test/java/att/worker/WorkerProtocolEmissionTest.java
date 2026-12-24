@@ -5,11 +5,14 @@ import att.api.LoadResult;
 import att.api.OperationResult;
 import att.api.RunResult;
 import att.api.ValidateResult;
+import att.logging.OperationalLog;
 import att.server.api.LoadTerminalResult;
 import att.server.api.internal.WorkerProtocol;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -28,6 +31,16 @@ import static org.junit.jupiter.api.Assertions.*;
 class WorkerProtocolEmissionTest {
     @TempDir Path temp;
     private final ObjectMapper mapper=new ObjectMapper();
+    private static OperationalLog.Sink operationalLog;
+
+    @BeforeAll static void openOperationalLog() {
+        operationalLog=OperationalLog.openStderr("worker-test","protocol-emission","execution",
+                att.Version.PRODUCT,att.Version.GIT_COMMIT,"ERROR");
+    }
+
+    @AfterAll static void closeOperationalLog() {
+        if(operationalLog!=null)operationalLog.close();
+    }
 
     @Test void oversizedRunDebugAndLoadResultsRetainOutcomeMetricsAndArtifactDetails() throws Exception {
         StringBuilder value=new StringBuilder();
@@ -187,8 +200,9 @@ class WorkerProtocolEmissionTest {
     }
 
     private WorkerMain worker(ByteArrayOutputStream out,Path output)throws Exception {
-        Constructor<WorkerMain> constructor=WorkerMain.class.getDeclaredConstructor(PrintStream.class);constructor.setAccessible(true);
-        WorkerMain worker=constructor.newInstance(new PrintStream(out,true,"UTF-8"));
+        Constructor<WorkerMain> constructor=WorkerMain.class.getDeclaredConstructor(PrintStream.class,
+                OperationalLog.Sink.class,String.class);constructor.setAccessible(true);
+        WorkerMain worker=constructor.newInstance(new PrintStream(out,true,"UTF-8"),operationalLog,"execution");
         Field field=WorkerMain.class.getDeclaredField("executionOutput");field.setAccessible(true);field.set(worker,output);
         return worker;
     }

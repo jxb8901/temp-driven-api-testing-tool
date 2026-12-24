@@ -87,6 +87,9 @@
       failure.status = response.status;
       failure.code = error && error.code;
       failure.diagnostics = Array.isArray(data && data.diagnostics) ? data.diagnostics : [];
+      failure.requestId = data && data.requestId || error && error.requestId;
+      failure.diagnosticsTruncated = data && data.diagnosticsTruncated === true;
+      failure.diagnosticsOmitted = Number(data && data.diagnosticsOmitted || 0);
       throw failure;
     }
     if (!type.includes('json')) throw new Error('The Server returned an incompatible response.');
@@ -105,6 +108,21 @@
   }
   function listItems(data) { return Array.isArray(data.items) ? data.items : []; }
   function el(tag, value) { const node = document.createElement(tag); text(node, value); return node; }
+  function describeFailure(error) {
+    const diagnostics = Array.isArray(error && error.diagnostics) ? error.diagnostics : [];
+    const details = diagnostics.slice(0, 8).map(item => {
+      const location = item.sourceFile || item.file;
+      const coordinates = location ? `${location}${item.line ? `:${item.line}${item.sourceColumn ? `:${item.sourceColumn}` : ''}` : ''}` : '';
+      return [item.code, item.summary || item.message, item.detail, coordinates,
+        item.suggestion ? `Suggestion: ${item.suggestion}` : ''].filter(Boolean).join(' · ');
+    }).filter(Boolean);
+    const omitted = Number(error && error.diagnosticsOmitted || 0);
+    if (error && error.diagnosticsTruncated && omitted > 0) details.push(`${omitted} additional diagnostics omitted`);
+    const summary = error && error.message ? error.message : 'The request failed.';
+    const useful = details.filter(value => !value.includes(summary));
+    const request = error && error.requestId ? `Request ID: ${error.requestId}` : '';
+    return [summary, useful.length ? useful.join('; ') : '', request].filter(Boolean).join('\n');
+  }
   function link(href, label) { const node = el('a', label); node.href = href; return node; }
   function safeData(value, key = '') {
     if (/^(packageRoot|outputDirectory|serverDataDir|physicalPath|absolutePath)$/i.test(key)) return '[path hidden]';
@@ -143,7 +161,7 @@
       else if (parts[0] === 'load-schedules') loadSchedules(generation);
       else if (activeJob) showJob(activeJob, generation);
       else loadHome(generation);
-    }).catch(error => { if (generation === navigation) { text(byId('connection'), 'Unavailable'); message(error.message); } });
+    }).catch(error => { if (generation === navigation) { text(byId('connection'), 'Unavailable'); message(describeFailure(error)); } });
   }
   async function loadHomePackages(generation) {
     try {
@@ -162,7 +180,7 @@
       return true;
     } catch (error) {
       if (generation === navigation) {
-        byId('connection').textContent = 'Unavailable'; message(error.message);
+        byId('connection').textContent = 'Unavailable'; message(describeFailure(error));
       }
       return false;
     }
@@ -184,7 +202,7 @@
       return true;
     } catch (error) {
       if (requestSequence === homeRequestSequence && generation === navigation) {
-        byId('connection').textContent = 'Unavailable'; message(error.message);
+        byId('connection').textContent = 'Unavailable'; message(describeFailure(error));
       }
       return false;
     }
@@ -354,7 +372,7 @@
       const item = await request(`packages/${encodeURIComponent(packageId)}`);
       if (generation !== navigation || selectedPackage !== packageId) return;
       text(byId('advanced-load-package'), item.packageId || packageId);
-    } catch (error) { if (generation === navigation) message(error.message); }
+    } catch (error) { if (generation === navigation) message(describeFailure(error)); }
   }
   function clearAdvancedLoadDraft() {
     advancedLoadDraft = null; advancedLoadDraftFingerprint = '';
@@ -417,7 +435,7 @@
         text(byId('advanced-load-policy-status'), preserveScenario
           ? `The new environment's Load policy is unavailable. Your configured scenario is preserved. ${debugValidationMessage(error)}`
           : `Load policy defaults are unavailable. ${debugValidationMessage(error)}`);
-        message(error.message);
+        message(describeFailure(error));
       }
     }
   }
@@ -716,7 +734,7 @@
       if (generation === navigation && selectedPackage === packageId) location.hash = `#/jobs/${encodeURIComponent(accepted.jobId)}`;
     } catch (error) {
       if (generation === navigation && selectedPackage === packageId) {
-        text(byId('advanced-load-status'), `Load was not submitted. ${debugValidationMessage(error)}`); message(error.message);
+        text(byId('advanced-load-status'), `Load was not submitted. ${debugValidationMessage(error)}`); message(describeFailure(error));
       }
       if (error.status === 404 || error.status === 409) clearAdvancedLoadDraft();
     } finally {
@@ -743,7 +761,7 @@
       text(byId('package-title'), item.packageId || id);
       byId('submit-form').elements.packageId?.remove();
       await Promise.all([loadResources(id, true, generation), loadDeclaredConfiguration(id, generation)]);
-    } catch (error) { if (generation === navigation) message(error.message); }
+    } catch (error) { if (generation === navigation) message(describeFailure(error)); }
   }
   function renderConfiguration(data, label) {
     const state = data && data.state ? data.state : 'unavailable';
@@ -883,7 +901,7 @@
       renderConfiguration(data, 'Declared configuration');
     } catch (error) {
       if (sequence === configurationRequestSequence && generation === navigation && selectedPackage === packageId) {
-        text(byId('configuration-status'), 'Declared configuration is unavailable.'); message(error.message);
+        text(byId('configuration-status'), `Declared configuration is unavailable. ${describeFailure(error)}`); message(describeFailure(error));
       }
     }
   }
@@ -903,7 +921,7 @@
       renderConfiguration(data, label);
     } catch (error) {
       if (sequence === configurationRequestSequence && generation === navigation && selectedPackage === packageId) {
-        text(byId('configuration-status'), `${label} is unavailable.`); message(error.message);
+        text(byId('configuration-status'), `${label} is unavailable. ${describeFailure(error)}`); message(describeFailure(error));
       }
     }
   }
@@ -923,7 +941,7 @@
       }
       renderConfiguration(data, `Effective configuration for ${environment || 'package default'}`);
     } catch (error) {
-      if (sequence === configurationRequestSequence && generation === navigation && selectedPackage === packageId) message(error.message);
+      if (sequence === configurationRequestSequence && generation === navigation && selectedPackage === packageId) message(describeFailure(error));
     }
   }
   async function compareConfiguration() {
@@ -941,7 +959,7 @@
       renderConfiguration(data, `Configuration comparison: ${left} and ${right}`);
     } catch (error) {
       if (sequence === configurationRequestSequence && generation === navigation && selectedPackage === packageId) {
-        text(byId('configuration-status'), 'Configuration comparison is unavailable.'); message(error.message);
+        text(byId('configuration-status'), `Configuration comparison is unavailable. ${describeFailure(error)}`); message(describeFailure(error));
       }
     }
   }
@@ -960,7 +978,7 @@
       data.fields = (configurationPage && configurationPage.fields || []).concat(data.fields || []);
       data.offset = 0;
       renderConfiguration(data, `Configuration comparison: ${left} and ${right}`);
-    } catch (error) { if (sequence === configurationRequestSequence && generation === navigation) message(error.message); }
+    } catch (error) { if (sequence === configurationRequestSequence && generation === navigation) message(describeFailure(error)); }
   }
   function resourcePath(packageId, resource) {
     return `packages/${encodeURIComponent(packageId)}/resources/${encodeURIComponent(resource.type)}/${encodeURIComponent(resource.resourceId)}`;
@@ -1033,7 +1051,7 @@
       byId('load-more-resources').hidden = !resourceCursor;
     } catch (error) {
       if (sequence === resourcePageSequence && generation === navigation && selectedPackage === packageId) {
-        text(byId('resource-count'), 'Package resources are unavailable.'); message(error.message);
+        text(byId('resource-count'), `Package resources are unavailable. ${describeFailure(error)}`); message(describeFailure(error));
       }
     } finally {
       if (sequence === resourcePageSequence) {
@@ -1090,7 +1108,7 @@
       clearQuickLoadForm();
       byId('resource-source-heading').hidden = true; byId('resource-source').hidden = true; text(byId('resource-source'), '');
       byId('resource-detail').hidden = false;
-    } catch (error) { if (selection === resourceDetailSequence && generation === navigation) message(error.message); }
+    } catch (error) { if (selection === resourceDetailSequence && generation === navigation) message(describeFailure(error)); }
   }
   async function loadDebugForm() {
     const item = activeResource, packageId = selectedPackage, generation = navigation;
@@ -1115,7 +1133,7 @@
       text(byId('debug-form-status'), data.redacted ? 'Defaults loaded. Package-authored values are hidden. Keep each $attDebugKeepDefault marker to reuse that value, or replace it with an override.' : 'Defaults loaded from the package sidecar, or generated as empty defaults.');
     } catch (error) {
       if (sequence === debugFormSequence && generation === navigation && activeResource === item) {
-        text(byId('debug-form-status'), `Debug defaults are unavailable. ${debugValidationMessage(error)}`); message(error.message);
+        text(byId('debug-form-status'), `Debug defaults are unavailable. ${debugValidationMessage(error)}`); message(describeFailure(error));
       }
     }
   }
@@ -1127,11 +1145,7 @@
     byId('debug-arguments').value = JSON.stringify(debugDefaults.arguments || {}, null, 2);
     text(byId('debug-preview'), '');
   }
-  function debugValidationMessage(error) {
-    const diagnostics = Array.isArray(error && error.diagnostics) ? error.diagnostics : [];
-    const details = diagnostics.map(item => [item.resourceId, item.field, item.summary].filter(Boolean).join(' · ')).filter(Boolean);
-    return details.length ? details.join('; ') : error.message;
-  }
+  function debugValidationMessage(error) { return describeFailure(error); }
   function parseDebugObject(id, label) {
     let value;
     try { value = JSON.parse(String(byId(id).value || '{}')); }
@@ -1207,7 +1221,7 @@
         const stale = error && (error.status === 404 || error.status === 409 || error.code === 'ATT-SERVER-DRAFT-STALE');
         if (stale) { debugDraft = null; debugDraftFingerprint = ''; text(byId('debug-form-status'), 'The Debug draft expired or the Server restarted. Validate the current input and start Debug again.'); }
         else text(byId('debug-form-status'), `Debug was not submitted. ${debugValidationMessage(error)}`);
-        message(error.message);
+        message(describeFailure(error));
       }
     } finally {
       submitting.delete(packageId); if (selectedPackage === packageId) byId('submit-debug-form').disabled = false;
@@ -1246,7 +1260,7 @@
         + (quickLoadDebugTestdataOmitted ? ' Debug-local Testdata was omitted; add any imports needed for this Load in the Load-level paths field.' : ''));
     } catch (error) {
       if (sequence === quickLoadFormSequence && generation === navigation && activeResource === item) {
-        text(byId('quick-load-form-status'), `Quick Load defaults are unavailable. ${debugValidationMessage(error)}`); message(error.message);
+        text(byId('quick-load-form-status'), `Quick Load defaults are unavailable. ${debugValidationMessage(error)}`); message(describeFailure(error));
       }
     }
   }
@@ -1364,7 +1378,7 @@
       if (generation === navigation && selectedPackage === packageId) location.hash = `#/jobs/${encodeURIComponent(accepted.jobId)}`;
     } catch (error) {
       if (generation === navigation && selectedPackage === packageId) {
-        text(byId('quick-load-form-status'), `Quick Load was not submitted. ${debugValidationMessage(error)}`); message(error.message);
+        text(byId('quick-load-form-status'), `Quick Load was not submitted. ${debugValidationMessage(error)}`); message(describeFailure(error));
       }
       if (error.status === 404 || error.status === 409) { quickLoadDraft = null; quickLoadDraftFingerprint = ''; }
     } finally {
@@ -1382,7 +1396,7 @@
       text(byId('resource-source-status'), available ? 'Safe source is available.' : `Source unavailable (${data.reason || 'policy'}).`);
       text(byId('resource-source'), available ? data.text : `Source unavailable (${data.reason || 'policy'}).`);
       byId('resource-source-heading').hidden = false; byId('resource-source').hidden = false;
-    } catch (error) { if (generation === navigation) message(error.message); }
+    } catch (error) { if (generation === navigation) message(describeFailure(error)); }
   }
   async function runResourceCase() {
     const item = activeResource, packageId = selectedPackage, generation = navigation;
@@ -1393,7 +1407,7 @@
       addPrincipalLabel(body);
       const accepted = await request('jobs/run', { method: 'POST', body: JSON.stringify(body) });
       if (generation === navigation && selectedPackage === packageId) location.hash = `#/jobs/${encodeURIComponent(accepted.jobId)}`;
-    } catch (error) { if (generation === navigation && selectedPackage === packageId) message(error.message); }
+    } catch (error) { if (generation === navigation && selectedPackage === packageId) message(describeFailure(error)); }
     finally { submitting.delete(packageId); if (selectedPackage === packageId) byId('run-resource-case').disabled = false; }
   }
   function commaList(value) { const items = value.split(',').map(part => part.trim()).filter(Boolean); return items.length ? items : undefined; }
@@ -1434,7 +1448,7 @@
       if (generation === navigation && selectedPackage === packageId)
         location.hash = `#/jobs/${encodeURIComponent(accepted.jobId)}`;
     } catch (error) {
-      if (generation === navigation && selectedPackage === packageId) message(error.message);
+      if (generation === navigation && selectedPackage === packageId) message(describeFailure(error));
     } finally {
       submitting.delete(packageId);
       if (submitButton && selectedPackage === packageId) submitButton.disabled = submitting.has(packageId);
@@ -1493,12 +1507,12 @@
           if (generation === navigation && activeJob === id)
             text(byId('result'), JSON.stringify(safeData({ status: job.status, result: result.result, diagnostic: result.diagnostic }), null, 2));
         }).catch(error => {
-          if (generation === navigation && activeJob === id) message(error.message);
+          if (generation === navigation && activeJob === id) message(describeFailure(error));
         });
       }
       return true;
     } catch (error) {
-      if (generation === navigation && activeJob === id) message(error.message);
+      if (generation === navigation && activeJob === id) message(describeFailure(error));
       return loaded;
     }
   }
@@ -1513,7 +1527,7 @@
       if (data.archiveStatus === 'READY') status.append(document.createTextNode(' — '), link(`${api}jobs/${encodeURIComponent(id)}/artifacts/archive.zip`, 'Download Artifacts (.zip)'));
       else if (data.archiveStatus === 'FAILED') {
         const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Retry archive';
-        retry.addEventListener('click', async () => { retry.disabled = true; try { await request(`jobs/${encodeURIComponent(id)}/artifacts/retry`, { method:'POST', body:{} }); await loadArtifacts(id, generation); } catch (error) { message(error.message); retry.disabled = false; } });
+        retry.addEventListener('click', async () => { retry.disabled = true; try { await request(`jobs/${encodeURIComponent(id)}/artifacts/retry`, { method:'POST', body:{} }); await loadArtifacts(id, generation); } catch (error) { message(describeFailure(error)); retry.disabled = false; } });
         status.append(document.createTextNode(' — '), retry);
       }
       list.append(status);
@@ -1539,12 +1553,12 @@
             listItems(page).filter(item => !item.report).forEach(viewItem);
             row.remove();
             if (page.nextOffset != null) { data.nextOffset = page.nextOffset; list.append(row); more.disabled = false; }
-          } catch (error) { message(error.message); more.disabled = false; }
+          } catch (error) { message(describeFailure(error)); more.disabled = false; }
         });
       }
       if (data.archiveStatus === 'PENDING' || data.archiveStatus === 'ARCHIVING') setTimeout(() => { if (generation === navigation && activeJob === id) loadArtifacts(id, generation); }, 2000);
     } catch (error) {
-      if (requestSequence === artifactRequestSequence && generation === navigation && activeJob === id) message(error.message);
+      if (requestSequence === artifactRequestSequence && generation === navigation && activeJob === id) message(describeFailure(error));
     }
   }
   byId('cancel-job').addEventListener('click', async () => {
@@ -1558,7 +1572,7 @@
       await refreshJob(jobId, generation);
     } catch (error) {
       if (generation !== navigation || activeJob !== jobId) return;
-      cancelRequested = false; byId('cancel-job').disabled = false; message(error.message);
+      cancelRequested = false; byId('cancel-job').disabled = false; message(describeFailure(error));
     }
   });
   byId('search-resources').addEventListener('click', () => { if (selectedPackage) loadResources(selectedPackage, true); });
@@ -1610,13 +1624,13 @@
     else if (action === 'remove-mix-entry') { button.closest('.advanced-mix-entry').remove(); markAdvancedLoadDirty(); }
     else if (action === 'load-target-defaults') {
       try { await loadAdvancedTargetDefaults(button); }
-      catch (error) { text(byId('advanced-load-status'), `Target defaults are unavailable. ${debugValidationMessage(error)}`); message(error.message); }
+      catch (error) { text(byId('advanced-load-status'), `Target defaults are unavailable. ${debugValidationMessage(error)}`); message(describeFailure(error)); }
     }
   });
   byId('add-advanced-workload').addEventListener('click', () => addAdvancedWorkload());
   byId('validate-advanced-load').addEventListener('click', async () => {
     try { await previewAdvancedLoadDraft(); }
-    catch (error) { text(byId('advanced-load-status'), `Load scenario is invalid. ${debugValidationMessage(error)}`); message(error.message); }
+    catch (error) { text(byId('advanced-load-status'), `Load scenario is invalid. ${debugValidationMessage(error)}`); message(describeFailure(error)); }
   });
   byId('copy-advanced-load').addEventListener('click', copyAdvancedLoadYaml);
   byId('export-advanced-load').addEventListener('click', exportAdvancedLoadYaml);
@@ -1633,7 +1647,7 @@
   });
   byId('preview-debug-form').addEventListener('click', async () => {
     try { await previewDebugDraft(); }
-    catch (error) { text(byId('debug-form-status'), `Debug input is invalid. ${debugValidationMessage(error)}`); message(error.message); }
+    catch (error) { text(byId('debug-form-status'), `Debug input is invalid. ${debugValidationMessage(error)}`); message(describeFailure(error)); }
   });
   byId('submit-debug-form').addEventListener('click', runDebugDraft);
   byId('quick-load-model').addEventListener('change', loadQuickLoadForm);
@@ -1646,7 +1660,7 @@
     }));
   byId('preview-quick-load-form').addEventListener('click', async () => {
     try { await previewQuickLoadDraft(); }
-    catch (error) { text(byId('quick-load-form-status'), `Quick Load input is invalid. ${debugValidationMessage(error)}`); message(error.message); }
+    catch (error) { text(byId('quick-load-form-status'), `Quick Load input is invalid. ${debugValidationMessage(error)}`); message(describeFailure(error)); }
   });
   byId('submit-quick-load-form').addEventListener('click', runQuickLoadDraft);
   byId('show-declared-configuration').addEventListener('click', () => { if (selectedPackage) loadDeclaredConfiguration(selectedPackage); });

@@ -3,10 +3,12 @@ package att.server;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +22,79 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Bounded inspector-worker cases. A separate class so Surefire can run them on their own JVM. */
 class ServerRuntimeInspectionTest {
     @TempDir Path temp;
+
+    @Test void unsupportedSharedConfigVersionKeepsTypedDiagnosticAcrossWorkerAndServer() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("unsupported-config-packages"));
+        Path packageRoot=Files.createDirectory(allowed.resolve("p"));
+        Files.createDirectories(packageRoot.resolve("templates"));Files.createDirectories(packageRoot.resolve("testcase"));
+        Path runtimeConfig=Files.createDirectories(temp.resolve("unsupported-config-runtime/config")).resolve("config.yaml");
+        Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.14\nenvironment: USMF\nenvironments: {USMF: {}}\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Path javaBin=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
+        Path configFile=temp.resolve("unsupported-config-server.yaml");
+        Files.writeString(configFile,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)
+                +"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unsupported-config-data"))
+                +"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)
+                +"\n  inspection: {enabled: true, maxConcurrent: 1, queuedLimit: 2, timeoutMs: 30000, heapMaxMb: 256}\n"
+                +"workers: {}\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(allowed)+"]\n"
+                +"  entries: {p: "+ServerRuntimeTestSupport.yaml(packageRoot)+"}\n");
+        Path libs=Files.createDirectory(temp.resolve("unsupported-config-WEB-INF-lib"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-worker",Path.of("att-worker/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-engine",Path.of("att-engine/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-server-api",Path.of("att-server-api/target/classes"));
+        ServerRuntimeTestSupport.addModuleJar(libs,"att-security",Path.of("att-security/target/classes"));
+        ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
+        ServerRuntime runtime=new ServerRuntime(ServerConfig.load(configFile),libs.toString());
+        try {
+            ServerRuntime.InspectionValidationException failure=assertThrows(ServerRuntime.InspectionValidationException.class,
+                    ()->runtime.inspectPackageConfiguration("p","effective","USMF","alice"));
+            assertEquals("ATT-PKG-001",failure.code);
+            assertFalse(failure.diagnostics.isEmpty());
+            Map<String,Object> diagnostic=failure.diagnostics.get(0);
+            assertEquals("ATT-PKG-001",diagnostic.get("code"));
+            assertTrue(String.valueOf(diagnostic.get("detail")).contains("att-config/v2.14"),diagnostic.toString());
+            assertEquals("$EXTERNAL/config.yaml",diagnostic.get("file"));
+            assertEquals(1,diagnostic.get("line"));
+            assertEquals(1,diagnostic.get("sourceColumn"));
+            assertTrue(String.valueOf(diagnostic.get("suggestion")).contains("registered"));
+            assertFalse(diagnostic.toString().contains(temp.toString()));
+
+            Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.13\nenvironment: USMF\nenvironments: {USMF: {}}\n"
+                    +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+            Map<String,Object> valid=runtime.inspectPackageConfiguration("p","effective","USMF","alice");
+            assertEquals("USMF",valid.get("environment"),valid.toString());
+
+            // The same typed diagnostic must be persisted exactly once in the
+            // protected operational log (Worker origin event, relayed by the
+            // Server), with the API diagnostic above unchanged.
+            Path logs=temp.resolve("unsupported-config-data/logs");
+            String diagnosticLine=waitForDiagnosticEvent(logs);
+            assertTrue(diagnosticLine.contains("level=\"WARN\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("operation=\"WORKER_REQUEST_REJECTED\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("code=\"ATT-PKG-001\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("diagnosticCode=\"ATT-PKG-001\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("summary=\"Schema version is not registered\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("att-config/v2.14"),diagnosticLine);
+            assertTrue(diagnosticLine.contains("file=\"$EXTERNAL/config.yaml\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("line=\"1\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("sourceColumn=\"1\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("registered"),diagnosticLine);
+            assertTrue(diagnosticLine.contains("packageId=\"p\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("inspectionId=\"I"),diagnosticLine);
+            assertTrue(diagnosticLine.contains("requestId=\"I"),diagnosticLine);
+            assertTrue(diagnosticLine.contains("typed=\"true\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("structured=\"true\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("workerRole=\"inspector\""),diagnosticLine);
+            List<String> allLines=readAllLogLines(logs);
+            long diagnosticEvents=allLines.stream()
+                    .filter(line->line.contains("operation=\"WORKER_REQUEST_REJECTED\"")
+                            &&line.contains("diagnosticCode=\"ATT-PKG-001\""))
+                    .count();
+            assertEquals(1,diagnosticEvents,"Typed diagnostic must be logged exactly once: "+allLines);
+            assertFalse(String.join("\n",allLines).contains(temp.toString()),
+                    "Operational log must not contain host paths: "+allLines);
+        } finally {runtime.close();}
+    }
 
     @Test void listsPackageResourcesThroughTheBoundedInspectorWorkerAndSignsPaginationCursors() throws Exception {
         Path packageRoot=Path.of("").toRealPath().resolve("packages/default");Path allowed=packageRoot;
@@ -209,5 +284,41 @@ class ServerRuntimeInspectionTest {
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.getDebugDraft(draftId,"alice"));
             assertTrue(Files.exists(debugSidecar));
         } finally {runtime.close();}
+    }
+
+    private static String waitForDiagnosticEvent(Path logs) throws Exception {
+        // Condition-based wait for the asynchronous stderr drainer/sink. The
+        // second (valid) request's completion is ordered after the rejected
+        // request in the same Worker stderr stream, so once both are visible
+        // a duplicate diagnostic event would also be visible.
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+        List<String> lines=new ArrayList<>();
+        while(System.nanoTime()<deadline) {
+            lines=readAllLogLines(logs);
+            String diagnostic=null;
+            boolean completed=false;
+            for(String line:lines) {
+                if(line.contains("operation=\"WORKER_REQUEST_REJECTED\"")
+                        &&line.contains("diagnosticCode=\"ATT-PKG-001\""))diagnostic=line;
+                if(line.contains("operation=\"WORKER_REQUEST_COMPLETE\""))completed=true;
+            }
+            if(diagnostic!=null&&completed)return diagnostic;
+            Thread.sleep(50);
+        }
+        fail("Typed diagnostic event was not persisted in the operational log: "+lines);
+        return "";
+    }
+
+    private static List<String> readAllLogLines(Path logs) throws Exception {
+        List<String> lines=new ArrayList<>();
+        if(!Files.isDirectory(logs))return lines;
+        try(java.util.stream.Stream<Path> files=Files.walk(logs)) {
+            for(Path file:(Iterable<Path>)files.filter(Files::isRegularFile)
+                    .filter(path->path.getFileName().toString().endsWith(".log"))::iterator) {
+                try { lines.addAll(Files.readAllLines(file,StandardCharsets.UTF_8)); }
+                catch(Exception beingWritten) { /* Rotation/write in progress; next poll retries. */ }
+            }
+        }
+        return lines;
     }
 }

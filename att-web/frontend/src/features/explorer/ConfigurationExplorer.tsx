@@ -1,6 +1,7 @@
 import { useInspectionRefresh } from '../../useInspectionRefresh';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ConfigurationField, ConfigurationResponse, ExplorerApi } from './types';
+import { apiDiagnosticSummary } from './apiDiagnosticSummary';
 
 type ConfigMode = 'declared' | 'effective' | 'compare';
 
@@ -17,12 +18,14 @@ interface ConfigurationExplorerProps {
 
 function errorText(error: unknown): string {
   const status = typeof error === 'object' && error !== null && 'status' in error ? Number((error as { status?: unknown }).status) : 0;
-  if (status === 401) return 'Your session has expired. Sign in again to inspect configuration.';
-  if (status === 403) return 'Configuration inspection is not permitted.';
-  if (status === 404) return 'The configuration or selected environment is unavailable. Refresh Configuration.';
-  if (status === 500) return 'The Server could not inspect this configuration. Retry the request.';
-  if (status) return `Configuration inspection failed (HTTP ${status}). Retry the request.`;
-  return 'Configuration is unavailable. Check the connection and retry.';
+  let fallback: string;
+  if (status === 401) fallback = 'Your session has expired. Sign in again to inspect configuration.';
+  else if (status === 403) fallback = 'Configuration inspection is not permitted.';
+  else if (status === 404) fallback = 'The configuration or selected environment is unavailable. Refresh Configuration.';
+  else if (status === 500) fallback = 'The Server could not inspect this configuration. Retry the request.';
+  else if (status) fallback = `Configuration inspection failed (HTTP ${status}). Retry the request.`;
+  else fallback = 'Configuration is unavailable. Check the connection and retry.';
+  return apiDiagnosticSummary(error, fallback);
 }
 function safeValue(field?: ConfigurationField): string {
   if (!field) return 'unavailable';

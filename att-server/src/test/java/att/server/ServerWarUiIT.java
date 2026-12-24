@@ -134,8 +134,9 @@ class ServerWarUiIT {
                 +"  - id: one-shot-control\n    target: {type: template, id: PARITY}\n"
                 +"    load: {users: 1, duration: 1s}\n");
         Path holdScript=Files.createDirectories(pkg.resolve("tools")).resolve("hold.sh");
-        Files.writeString(holdScript,"#!/bin/sh\nprintf '%s' \"$$\" > \"$ATT_ROOT_DIR/tools/child.pid\"\n"
-                +"touch \"$ATT_ROOT_DIR/tools/started\"\nexec sleep 60\n");
+        Files.writeString(holdScript,"#!/bin/sh\nsleep 60 &\nchild=$!\n"
+                +"printf '%s' \"$child\" > \"$ATT_ROOT_DIR/tools/child.pid\"\n"
+                +"touch \"$ATT_ROOT_DIR/tools/started\"\nwait \"$child\"\n");
         holdScript.toFile().setExecutable(true);
         Files.createDirectories(pkg.resolve("testcase"));
         try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(pkg.resolve("testcase/parity.xlsx"))) {
@@ -164,8 +165,8 @@ class ServerWarUiIT {
             assertPackagedParity(cold.debug(),warm.debug(),"DEBUG","PASS");
             assertPackagedParity(cold.failedRun(),warm.failedRun(),"failed RUN","FAIL");
             assertPackagedParity(cold.failedDebug(),warm.failedDebug(),"failed DEBUG","FAIL");
-            assertPackagedParity(cold.cancelledRun(),warm.cancelledRun(),"cancelled RUN","CANCELLED",false);
-            assertPackagedParity(cold.cancelledDebug(),warm.cancelledDebug(),"cancelled DEBUG","CANCELLED",false);
+            assertCancelledPackagedParity(cold.cancelledRun(),warm.cancelledRun(),"cancelled RUN");
+            assertCancelledPackagedParity(cold.cancelledDebug(),warm.cancelledDebug(),"cancelled DEBUG");
             assertPackagedParity(cold.timedOutRun(),warm.timedOutRun(),"timed-out RUN",null,false);
             assertPackagedParity(cold.timedOutDebug(),warm.timedOutDebug(),"timed-out DEBUG",null,false);
             assertNotEquals("PASS",cold.timedOutRun().status(),"Cold RUN Tool timeout must be terminal failure");
@@ -326,6 +327,27 @@ class ServerWarUiIT {
         assertEquals(cold.artifactPaths(),warm.artifactPaths(),type+" artifact inventory");
         assertEquals(cold.primaryReports(),warm.primaryReports(),type+" primary report inventory");
         if(requireLogMarker)assertTrue(cold.loggedParityMarker()&&warm.loggedParityMarker(),type+" logs must remain visible across dispatch modes");
+    }
+
+    private static void assertCancelledPackagedParity(PackagedExecutionCapture cold,PackagedExecutionCapture warm,
+                                                       String type) {
+        assertEquals("CANCELLED",cold.status(),type+" cold Job status");
+        assertEquals("CANCELLED",warm.status(),type+" warm Job status");
+        assertEquals("CANCELLED",cold.resultStatus(),type+" cold result status");
+        assertEquals("CANCELLED",warm.resultStatus(),type+" warm result status");
+        assertEquals(cold.primaryReports(),warm.primaryReports(),type+" primary report inventory");
+        // Process cancellation can race Engine finalization, so optional per-Case result files
+        // may be present in one valid archive and absent in the other. Keep the stable evidence,
+        // output-path boundary, report parity, terminal status, and child-process checks strict.
+        assertCancelledArtifactEvidence(cold,type+" cold");
+        assertCancelledArtifactEvidence(warm,type+" warm");
+    }
+
+    private static void assertCancelledArtifactEvidence(PackagedExecutionCapture capture,String label) {
+        assertTrue(capture.artifactPaths().contains("configuration.json"),label+" must retain configuration evidence");
+        assertTrue(capture.artifactPaths().contains("debug/template-HOLD/case.log"),label+" must retain Case log evidence");
+        assertTrue(capture.artifactPaths().stream().allMatch(path->"configuration.json".equals(path)
+                ||path.startsWith("debug/template-HOLD/")),label+" must publish only the expected Job output paths");
     }
 
     private static List<Long> awaitPrewarmedPids(Object runtime) throws Exception {

@@ -1,8 +1,10 @@
-<!-- att-doc-status: current release=4.2.9 -->
+<!-- att-doc-status: current release=4.2.11 -->
 
 # ATT Server 設定
 
 ## 設定
+
+Server 的 operational log 使用 `server.logging`，預設存放於 `server.dataDir/logs`；Server log 位於 `server/`，捕捉到的 Worker stderr 位於 `workers/<role>/<instanceId>.log`，execution 與 inspection Worker 分開存放。自訂 `root` 必須是絕對路徑，並與 Runtime Config 及 Package root 分離。Log root 必須是 ATT 專用目錄：ATT 會拒絕共用或不安全的目錄（包括 data directory 本身及其 `db`／`jobs` 子目錄；預設的 `dataDir/logs` 及其子目錄仍然有效），而且只會輪替、保留或按總量清除可確切識別為 ATT 自身 operational log 的檔案，root 內的外部檔案永遠不會被刪除或計入總量。Root 被拒絕時，Server 會改為記錄到 stderr，CLI 則不寫入檔案 log。`level` 預設為 `INFO`（`DEBUG` 會增加除錯記錄）；`maxFileBytes` 預設 10 MiB、`fileCount` 預設 3、`maxTotalBytes` 預設 512 MiB、`retentionDays` 預設 7。寫入前會先執行輪替及總量限制；容量無法回收時可丟棄 log record，但仍會持續排空 Worker stderr。POSIX 系統建立的檔案只允許 owner 存取。這些 log 不包含 case business log 或 Job Events；支援診斷時可按 `requestId`、`inspectionId`、`jobId`、PID 及 Worker instance ID 收集時間範圍。CLI 預設使用 `$ATT_HOME/logs/cli/`（未設定 `ATT_HOME` 時使用 `~/.att/logs/cli/`），並支援 `ATT_LOG_ROOT` 與 `ATT_LOG_*` 設定。Server 及 Worker 支援 `ATT_LOG_LEVEL`／`-Datt.log.level` override。Worker 使用 stderr 記錄；stdout 保留給 Worker protocol。SLF4J 維持既有 no-op binding；Log4j API 使用內建 SimpleLogger provider，沒有加入 `log4j-core`。Server 會按相同界限保存 Worker stderr。結構化 Worker record 會按其原本 level 轉送，保留 operation、request/job correlation 及有界、已遮蔽的 exception，因此 WARN 或 ERROR threshold 按 Worker 本身的嚴重程度過濾；Server 觀察到的 Worker role、instance ID 及 PID 會覆蓋 record 內聲稱的身份。非結構化 child stderr 會分開保存為 WARN level 的 `WORKER_STDERR`，帶 `structured=false` 且只屬 process scope。任何 field 或 record 截斷都會以 `truncated=true` 及 `truncatedFields` 標明。Typed diagnostic 只會在拒絕該請求的 Worker operational log event 持久化一次，包含 code、summary、detail、location、suggestion 及 correlation；Server 與 API 層不會重複記錄，API diagnostic 回應亦不變。
 
 Server 會驗證 `min(workers.maxConcurrent, workers.maxConcurrentLoad) <= 4`。每個 Worker 最多預留 64 個 DB/MQ initial session，因此單一 Server process 最多同時執行四個 LOAD Worker，並將該 Server 提交的 LOAD preparation 限制在 256 個 session。此上限只涵蓋該 Server process admission 的 LOAD 工作。RUN/Debug、CLI 或直接 Engine process，以及其他 Server instance 不由同一 admission semaphore 協調；若它們共用 backend，請另行計算其 session。
 

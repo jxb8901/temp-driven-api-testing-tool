@@ -22,18 +22,60 @@ import java.nio.file.Paths;
 
 /** V2 command-line entry point. */
 public final class FrameworkRunner {
+    private static final ThreadLocal<att.logging.OperationalLog.Sink> OPERATIONAL_LOG = new ThreadLocal<att.logging.OperationalLog.Sink>();
     private FrameworkRunner() {}
 
     public static void main(String[] args) throws Exception {
         long javaMainEntryNanos = System.nanoTime();
+        String instanceId=java.util.UUID.randomUUID().toString().replace("-","");
+        att.logging.OperationalLog.Sink log=null;
+        try {
+            String home=System.getProperty("att.home");
+            if(home==null||home.trim().isEmpty())home=System.getenv("ATT_HOME");
+            Path defaultRoot=home==null||home.trim().isEmpty()
+                    ?Paths.get(System.getProperty("user.home"),".att","logs")
+                    :Paths.get(home).toAbsolutePath().normalize().resolve("logs");
+            Path logRoot=att.logging.OperationalLog.rootFromEnvironment(defaultRoot);
+            att.logging.OperationalLog.Settings settings=att.logging.OperationalLog.Settings.fromEnvironment("INFO");
+            log=att.logging.OperationalLog.openFile("cli",instanceId,logRoot,Paths.get("cli",instanceId+".log"),settings,
+                    "cli",Version.PRODUCT,Version.GIT_COMMIT);
+            OPERATIONAL_LOG.set(log);
+            log.info("CLI_START","ATT CLI process started",java.util.Collections.<String,Object>singletonMap("version",Version.PRODUCT));
+        } catch(Exception unavailable) {
+            System.err.println("ATT operational CLI logging is unavailable; the command will continue");
+        }
+        final att.logging.OperationalLog.Sink activeLog=log;
+        Thread shutdownHook=new Thread(()->{
+            if(activeLog!=null){activeLog.info("CLI_SHUTDOWN","ATT CLI process is shutting down",java.util.Collections.<String,Object>emptyMap());activeLog.close();}
+        },"att-cli-operational-log-shutdown");
+        try { Runtime.getRuntime().addShutdownHook(shutdownHook); }
+        catch(IllegalStateException shuttingDown) { if(activeLog!=null)activeLog.close(); }
+        try {
+            runCommand(args,javaMainEntryNanos);
+            if(log!=null)log.info("CLI_COMPLETE","ATT CLI command completed",java.util.Collections.<String,Object>emptyMap());
+        } catch(Exception failure) {
+            if(log!=null)log.error("CLI_FAILURE","ATT CLI command failed",java.util.Collections.<String,Object>emptyMap(),failure);
+            throw failure;
+        } catch(Error failure) {
+            if(log!=null)log.error("CLI_FAILURE","ATT CLI command failed",java.util.Collections.<String,Object>emptyMap(),failure);
+            throw failure;
+        } finally {
+            OPERATIONAL_LOG.remove();
+            if(log!=null)log.close();
+            try { Runtime.getRuntime().removeShutdownHook(shutdownHook); }
+            catch(IllegalStateException shuttingDown) { /* The shutdown hook owns the final flush. */ }
+        }
+    }
+
+    private static void runCommand(String[] args,long javaMainEntryNanos) throws Exception {
         if (args.length > 0 && "remote".equals(args[0])) {
             int remoteExit = att.remote.RemoteCommand.run(java.util.Arrays.copyOfRange(args, 1, args.length));
-            if (remoteExit != 0) System.exit(remoteExit);
+            if (remoteExit != 0) exit(remoteExit);
             return;
         }
         if (VNextOptions.isVNextRequest(args)) {
             int vNextExit = VNextCommand.run(args);
-            if (vNextExit != 0) System.exit(vNextExit);
+            if (vNextExit != 0) exit(vNextExit);
             return;
         }
         att.core.PathPresentation.configure(false, false);
@@ -90,7 +132,7 @@ public final class FrameworkRunner {
                     if (!debug.diagnostics().isEmpty()) System.err.println(att.core.PathPresentation.displayText(
                             att.validation.DiagnosticRenderer.exception(debug.diagnostics().get(0)), root));
                 }
-                if (debug.exitCode() != 0) System.exit(debug.exitCode());
+                if (debug.exitCode() != 0) exit(debug.exitCode());
                 return;
             }
             if ("load".equals(options.command())) {
@@ -160,7 +202,7 @@ public final class FrameworkRunner {
                     System.out.println(att.console.ExecutionConsoleFormatter.reportLine(att.core.PathPresentation.displayPath(Paths.get(loadResult.paths().get("report")), root)));
                     if (!options.quiet()) System.out.println(att.console.ExecutionConsoleFormatter.metricsLine(loadResult.summary().get("metrics")));
                 }
-                if (loadResult.exitCode() != 0) System.exit(loadResult.exitCode());
+                if (loadResult.exitCode() != 0) exit(loadResult.exitCode());
                 return;
             }
             if ("docs".equals(options.command())) {
@@ -211,7 +253,7 @@ public final class FrameworkRunner {
                     System.out.println("Validation " + (validation.valid() ? "PASS: " : "FAIL: ") + validation);
                     printDiagnostics(validation, options, System.out, true);
                 }
-                if (result.exitCode() != 0) System.exit(result.exitCode());
+                if (result.exitCode() != 0) exit(result.exitCode());
                 return;
             }
             att.api.RunResult run = service.run(new att.api.RunRequest(root, options.configPath(), options.environment(),
@@ -234,7 +276,7 @@ public final class FrameworkRunner {
                         number(run.summary(), "suites"), number(run.summary(), "cases"), number(run.summary(), "templates"),
                         number(run.summary(), "tools"), run.diagnostics());
                 printDiagnostics(invalid, options, System.err, true);
-                System.exit(2);
+                exit(2);
                 return;
             } else if (!options.quiet()) {
                 java.util.Map<String,Object> summary = run.summary();
@@ -251,26 +293,49 @@ public final class FrameworkRunner {
                             cliDisplayPath((String) failure.get("caseLog"), root)));
                 }
             }
-            if (run.exitCode() != 0) System.exit(run.exitCode());
+            if (run.exitCode() != 0) exit(run.exitCode());
         } catch (IllegalArgumentException e) {
             att.validation.DiagnosticException typed = att.validation.DiagnosticException.find(e);
             if (typed == null) typed = att.validation.DiagnosticException.wrap(DiagnosticCodes.RUN_FAILED,
                     "ATT command failed", e, null, null, "Review the detailed cause and the referenced configuration or Case evidence.");
+            logCliDiagnostic(typed, options, root, 2, null);
             if (options != null && "json".equals(options.format()) && "validate".equals(options.command())) {
                 java.util.List<att.validation.Diagnostic> diagnostics = java.util.Collections.singletonList(typed.toDiagnostic()); System.out.println(new PackageValidator.ValidationSummary(options.validationScope(), 0, 0, 0, 0, diagnostics).toJson());
             } else if (options != null && "json".equals(options.format())) {
                 System.err.println(presentedDiagnosticJson(typed, root));
             } else System.err.println(att.core.PathPresentation.displayText(typed.format(), root));
-            System.exit(2);
+            exit(2);
         } catch (Exception e) {
             att.validation.DiagnosticException typed = att.validation.DiagnosticException.wrap(DiagnosticCodes.RUN_FAILED,
                     "Unexpected ATT runtime failure", e, null, null,
                     "Inspect the cause, Case log, and run evidence; use --quiet to suppress live progress.");
+            logCliDiagnostic(typed, options, root, 3, e);
             if (options != null && "json".equals(options.format()))
                 System.err.println(presentedDiagnosticJson(typed, root));
             else System.err.println(att.core.PathPresentation.displayText(typed.format(), root));
-            System.exit(3);
+            exit(3);
         }
+    }
+
+    private static void logCliDiagnostic(att.validation.DiagnosticException diagnostic,CliOptions options,Path root,
+                                         int exitCode,Throwable failure) {
+        att.logging.OperationalLog.Sink log=OPERATIONAL_LOG.get();
+        if(log==null)return;
+        java.util.Map<String,Object> fields=new java.util.LinkedHashMap<String,Object>();
+        fields.put("exitCode",exitCode);fields.put("command",options==null?"unknown":options.command());
+        fields.put("diagnosticCode",diagnostic.code());fields.put("severity","ERROR");
+        fields.put("summary",diagnostic.summary());fields.put("detail",diagnostic.detail());
+        fields.put("sourceFile",diagnostic.file()==null?null:cliDisplayPath(diagnostic.file(),root));
+        fields.put("field",diagnostic.field());fields.put("sheet",diagnostic.sheet());fields.put("row",diagnostic.row());
+        fields.put("column",diagnostic.column());fields.put("template",diagnostic.template());fields.put("action",diagnostic.action());
+        fields.put("suggestion",diagnostic.suggestion());fields.put("typed",Boolean.TRUE);
+        if(diagnostic.source()!=null) {
+            fields.put("sourceFile",cliDisplayPath(diagnostic.source().file(),root));
+            fields.put("line",diagnostic.source().line());fields.put("sourceColumn",diagnostic.source().column());
+            fields.put("endLine",diagnostic.source().endLine());fields.put("endColumn",diagnostic.source().endColumn());
+        }
+        if(failure==null)log.warn("CLI_DIAGNOSTIC","ATT command returned a structured diagnostic",fields);
+        else log.error("CLI_FAILURE","ATT command failed with an unexpected exception",fields,failure);
     }
 
     @SuppressWarnings("unchecked")
@@ -394,6 +459,12 @@ public final class FrameworkRunner {
     @SuppressWarnings("unchecked")
     private static java.util.Map<String, Object> castMap(Object value) {
         return value instanceof java.util.Map ? (java.util.Map<String, Object>) value : java.util.Collections.<String, Object>emptyMap();
+    }
+
+    private static void exit(int status) {
+        att.logging.OperationalLog.Sink log=OPERATIONAL_LOG.get();
+        if(log!=null)log.info("CLI_EXIT","ATT CLI command is exiting",java.util.Collections.<String,Object>singletonMap("exitCode",status));
+        System.exit(status);
     }
 
     private static void help() {

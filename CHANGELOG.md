@@ -1,3 +1,10 @@
+# ATT 4.2.11 - 2026-12-23
+
+- Preserve actionable typed package diagnostics through CLI, Worker, Server API, and Studio, including bounded source details and request correlation (#531).
+- Add bounded structured operational logs for CLI, Server, execution Workers and inspection Workers, with separated protocol/business output, redaction, per-process rotation, aggregate quota, and retention settings (#531).
+- Relay structured Worker stderr at its origin level with correlation and bounded exception intact, keep unstructured stderr separate, name any truncation, and persist each typed diagnostic exactly once in the Worker operational log (#531).
+- Require a dedicated operational log root and only rotate, retain or quota-evict positively identified ATT logs; bound log-queue drop reporting and shutdown so dropped records stay counted and visible (#531).
+
 # ATT 4.2.10 - 2026-11-11
 
 - Introduce `att-tool/v1` as a versioned, JAR-embedded schema for Package-owned Tools, with deterministic `tools/*.yaml` discovery and Package-scoped Tool resolution (#352).

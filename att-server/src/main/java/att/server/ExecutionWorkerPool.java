@@ -17,16 +17,18 @@ final class ExecutionWorkerPool implements AutoCloseable {
     static final class Lease {
         final Process process;
         final WorkerProcessFence fence;
+        final String workerInstanceId;
         final long startedNanos,spawnedNanos,readyNanos;
         final Path marker;
         Lease(Idle idle) {
             process=idle.process;fence=idle.fence;marker=idle.marker;
+            workerInstanceId=idle.workerInstanceId;
             startedNanos=idle.startedNanos;spawnedNanos=idle.spawnedNanos;readyNanos=idle.readyNanos;
         }
         void transferred() throws Exception { Files.deleteIfExists(marker); }
     }
     private static final class Idle {
-        final String packageId,fingerprint;
+        final String packageId,fingerprint,workerInstanceId;
         final Path root,marker;
         final long startedNanos=System.nanoTime();
         volatile Process process;
@@ -36,6 +38,7 @@ final class ExecutionWorkerPool implements AutoCloseable {
         boolean retired;
         Idle(String id,String fingerprint,Path root,Path marker) {
             packageId=id;this.fingerprint=fingerprint;this.root=root;this.marker=marker;
+            this.workerInstanceId=UUID.randomUUID().toString().replace("-","");
         }
     }
     private record RecoveryProcess(ProcessHandle handle,Instant start) {
@@ -166,8 +169,10 @@ final class ExecutionWorkerPool implements AutoCloseable {
         for(String key:List.of("SystemRoot","WINDIR","TEMP","TMP","TMPDIR","LANG","LC_ALL","TZ"))
             if(builder.environment().containsKey(key))bootstrap.put(key,builder.environment().get(key));
         builder.environment().clear();builder.environment().putAll(bootstrap);
+        builder.environment().put("ATT_WORKER_ROLE","prewarm");
+        builder.environment().put("ATT_WORKER_INSTANCE_ID",idle.workerInstanceId);
+        builder.environment().put("ATT_LOG_LEVEL",config.logging.settings.level.getName());
         builder.directory(idle.root.toFile());
-        builder.redirectError(ProcessBuilder.Redirect.DISCARD);
         synchronized(this) {
             if(closed){idle.retired=true;return;}
             idle.process=starter.start(builder);idle.spawnedNanos=System.nanoTime();

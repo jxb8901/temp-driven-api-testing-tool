@@ -2,7 +2,9 @@ package att.server;
 
 import att.server.api.AttValidationReport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.AbstractMap;
@@ -13,9 +15,38 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ServerRuntimeValidationAggregationTest {
+    @TempDir Path temp;
+
+    @Test void safeInspectionDiagnosticsKeepTypedSourceAndNestedValidationContextWithinTheBound() throws Exception {
+        Path packageRoot=Files.createDirectory(temp.resolve("package"));
+        Path source=Files.writeString(packageRoot.resolve("config.yaml"),"schemaVersion: att-package-config/v2.14\n");
+        List<Map<String,Object>> input=new ArrayList<>();
+        Map<String,Object> typed=new LinkedHashMap<>();typed.put("code","ATT-CFG-214");typed.put("typed",Boolean.TRUE);
+        typed.put("summary","Unsupported package configuration version");typed.put("detail","token=do-not-publish");
+        typed.put("sourceFile",source.toString());typed.put("line",1);typed.put("sourceColumn",15);
+        typed.put("context",Map.of("schemaVersion","att-package-config/v2.14","password","private"));
+        typed.put("targets",List.of(Map.of("type","package-configuration","id","config.yaml")));
+        input.add(typed);
+        for(int index=1;index<40;index++)input.add(Map.of("code","ATT-CFG-"+index,"summary","additional issue"));
+
+        List<Map<String,Object>> safe=ServerRuntime.safeInspectionDiagnostics(input,packageRoot);
+        assertEquals(32,safe.size());
+        assertEquals("ATT-CFG-214",safe.get(0).get("code"));
+        assertEquals(Boolean.TRUE,safe.get(0).get("typed"));
+        assertEquals("config.yaml",safe.get(0).get("sourceFile"));
+        assertEquals(1,safe.get(0).get("line"));
+        assertEquals(15,safe.get(0).get("sourceColumn"));
+        assertTrue(safe.get(0).get("context").toString().contains("[REDACTED_SECRET]"));
+        assertFalse(safe.toString().contains("do-not-publish"));
+        assertFalse(safe.toString().contains(packageRoot.toString()));
+        assertEquals("ATT-DIAGNOSTICS-TRUNCATED",safe.get(31).get("code"));
+        assertEquals(9,safe.get(31).get("omittedCount"));
+    }
+
     @Test void remoteValidateAllPreservesIncompleteWorkerAndPackageReports() {
         Map<String,Object> diagnostic=new LinkedHashMap<String,Object>();
         diagnostic.put("code","ATT-RESOURCE-HELPER-UNAVAILABLE");

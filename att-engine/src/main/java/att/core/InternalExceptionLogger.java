@@ -1,10 +1,9 @@
 package att.core;
 
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.lang.reflect.InvocationTargetException;
+import att.logging.SafeExceptionRenderer;
 
 /** Writes bounded, secret-safe Java diagnostics for unexpected ATT failures. */
 public final class InternalExceptionLogger {
@@ -60,22 +59,12 @@ public final class InternalExceptionLogger {
         if (log == null || error == null) return false;
         log.registerSecretRedactions(secrets);
         if (!isInternal(error)) return false;
-        StringWriter buffer = new StringWriter();
-        error.printStackTrace(new PrintWriter(buffer));
-        String stack = sanitize(buffer.toString(), secrets);
-        String[] lines = stack.split("\\r?\\n", -1);
-        StringBuilder bounded = new StringBuilder();
-        int count = Math.min(lines.length, MAX_LINES);
-        for (int index = 0; index < count; index++) {
-            if (bounded.length() + lines[index].length() + 1 > MAX_CHARS) break;
-            bounded.append(lines[index]).append('\n');
-        }
-        if (count < lines.length || bounded.length() < stack.length()) bounded.append("  ... stack trace truncated ...\n");
+        String bounded = SafeExceptionRenderer.boundedStackTrace(error,secrets,MAX_CHARS,MAX_LINES);
         String message = sanitize(error.getMessage() == null ? "" : error.getMessage(), secrets);
         String content = "type: " + error.getClass().getName() + "\n"
                 + "message: " + (message.isEmpty() ? "<empty>" : message) + "\n"
                 + "phase: " + safePhase(phase) + "\n"
-                + "stackTrace:\n" + bounded;
+                + "stackTrace:\n" + bounded + "\n";
         try {
             return log.appendInternalErrorOnce(error, content);
         } catch (Exception ignored) {

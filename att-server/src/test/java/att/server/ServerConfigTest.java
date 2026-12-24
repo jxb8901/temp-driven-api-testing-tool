@@ -8,6 +8,71 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ServerConfigTest {
+    @Test void operationalLoggingDefaultsAndValidatesSeparateBoundedConfiguration() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("logging-packages"));Path pkg=Files.createDirectory(allowed.resolve("p"));
+        Path data=temp.resolve("logging-data"),file=temp.resolve("logging-server.yaml");
+        String head="server:\n  dataDir: "+yaml(data)+"\n";
+        String tail="workers: {}\npackages:\n  allowedRoots: ["+yaml(allowed)+"]\n  entries: {p: "+yaml(pkg)+"}\n";
+        Files.writeString(file,head+tail);
+        ServerConfig defaults=ServerConfig.load(file);
+        assertEquals(temp.toRealPath().resolve("logging-data/logs"),defaults.logging.root);
+        assertEquals("INFO",defaults.logging.settings.level.getName());
+        assertEquals(10L*1024L*1024L,defaults.logging.settings.maxFileBytes);
+        assertEquals(3,defaults.logging.settings.fileCount);
+        assertEquals(512L*1024L*1024L,defaults.logging.settings.maxTotalBytes);
+        assertEquals(7,defaults.logging.settings.retentionDays);
+
+        Path root=temp.resolve("custom-logs");
+        Files.writeString(file,head+"  logging: {root: "+yaml(root)+", level: DEBUG, maxFileBytes: 4096, fileCount: 4, maxTotalBytes: 16384, retentionDays: 30}\n"+tail);
+        ServerConfig configured=ServerConfig.load(file);
+        assertEquals(temp.toRealPath().resolve("custom-logs"),configured.logging.root);
+        assertEquals("FINE",configured.logging.settings.level.getName());
+        assertEquals(4096L,configured.logging.settings.maxFileBytes);
+        assertEquals(4,configured.logging.settings.fileCount);
+        assertEquals(16384L,configured.logging.settings.maxTotalBytes);
+        assertEquals(30,configured.logging.settings.retentionDays);
+
+        for(String logging:List.of("{level: TRACE}","{root: relative/logs}","{fileCount: 0}",
+                "{maxFileBytes: 8192, maxTotalBytes: 4096}","{retentionDays: 0}","{unexpected: true}")) {
+            Files.writeString(file,head+"  logging: "+logging+"\n"+tail);
+            assertThrows(IllegalArgumentException.class,()->ServerConfig.load(file),logging);
+        }
+        Files.writeString(file,head+"  logging: {root: "+yaml(pkg.resolve("logs"))+"}\n"+tail);
+        assertThrows(IllegalArgumentException.class,()->ServerConfig.load(file),"Package roots cannot also hold operational logs");
+    }
+
+    @Test void operationalLoggingRejectsUnsafeAndDataOverlappingRoots() throws Exception {
+        Path allowed=Files.createDirectories(temp.resolve("unsafe-logging-packages"));Path pkg=Files.createDirectory(allowed.resolve("p"));
+        Path data=temp.resolve("unsafe-logging-data"),file=temp.resolve("unsafe-logging-server.yaml");
+        String head="server:\n  dataDir: "+yaml(data)+"\n";
+        String tail="workers: {}\npackages:\n  allowedRoots: ["+yaml(allowed)+"]\n  entries: {p: "+yaml(pkg)+"}\n";
+        Path existingFile=Files.writeString(temp.resolve("not-a-directory"),"sentinel");
+        for(Path root:List.of(Path.of("/"),data,data.resolve("db"),data.resolve("jobs"),temp,existingFile)) {
+            Files.writeString(file,head+"  logging: {root: "+yaml(root)+"}\n"+tail);
+            assertThrows(IllegalArgumentException.class,()->ServerConfig.load(file),String.valueOf(root));
+        }
+        assertEquals("sentinel",Files.readString(existingFile));
+        try {
+            Path real=Files.createDirectory(temp.resolve("real-logs"));
+            Path link=temp.resolve("link-logs");Files.createSymbolicLink(link,real);
+            Files.writeString(file,head+"  logging: {root: "+yaml(link)+"}\n"+tail);
+            assertThrows(IllegalArgumentException.class,()->ServerConfig.load(file),"Symlinked log roots are rejected");
+        } catch(java.io.IOException|UnsupportedOperationException symlinkUnavailable) { }
+        // The dedicated logs subtree of the data directory remains valid.
+        Path underLogs=data.resolve("logs/nested");
+        Files.writeString(file,head+"  logging: {root: "+yaml(underLogs)+"}\n"+tail);
+        assertEquals(temp.toRealPath().resolve("unsafe-logging-data/logs/nested"),ServerConfig.load(file).logging.root);
+        // Loading a config is read-only for the log root: a shared directory is
+        // accepted here and refused when the log is opened, and load must not
+        // create markers or touch sentinel files inside it.
+        Path shared=Files.createDirectories(temp.resolve("shared-logs"));
+        Path sentinel=Files.writeString(shared.resolve("unrelated.log"),"do not delete");
+        Files.writeString(file,head+"  logging: {root: "+yaml(shared)+"}\n"+tail);
+        assertEquals(temp.toRealPath().resolve("shared-logs"),ServerConfig.load(file).logging.root);
+        assertEquals("do not delete",Files.readString(sentinel));
+        assertFalse(Files.exists(shared.resolve(".att-operational-owner")));
+    }
+
     @Test void eventJournalByteBudgetDefaultsAndRejectsOutOfRangeValues() throws Exception {
         Path pkg=Files.createDirectories(temp.resolve("journal-package")),file=temp.resolve("journal-config.yaml");
         String head="server:\n  dataDir: "+yaml(temp.resolve("journal-data"))+"\n";

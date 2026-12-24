@@ -95,6 +95,52 @@ function resource(type: ResourceSummary['type'], resourceId: string, extra: Part
 }
 
 describe('Explorer source viewer', () => {
+  it('shows bounded typed API diagnostics and correlation in resource discovery failures', async () => {
+    const diagnostics = Array.from({ length: 10 }, (_, index) => ({
+      code: index === 0 ? 'ATT-PKG-001' : `ATT-PKG-${index}`,
+      severity: 'ERROR', summary: index === 0 ? 'Schema version is not registered' : `Other issue ${index}`,
+      detail: index === 0 ? 'schemaVersion=att-config/v2.14 token=hidden-value root=/Users/att/private/config.yaml' : 'Check package configuration.',
+      sourceFile: index === 0 ? 'config/config.yaml' : undefined,
+      line: index === 0 ? 1 : undefined, sourceColumn: index === 0 ? 1 : undefined,
+      suggestion: index === 0 ? 'Use a schemaVersion registered by this ATT package.' : undefined,
+    }));
+    const failure = Object.assign(new Error('Configuration inspection failed'), {
+      status: 422, code: 'ATT-CFG-001', requestId: 'request-531', diagnostics,
+      diagnosticsTruncated: true, diagnosticsOmitted: 2,
+    });
+    const api = apiWith({ listResources: vi.fn(async () => { throw failure; }) });
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={null} environment="SIT"
+      registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
+    const alert = container.querySelector('.att-query-results-panel [role="alert"]');
+    expect(alert?.textContent).toContain('ATT-PKG-001');
+    expect(alert?.textContent).toContain('config/config.yaml:1:1');
+    expect(alert?.textContent).toContain('schemaVersion=att-config/v2.14');
+    expect(alert?.textContent).toContain('Use a schemaVersion registered by this ATT package.');
+    expect(alert?.textContent).toContain('2 additional diagnostics omitted');
+    expect(alert?.textContent).toContain('Request ID: request-531');
+    expect(alert?.textContent).not.toContain('hidden-value');
+    expect(alert?.textContent).not.toContain('/Users/att/private');
+    expect(alert?.textContent).not.toContain('ATT-PKG-8');
+  });
+
+  it('shows configuration and environment resolution diagnostics instead of a generic failure', async () => {
+    const failure = Object.assign(new Error('Environment resolution failed'), {
+      status: 422, requestId: 'request-config-531', diagnostics: [{
+        code: 'ATT-PKG-001', severity: 'ERROR', summary: 'Schema version is not registered',
+        detail: 'schemaVersion=att-config/v2.14', sourceFile: 'config/config.yaml', line: 1, sourceColumn: 1,
+        suggestion: 'Use a schemaVersion registered by this ATT package.',
+      }],
+    });
+    const api = apiWith({ getDeclaredConfiguration: vi.fn(async () => { throw failure; }) });
+    await render(<ConfigurationExplorer api={api} packageId="payments" environment="SIT" onEnvironmentChange={() => {}} />);
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('ATT-PKG-001');
+    expect(alert?.textContent).toContain('config/config.yaml:1:1');
+    expect(alert?.textContent).toContain('schemaVersion=att-config/v2.14');
+    expect(alert?.textContent).toContain('Use a schemaVersion registered by this ATT package.');
+    expect(alert?.textContent).toContain('Request ID: request-config-531');
+  });
+
   it('distinguishes browseable metadata from unresolved execution dependencies', async () => {
     const target = resource('template', 'dependent', {
       metadataState: 'available',

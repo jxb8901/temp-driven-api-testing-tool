@@ -1,4 +1,4 @@
-<!-- att-doc-status: current release=4.2.9 -->
+<!-- att-doc-status: current release=4.2.11 -->
 
 # Explorer and functional execution
 
@@ -9,6 +9,8 @@
 The Package Resource Explorer lists configured Cases, Templates, Flows, and Tools by package-scoped logical resource ID. It supports type and text filters, stable server-side sorting across all matching resources before pagination, encrypted cursors, resource details, and safe references. Under the default `safe-package-files` policy, eligible package-local Tool scripts and safe `&{...}` targets can be opened without per-file entries when reached from an authorized source; Template and Flow YAML remains a sanitized projection. `allowlist-only` uses exact package-relative `server.inspection.safeTextSources` entries. External scripts require an exact canonical per-package allowlist under a configured external root, and their filesystem paths are hidden. Case details show identity and stage/template metadata but hide workbook business values. Reverse references include at most 100 inline entries plus an exact count and `referencedByHasMore` flag. The Explorer does not browse arbitrary files, execute Tools, or modify package content. If a package changes during pagination, or the sort/filter query changes, the Server rejects the stale cursor and the UI can refresh the list.
 
 Debug is available from a selected Template, Flow, or Tool detail. The form loads safe defaults from the target's optional `debug.yaml`; if it is missing, the Server supplies valid empty `att-debug/v1.2` defaults. Package-authored values are hidden by default. A `$attDebugKeepDefault` marker retains a hidden value when left unchanged; replace it with an explicit value to override it. Edit nested values as JSON objects, reset to the loaded defaults, validate, and review the redacted YAML preview before starting Debug. All targets use `inputs`; Template and Flow also use `vars`, while Tool uses `arguments` and does not accept `vars`. The Server binds each in-memory draft to the authenticated Principal and current package revision. Drafts expire after 10 minutes and are invalidated by a Server restart. Editing or submission never writes a package file. The original path-based Debug API remains available to compatible clients.
+
+When package validation fails, Studio displays the diagnostic code, summary, detail, safe source location, and suggested correction from the Server response. It includes the request ID for support correlation; additional diagnostics are reported as omitted when the bounded response is truncated. For example, an unsupported shared configuration version identifies `config/config.yaml` and its line/column without exposing the server's absolute package or Runtime Config path.
 
 ## Package Explorer and Debug
 
