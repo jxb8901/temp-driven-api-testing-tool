@@ -275,12 +275,17 @@ class LoadRuntimeTest {
 
     @Test void resourcePoolIsBoundedAndClassifiesBorrowTimeout() throws Exception {
         AtomicInteger created = new AtomicInteger(); AtomicInteger closed = new AtomicInteger();
-        LoadResourcePool<Object> pool = new LoadResourcePool<Object>(1, 5L, () -> { created.incrementAndGet(); return new Object(); }, value -> closed.incrementAndGet());
+        // Pre-create the resource: this test measures exhaustion, not the scheduling latency
+        // of the asynchronous connection worker during an initial cold borrow.
+        LoadResourcePool<Object> pool = new LoadResourcePool<Object>(1, 1, 50L,
+                () -> { created.incrementAndGet(); return new Object(); }, value -> closed.incrementAndGet());
         LoadResourcePool<Object>.Lease first = pool.borrow();
+        Object resource = first.value();
+        assertNotNull(resource);
         assertThrows(LoadResourcePool.PoolTimeoutException.class, pool::borrow);
         assertEquals(1, pool.total()); assertEquals(1, pool.timeoutCount());
         first.close();
-        LoadResourcePool<Object>.Lease second = pool.borrow(); assertNotNull(second.value()); second.invalidate();
+        LoadResourcePool<Object>.Lease second = pool.borrow(); assertSame(resource, second.value()); second.invalidate();
         pool.close();
         assertEquals(1, created.get()); assertEquals(1, closed.get());
     }
