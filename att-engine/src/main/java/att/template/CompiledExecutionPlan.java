@@ -30,11 +30,11 @@ public final class CompiledExecutionPlan {
         this.orderedActions = Collections.unmodifiableList(new ArrayList<ActionPlan>(orderedActions));
     }
 
-    public static CompiledExecutionPlan compile(StageTemplate template, FlowRegistry flows) {
+    public static CompiledExecutionPlan compile(ActionSource template, FlowRegistry flows) {
         return compile(template, flows, null);
     }
 
-    public static CompiledExecutionPlan compile(StageTemplate template, FlowRegistry flows, FrameworkConfig config) {
+    public static CompiledExecutionPlan compile(ActionSource template, FlowRegistry flows, FrameworkConfig config) {
         Map<TemplateAction, ActionPlan> compiled = new IdentityHashMap<TemplateAction, ActionPlan>();
         List<ActionPlan> ordered = new ArrayList<ActionPlan>();
         Set<String> visitedFlows = new LinkedHashSet<String>();
@@ -43,7 +43,7 @@ public final class CompiledExecutionPlan {
         return new CompiledExecutionPlan(compiled, ordered);
     }
 
-    private static void compileTemplate(StageTemplate template, FlowRegistry flows, FrameworkConfig config, ToolCallParser parser,
+    private static void compileTemplate(ActionSource template, FlowRegistry flows, FrameworkConfig config, ToolCallParser parser,
                                         Map<TemplateAction, ActionPlan> compiled, List<ActionPlan> orderedActions,
                                         Set<String> visitedFlows) {
         if (template == null) return;
@@ -53,8 +53,7 @@ public final class CompiledExecutionPlan {
             orderedActions.add(plan);
             if ("flow".equalsIgnoreCase(action.type()) && flows != null && visitedFlows.add(action.use())) {
                 FlowDefinition flow = flows.get(action.use());
-                if (flow != null) compileTemplate(new StageTemplate(flow.name(), flow.directory(), flow.actions(),
-                        flow.templateSchemaVersion(), flow.directory().resolve("flow.yaml")), flows, config, parser,
+                if (flow != null) compileTemplate(flow, flows, config, parser,
                         compiled, orderedActions, visitedFlows);
             }
         }

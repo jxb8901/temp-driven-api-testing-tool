@@ -110,6 +110,32 @@ public final class CaseRuntimeContext {
     private Path projectRoot;
     private final String mode;
     private String currentStage;
+    private String targetOutputPrefix;
+    private Map<String, Object> targetActions;
+
+    public void beginTarget(StageCaseData input, att.template.ActionSource source) {
+        if (source instanceof att.template.StageTemplate) {
+            beginStage(input, source.name(), source.directory());
+            return;
+        }
+        targetOutputPrefix = input.key();
+        applyActiveStageInput(input.values());
+        targetActions = new LinkedHashMap<String, Object>();
+        currentActions = targetActions;
+        actionsView.clear();
+    }
+
+    public void finishTarget(String status, long durationMs) {
+        if (targetOutputPrefix == null) {
+            finishStage(status, durationMs);
+            return;
+        }
+        clearActiveStageInput();
+        currentActions = null;
+        targetOutputPrefix = null;
+        clearActionOutput();
+    }
+
     private Map<String, Object> currentActions;
     /** Current Action/attempt-local output; never published as EXEC.OUTPUT. */
     private Map<String, Object> actionOutput;
@@ -1123,6 +1149,10 @@ public final class CaseRuntimeContext {
     /** Persisted Case evidence view. DIAG is attached here but never added to expression roots. */
     public Map<String, Object> caseTree() {
         Map<String, Object> result = legacyCaseView();
+        if (targetActions != null) {
+            result.remove("STAGES");
+            result.put("ACTIONS", targetActions);
+        }
         result.put("DIAG", diagnosticsTree());
         @SuppressWarnings("unchecked")
         Map<String, Object> serializable = (Map<String, Object>) evidenceValue(result,
@@ -1254,7 +1284,8 @@ public final class CaseRuntimeContext {
     }
 
     public Path actionOutputDir(String actionId) {
-        Path directory = currentStage == null ? caseOutputDir : caseOutputDir.resolve(currentStage);
+        String prefix = targetOutputPrefix == null ? currentStage : targetOutputPrefix;
+        Path directory = prefix == null ? caseOutputDir : caseOutputDir.resolve(prefix);
         if (!flowScopes.isEmpty()) {
             java.util.List<FlowFrame> frames = new java.util.ArrayList<FlowFrame>(flowScopes);
             java.util.Collections.reverse(frames);

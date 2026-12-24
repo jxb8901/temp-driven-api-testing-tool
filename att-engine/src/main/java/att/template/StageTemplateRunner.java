@@ -52,13 +52,13 @@ public class StageTemplateRunner {
         this.performanceProfile = performanceProfile;
     }
 
-    public List<ValidationResult> execute(String stageName, StageTemplate template, CaseRuntimeContext context, CaseExecutionLog log) {
+    public List<ValidationResult> execute(String stageName, ActionSource template, CaseRuntimeContext context, CaseExecutionLog log) {
         try (UnifiedTemplateEngine.SourceScope ignored = templateEngine.pushSourceDirectory(template.directory())) {
             return executeScoped(stageName, template, context, log);
         }
     }
 
-    private List<ValidationResult> executeScoped(String stageName, StageTemplate template, CaseRuntimeContext context, CaseExecutionLog log) {
+    private List<ValidationResult> executeScoped(String stageName, ActionSource template, CaseRuntimeContext context, CaseExecutionLog log) {
         List<ValidationResult> results = new ArrayList<ValidationResult>();
         for (TemplateAction action : template.actions()) {
             if (executionPlan != null) executionPlan.recordEvaluation();
@@ -210,20 +210,38 @@ public class StageTemplateRunner {
         if (flows == null) throw new IllegalStateException("Flow execution is unavailable");
         FlowDefinition flow = actionPlan == null ? flows.get(action.use()) : actionPlan.flow();
         if (flow == null) throw new IllegalArgumentException("Unresolved Flow reference '" + action.use() + "'");
+        return executeFlow(stageName, action.id(), flow, context, log, output, node);
+    }
+
+    public List<ValidationResult> executeTarget(String stageName, String invocationId, ActionSource source,
+                                                CaseRuntimeContext context, CaseExecutionLog log) throws Exception {
+        if (!(source instanceof FlowDefinition)) return execute(stageName, source, context, log);
+        FlowDefinition flow = (FlowDefinition) source;
+        Map<String, Object> node = new LinkedHashMap<String, Object>();
+        Map<String, Object> output = new LinkedHashMap<String, Object>();
+        FlowExecutionResult result = executeFlow(stageName, invocationId, flow, context, log, output, node);
+        node.put("output", output);
+        context.addAction(invocationId, node);
+        return java.util.Collections.singletonList(new ValidationResult(stageName, invocationId, flow.name(),
+                result.status, "", "", "", result.diagnostic));
+    }
+
+    private FlowExecutionResult executeFlow(String stageName, String invocationId, FlowDefinition flow,
+                                            CaseRuntimeContext context, CaseExecutionLog log,
+                                            Map<String, Object> output, Map<String, Object> node) throws Exception {
         List<ValidationResult> internal = new ArrayList<ValidationResult>();
         CaseRuntimeContext.FlowEvidence evidence = null;
-        context.beginFlow(flow.id(), action.id());
         Map<String, Object> flowEvent = new LinkedHashMap<String, Object>();
         flowEvent.put("stage", stageName);
-        flowEvent.put("action", action.id());
+        flowEvent.put("action", invocationId);
         flowEvent.put("flowId", flow.id());
-        flowEvent.put("template", flow.name());
+        flowEvent.put("name", flow.name());
         flowEvent.put("status", "START");
-        appendProgress(log, "FLOW", flowEvent);
         String flowStatus = "ERROR";
+        context.beginFlow(flow.id(), invocationId);
         try {
-            StageTemplate body = new StageTemplate(flow.name(), flow.directory(), flow.actions(), flow.templateSchemaVersion(), flow.directory().resolve("flow.yaml"));
-            internal.addAll(execute(stageName + "." + action.id(), body, context, log));
+            appendProgress(log, "FLOW", flowEvent);
+            internal.addAll(execute(stageName + "." + invocationId, flow, context, log));
             ResultStatus status = aggregateFlow(internal);
             flowStatus = status.name();
             output.put("status", status.name()); output.put("success", status == ResultStatus.PASS);
@@ -269,7 +287,7 @@ public class StageTemplateRunner {
         return ResultStatus.PASS;
     }
 
-    private void executeRender(TemplateAction action, StageTemplate template, CaseRuntimeContext context, CaseExecutionLog log,
+    private void executeRender(TemplateAction action, ActionSource template, CaseRuntimeContext context, CaseExecutionLog log,
                                Map<String, Object> output, List<String> targets) throws Exception {
         RenderPlanCache.Plan plan = renderPlans.get(template, action.payload(), templateEngine);
         List<RenderPlanCache.Source> matches = plan.sources();
@@ -372,7 +390,7 @@ public class StageTemplateRunner {
     }
 
     @SuppressWarnings("unchecked")
-    private ResultStatus executeSet(String stageName, TemplateAction action, StageTemplate template,
+    private ResultStatus executeSet(String stageName, TemplateAction action, ActionSource template,
                                     CaseRuntimeContext context, CaseExecutionLog log,
                                     Map<String, Object> output) throws Exception {
         context.requireCaseVariablePresent(action.name());
@@ -609,7 +627,7 @@ public class StageTemplateRunner {
         return type == null ? null : String.valueOf(type);
     }
 
-    private ResultStatus executeTool(String stageName, StageTemplate template, TemplateAction action, CaseRuntimeContext context, CaseExecutionLog log, Map<String, Object> output,
+    private ResultStatus executeTool(String stageName, ActionSource template, TemplateAction action, CaseRuntimeContext context, CaseExecutionLog log, Map<String, Object> output,
                              List<String> targets, Map<String, Object> node, CompiledExecutionPlan.ActionPlan plan) throws Exception {
         Map<String, Object> retry = action.retry();
         int maxAttempts = integer(retry.get("maxAttempts"), 1);
@@ -780,7 +798,7 @@ public class StageTemplateRunner {
         return "SSH_TIMEOUT".equals(category) || "SSH_POOL_TIMEOUT".equals(category);
     }
 
-    private void runEvidenceCollectors(StageTemplate template, TemplateAction action, int attempt, CaseRuntimeContext context,
+    private void runEvidenceCollectors(ActionSource template, TemplateAction action, int attempt, CaseRuntimeContext context,
                                        CaseExecutionLog log, Map<String, Object> output,
                                        Map<String, Object> invocation) throws Exception {
         if (action.evidence().isEmpty()) return;
@@ -863,7 +881,7 @@ public class StageTemplateRunner {
         }
     }
 
-    private att.validation.DiagnosticException collectorDiagnostic(StageTemplate template, TemplateAction action,
+    private att.validation.DiagnosticException collectorDiagnostic(ActionSource template, TemplateAction action,
                                                                     EvidenceCollector collector, Map<String, Object> record,
                                                                     Throwable failure) {
         String field = "actions." + action.id() + ".evidence." + collector.id() + ".call";
@@ -1287,7 +1305,7 @@ public class StageTemplateRunner {
         String message = safeMessage(error);
         node.put("evidenceError", existing == null ? message : String.valueOf(existing) + "; " + message);
     }
-    private att.validation.DiagnosticException phaseDiagnostic(Exception error, StageTemplate template,
+    private att.validation.DiagnosticException phaseDiagnostic(Exception error, ActionSource template,
                                                                TemplateAction action, String field) {
         att.validation.DiagnosticException typed = att.validation.DiagnosticException.find(error);
         if (typed == null) {
@@ -1299,13 +1317,13 @@ public class StageTemplateRunner {
         return phaseDiagnostic(typed, template, action, field);
     }
     private att.validation.DiagnosticException phaseDiagnostic(att.validation.DiagnosticException typed,
-                                                               StageTemplate template, TemplateAction action,
+                                                               ActionSource template, TemplateAction action,
                                                                String field) {
         if (typed.file() != null || template.sourceFile() == null) return typed;
         return att.config.YamlSupport.locate(typed, template.sourceFile(), field)
                 .withLocation(null, null, null, null, null, template.name(), action.id());
     }
-    private att.validation.DiagnosticException detailed(Exception error, StageTemplate template, TemplateAction action, String executionField) {
+    private att.validation.DiagnosticException detailed(Exception error, ActionSource template, TemplateAction action, String executionField) {
         att.validation.DiagnosticException typed = att.validation.DiagnosticException.find(error);
         if (typed == null && error instanceof att.exec.ToolExecutionException) {
             att.exec.ToolExecutionException tool = (att.exec.ToolExecutionException) error;

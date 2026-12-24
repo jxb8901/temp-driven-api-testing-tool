@@ -60,7 +60,7 @@ public final class LoadExecutionContextAdapter {
     }
 
     StageCaseData stage() {
-        return new StageCaseData("LOAD", target.template().name(), Collections.<String, Object>emptyMap());
+        return new StageCaseData("LOAD", target.source().name(), Collections.<String, Object>emptyMap());
     }
 
     public static final class Prepared {

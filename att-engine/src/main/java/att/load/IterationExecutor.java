@@ -71,8 +71,8 @@ public final class IterationExecutor implements LoadIterationRunner {
         this.resources = resources == null ? new LoadRunResources(projectRoot, config) : resources;
         this.outputRoot = (outputRoot == null ? this.projectRoot.resolve(config.outputDirectory()) : outputRoot)
                 .toAbsolutePath().normalize();
-        this.flows = target.flows().freezeFor(target.template());
-        this.executionPlan = att.template.CompiledExecutionPlan.compile(target.template(), this.flows, config);
+        this.flows = target.flows().freezeFor(target.source());
+        this.executionPlan = att.template.CompiledExecutionPlan.compile(target.source(), this.flows, config);
         this.resources.registerExecutionPlan(this.executionPlan);
         this.tools = new ToolInvoker(this.projectRoot, config);
         this.identityEngine = new UnifiedTemplateEngine(null, null, null, null,
@@ -113,7 +113,8 @@ public final class IterationExecutor implements LoadIterationRunner {
                             request.iterationId(), pending, pending.resolve("case.log"));
             context = prepared.context();
             context.setResourceOutputEnabled(target.resourceOutputEnabled());
-            context.setTemplateMetadata(target.template().name(), target.template().directory());
+            if ("template".equals(target.type()))
+                context.setTemplateMetadata(target.source().name(), target.source().directory());
             context.beginExecutionIdInitialization();
             try {
                 if (testdataResolver != null)
@@ -138,19 +139,18 @@ public final class IterationExecutor implements LoadIterationRunner {
                     att.core.ExecutionBootstrapVariables.Scope.LOAD);
             if (testdataResolver != null && !testdataResolver.selectionEvidence().isEmpty())
                 context.put("CASE.testdataSelections", testdataResolver.selectionEvidence());
-            context.beginStage(prepared.stage(), target.template().name(), target.template().directory());
+            context.beginTarget(prepared.stage(), target.source());
             DbHelperExecutor db = resources.db();
             db.beginCase();
             MqHelperExecutor mq = resources.mq();
             results.addAll(new StageTemplateRunner(executionEngine, flows, resources.renderPlans(), executionPlan)
-                    .execute("LOAD", target.template(), context, log));
+                    .executeTarget("LOAD", "loadFlow", target.source(), context, log));
             if (Thread.currentThread().isInterrupted()) resources.db().abortCase();
             else results.addAll(db.finishCase(context, log));
             finalized = true;
             status = aggregate(results);
             context.put("CASE.status", status.name());
             context.put("CASE.durationMs", Duration.between(started, Instant.now()).toMillis());
-            context.finishStage(status.name(), Duration.between(started, Instant.now()).toMillis());
             diagnostic = firstDiagnostic(results);
         } catch (att.testdata.TestdataSelectionDeferredException deferred) {
             status = ResultStatus.SKIPPED;
@@ -180,7 +180,11 @@ public final class IterationExecutor implements LoadIterationRunner {
             if (!finalized) resources.db().abortCase();
             if (error instanceof InterruptedException) Thread.currentThread().interrupt();
         } finally {
-            if (context != null) context.put("CASE.durationMs", Duration.between(started, Instant.now()).toMillis());
+            if (context != null) {
+                long elapsed = Duration.between(started, Instant.now()).toMillis();
+                context.put("CASE.durationMs", elapsed);
+                context.finishTarget(status.name(), elapsed);
+            }
             if (log != null && status != ResultStatus.PASS) {
                 Map<String, Object> outcome = new LinkedHashMap<String, Object>();
                 outcome.put("status", status.name());

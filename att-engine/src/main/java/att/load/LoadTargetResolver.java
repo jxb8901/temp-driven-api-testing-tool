@@ -1,19 +1,15 @@
 package att.load;
 
-import att.Version;
 import att.config.FrameworkConfig;
 import att.config.ToolConfig;
 import att.flow.FlowDefinition;
 import att.flow.FlowRegistry;
-import att.template.StageTemplate;
 import att.template.StageTemplateLoader;
-import att.template.TemplateAction;
+import att.template.DirectTool;
 import att.validation.DiagnosticCodes;
 import att.validation.DiagnosticException;
 
 import java.nio.file.Path;
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Resolves one load target without starting a scheduler or executing a Tool. */
@@ -27,32 +23,22 @@ public final class LoadTargetResolver {
 
     public LoadTarget resolve(LoadScenario scenario) throws Exception {
         try {
-            StageTemplateLoader templates = new StageTemplateLoader(projectRoot, config.templatesRoot(), false);
             FlowRegistry flows = new FlowRegistry(projectRoot, config.templatesRoot(), false);
             String type = scenario.targetType();
             String id = scenario.targetId();
-            if ("template".equals(type)) return new LoadTarget(type, id, templates.loadSelected(id), flows, config.templatesRoot(), scenario.source()).withScenario(scenario);
+            if ("template".equals(type)) return new LoadTarget(type, id, new StageTemplateLoader(projectRoot, config.templatesRoot(), false).loadSelected(id), flows, config.templatesRoot(), scenario.source()).withScenario(scenario);
             if ("flow".equals(type)) {
                 FlowDefinition flow = flows.get(id);
                 if (flow == null) throw new IllegalArgumentException("Unknown Flow '" + id + "'");
-                Map<String, Object> action = new LinkedHashMap<String, Object>();
-                action.put("type", "flow"); action.put("use", id);
-                StageTemplate wrapper = new StageTemplate(flow.name(), flow.directory(),
-                        Collections.singletonList(new TemplateAction("loadFlow", action, Version.TEMPLATE_SCHEMA)),
-                        Version.TEMPLATE_SCHEMA, flow.directory().resolve("flow.yaml"));
-                return new LoadTarget(type, id, wrapper, flows, config.templatesRoot(), scenario.source()).withScenario(scenario);
+                return new LoadTarget(type, id, flow, flows, config.templatesRoot(), scenario.source()).withScenario(scenario);
             }
             if ("tool".equals(type)) {
                 ToolConfig tool = findTool(id);
                 if (tool == null) throw new IllegalArgumentException("Unknown Tool '" + id + "'");
-                Map<String, Object> action = new LinkedHashMap<String, Object>();
-                action.put("type", "tool"); action.put("call", call(tool.key(), scenario.targetArguments()));
                 Path source = tool.sourceFile() == null
                         ? att.config.RuntimeConfigPath.resolve(null, projectRoot) : tool.sourceFile();
-                StageTemplate wrapper = new StageTemplate(tool.name(), source.getParent(),
-                        Collections.singletonList(new TemplateAction("loadTool", action, Version.TEMPLATE_SCHEMA)),
-                        Version.TEMPLATE_SCHEMA, source);
-                return new LoadTarget(type, id, wrapper, flows, config.templatesRoot(), scenario.source()).withScenario(scenario);
+                DirectTool direct = new DirectTool(id, source, "loadTool", call(tool.key(), scenario.targetArguments()));
+                return new LoadTarget(type, id, direct, flows, config.templatesRoot(), scenario.source()).withScenario(scenario);
             }
             throw new IllegalArgumentException("target.type must be template, flow, or tool");
         } catch (DiagnosticException e) {

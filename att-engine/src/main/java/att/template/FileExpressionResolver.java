@@ -137,22 +137,11 @@ public final class FileExpressionResolver {
      * Captures all file plans in a selected Template/Flow dependency closure.
      * The returned snapshot is safe to share across concurrent Load iterations.
      */
-    public FileExpressionSnapshot snapshotFor(StageTemplate template, FlowRegistry flows) throws Exception {
-        return captureSnapshot(template, flows, null);
-    }
-
-    /** Captures a synthetic direct-Flow Load wrapper and the actual Flow as distinct sources. */
-    public FileExpressionSnapshot snapshotForLoadFlow(StageTemplate wrapper, FlowRegistry flows, String flowId) throws Exception {
-        if (flowId == null || flowId.trim().isEmpty()) throw new IllegalArgumentException("Load Flow id is required");
-        return captureSnapshot(wrapper, flows, "synthetic-load-flow:" + flowId);
-    }
-
-    private FileExpressionSnapshot captureSnapshot(StageTemplate template, FlowRegistry flows,
-                                                    String rootSourceOverride) throws Exception {
+    public FileExpressionSnapshot snapshotFor(ActionSource template, FlowRegistry flows) throws Exception {
         Map<ReferenceKey, CompiledFilePlan> captured = new LinkedHashMap<ReferenceKey, CompiledFilePlan>();
         Deque<Reference> pending = new ArrayDeque<Reference>();
         Set<String> visitedTemplates = new LinkedHashSet<String>();
-        enqueueActions(template, pending, visitedTemplates, flows, rootSourceOverride);
+        enqueueActions(template, pending, visitedTemplates, flows);
         Set<ReferenceKey> visited = new LinkedHashSet<ReferenceKey>();
         while (!pending.isEmpty()) {
             Reference reference = pending.removeFirst();
@@ -167,23 +156,22 @@ public final class FileExpressionResolver {
         return new FileExpressionSnapshot(projectRoot, captured);
     }
 
-    private void enqueueActions(StageTemplate template, Deque<Reference> pending,
-                                Set<String> visitedTemplates, FlowRegistry flows, String sourceOverride) throws Exception {
-        if (template == null || !visitedTemplates.add(sourceOverride == null ? sourceIdentity(template) : sourceOverride)) return;
+    private void enqueueActions(ActionSource template, Deque<Reference> pending,
+                                Set<String> visitedTemplates, FlowRegistry flows) throws Exception {
+        if (template == null || !visitedTemplates.add(sourceIdentity(template))) return;
         for (TemplateAction action : template.actions()) {
             collectStrings(action.raw(), template.directory(), pending);
             if ("flow".equalsIgnoreCase(action.type()) && flows != null) {
                 FlowDefinition flow = flows.get(action.use());
                 if (flow != null) {
-                    enqueueActions(new StageTemplate(flow.name(), flow.directory(), flow.actions(),
-                            flow.templateSchemaVersion(), flow.directory().resolve("flow.yaml")), pending,
-                            visitedTemplates, flows, null);
+                    enqueueActions(flow, pending,
+                            visitedTemplates, flows);
                 }
             }
         }
     }
 
-    private String sourceIdentity(StageTemplate template) throws Exception {
+    private String sourceIdentity(ActionSource template) throws Exception {
         Path source = template.sourceFile();
         if (source != null) {
             Path canonical = source.toAbsolutePath().normalize();

@@ -1,6 +1,5 @@
 package att.template;
 
-import att.flow.FlowDefinition;
 import att.flow.FlowRegistry;
 
 import java.nio.charset.StandardCharsets;
@@ -27,49 +26,24 @@ public final class RenderPlanCache {
     private final RenderPayloadResolver resolver = new RenderPayloadResolver();
 
     /** Preloads all Render actions in the selected Template and its resolved Flow closure. */
-    public void freeze(StageTemplate template, FlowRegistry flows) throws Exception {
+    public void freeze(ActionSource template, FlowRegistry flows) throws Exception {
         UnifiedTemplateEngine compiler = new UnifiedTemplateEngine(null);
         Set<String> visited = new LinkedHashSet<String>();
         freeze(template, flows, compiler, visited);
     }
 
-    private void freeze(StageTemplate template, FlowRegistry flows, UnifiedTemplateEngine compiler,
+    private void freeze(ActionSource template, FlowRegistry flows, UnifiedTemplateEngine compiler,
                         Set<String> visited) throws Exception {
         if (template == null) return;
         for (TemplateAction action : template.actions()) {
             if ("render".equalsIgnoreCase(action.type())) get(template, action.payload(), compiler);
             else if ("flow".equalsIgnoreCase(action.type()) && flows != null && visited.add(action.use())) {
-                FlowDefinition flow = flows.get(action.use());
-                if (flow != null) {
-                    StageTemplate flowTemplate = asTemplate(flow);
-                    for (TemplateAction nested : flow.actions()) {
-                        if ("render".equalsIgnoreCase(nested.type())) get(flowTemplate, nested.payload(), compiler);
-                        else if ("flow".equalsIgnoreCase(nested.type())) {
-                            // Resolve nested Flow Render plans using the nested definition's source directory.
-                            freezeFlow(nested.use(), flows, compiler, visited);
-                        }
-                    }
-                }
+                freeze(flows.get(action.use()), flows, compiler, visited);
             }
         }
     }
 
-    private void freezeFlow(String id, FlowRegistry flows, UnifiedTemplateEngine compiler, Set<String> visited) throws Exception {
-        if (!visited.add(id)) return;
-        FlowDefinition flow = flows.get(id);
-        if (flow == null) return;
-        for (TemplateAction action : flow.actions()) {
-            if ("render".equalsIgnoreCase(action.type())) get(asTemplate(flow), action.payload(), compiler);
-            else if ("flow".equalsIgnoreCase(action.type())) freezeFlow(action.use(), flows, compiler, visited);
-        }
-    }
-
-    private StageTemplate asTemplate(FlowDefinition flow) {
-        return new StageTemplate(flow.name(), flow.directory(), flow.actions(), flow.templateSchemaVersion(),
-                flow.directory().resolve("flow.yaml"));
-    }
-
-    public Plan get(StageTemplate template, String pattern, UnifiedTemplateEngine compiler) throws Exception {
+    public Plan get(ActionSource template, String pattern, UnifiedTemplateEngine compiler) throws Exception {
         Path root = template.directory().toRealPath();
         Key key = new Key(root, pattern);
         Plan existing = plans.get(key);

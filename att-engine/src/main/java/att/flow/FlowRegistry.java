@@ -4,7 +4,7 @@ import att.Version;
 import att.config.SchemaSupport;
 import att.config.YamlSupport;
 import att.template.TemplateAction;
-import att.template.StageTemplate;
+import att.template.ActionSource;
 import att.resource.PackageResourceResolver;
 
 import java.io.Reader;
@@ -95,9 +95,10 @@ public final class FlowRegistry {
      * Compiles the selected Template's Flow dependency closure and returns a
      * read-only registry safe to share between concurrent load iterations.
      */
-    public synchronized FlowRegistry freezeFor(StageTemplate template) {
+    public synchronized FlowRegistry freezeFor(ActionSource template) {
         if (frozen) return this;
-        if (template != null) {
+        if (template instanceof FlowDefinition) validateRoot((FlowDefinition) template);
+        else if (template != null) {
             for (TemplateAction action : template.actions()) {
                 if ("flow".equalsIgnoreCase(action.type())) validateInvocation(action);
             }
@@ -107,6 +108,10 @@ public final class FlowRegistry {
 
     public static boolean isCanonicalId(String value) {
         return value != null && !value.contains("${") && !value.contains("#{") && ID.matcher(value).matches();
+    }
+
+    public void validateRoot(FlowDefinition flow) {
+        resolve(flow, new ArrayList<String>(), 1);
     }
 
     public void validateInvocation(TemplateAction action) {
