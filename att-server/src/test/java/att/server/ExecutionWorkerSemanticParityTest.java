@@ -184,11 +184,14 @@ class ExecutionWorkerSemanticParityTest {
         assertEquals(cold.resultPayload,warm.resultPayload,message+": result");
         assertEquals(cold.diagnostic,warm.diagnostic,message+": diagnostic");
         if(allowCancellationArtifactRace) {
-            // Process cancellation can race Engine finalization: these two per-Case files
-            // may be present in one valid archive and absent in the other. Keep all committed
-            // evidence, output paths, terminal state, events, logs, and primary reports strict.
+            // Process cancellation can race Engine finalization: these per-Case files are
+            // written in sequence (case.yaml, result.yaml, then configuration.json) and
+            // any subset may be present in one valid archive and absent in the other if
+            // the Worker is force-killed mid-finalization; a file truncated by the kill
+            // is likewise omitted by archive validation. Keep all committed evidence,
+            // output paths, terminal state, events, logs, and primary reports strict.
             Set<String> optionalFinalizationFiles=Set.of("debug/template-HOLD/artifacts/case.yaml",
-                    "debug/template-HOLD/result.yaml");
+                    "debug/template-HOLD/result.yaml","debug/template-HOLD/configuration.json");
             Set<String> differingEntries=new HashSet<>(cold.reportEntries);
             for(String path:warm.reportEntries)if(!differingEntries.add(path))differingEntries.remove(path);
             assertTrue(optionalFinalizationFiles.containsAll(differingEntries),
