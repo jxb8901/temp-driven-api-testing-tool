@@ -3,6 +3,7 @@ package att;
 
 import org.junit.jupiter.api.Test;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -48,8 +49,8 @@ class FrameworkRunnerTest {
     @Test void cliKeepsUnsupportedSchemaDiagnosticAndWritesItToProtectedOperationalLog() throws Exception {
         Path config = temp.resolve("config/config.yaml");
         Files.createDirectories(config.getParent());
-        Files.writeString(config,"schemaVersion: att-config/v2.14\nenvironment: USMF\nenvironments: {USMF: {}}\n"
-                +"testcase: {root: testcase}\ntemplates: {root: templates}\n");
+        Files.write(config,("schemaVersion: att-config/v2.14\nenvironment: USMF\nenvironments: {USMF: {}}\n"
+                +"testcase: {root: testcase}\ntemplates: {root: templates}\n").getBytes(StandardCharsets.UTF_8));
         Path logRoot = temp.resolve("operational-logs");
         ProcessBuilder builder = new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),
                 "-cp",System.getProperty("java.class.path"),FrameworkRunner.class.getName(),"validate","--config",config.toString());
@@ -64,8 +65,8 @@ class FrameworkRunnerTest {
         assertTrue(stderr.contains("Use a schemaVersion registered by this ATT package."),stderr);
         Path cliDirectory=logRoot.resolve("cli");
         try(java.util.stream.Stream<Path> files=Files.list(cliDirectory)) {
-            Path log=files.filter(Files::isRegularFile).findFirst().orElseThrow();
-            String contents=Files.readString(log);
+            Path log=files.filter(Files::isRegularFile).findFirst().orElseThrow(IllegalStateException::new);
+            String contents=new String(Files.readAllBytes(log),StandardCharsets.UTF_8);
             assertTrue(contents.contains("operation=\"CLI_DIAGNOSTIC\""),contents);
             assertTrue(contents.contains("diagnosticCode=\"ATT-PKG-001\""),contents);
             assertTrue(contents.contains("sourceFile=\"$EXTERNAL/config.yaml\""),contents);
