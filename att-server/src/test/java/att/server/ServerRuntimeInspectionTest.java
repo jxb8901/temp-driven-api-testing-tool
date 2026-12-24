@@ -84,7 +84,7 @@ class ServerRuntimeInspectionTest {
             assertTrue(diagnosticLine.contains("requestId=\"I"),diagnosticLine);
             assertTrue(diagnosticLine.contains("typed=\"true\""),diagnosticLine);
             assertTrue(diagnosticLine.contains("structured=\"true\""),diagnosticLine);
-            assertTrue(diagnosticLine.contains("workerRole=\"inspection\""),diagnosticLine);
+            assertTrue(diagnosticLine.contains("workerRole=\"inspector\""),diagnosticLine);
             List<String> allLines=readAllLogLines(logs);
             long diagnosticEvents=allLines.stream()
                     .filter(line->line.contains("operation=\"WORKER_REQUEST_REJECTED\"")
