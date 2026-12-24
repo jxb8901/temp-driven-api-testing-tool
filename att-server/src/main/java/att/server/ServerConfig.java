@@ -205,7 +205,20 @@ public final class ServerConfig {
         } else root=att.logging.OperationalLog.rootFromEnvironment(defaultRoot);
         if(Files.exists(root,LinkOption.NOFOLLOW_LINKS)&&Files.isSymbolicLink(root))
             throw new IllegalArgumentException("server.logging.root must not be a symlink");
-        Path canonical=canonicalFuturePath(root);
+        // Read-only validation: rejects filesystem/system/home roots, a symlinked
+        // or non-directory root and a root under a non-directory. Whether an
+        // existing root is a dedicated ATT directory (owner marker or adoptable
+        // legacy layout) is enforced when the log is opened, so loading a config
+        // never creates, chmods or deletes anything under the root.
+        Path canonical=att.logging.OperationalLog.validateRoot(root);
+        // The only permitted overlap with the data directory is its dedicated
+        // logs subtree (the default); the data directory itself, its db/jobs
+        // subtrees and ancestors of the data directory are not log roots.
+        Path dataDirectory=canonicalFuturePath(defaultRoot.getParent());
+        Path defaultLogs=canonicalFuturePath(defaultRoot);
+        boolean underDefaultLogs=canonical.equals(defaultLogs)||canonical.startsWith(defaultLogs);
+        if(!underDefaultLogs&&(canonical.startsWith(dataDirectory)||dataDirectory.startsWith(canonical)))
+            throw new IllegalArgumentException("server.logging.root must be separate from the Server data directory except for its logs subdirectory");
         Path configDirectory=canonicalFuturePath(runtimeConfigDirectory);
         if(canonical.startsWith(configDirectory)||configDirectory.startsWith(canonical))
             throw new IllegalArgumentException("server.logging.root must be separate from the Runtime Config directory");

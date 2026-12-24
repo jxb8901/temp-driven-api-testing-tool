@@ -74,6 +74,9 @@ class ApiServletLimitDiagnosticTest {
         JsonNode item=response.path("diagnostics").get(0);
         assertEquals(422,capture.status);
         assertEquals("request-531",response.path("requestId").asText());
+        assertEquals("ATT-CFG-001",response.path("error").path("code").asText(),
+                "Persisting the diagnostic in the operational log must not change the API error contract");
+        assertEquals("Configuration inspection failed",response.path("error").path("summary").asText());
         assertEquals("ATT-PKG-001",item.path("code").asText());
         assertEquals("Schema version is not registered",item.path("summary").asText());
         assertEquals("schemaVersion=att-config/v2.14",item.path("detail").asText());

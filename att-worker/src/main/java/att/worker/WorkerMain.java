@@ -291,6 +291,42 @@ public final class WorkerMain {
                     "jobId",request.jobId,"command",request.command,"packageId",request.registeredPackageId,
                     "environment",request.environment,"code",code,"status",status,"exitCode",exit,
                     "workerRole",requestRole);
+            // Persist the typed diagnostic exactly once, here at its origin, as
+            // part of this operational event: code, summary, detail, location
+            // and suggestion (redacted/bounded by the sanitizer projection and
+            // OperationalLog field limits) with the request correlation above.
+            // The Server relay preserves this record in the protected Worker
+            // log; ServerRuntime/ApiServlet must not log the diagnostic again.
+            att.validation.DiagnosticException typedDiagnostic=
+                    att.validation.DiagnosticException.find(error);
+            if(typedDiagnostic!=null) {
+                java.nio.file.Path diagnosticRoot=null;
+                try { diagnosticRoot=request.packageRoot==null?null:Paths.get(request.packageRoot); }
+                catch(RuntimeException invalidRoot) { diagnosticRoot=null; }
+                Map<String,Object> projected=att.server.api.internal.DiagnosticSanitizer.safeDiagnostic(
+                        typedDiagnostic.toDiagnostic().toMap(),diagnosticRoot);
+                logFields.put("diagnosticCode",typedDiagnostic.code());
+                logFields.put("severity",projected.get("severity"));
+                logFields.put("summary",projected.get("summary"));
+                logFields.put("detail",projected.get("detail"));
+                logFields.put("file",projected.get("file"));
+                logFields.put("field",projected.get("field"));
+                logFields.put("sheet",projected.get("sheet"));
+                logFields.put("row",projected.get("row"));
+                logFields.put("column",projected.get("column"));
+                logFields.put("template",projected.get("template"));
+                logFields.put("action",projected.get("action"));
+                logFields.put("suggestion",projected.get("suggestion"));
+                logFields.put("typed",Boolean.TRUE);
+                if(typedDiagnostic.source()!=null) {
+                    logFields.put("sourceFile",DiagnosticSanitizer.redactAbsolutePaths(
+                            typedDiagnostic.source().file(),diagnosticRoot));
+                    logFields.put("line",typedDiagnostic.source().line());
+                    logFields.put("sourceColumn",typedDiagnostic.source().column());
+                    logFields.put("endLine",typedDiagnostic.source().endLine());
+                    logFields.put("endColumn",typedDiagnostic.source().endColumn());
+                }
+            }
             if(error instanceof att.validation.DiagnosticException||error instanceof IllegalArgumentException)
                 operationalLog.warn("WORKER_REQUEST_REJECTED","Worker request was rejected",logFields);
             else operationalLog.error("WORKER_REQUEST_FAILED","Worker request failed",logFields,error);

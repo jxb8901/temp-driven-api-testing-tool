@@ -868,7 +868,7 @@ final class ServerRuntime implements AutoCloseable {
             operationalLog.warn("WORKER_LOG_UNAVAILABLE","Worker stderr will be drained without file retention",Map.of(
                     "workerRole",role,"workerInstanceId",instanceId,"pid",process.pid()));
         }
-        WorkerLogCapture capture=new WorkerLogCapture(role,instanceId,jobId,stderrLog);
+        WorkerLogCapture capture=new WorkerLogCapture(role,instanceId,jobId,process.pid(),stderrLog);
         workerLogCaptures.put(process,capture);
         Thread thread=new Thread(()->{
             java.io.ByteArrayOutputStream line=new java.io.ByteArrayOutputStream(1024);
@@ -880,7 +880,7 @@ final class ServerRuntime implements AutoCloseable {
                     if(value=='\n') {
                         capture.write(line,truncated);
                         line.reset();truncated=0L;
-                    } else if(line.size()<16384)line.write(value);else truncated++;
+                    } else if(line.size()<131072)line.write(value);else truncated++;
                 }
                 if(line.size()>0||truncated>0)capture.write(line,truncated);
             } catch(Exception failure) {
@@ -906,9 +906,10 @@ final class ServerRuntime implements AutoCloseable {
 
     private final class WorkerLogCapture {
         private String role,instanceId,jobId,requestId;
+        private final long pid;
         private att.logging.OperationalLog.Sink sink;
-        WorkerLogCapture(String role,String instanceId,String jobId,att.logging.OperationalLog.Sink sink) {
-            this.role=role;this.instanceId=instanceId;this.jobId=jobId;this.sink=sink;
+        WorkerLogCapture(String role,String instanceId,String jobId,long pid,att.logging.OperationalLog.Sink sink) {
+            this.role=role;this.instanceId=instanceId;this.jobId=jobId;this.pid=pid;this.sink=sink;
         }
         synchronized void assign(String instanceId,String jobId,String requestId) {
             if("execution".equals(role)) {
@@ -943,14 +944,34 @@ final class ServerRuntime implements AutoCloseable {
             if(sink==null)return;
             String message=new String(line.toByteArray(),StandardCharsets.UTF_8);
             if(message.endsWith("\r"))message=message.substring(0,message.length()-1);
-            if(truncatedBytes>0)message=message+" ... [line truncated; discardedBytes="+truncatedBytes+"]";
-            if(message.isEmpty())return;
+            if(message.isEmpty()&&truncatedBytes==0)return;
+            // WorkerMain's own records are structured: relay them at their origin
+            // level with correlation and bounded exception intact instead of
+            // wrapping the whole record as an INFO output field, where the
+            // generic field limit truncated it and a WARN/ERROR threshold
+            // filtered Worker errors out entirely. A line the capture itself
+            // truncated is never relayed as if complete.
+            if(truncatedBytes==0) {
+                Map<String,Object> provenance=new LinkedHashMap<>();
+                provenance.put("workerRole",role);provenance.put("workerInstanceId",instanceId);
+                provenance.put("workerPid",pid);
+                if(jobId!=null)provenance.put("assignedJobId",jobId);
+                if(requestId!=null)provenance.put("assignedRequestId",requestId);
+                if(sink.relay(message,provenance))return;
+            }
+            // Unstructured stderr (JVM/library/tool output) stays clearly
+            // separated: process-scoped, structured=false, at WARN so it
+            // survives a WARN threshold without claiming ERROR severity.
+            // Raw pipe bytes may have started before an assignment or belong
+            // to a delayed library write, so no request/job correlation is
+            // invented for them.
             Map<String,Object> values=new LinkedHashMap<>();values.put("workerRole",role);values.put("workerInstanceId",instanceId);
-            // Raw pipe bytes may have started before an assignment or belong to a
-            // delayed library write. Keep them process-scoped; WorkerMain's own
-            // structured records carry request/job correlation at their origin.
+            values.put("workerPid",pid);values.put("source","worker-stderr");values.put("structured",Boolean.FALSE);
             values.put("correlationScope","process");values.put("output",message);
-            sink.info("WORKER_STDERR","Worker child stderr",values);
+            if(truncatedBytes>0) {
+                values.put("truncated",Boolean.TRUE);values.put("discardedBytes",truncatedBytes);
+            }
+            sink.warn("WORKER_STDERR","Worker child stderr",values);
         }
         synchronized void error(String operation,String message,Throwable failure) {
             if(sink!=null)sink.error(operation,message,Map.of("workerRole",role,"workerInstanceId",instanceId,
@@ -3111,6 +3132,11 @@ final class ServerRuntime implements AutoCloseable {
         if(Boolean.TRUE.equals(envelope.get("typedDiagnostic"))
                 ||(!typedDiagnostics.isEmpty()&&Boolean.TRUE.equals(typedDiagnostics.get(0).get("typed")))) {
             String code=workerError==null?"ATT-SERVER-WORKER-DIAGNOSTIC":workerError;
+            // The Worker already persisted this typed diagnostic exactly once as
+            // its WORKER_REQUEST_REJECTED operational event (code, summary,
+            // detail, location, suggestion, correlation), relayed into the
+            // protected Worker log. Do not log it again here or in ApiServlet:
+            // the Server/API layers only preserve the API diagnostic contract.
             List<Map<String,Object>> contextual=withInspectionDiagnosticContext(typedDiagnostics,request,root);
             if(draftInspection&&!("package-configuration".equals(request.inspectionType)))
                 throw new DraftValidationException(contextual);
