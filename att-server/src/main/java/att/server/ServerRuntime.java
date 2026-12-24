@@ -3103,10 +3103,18 @@ final class ServerRuntime implements AutoCloseable {
         Object rawWorkerDiagnostics=envelope.get("diagnostics");
         List<Map<String,Object>> typedDiagnostics=rawWorkerDiagnostics instanceof List
                 ?safeInspectionDiagnostics((List<?>)rawWorkerDiagnostics,root):Collections.<Map<String,Object>>emptyList();
+        boolean draftInspection=("package-configuration".equals(request.inspectionType)&&"validate".equals(request.inspectionAction))||"run-input".equals(request.inspectionAction)||"debug-input".equals(request.inspectionAction)||"debug-form".equals(request.inspectionAction)
+                ||"quick-load-input".equals(request.inspectionAction)||"quick-load-form".equals(request.inspectionAction)
+                ||"load-templates".equals(request.inspectionAction)||"load-template-compose".equals(request.inspectionAction)
+                ||"quick-load-policy".equals(request.inspectionAction)||"load-scenario".equals(request.inspectionAction)
+                ||"load-detail".equals(request.inspectionAction);
         if(Boolean.TRUE.equals(envelope.get("typedDiagnostic"))
                 ||(!typedDiagnostics.isEmpty()&&Boolean.TRUE.equals(typedDiagnostics.get(0).get("typed")))) {
             String code=workerError==null?"ATT-SERVER-WORKER-DIAGNOSTIC":workerError;
-            throw new InspectionValidationException(code,withInspectionDiagnosticContext(typedDiagnostics,request,root));
+            List<Map<String,Object>> contextual=withInspectionDiagnosticContext(typedDiagnostics,request,root);
+            if(draftInspection&&!("package-configuration".equals(request.inspectionType)))
+                throw new DraftValidationException(contextual);
+            throw new InspectionValidationException(code,contextual);
         }
         if("package-configuration".equals(request.inspectionType)&&"ATT-CFG-001".equals(workerError)) {
             throw new InspectionConfigurationException(typedDiagnostics.isEmpty()
@@ -3148,11 +3156,6 @@ final class ServerRuntime implements AutoCloseable {
                             +" action="+String.valueOf(request.inspectionAction)+" code="+code);
             throw new InspectionValidationException(code,diagnostics);
         }
-        boolean draftInspection=("package-configuration".equals(request.inspectionType)&&"validate".equals(request.inspectionAction))||"run-input".equals(request.inspectionAction)||"debug-input".equals(request.inspectionAction)||"debug-form".equals(request.inspectionAction)
-                ||"quick-load-input".equals(request.inspectionAction)||"quick-load-form".equals(request.inspectionAction)
-                ||"load-templates".equals(request.inspectionAction)||"load-template-compose".equals(request.inspectionAction)
-                ||"quick-load-policy".equals(request.inspectionAction)||"load-scenario".equals(request.inspectionAction)
-                ||"load-detail".equals(request.inspectionAction);
         if(draftInspection&&("WORKER_REQUEST_INVALID".equals(workerError)
                 ||workerError!=null&&(workerError.startsWith("ATT-DEBUG")||workerError.startsWith("ATT-LOAD"))
                 ||envelope.get("diagnostics") instanceof List&&!((List<?>)envelope.get("diagnostics")).isEmpty())) {

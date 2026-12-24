@@ -11,9 +11,11 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.zip.ZipFile;
@@ -119,6 +121,8 @@ class ExecutionWorkerSemanticParityTest {
         TerminalCapture coldCancel=executeInterrupted(false,allowed,pkg,runtimeConfig,libs,"HOLD",true,false,"cold-cancel");
         TerminalCapture warmCancel=executeInterrupted(true,allowed,pkg,runtimeConfig,libs,"HOLD",true,false,"warm-cancel");
         assertEquals("CANCELLED",coldCancel.status);
+        assertEquals("CANCELLED",resultStatus(coldCancel),"The cold cancellation result must be CANCELLED");
+        assertEquals("CANCELLED",resultStatus(warmCancel),"The warm cancellation result must be CANCELLED");
         assertEquals("cold",coldCancel.dispatch);assertEquals("warm",warmCancel.dispatch);
         assertTerminalEquivalent(coldCancel,warmCancel,"Cancellation state, event, diagnostic, archive and history must match");
 
@@ -131,8 +135,10 @@ class ExecutionWorkerSemanticParityTest {
         TerminalCapture coldDebugCancel=executeInterrupted(false,allowed,pkg,runtimeConfig,libs,"HOLD",true,true,"cold-debug-cancel");
         TerminalCapture warmDebugCancel=executeInterrupted(true,allowed,pkg,runtimeConfig,libs,"HOLD",true,true,"warm-debug-cancel");
         assertEquals("CANCELLED",coldDebugCancel.status);
+        assertEquals("CANCELLED",resultStatus(coldDebugCancel),"The cold DEBUG cancellation result must be CANCELLED");
+        assertEquals("CANCELLED",resultStatus(warmDebugCancel),"The warm DEBUG cancellation result must be CANCELLED");
         assertEquals("cold",coldDebugCancel.dispatch);assertEquals("warm",warmDebugCancel.dispatch);
-        assertTerminalEquivalent(coldDebugCancel,warmDebugCancel,"DEBUG cancellation evidence must match across dispatch paths");
+        assertTerminalEquivalent(coldDebugCancel,warmDebugCancel,"DEBUG cancellation evidence must match across dispatch paths",true);
 
         TerminalCapture coldDebugTimeout=executeInterrupted(false,allowed,pkg,runtimeConfig,libs,"TIMEOUT",false,true,"cold-debug-timeout");
         TerminalCapture warmDebugTimeout=executeInterrupted(true,allowed,pkg,runtimeConfig,libs,"TIMEOUT",false,true,"warm-debug-timeout");
@@ -165,13 +171,44 @@ class ExecutionWorkerSemanticParityTest {
     }
 
     private void assertTerminalEquivalent(TerminalCapture cold,TerminalCapture warm,String message) {
+        assertTerminalEquivalent(cold,warm,message,false);
+    }
+
+    private static String resultStatus(TerminalCapture capture) {
+        if(!(capture.resultPayload instanceof Map<?,?> result))return null;
+        Object status=result.get("status");return status==null?null:String.valueOf(status);
+    }
+
+    private void assertTerminalEquivalent(TerminalCapture cold,TerminalCapture warm,String message,
+                                          boolean allowCancellationArtifactRace) {
         assertEquals(cold.status,warm.status,message+": status");
         assertEquals(cold.exitCode,warm.exitCode,message+": exit code");
         assertEquals(cold.eventNames,warm.eventNames,message+": event order");
         assertEquals(cold.logMessages,warm.logMessages,message+": logs");
         assertEquals(cold.resultPayload,warm.resultPayload,message+": result");
         assertEquals(cold.diagnostic,warm.diagnostic,message+": diagnostic");
-        assertEquals(cold.reportEntries,warm.reportEntries,message+": report inventory");
+        if(allowCancellationArtifactRace) {
+            // Process cancellation can race Engine finalization: these two per-Case files
+            // may be present in one valid archive and absent in the other. Keep all committed
+            // evidence, output paths, terminal state, events, logs, and primary reports strict.
+            Set<String> optionalFinalizationFiles=Set.of("debug/template-HOLD/artifacts/case.yaml",
+                    "debug/template-HOLD/result.yaml");
+            Set<String> differingEntries=new HashSet<>(cold.reportEntries);
+            for(String path:warm.reportEntries)if(!differingEntries.add(path))differingEntries.remove(path);
+            assertTrue(optionalFinalizationFiles.containsAll(differingEntries),
+                    message+": only optional finalization files may differ: "+differingEntries);
+            for(TerminalCapture capture:List.of(cold,warm)) {
+                assertTrue(capture.reportEntries.containsAll(List.of("configuration.json",
+                        "debug/template-HOLD/case.log","export-manifest-v1.json")),
+                        message+": required cancellation evidence is missing: "+capture.reportEntries);
+                assertTrue(capture.reportEntries.stream().allMatch(path->"configuration.json".equals(path)
+                                ||"export-manifest-v1.json".equals(path)||path.startsWith("debug/template-HOLD/")),
+                        message+": report inventory escaped the expected Job output paths: "+capture.reportEntries);
+            }
+            Set<String> coldStableEntries=new HashSet<>(cold.reportEntries);coldStableEntries.removeAll(optionalFinalizationFiles);
+            Set<String> warmStableEntries=new HashSet<>(warm.reportEntries);warmStableEntries.removeAll(optionalFinalizationFiles);
+            assertEquals(coldStableEntries,warmStableEntries,message+": stable report inventory");
+        } else assertEquals(cold.reportEntries,warm.reportEntries,message+": report inventory");
         assertEquals(cold.primaryReportPaths,warm.primaryReportPaths,message+": primary reports");
         assertEquals(cold.historyStatus,warm.historyStatus,message+": Job history");
     }
