@@ -458,6 +458,7 @@ final class ServerRuntime implements AutoCloseable {
             } catch(ReplayInputMissingException missing){validationCode="ATT-SERVER-REPLAY-INPUT-MISSING";diagnostics=List.of(replayDiagnostic(validationCode,"inputs",missing.getMessage()));}
               catch(InlineLoadLimitException limit){validationCode="ATT-SERVER-INLINE-LOAD-LIMIT";diagnostics=List.of(replayDiagnostic(validationCode,"scenario.load",limit.getMessage()));}
               catch(InspectionConfigurationException invalid){validationCode="ATT-SERVER-REPLAY-VALIDATION-FAILED";diagnostics=safeReplayDiagnostics(invalid.diagnostics,validationCode);}
+              catch(InspectionValidationException invalid){validationCode="ATT-SERVER-REPLAY-VALIDATION-FAILED";diagnostics=safeReplayDiagnostics(invalid.diagnostics,validationCode);}
               catch(DraftValidationException invalid){
                 if(replayDiagnosticsShowMissingResource(invalid.diagnostics)){validationCode="ATT-SERVER-REPLAY-RESOURCE-MISSING";diagnostics=safeReplayDiagnostics(invalid.diagnostics,validationCode);}
                 else {validationCode="ATT-SERVER-REPLAY-VALIDATION-FAILED";diagnostics=safeReplayDiagnostics(invalid.diagnostics,validationCode);}
@@ -3105,7 +3106,7 @@ final class ServerRuntime implements AutoCloseable {
         if(Boolean.TRUE.equals(envelope.get("typedDiagnostic"))
                 ||(!typedDiagnostics.isEmpty()&&Boolean.TRUE.equals(typedDiagnostics.get(0).get("typed")))) {
             String code=workerError==null?"ATT-SERVER-WORKER-DIAGNOSTIC":workerError;
-            throw new InspectionValidationException(code,typedDiagnostics);
+            throw new InspectionValidationException(code,withInspectionDiagnosticContext(typedDiagnostics,request,root));
         }
         if("package-configuration".equals(request.inspectionType)&&"ATT-CFG-001".equals(workerError)) {
             throw new InspectionConfigurationException(typedDiagnostics.isEmpty()
@@ -3181,15 +3182,7 @@ final class ServerRuntime implements AutoCloseable {
                 if(resourceId!=null)fallback.put("resourceId",resourceId);
                 diagnostics.add(fallback);
             }
-            String packageId=request.registeredPackageId==null?configuredPackageId(root):request.registeredPackageId;
-            List<Map<String,String>> targets=diagnosticTargets(request);
-            for(Map<String,Object> diagnostic:diagnostics) {
-                if(packageId!=null)diagnostic.putIfAbsent("packageId",packageId);
-                String environment=request.inspectionEnvironment==null?request.environment:request.inspectionEnvironment;
-                if(environment!=null&&!environment.isBlank())diagnostic.putIfAbsent("environment",environment);
-                if(!targets.isEmpty())diagnostic.putIfAbsent("targets",targets);
-            }
-            throw new DraftValidationException(diagnostics);
+            throw new DraftValidationException(withInspectionDiagnosticContext(diagnostics,request,root));
         }
         if("ATT-RESOURCE-RESPONSE-TOO-LARGE".equals(workerError))throw new InspectionResponseTooLargeException();
         if("ATT-RESOURCE-LIMIT".equals(workerError))
@@ -3274,6 +3267,23 @@ final class ServerRuntime implements AutoCloseable {
                 "summary","Additional independent diagnostics were omitted","omittedCount",omitted));
         if(diagnostics.isEmpty())diagnostics.add(Map.of("code","ATT-CFG-001","summary","Package configuration is invalid or incomplete."));
         return diagnostics;
+    }
+    private List<Map<String,Object>> withInspectionDiagnosticContext(List<Map<String,Object>> diagnostics,
+                                                                      WorkerRequest request,Path root) {
+        String packageId=request.registeredPackageId==null?configuredPackageId(root):request.registeredPackageId;
+        String environment=request.inspectionEnvironment==null?request.environment:request.inspectionEnvironment;
+        List<Map<String,String>> targets=diagnosticTargets(request);
+        List<Map<String,Object>> contextual=new ArrayList<>();
+        for(Map<String,Object> source:diagnostics) {
+            Map<String,Object> diagnostic=new LinkedHashMap<>(source);
+            if(packageId!=null)diagnostic.putIfAbsent("packageId",packageId);
+            if(environment!=null&&!environment.isBlank())diagnostic.putIfAbsent("environment",environment);
+            if(request.requestId!=null)diagnostic.putIfAbsent("requestId",request.requestId);
+            if(request.inspectionId!=null)diagnostic.putIfAbsent("inspectionId",request.inspectionId);
+            if(!targets.isEmpty())diagnostic.putIfAbsent("targets",targets);
+            contextual.add(diagnostic);
+        }
+        return safeInspectionDiagnostics(contextual,root);
     }
     private JsonNode projectInspectionPaths(JsonNode value,Path root,String field) {
         if(value.isTextual() && "$attDebugKeepDefault".equals(field))return value;

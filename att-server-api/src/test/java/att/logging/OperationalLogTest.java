@@ -3,12 +3,15 @@ package att.logging;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,11 +26,16 @@ class OperationalLogTest {
         Path file=Paths.get("server","server-test.log");
         OperationalLog.Sink sink=OperationalLog.openFile("server","server-test",temp,file,settings);
         try(OperationalLog.Scope ignored=OperationalLog.context(Collections.singletonMap("requestId","req-531"))) {
-            for(int index=0;index<12;index++)sink.info("VALIDATION_FAILED","configuration rejected\nsecond line",
-                    Map.of("diagnostic","schema rejected","apiKey","api-secret-value","sourceFile","/Users/host/private/config.yaml","index",index));
+            for(int index=0;index<12;index++) {
+                Map<String,Object> fields=new LinkedHashMap<String,Object>();
+                fields.put("diagnostic","schema rejected");fields.put("apiKey","api-secret-value");
+                fields.put("sourceFile","/Users/host/private/config.yaml");
+                fields.put("index",index);
+                sink.info("VALIDATION_FAILED","configuration rejected\nsecond line",fields);
+            }
         } finally { sink.close(); }
 
-        String latest=Files.readString(temp.resolve(file));
+        String latest=new String(Files.readAllBytes(temp.resolve(file)),StandardCharsets.UTF_8);
         assertTrue(latest.contains("requestId=\"req-531\""));
         assertTrue(latest.contains("[REDACTED_SECRET]"));
         assertTrue(latest.contains("$EXTERNAL/config.yaml"),latest);
@@ -50,17 +58,17 @@ class OperationalLogTest {
         assertTrue(total<=settings.maxTotalBytes,"Aggregate quota must cap retained log bytes");
         try {
             Set<PosixFilePermission> permissions=Files.getPosixFilePermissions(temp.resolve(file));
-            assertEquals(Set.of(PosixFilePermission.OWNER_READ,PosixFilePermission.OWNER_WRITE),permissions);
+            assertEquals(EnumSet.of(PosixFilePermission.OWNER_READ,PosixFilePermission.OWNER_WRITE),permissions);
         } catch(UnsupportedOperationException ignored) { }
     }
 
     @Test void rejectsSymlinkLogFilesAndValidatesLevel() throws Exception {
         OperationalLog.Settings settings=OperationalLog.Settings.defaults();
-        Path outside=Files.writeString(temp.resolve("outside.log"),"untouched");
+        Path outside=Files.write(temp.resolve("outside.log"),"untouched".getBytes(StandardCharsets.UTF_8));
         Path root=Files.createDirectory(temp.resolve("logs"));
         Path link=root.resolve("server.log");Files.createSymbolicLink(link,outside);
         assertThrows(java.io.IOException.class,()->OperationalLog.openFile("server","instance",root,Paths.get("server.log"),settings));
-        assertEquals("untouched",Files.readString(outside));
+        assertEquals("untouched",new String(Files.readAllBytes(outside),StandardCharsets.UTF_8));
         assertThrows(IllegalArgumentException.class,()->new OperationalLog.Settings("TRACE",1024,1,1024,1));
     }
 
@@ -80,7 +88,7 @@ class OperationalLogTest {
         failure.addSuppressed(new IllegalArgumentException("password=hidden-password"));
         sink.error("RUNTIME_FAILURE","Unexpected failure",Collections.<String,Object>emptyMap(),failure);
         sink.close();
-        String log=Files.readString(root.resolve("server.log"));
+        String log=new String(Files.readAllBytes(root.resolve("server.log")),StandardCharsets.UTF_8);
         assertTrue(log.contains("java.lang.IllegalStateException"));
         assertTrue(log.contains("Caused by: java.io.IOException"));
         assertTrue(log.contains("Suppressed: java.lang.IllegalArgumentException"));
