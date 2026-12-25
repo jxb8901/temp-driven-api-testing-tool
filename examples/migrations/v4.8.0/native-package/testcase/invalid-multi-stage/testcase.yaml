@@ -1,0 +1,27 @@
+schemaVersion: att-testcase/v1
+id: migration.invalid
+name: Deliberately unsupported multi-Stage and mixed-Flow shape
+description: Manually mapped from Hong Kong; one fixed Flow per Definition.
+flow: [migration.hk.v1, migration.overseas.v1]
+stages:
+  - key: main
+    flow: migration.hk.v1
+  - key: overseas
+    flow: migration.overseas.v1
+dataSource:
+  type: excel
+  path: testcase/migration.xlsx
+  sheet: "Hong Kong"
+  headerRows: 1
+  caseId: Case ID
+  tags: Tags
+  dataColumns: 'caseName=Case Name, selector=Template(yaml), channel=Channel, payload=Payload(yaml), expectedStatus=ExpectedCtStus, caseNumber=cinNo, expected=ExpectedResult(yaml), enabled=Enabled(yaml)'
+inputs:
+  caseName: {from: DATA.caseName}
+  selector: {from: DATA.selector}
+  channel: {from: DATA.channel}
+  payload: {from: DATA.payload}
+  expectedStatus: {from: DATA.expectedStatus}
+  caseNumber: {from: DATA.caseNumber}
+  expected: {from: DATA.expected}
+  enabled: {from: DATA.enabled}

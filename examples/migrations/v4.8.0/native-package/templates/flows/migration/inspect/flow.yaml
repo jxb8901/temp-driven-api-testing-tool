@@ -1,0 +1,9 @@
+schemaVersion: att-flow/v3.6
+id: migration.inspect.v1
+name: Inspect mapped values
+description: Nested Flow used by the migration example.
+actions:
+  reportScope:
+    type: log
+    message: "Nested Flow ${META.FLOW.id} case=${META.SOURCE.caseId?}"
+    value: {depth: "${META.FLOW.depth}", target: "${META.TARGET.id}"}

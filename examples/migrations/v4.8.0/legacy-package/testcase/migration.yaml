@@ -1,0 +1,15 @@
+schemaVersion: att-sidecar/v2.2
+id: migration
+excel:
+  sheet: hk=Hong Kong, overseas=Overseas
+  headerRows: 1
+  caseId: Case ID
+  tags: Tags
+  dataColumns: caseName=Case Name, expectedStatus=ExpectedCtStus, caseNumber=cinNo, expected=ExpectedResult(yaml)
+stages:
+  - key: main
+    template: Template
+    dataColumns: channel=Channel, enabled=Enabled(yaml), payload=Payload(yaml)
+    required: true
+    onFailure: stop
+    runWhen: normal

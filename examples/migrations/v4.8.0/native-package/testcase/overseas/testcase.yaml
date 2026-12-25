@@ -1,0 +1,22 @@
+schemaVersion: att-testcase/v1
+id: migration.overseas
+name: 海外單 Stage 群組
+description: Manually mapped from Overseas; one fixed Flow per Definition.
+flow: migration.overseas.v1
+dataSource:
+  type: excel
+  path: testcase/migration.xlsx
+  sheet: "Overseas"
+  headerRows: 1
+  caseId: Case ID
+  tags: Tags
+  dataColumns: 'caseName=Case Name, selector=Template(yaml), channel=Channel, payload=Payload(yaml), expectedStatus=ExpectedCtStus, caseNumber=cinNo, expected=ExpectedResult(yaml), enabled=Enabled(yaml)'
+inputs:
+  caseName: {from: DATA.caseName}
+  selector: {from: DATA.selector}
+  channel: {from: DATA.channel}
+  payload: {from: DATA.payload}
+  expectedStatus: {from: DATA.expectedStatus}
+  caseNumber: {from: DATA.caseNumber}
+  expected: {from: DATA.expected}
+  enabled: {from: DATA.enabled}

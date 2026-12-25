@@ -37,6 +37,7 @@ Open [Quick Start](docs/quick-start.md) for the full offline fixture, validation
 - [Proposed CLI vNext](docs/interfaces/cli/vnext-proposed.md) is a plan for a later release. It is not available in ATT 4.2.11.
 - [Generated Reference Manual](docs/reference.md) and [繁體中文 Reference](docs/reference.zh.md).
 - [Server deployment](docs/operations/server-deployment.md), [Studio interfaces](docs/interfaces/studio/), and [Server API v1](docs/interfaces/server-api/).
+- [Manual 4.8.0 Template, Excel and Native Case migration guide](docs/guides/migration-4.8.0.md) · [繁體中文](docs/guides/migration-4.8.0.zh.md).
 - [Documentation architecture and inventory](docs/system-design/documentation-architecture.md); [history archive](docs/history/README.md).
 - [Approved 4.8.0 development and migration plan (not yet released)](docs/system-design/4.8.0-development-plan.md) · [繁體中文](docs/system-design/4.8.0-development-plan.zh.md).
 

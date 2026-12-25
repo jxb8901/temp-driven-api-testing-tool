@@ -32,6 +32,7 @@ The Quick Start is a current 4.2.11 workflow. Snapshot generation is explicit au
 | Understand RUN, LOAD and VALIDATE | [Execution model](concepts/execution-model.md) |
 | Configure shared defaults and environments | [Configuration model](concepts/configuration-model.md) · [Configuration Reference](reference/configuration.md) |
 | Run functional tests | [RUN guide](guides/run-tests.md) · [Unified RUN Reference](reference/execution-modes/unified-run.md) |
+| Manually migrate Template and one-Stage Excel cases for the 4.8.0 candidate | [English migration guide](guides/migration-4.8.0.md) · [繁體中文](guides/migration-4.8.0.zh.md) |
 | Run a Template, Flow or Tool with diagnostics | [Debug Reference](reference/execution-modes/debug.md) |
 | Configure DB and MQ helpers | [DBHelper Reference](reference/resources/dbhelper.md) · [MQHelper Reference](reference/resources/mqhelper.md) |
 | Validate configuration or a Package | [Validation guide](guides/validate.md) · [Validation Reference](reference/validation-diagnostics.md) |

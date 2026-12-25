@@ -1,0 +1,7 @@
+schemaVersion: att-tool/v1
+id: cleanupEffect
+name: Clean controlled fixture effect
+description: Remove the local receipt created by recordEffect.
+command: [./tools/cleanup-effect.sh]
+stdoutFormat: yaml
+arguments: {}
