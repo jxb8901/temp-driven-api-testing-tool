@@ -293,6 +293,17 @@ class LoadCrossModeTest {
                 assertNull(context.resolve("META.TEMPLATE"));
                 assertNull(context.resolve("EXEC.ACTIONS.copy.output.result"));
                 assertFalse(context.caseTree().containsKey("STAGES"));
+                assertNull(context.resolve("EXEC.ACTIONS.loadFlow.flow"));
+                assertNull(context.resolve("ACTIONS.loadFlow.flow"));
+                assertEquals("loadFlow", context.require("EXEC.ACTIONS.loadFlow.id"));
+                assertEquals("flow", context.require("EXEC.ACTIONS.loadFlow.type"));
+                assertEquals("Root", context.require("EXEC.ACTIONS.loadFlow.description"));
+                assertEquals("PASS", context.require("EXEC.ACTIONS.loadFlow.output.status"));
+                assertEquals(Boolean.TRUE, context.require("EXEC.ACTIONS.loadFlow.output.success"));
+                assertTrue(context.require("EXEC.ACTIONS.loadFlow.output.durationMs") instanceof Number);
+                Map<?, ?> outcome = (Map<?, ?>) context.require("EXEC.ACTIONS.loadFlow.output");
+                assertTrue(outcome.containsKey("exception"));
+                assertNull(outcome.get("exception"));
                 Map<?, ?> actual = (Map<?, ?>) CaseRuntimeContext.getPath(context.caseTree(), "ACTIONS.loadFlow.flow.actions");
                 assertEquals(java.util.Arrays.asList("copy", "invoke", "nested", "check", "after", "identity"),
                         new java.util.ArrayList<Object>(actual.keySet()));
