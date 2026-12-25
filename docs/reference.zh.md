@@ -3540,6 +3540,7 @@ Maintainer implementation sequencing、scheduler internals、resource-owner deta
 | Testcase snapshot | att-testcases/v2.4 |
 | Template | att-template/v3.6 |
 | Flow | att-flow/v3.6 |
+| Native Case | att-testcase/v1 |
 | Debug input | att-debug/v1.2 |
 | Load scenario | att-load/v1.9 |
 | Load Template | `att-load-template/v1` | `schemas/att-load-template-v1.schema.json` |

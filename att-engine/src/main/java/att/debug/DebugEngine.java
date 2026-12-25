@@ -2,6 +2,12 @@ package att.debug;
 
 import att.Version;
 import att.config.FrameworkConfig;
+import att.testcase.TestCaseDefinitionResolver.Selected;
+import att.api.ExecutionEvent;
+import att.template.DefaultBuiltInProvider;
+import att.template.SequenceService;
+import att.testdata.TestdataInputResolver;
+import att.testdata.TestdataRegistry;
 import att.config.RuntimeConfigPath;
 import att.config.SchemaSupport;
 import att.config.ToolConfig;
@@ -390,13 +396,68 @@ public final class DebugEngine {
     }
 
     public Result run(ExecutionOptions options, att.core.PerformanceProfile performanceProfile) throws Exception {
+        return run(options, performanceProfile, null, null);
+    }
+
+    private TestCase nativeCase(Selected item) {
+        Integer row = item.source.row();
+        Integer index = item.source.recordIndex();
+        return new TestCase(row != null ? row : index == null ? 1 : index + 1,
+                item.definitionId, item.source.sheet() == null ? "inline" : item.source.sheet(),
+                item.id.substring(item.definitionId.length() + 1), item.tags,
+                item.inputs, null, "");
+    }
+
+    private DebugInput nativeInput(Selected item) {
+        return new DebugInput(projectRoot.resolve(item.source.sourceReference()),
+                Collections.<String,Object>singletonMap("inputs", item.inputs), "flow", item.flowId, config);
+    }
+
+    public void validateCase(Selected item) throws Exception {
+        DebugInput input = nativeInput(item);
+        ResolvedTarget target = resolveTarget("flow", item.flowId, input);
+        new PackageValidator(projectRoot, config, runtimeConfigPath).validateDebugTarget(target.source,
+                nativeCase(item), null, target.flows, input.path, "testcase", item.inputs, input.vars, input.testdataDescriptors);
+    }
+
+    /** One definition per RUN. Only counters, allocation and the enclosing identity span Cases. */
+    public final class NativeRun {
+        private final ExecutionOptions options;
+        private final Path directory;
+        private final Instant started;
+        private final DefaultBuiltInProvider builtIns = new DefaultBuiltInProvider(new SequenceService());
+        private final TestdataInputResolver allocator = new TestdataInputResolver(
+                new TestdataRegistry(projectRoot, config.testdataDescriptors(), Collections.<Path>emptyList()));
+
+        public NativeRun(ExecutionOptions options, Path directory, Instant started) {
+            this.options = options;
+            this.directory = directory;
+            this.started = started;
+        }
+
+        public Result runCase(Selected item) throws Exception {
+            return run(options, null, item, this);
+        }
+    }
+
+    private static void caseEvent(ExecutionOptions options, Selected item, String executionId,
+                                  String event, String status, Long duration, String message) {
+        if (!options.hasObserver()) return;
+        Map<String,Object> data = new LinkedHashMap<>();
+        data.put("executionId", executionId);
+        if (event != null) data.put("event", event);
+        options.emitEvent(new ExecutionEvent(event == null ? ExecutionEvent.Type.CASE_LOG : ExecutionEvent.Type.PROGRESS,
+                options.runId(), item.id, null, null, status, duration, message, data));
+    }
+
+    private Result run(ExecutionOptions options, att.core.PerformanceProfile performanceProfile, Selected item, NativeRun batch) throws Exception {
         config.requireExecutionConfig();
         String target = options.debugTargetType() + ":" + safeConsoleIdentity(options.debugTargetId());
         att.core.ConsoleCancellationHook cancellation = new att.core.ConsoleCancellationHook(new Runnable() {
             @Override public void run() { options.emitEvent(new att.api.ExecutionEvent(att.api.ExecutionEvent.Type.STATUS,
                     null,null,null,null,"CANCELLED",null,null,java.util.Collections.<String,Object>singletonMap("target",target))); }
         });
-        try { return runInternal(options, performanceProfile); }
+        try { return runInternal(options, performanceProfile, item, batch); }
         finally { cancellation.close(); }
     }
 
@@ -408,7 +469,7 @@ public final class DebugEngine {
                 Collections.<String>emptyList());
     }
 
-    private Result runInternal(ExecutionOptions options, att.core.PerformanceProfile performanceProfile) throws Exception {
+    private Result runInternal(ExecutionOptions options, att.core.PerformanceProfile performanceProfile, Selected item, NativeRun batch) throws Exception {
         Instant started = Instant.now();
         String targetType = options.debugTargetType();
         String targetId = options.debugTargetId();
@@ -417,7 +478,9 @@ public final class DebugEngine {
                 "[ATT WARNING] --unsafe-failure-details is enabled: collector diagnostics may expose local data. Configured secrets remain redacted. Use only with trusted local data.",
                 java.util.Collections.<String,Object>emptyMap()));
         long outputSetupPhase = performanceProfile == null ? 0L : performanceProfile.begin();
-        Path debugDirectory = createDebugDirectory(options, targetType, targetId, started);
+        Path debugDirectory = item == null ? createDebugDirectory(options, targetType, targetId, started)
+                : Files.createDirectory(batch.directory.resolve("case-" + java.util.UUID.randomUUID()));
+        String executionId = debugDirectory.getFileName().toString();
         Path artifacts = debugDirectory.resolve("artifacts");
         Path logPath = debugDirectory.resolve("case.log");
         Path resultPath = debugDirectory.resolve("result.yaml");
@@ -430,7 +493,7 @@ public final class DebugEngine {
         target.put("type", targetType);
         target.put("id", targetId);
         result.put("target", target);
-        result.put("debugId", debugDirectory.getFileName().toString());
+        result.put(item == null ? "debugId" : "executionId", debugDirectory.getFileName().toString());
         result.put("outputDirectory", att.core.PathPresentation.displayPath(debugDirectory, projectRoot));
         result.put("log", att.core.PathPresentation.displayPath(logPath, projectRoot));
         result.put("artifacts", att.core.PathPresentation.displayPath(artifacts, projectRoot));
@@ -450,38 +513,50 @@ public final class DebugEngine {
         List<ValidationResult> actionResults = new ArrayList<ValidationResult>();
 
         try {
-            if (options.hasObserver()) {
+            if (item != null) {
+                caseEvent(options, item, executionId, "CASE_STARTED", "START", null, null);
+            } else if (options.hasObserver()) {
                 Map<String,Object> eventData=new LinkedHashMap<String,Object>(); eventData.put("event","DEBUG_STARTED");
                 eventData.put("targetType",targetType); eventData.put("targetId",targetId);
                 eventData.put("input",options.inlineDebugInput()!=null?"inline":options.debugInput()==null?"auto":logicalInputName(options.debugInput()));
                 eventData.put("output",att.core.PathPresentation.displayPath(debugDirectory,projectRoot));
                 options.emitEvent(new att.api.ExecutionEvent(att.api.ExecutionEvent.Type.DEBUG,debugDirectory.getFileName().toString(),null,null,null,"START",null,null,eventData));
             }
-            log = new CaseExecutionLog(logPath, config.caseLogYamlAnchors(),
-                    options.hasObserver()
-                            ? new att.core.CaseLogConsoleMirror("debug:" + targetType + ":" + targetId,
-                                new java.util.function.Consumer<String>() {
-                                    @Override public void accept(String text) { options.emitCaseLog(debugDirectory.getFileName().toString(), "debug:" + targetType + ":" + targetId, text); }
-                                })
-                            : null);
+            java.util.function.Consumer<String> mirror = null;
+            if (options.hasObserver()) {
+                if (item == null) {
+                    String identity = "debug:" + targetType + ":" + targetId;
+                    mirror = new att.core.CaseLogConsoleMirror(identity,
+                            text -> options.emitCaseLog(executionId, identity, text));
+                } else {
+                    // The Worker formatter adds the Case prefix from the structured event.
+                    mirror = text -> caseEvent(options, item, executionId, null, null, null, text);
+                }
+            }
+            log = new CaseExecutionLog(logPath, config.caseLogYamlAnchors(), mirror);
             log.setProjectRoot(projectRoot);
             long inputLoadPhase = performanceProfile == null ? 0L : performanceProfile.begin();
-            try { input = loadInput(options, targetType, targetId); }
+            try { input = item == null ? loadInput(options, targetType, targetId) : nativeInput(item); }
             finally { if (performanceProfile != null) performanceProfile.end("debugInputLoadMs", inputLoadPhase); }
             result.put("input", options.inlineDebugInput()!=null?"inline":att.core.PathPresentation.displayPath(input.path, projectRoot));
             long targetResolvePhase = performanceProfile == null ? 0L : performanceProfile.begin();
             ResolvedTarget resolved;
             try { resolved = resolveTarget(targetType, targetId, input); }
             finally { if (performanceProfile != null) performanceProfile.end("debugTargetResolveMs", targetResolvePhase); }
-            StageCaseData stage = input.stage(resolved.source.name());
-            TestCase testCase = syntheticCase(targetType, targetId, input, stage);
+            StageCaseData stage = item == null ? input.stage(resolved.source.name()) : null;
+            TestCase testCase = item == null ? syntheticCase(targetType, targetId, input, stage) : nativeCase(item);
+            String mode = item == null ? "debug" : "testcase";
+            if (item != null) {
+                result.put("caseId", item.id);
+                result.put("source", item.source.toMap());
+            }
             if ("tool".equals(targetType))
                 att.testdata.TestdataSyntax.rejectDirectReferences(input.arguments, "Debug Tool arguments");
             UnifiedTemplateEngine bootstrapEngine = new UnifiedTemplateEngine(null, null, null, null,
                     new att.template.DefaultBuiltInProvider(new att.template.SequenceService()));
             att.core.ExecutionBootstrapVariables.validate(input.vars, bootstrapEngine, input.inputs, input.path,
                     "vars", DiagnosticCodes.DEBUG_INVALID, att.core.ExecutionBootstrapVariables.Scope.DEBUG);
-            if (options.hasObserver()) {
+            if (item == null && options.hasObserver()) {
                 Map<String,Object> eventData=new LinkedHashMap<String,Object>(); eventData.put("event","DEBUG_INPUT_RESOLVED");
                 eventData.put("targetType",targetType); eventData.put("targetId",targetId);
                 eventData.put("resolved",options.inlineDebugInput()!=null?"inline":att.core.PathPresentation.displayPath(input.path,projectRoot));
@@ -492,40 +567,42 @@ public final class DebugEngine {
             long validationPhase = performanceProfile == null ? 0L : performanceProfile.begin();
             try {
                 new PackageValidator(projectRoot, config, runtimeConfigPath).validateDebugTarget(resolved.source, testCase, stage,
-                        resolved.flows, input.path, "debug", testCase.caseData(), input.vars, input.testdataDescriptors);
+                        resolved.flows, input.path, mode, testCase.caseData(), input.vars, input.testdataDescriptors);
             } finally { if (performanceProfile != null) performanceProfile.end("debugValidationMs", validationPhase); }
 
             long contextSetupPhase = performanceProfile == null ? 0L : performanceProfile.begin();
             try {
-                context = new CaseRuntimeContext(testCase, artifacts, debugDirectory.getFileName().toString(),
-                        debugDirectory.getFileName().toString(), debugDirectory, logPath, "debug",
-                        started.toString(), started.toString());
+                context = new CaseRuntimeContext(testCase, artifacts, executionId,
+                        batch == null ? executionId : options.runId(),
+                        batch == null ? debugDirectory : batch.directory, logPath, mode,
+                        started.toString(), batch == null ? started.toString() : batch.started.toString());
                 context.setProject(projectRoot);
                 context.setUnsafeFailureDetails(options.unsafeFailureDetails());
-                context.setSourceMetadata("debug", options.inlineDebugInput() == null ? input.path : null, testCase.caseId());
+                context.setSourceMetadata(item == null ? "debug" : "testcase", options.inlineDebugInput() == null ? input.path : null, testCase.caseId());
                 context.setTargetMetadata(targetType, targetId);
                 if ("template".equals(targetType))
                     context.setTemplateMetadata(resolved.source.name(), resolved.source.directory());
                 context.put("CASE.environment", config.environment());
                 context.put("CASE.failureDetailMode", options.unsafeFailureDetails() ? "local-unsafe" : "safe-default");
-                att.testdata.TestdataInputResolver testdata = new att.testdata.TestdataInputResolver(
-                        new att.testdata.TestdataRegistry(projectRoot, config.testdataDescriptors(), input.testdataDescriptors,
-                                "debug-local"));
+                TestdataInputResolver testdata = batch == null
+                        ? new TestdataInputResolver(new TestdataRegistry(projectRoot, config.testdataDescriptors(),
+                                input.testdataDescriptors, "debug-local"))
+                        : batch.allocator.forExecutionScope(item.id);
                 context.replaceInputValues(testdata.resolve(testCase.caseData(), context, null, null));
                 if ("template".equals(targetType) || "flow".equals(targetType))
                     att.core.ExecutionBootstrapVariables.evaluate(input.vars, context, bootstrapEngine,
                             att.core.ExecutionBootstrapVariables.Scope.DEBUG);
-                Map<String, Object> resolvedStageValues = testdata.resolve(stage.values(), context, null, null);
+                if (stage != null) stage = new StageCaseData(stage.key(), stage.templateName(),
+                        testdata.resolve(stage.values(), context, null, null));
                 if (!testdata.selectionEvidence().isEmpty())
                     context.put("CASE.testdataSelections", testdata.selectionEvidence());
-                stage = new StageCaseData(stage.key(), stage.templateName(), resolvedStageValues);
-                context.put("CASE.debugInput", options.inlineDebugInput() == null
+                if (item == null) context.put("CASE.debugInput", options.inlineDebugInput() == null
                         ? context.logicalPackageName(input.path) : "inline");
                 Map<String, Object> debugHeader = new LinkedHashMap<String, Object>();
                 debugHeader.put("target", target);
                 debugHeader.put("input", options.inlineDebugInput() == null ? logicalInputName(input.path) : "inline");
                 debugHeader.put("caseId", testCase.caseId());
-                log.append("DEBUG TARGET", debugHeader);
+                log.append(item == null ? "DEBUG TARGET" : "CASE", debugHeader);
                 context.beginTarget(stage, resolved.source);
                 stageStarted = true;
             } finally { if (performanceProfile != null) performanceProfile.end("debugContextSetupMs", contextSetupPhase); }
@@ -540,12 +617,12 @@ public final class DebugEngine {
                 MqHelperExecutor mq = new MqHelperExecutor(projectRoot, config, mqTransportFactory);
                 http = new att.exec.HttpHelperExecutor(projectRoot, config);
                 engine = new UnifiedTemplateEngine(toolInvoker, db, mq, http,
-                        new att.template.DefaultBuiltInProvider(new att.template.SequenceService()));
+                        batch == null ? new DefaultBuiltInProvider(new SequenceService()) : batch.builtIns);
             } finally { if (performanceProfile != null) performanceProfile.end("debugResourceSetupMs", resourceSetupPhase); }
             long executionPhase = performanceProfile == null ? 0L : performanceProfile.begin();
             try {
                 actionResults.addAll(new att.template.StageTemplateRunner(engine, resolved.flows, performanceProfile)
-                        .executeTarget(stage.key(), "debugFlow", resolved.source, context, log));
+                        .executeTarget(stage == null ? "CASE" : stage.key(), item == null ? "debugFlow" : "caseFlow", resolved.source, context, log));
                 actionResults.addAll(db.finishCase(context, log));
             } finally { if (performanceProfile != null) performanceProfile.end("debugExecutionMs", executionPhase); }
             status = ResultAggregator.aggregate(statuses(actionResults));
@@ -555,31 +632,32 @@ public final class DebugEngine {
             context.finishTarget(status.name(), Duration.between(started, Instant.now()).toMillis());
             stageFinished = true;
         } catch (DiagnosticException e) {
-            diagnostic = e.withDetail("Debug input: " + debugInputDetail(options, input, targetType, targetId));
+            diagnostic = e.withDetail(executionDetail(item, options, input, targetType, targetId));
             status = ResultStatus.INVALID;
             exitCode = 2;
             if (context != null) context.put("CASE.status", status.name());
-            appendError(log, diagnostic);
+            appendError(log, diagnostic, item);
         } catch (IllegalArgumentException e) {
             DiagnosticException typed = DiagnosticException.find(e);
             diagnostic = (typed == null
-                    ? new DiagnosticException(DiagnosticCodes.DEBUG_INVALID, "Invalid debug target", e.getMessage(),
-                    null, "debug", null, null, null, targetId, null,
+                    ? new DiagnosticException(item == null ? DiagnosticCodes.DEBUG_INVALID : DiagnosticCodes.TESTCASE_INVALID,
+                    item == null ? "Invalid debug target" : "Invalid Native Case", e.getMessage(),
+                    null, item == null ? "debug" : "testcase", null, null, null, targetId, null,
                     "Correct the target, sidecar schema, or selected dependency input.", e)
-                    : typed).withDetail("Debug input: " + debugInputDetail(options, input, targetType, targetId));
+                    : typed).withDetail(executionDetail(item, options, input, targetType, targetId));
             status = ResultStatus.INVALID;
             exitCode = 2;
             if (context != null) context.put("CASE.status", status.name());
-            appendError(log, diagnostic);
+            appendError(log, diagnostic, item);
         } catch (Exception e) {
-            diagnostic = new DiagnosticException(DiagnosticCodes.RUN_FAILED, "Debug execution failed",
-                    e.getMessage(), null, "debug", null, null, null, targetId, null,
+            diagnostic = new DiagnosticException(DiagnosticCodes.RUN_FAILED, item == null ? "Debug execution failed" : "Case execution failed",
+                    e.getMessage(), null, item == null ? "debug" : "testcase", null, null, null, targetId, null,
                     "Inspect case.log and artifacts; use --quiet to suppress live progress.", e)
-                    .withDetail("Debug input: " + debugInputDetail(options, input, targetType, targetId));
+                    .withDetail(executionDetail(item, options, input, targetType, targetId));
             status = ResultStatus.ERROR;
             exitCode = 3;
             if (context != null) context.put("CASE.status", status.name());
-            appendError(log, diagnostic);
+            appendError(log, diagnostic, item);
             if (caseStarted && db != null) db.abortCase();
         } finally {
             long finalizationPhase = performanceProfile == null ? 0L : performanceProfile.begin();
@@ -604,13 +682,14 @@ public final class DebugEngine {
         result.put("status", status.name());
         result.put("exitCode", Integer.valueOf(exitCode));
         result.put("durationMs", Long.valueOf(durationMs));
-        result.put("caseId", "DEBUG." + targetType + "." + safeRowId(targetId));
+        if (item == null) result.put("caseId", "DEBUG." + targetType + "." + safeRowId(targetId));
         result.put("actions", actionMaps(actionResults));
         if (context != null) result.put("case", att.core.PathPresentation.displayStructure(context.caseTree(), projectRoot));
         if (diagnostic != null) result.put("diagnostic", diagnostic.toDiagnostic().toMap());
         long resultPersistencePhase = performanceProfile == null ? 0L : performanceProfile.begin();
         Files.write(resultPath, new Yaml().dump(att.core.PathPresentation.displayStructure(result, projectRoot)).getBytes(StandardCharsets.UTF_8));
         if (performanceProfile != null) performanceProfile.end("debugResultWriteMs", resultPersistencePhase);
+        if (item != null) caseEvent(options, item, executionId, "CASE_FINISHED", status.name(), durationMs, null);
         return new Result(status, exitCode, durationMs, debugDirectory, logPath, resultPath, diagnostic);
     }
 
@@ -862,6 +941,10 @@ public final class DebugEngine {
         catch (Exception ignored) { return type + " sidecar for " + id; }
     }
 
+    private String executionDetail(Selected item, ExecutionOptions options, DebugInput input, String type, String id) {
+        return item == null ? "Debug input: " + debugInputDetail(options, input, type, id) : "Case: " + item.id;
+    }
+
     private String debugInputDetail(ExecutionOptions options, DebugInput input, String type, String id) {
         if (options.inlineDebugInput() != null) return "inline Debug input";
         return input == null ? expectedInput(options, type, id) : String.valueOf(input.path);
@@ -923,9 +1006,9 @@ public final class DebugEngine {
                 "vars", DiagnosticCodes.DEBUG_INVALID, bootstrapScope);
     }
 
-    private void appendError(CaseExecutionLog log, DiagnosticException error) {
+    private void appendError(CaseExecutionLog log, DiagnosticException error, Selected item) {
         if (log == null) return;
-        try { log.append("DEBUG ERROR", error.toDiagnostic().toMap()); } catch (Exception ignored) { }
+        try { log.append(item == null ? "DEBUG ERROR" : "ERROR", error.toDiagnostic().toMap()); } catch (Exception ignored) { }
     }
 
     private static void consoleLine(java.io.PrintStream output, String line) {

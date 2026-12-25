@@ -55,6 +55,7 @@ schemas:
   historicalTemplateV34: history/att-template-v3.4.schema.json
   historicalTemplateV33: history/att-template-v3.3.schema.json
   previousTemplateV31: history/att-template-v3.1.schema.json
+  testcase: att-testcase-v1.schema.json
   flow: att-flow-v3.6.schema.json
   historicalFlowV35: history/att-flow-v3.5.schema.json
   historicalFlowV34: history/att-flow-v3.4.schema.json

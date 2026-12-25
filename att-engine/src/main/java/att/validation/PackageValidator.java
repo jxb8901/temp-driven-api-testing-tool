@@ -102,13 +102,13 @@ public final class PackageValidator {
                 ? "load-local" : "debug-local";
         validateTestdataMapping(testCase.caseData(), global, loadTestdataDescriptors, debugInput,
                 "inputs", mappingMode, null, localLayerName);
-        validateTestdataMapping(stage.values(), global, loadTestdataDescriptors, debugInput,
+        if (stage != null) validateTestdataMapping(stage.values(), global, loadTestdataDescriptors, debugInput,
                 "inputs.stage", mappingMode, null, localLayerName);
         if (!(template instanceof StageTemplate)) {
             att.template.UnifiedTemplateEngine parser = expressionEngine;
             validateTargetReferences(debugVariables, parser);
             validateTargetReferences(testCase.caseData(), parser);
-            validateTargetReferences(stage.values(), parser);
+            if (stage != null) validateTargetReferences(stage.values(), parser);
         }
         validateTargetDefinition(template, selectedFlows);
         validateTemplateValues(template, testCase, stage, global, debugInput, new LinkedHashSet<String>(), executionMode, legacyInputs, debugVariables);
@@ -1659,7 +1659,8 @@ public final class PackageValidator {
         context.beginTarget(stage, template);
         att.template.UnifiedTemplateEngine engine = new att.template.UnifiedTemplateEngine(new att.exec.ToolInvoker(projectRoot, config));
         if (flow) context.beginFlow(((att.flow.FlowDefinition) template).id(),
-                "load".equalsIgnoreCase(executionMode) ? "loadFlow" : "debugFlow");
+                "load".equalsIgnoreCase(executionMode) ? "loadFlow"
+                        : "testcase".equalsIgnoreCase(executionMode) ? "caseFlow" : "debugFlow");
         try {
             validateTemplateRuntimeActions(template, testCase, config, caseFile, assignedCaseVariables,
                     context, engine, new LinkedHashSet<String>(), new LinkedHashSet<String>());

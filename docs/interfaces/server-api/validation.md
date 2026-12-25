@@ -16,7 +16,7 @@ The endpoint runs Server-side validation through the bounded inspection Worker. 
 
 Send `Content-Type: application/json`.
 
-Allowed fields: `command`, `targetKind`, `target`, `packageId`, `environment`, `all`.
+Allowed fields: `command`, `targetKind`, `target`, `packageId`, `environment`, `all`, `caseIds`.
 
 | Field | Contract |
 |---|---|
@@ -25,6 +25,7 @@ Allowed fields: `command`, `targetKind`, `target`, `packageId`, `environment`, `
 | `target` | Required for `case`, `suite`, `template`, `flow`, `tool`, and `load`. Use a logical Case/Resource ID or a Package-relative Suite/Load path. It is not accepted for `config` or `package`. |
 | `packageId` | Required for `package` and selected-target scopes. Optional for `config`; when present, it selects a registered Package. |
 | `environment` | Optional Environment Profile for Package-scoped validation. The Server applies its configured allow policy. |
+| `caseIds` | Only for a suite targeting testcase.yaml. Supply 1 to 1,000 unique qualified IDs or omit to select all rows. The response lists context.selectedCaseIds in source order. |
 | `all` | Optional boolean. When `true`, validate the installation-wide scope. Do not combine it with `targetKind`, `target`, `packageId`, or `environment`. |
 
 The Server owns Runtime Config. Clients cannot send a Config file path or arbitrary request fields. A Config check without `packageId` inspects Server Runtime Config; with a registered `packageId`, it checks the selected Package's effective Config. Selected-target and Package checks require a registered Package ID.

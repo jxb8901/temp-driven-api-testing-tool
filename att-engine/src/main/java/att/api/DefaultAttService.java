@@ -1,6 +1,10 @@
 package att.api;
 
 import att.config.FrameworkConfig;
+import att.testcase.TestCaseDefinitionResolver;
+import att.testcase.TestCaseDefinitionResolver.Selected;
+import att.core.ResultAggregator;
+import att.core.ResultStatus;
 import att.config.FrameworkConfigLoader;
 import att.config.RuntimeConfigPath;
 import att.core.ExecutionOptions;
@@ -88,6 +92,7 @@ public final class DefaultAttService implements AttService {
                 .withIdentitySeed(att.core.ExecutionIdentitySeed.now());
         FrameworkEngine engine=new FrameworkEngine(request.packageRoot(),cfg);
         opts=opts.withRunId(engine.effectiveRunId(opts));
+        if (nativeSelection(opts)) return nativeCases(request, cfg, opts, started);
         if(request.updateSnapshot()) {
             List<Path> updated=new SnapshotCommand().updateForRun(request.packageRoot(),cfg,opts);
             for(Path snapshot:updated) if(request.observer()!=null) request.observer().onEvent(new ExecutionEvent(
@@ -166,10 +171,111 @@ public final class DefaultAttService implements AttService {
         long started=System.nanoTime();
         ExecutionOptions opts=options(request,"validate",request.suites(),request.suiteDirectory(),request.caseIds(),request.tags(),request.excludeTags(),request.all(),false,true,false,request.scope(),null,null,null,false,null,null,null,null,null,null,null,null,null,null,Collections.<String>emptyList());
         FrameworkConfig cfg=config(request);
+        if (nativeSelection(opts)) {
+            RunResult checked = nativeCases(request, cfg, opts, started);
+            return new ValidateResult(null, checked.status(), checked.exitCode(), checked.durationMs(),
+                    checked.diagnostics(), checked.paths(), checked.summary());
+        }
         PackageValidator.ValidationSummary result=new PackageValidator(request.packageRoot(),cfg,
                 RuntimeConfigPath.resolve(request.configPath(), request.packageRoot())).validate(opts);
         return new ValidateResult(null,result.valid()?"PASS":"INVALID",result.valid()?0:2,elapsed(started),result.diagnostics,Collections.<String,String>emptyMap(),withConfiguration(validationMap(result),cfg));
     }
+    private static boolean nativeSelection(ExecutionOptions options) {
+        for (Path path : options.suitePaths())
+            if ("testcase.yaml".equals(String.valueOf(path.getFileName()))) return true;
+        return false;
+    }
+
+    private RunResult nativeCases(AttRequest request, FrameworkConfig cfg, ExecutionOptions opts, long started)
+            throws Exception {
+        DebugEngine flow = new DebugEngine(request.packageRoot(),
+                RuntimeConfigPath.resolve(request.configPath(), request.packageRoot()), cfg,
+                new att.exec.IbmMqClientFactory(), true, Collections.<String>emptyList(), Collections.<String>emptyList());
+        List<Selected> selected;
+        Map<String,Object> summary = new LinkedHashMap<>();
+        List<String> ids = new ArrayList<>();
+        List<Map<String,Object>> preview = new ArrayList<>();
+        List<Diagnostic> diagnostics = new ArrayList<>();
+        Map<String,String> paths = new LinkedHashMap<>();
+        String current = null;
+        try {
+            if (opts.suitePaths().size() != 1 || opts.suiteDirectory() != null || opts.all()
+                    || !opts.tags().isEmpty() || !opts.excludeTags().isEmpty() || opts.rerunFailed()
+                    || (request instanceof RunRequest && ((RunRequest)request).updateSnapshot()))
+                throw new IllegalArgumentException("Select one testcase.yaml and optional qualified Case IDs");
+            selected = new TestCaseDefinitionResolver().resolve(request.packageRoot(), cfg.testcasesRoot(), opts.suitePath(), opts.caseIds());
+            for (Selected item : selected) {
+                current = item.id;
+                flow.validateCase(item);
+                ids.add(item.id);
+                if (preview.size() < TestCaseDefinitionResolver.PREVIEW_LIMIT) preview.add(caseIdentity(item));
+            }
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
+        } catch (Exception invalid) {
+            DiagnosticException problem = invalid instanceof DiagnosticException ? (DiagnosticException)invalid :
+                    DiagnosticException.of(att.validation.DiagnosticCodes.TESTCASE_INVALID,
+                            "Invalid Native Case selection", invalid.getMessage(), "Check the definition and selected IDs.");
+            diagnostics.add(problem.toDiagnostic());
+            if (current != null) summary.put("invalidCaseId", current);
+            return new RunResult(opts.runId(), "INVALID", 2, elapsed(started), diagnostics, paths, summary);
+        }
+        summary.put("selectedCaseIds", ids);
+        summary.put("preview", preview);
+        summary.put("cases", ids.size());
+        summary.put("total", ids.size());
+        summary.put("definitionId", selected.get(0).definitionId);
+        summary.put("flowId", selected.get(0).flowId);
+        if (request instanceof ValidateRequest || opts.dryRun())
+            return new RunResult(opts.runId(), "PASS", 0, elapsed(started), diagnostics, paths, withConfiguration(summary,cfg));
+
+        RunRequest run = (RunRequest)request;
+        Path root = request.packageRoot().resolve(opts.outputDirectory() == null ? cfg.outputDirectory() : opts.outputDirectory());
+        Path directory = att.core.IdentifierValidator.strictChild(root, opts.runId(), "Run directory");
+        Files.createDirectories(root);
+        Files.createDirectory(directory);
+        paths.put("outputDirectory", OperationResult.display(directory, request.packageRoot()));
+        paths.put("configuration", OperationResult.display(att.config.ConfigurationEvidence.write(directory,cfg),request.packageRoot()));
+        List<Map<String,Object>> outcomes = new ArrayList<>(), failures = new ArrayList<>();
+        List<ResultStatus> statuses = new ArrayList<>();
+        ExecutionOptions target = options(run, "run", null, null, null, null, null, false, false, false, false,
+                "selected", "flow", selected.get(0).flowId, null, false, null, null, null, null, null, null, null, null,
+                null, null, Collections.<String>emptyList()).withObserver(run.observer()).withRunId(opts.runId());
+        DebugEngine.NativeRun batch = flow.new NativeRun(target, directory, opts.identitySeed().startedAt());
+        for (Selected item : selected) {
+            if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+            DebugEngine.Result result = batch.runCase(item);
+            Map<String,Object> outcome = caseIdentity(item);
+            outcome.put("executionId", result.executionId());
+            outcome.put("status", result.status().name());
+            outcome.put("caseLog", result.executionId() + "/case.log");
+            outcome.put("result", result.executionId() + "/result.yaml");
+            outcomes.add(outcome);
+            statuses.add(result.status());
+            if (result.diagnostic() != null) diagnostics.add(result.diagnostic().toDiagnostic());
+            if (result.exitCode() != 0) {
+                failures.add(outcome);
+                if (opts.failFast()) break;
+            }
+        }
+        summary.put("caseResults", outcomes);
+        summary.put("passed", Collections.frequency(statuses, ResultStatus.PASS));
+        summary.put("failed", Collections.frequency(statuses, ResultStatus.FAIL));
+        summary.put("error", Collections.frequency(statuses, ResultStatus.ERROR));
+        summary.put("invalid", Collections.frequency(statuses, ResultStatus.INVALID));
+        summary.put("skipped", ids.size() - statuses.size() + Collections.frequency(statuses, ResultStatus.SKIPPED));
+        ResultStatus status = ResultAggregator.aggregate(statuses);
+        return new RunResult(opts.runId(), status.name(), ResultAggregator.exitCode(status), elapsed(started),
+                diagnostics, paths, withConfiguration(summary,cfg), failures);
+    }
+
+    private static Map<String,Object> caseIdentity(Selected item) {
+        Map<String,Object> identity = new LinkedHashMap<>();
+        identity.put("caseId", item.id);
+        identity.put("source", item.source.toMap());
+        return identity;
+    }
+
     @Override public SnapshotResult snapshot(SnapshotRequest request) throws Exception {
         long started=System.nanoTime();
         ExecutionOptions opts=options(request,"snapshot",request.suites(),request.suiteDirectory(),request.caseIds(),Collections.<String>emptySet(),Collections.<String>emptySet(),request.all(),false,false,false,"selected",null,null,null,false,null,null,null,null,null,null,null,null,null,null,Collections.<String>emptyList());

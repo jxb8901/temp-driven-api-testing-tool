@@ -137,6 +137,60 @@ class VNextCommandTest {
         assertEquals("",missingPackage.stderr);
     }
 
+    @Test void nativeValidationAndInvalidSelectionHaveNoToolEffectsAndRunPreservesOrder() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name","").toLowerCase().contains("win"),
+                "The recording Tool fixture requires a POSIX executable script");
+        Path home=packageRoot.resolve("home");
+        Path pkg=home.resolve("packages/demo");
+        Path marker=home.resolve("recorded");
+        Path config=Files.createDirectories(home.resolve("config")).resolve("config.yaml");
+        Files.write(config,"schemaVersion: att-config/v2.13\nenvironment: SIT\nenvironments:\n  SIT: {}\n".getBytes(StandardCharsets.UTF_8));
+        Path tool=Files.createDirectories(pkg.resolve("tools")).resolve("record.yaml");
+        Files.write(tool,("schemaVersion: att-tool/v1\nid: record\nname: Record\ndescription: Record input\n"
+                +"command: ['./record.sh', '${input.label}']\nstdoutFormat: text\n"
+                +"arguments:\n  label: {name: Label, description: Label, required: true}\n").getBytes(StandardCharsets.UTF_8));
+        Path script=pkg.resolve("record.sh");
+        Files.write(script,("#!/bin/sh\necho \"$1\" >> '"+marker+"'\necho ok\n").getBytes(StandardCharsets.UTF_8));
+        assertTrue(script.toFile().setExecutable(true,true));
+        Path flow=Files.createDirectories(pkg.resolve("templates/flows/demo")).resolve("flow.yaml");
+        Files.write(flow,("schemaVersion: att-flow/v3.6\nid: demo.record.v1\nname: Record\ndescription: Test\nactions:\n"
+                +"  save: {type: tool, call: '#{record(label=${EXEC.INPUT.label})}'}\n").getBytes(StandardCharsets.UTF_8));
+        Path file=Files.createDirectories(pkg.resolve("testcase")).resolve("testcase.yaml");
+        String suite="testcase/testcase.yaml";
+        String header="schemaVersion: att-testcase/v1\nid: demo\nflow: demo.record.v1\ndataSource:\n  type: inline\n  records:\n";
+        List<String> expected=new java.util.ArrayList<>();
+        StringBuilder yaml=new StringBuilder(header);
+        for(int i=0;i<=att.testcase.TestCaseDefinitionResolver.PREVIEW_LIMIT;i++) {
+            expected.add("demo.r"+i);
+            yaml.append("    - {recordId: r"+i+", data: {label: demo.r"+i+"}}\n");
+        }
+        String previous=System.getProperty("att.home");
+        try {
+            System.setProperty("att.home",home.toString());
+            for(String bad:new String[]{header+"    []\n",yaml+"    - {recordId: r0, data: {label: duplicate}}\n"}) {
+                Files.write(file,bad.getBytes(StandardCharsets.UTF_8));
+                Captured invalid=capture(()->VNextCommand.run(new String[]{"-p","demo","run","suite",suite,"--format","json"}));
+                assertEquals(2,invalid.exitCode,invalid.stdout);
+                assertFalse(Files.exists(marker));
+            }
+            Files.write(file,(yaml+"    - {recordId: hidden, data: {label: UNSELECTED}}\n").getBytes(StandardCharsets.UTF_8));
+            ObjectMapper mapper=new ObjectMapper();
+            for(String op:new String[]{"validate","run"}) {
+                List<String> args=new java.util.ArrayList<>(java.util.Arrays.asList("--local","-p","demo",op,"suite",suite,"--format","json"));
+                for(int i=expected.size()-1;i>=0;i--) { args.add("--case"); args.add(expected.get(i)); }
+                Captured result=capture(()->VNextCommand.run(args.toArray(new String[0])));
+                assertEquals(0,result.exitCode,result.stdout);
+                assertFalse(result.stdout.contains("UNSELECTED"));
+                assertEquals(mapper.valueToTree(expected),mapper.readTree(result.stdout)
+                        .path("validate".equals(op)?"context":"summary").path("selectedCaseIds"));
+                if ("validate".equals(op)) assertFalse(Files.exists(marker));
+            }
+            assertEquals(expected,Files.readAllLines(marker,StandardCharsets.UTF_8));
+        } finally {
+            if(previous==null)System.clearProperty("att.home");else System.setProperty("att.home",previous);
+        }
+    }
+
     @Test void selectedFlowValidationAndRunAgreeOnStageOnlyReferences() throws Exception {
         Path home = packageRoot.resolve("home");
         TestSchemas.install(home);

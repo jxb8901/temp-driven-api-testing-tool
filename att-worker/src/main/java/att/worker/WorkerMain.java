@@ -415,6 +415,13 @@ public final class WorkerMain {
     private OperationResult dispatch(WorkerRequest r) throws Exception {
         if(r.packageRoot==null||r.packageRoot.trim().isEmpty()) throw new IllegalArgumentException("packageRoot is required");
         Path root=Paths.get(r.packageRoot).toAbsolutePath().normalize();
+        if (r.suites != null && r.caseIds != null) {
+            for (String suite : r.suites) {
+                if ("testcase.yaml".equals(String.valueOf(Paths.get(suite).getFileName()))
+                        && (r.caseIds.isEmpty() || set(r.caseIds).size() != r.caseIds.size()))
+                    throw new IllegalArgumentException("Empty or duplicate Native Case selection");
+            }
+        }
         Path config=path(r.config); Path output=path(r.outputDirectory);
         executionOutput=output==null?null:(output.isAbsolute()?output:root.resolve(output)).normalize();
         AttService service=new DefaultAttService();
@@ -692,6 +699,8 @@ public final class WorkerMain {
             if("case".equals(scope)&&request.inspectionResourceId!=null)cases.add(request.inspectionResourceId);
             att.api.OperationResult result=new att.api.DefaultAttService().validate(new att.api.ValidateRequest(packageRoot,configPath,
                     request.environment,suites,path(request.suiteDirectory),cases,set(request.tags),set(request.excludeTags),false,"selected"));
+            if(result.summary().containsKey("definitionId"))
+                report.context("selectedCaseIds",result.summary().get("selectedCaseIds"));
             addValidationDiagnostics(selected,result.diagnostics());if(result.exitCode()!=0)selected.status("FAIL");
             if(report.exitCode()==0&&result.exitCode()!=0)report.exitCode(2);
             return validationResult(report,request);
@@ -825,7 +834,9 @@ public final class WorkerMain {
     }
     private void emitExecution(att.api.ExecutionEvent event) {
         Map<String,Object> data = new LinkedHashMap<String,Object>();
-        if(event.runId()!=null)data.put("executionId",event.runId()); if(event.caseId()!=null)data.put("caseId",event.caseId());
+        // A Native Case has its own executionId in addition to the enclosing RUN.
+        if(event.runId()!=null)data.put(event.data().containsKey("executionId") ? "runId" : "executionId",event.runId());
+        if(event.caseId()!=null)data.put("caseId",event.caseId());
         if(event.stage()!=null)data.put("stage",event.stage()); if(event.action()!=null)data.put("action",event.action());
         if(event.status()!=null)data.put("status",event.status()); if(event.durationMs()!=null)data.put("durationMs",event.durationMs());
         if(event.message()!=null)data.put("message",event.message()); data.putAll(event.data());

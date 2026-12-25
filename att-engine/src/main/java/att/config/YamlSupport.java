@@ -29,6 +29,10 @@ public final class YamlSupport {
         options.setCodePointLimit(3_000_000);
         return options;
     }
+    public static Object parse(String source) {
+        return new Yaml(new SafeConstructor(options())).load(source);
+    }
+
     public static Yaml parser() { return PARSER; }
 
     private static final Map<Path, YamlSource> SOURCES = new LinkedHashMap<Path, YamlSource>(128, .75f, true) {

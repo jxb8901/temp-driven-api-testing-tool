@@ -124,7 +124,7 @@ public final class VNextOptions {
             if ("--set".equals(arg)) { b.overrides.add(value(args,++i,arg)); continue; }
             if ("--suite".equals(arg)) { b.suites.add(Paths.get(value(args,++i,arg))); continue; }
             if ("--suite-dir".equals(arg)) { b.suiteDirectory=Paths.get(value(args,++i,arg)); continue; }
-            if ("--case".equals(arg)||"--case-id".equals(arg)) { b.caseIds.add(value(args,++i,arg)); continue; }
+            if ("--case".equals(arg)||"--case-id".equals(arg)) { if (!b.caseIds.add(value(args,++i,arg))) throw invalid("Duplicate Case ID"); continue; }
             if ("--tag".equals(arg)) { b.tags.add(value(args,++i,arg)); continue; }
             if ("--exclude-tag".equals(arg)) { b.excludeTags.add(value(args,++i,arg)); continue; }
             if ("--users".equals(arg)) { b.users=value(args,++i,arg); continue; }
@@ -171,7 +171,9 @@ public final class VNextOptions {
             if (validate&&(b.targetKind!=null||b.packageId!=null||b.environment!=null||!b.suites.isEmpty()||b.suiteDirectory!=null||!b.caseIds.isEmpty()||!b.tags.isEmpty()||!b.excludeTags.isEmpty()))
                 throw invalid("validate --all cannot be combined with a target, -p/--package, -e/--env, or selectors");
         }
-        if (b.rerunFailed||b.dryRun||b.failFast||!"reject".equals(b.concurrencyMode)||b.outputDirectory!=null||b.runId!=null||!b.suites.isEmpty()||b.suiteDirectory!=null||!b.caseIds.isEmpty()||!b.tags.isEmpty()||!b.excludeTags.isEmpty()) {
+        boolean nativeSuite = "suite".equals(b.targetKind) && b.target != null
+                && "testcase.yaml".equals(String.valueOf(Paths.get(b.target).getFileName()));
+        if (b.rerunFailed||b.dryRun||b.failFast||!"reject".equals(b.concurrencyMode)||b.outputDirectory!=null||b.runId!=null||!b.suites.isEmpty()||b.suiteDirectory!=null||(!nativeSuite&&!b.caseIds.isEmpty())||!b.tags.isEmpty()||!b.excludeTags.isEmpty()) {
             if (!run) throw invalid("RUN selection and execution options are valid only for run");
         }
         if (b.input!=null && !(run&&isResource(b.targetKind)))
@@ -196,7 +198,7 @@ public final class VNextOptions {
             if (isResource(b.targetKind)&&(!b.suites.isEmpty()||b.suiteDirectory!=null||!b.caseIds.isEmpty()||!b.tags.isEmpty()||!b.excludeTags.isEmpty()))
                 throw invalid("Resource targets cannot be combined with Case, Suite, or tag selectors");
             if ("case".equals(b.targetKind)&&(!b.suites.isEmpty()||b.suiteDirectory!=null||!b.caseIds.isEmpty()||!b.tags.isEmpty()||!b.excludeTags.isEmpty())) throw invalid("run case cannot be combined with additional Case, Suite, or tag selectors");
-            if ("suite".equals(b.targetKind)&&(!b.suites.isEmpty()||b.suiteDirectory!=null||!b.caseIds.isEmpty()||!b.tags.isEmpty()||!b.excludeTags.isEmpty())) throw invalid("run suite cannot be combined with additional Case, Suite, or tag selectors");
+            if ("suite".equals(b.targetKind)&&(!b.suites.isEmpty()||b.suiteDirectory!=null||(!nativeSuite&&!b.caseIds.isEmpty())||!b.tags.isEmpty()||!b.excludeTags.isEmpty())) throw invalid("run suite cannot be combined with additional Case, Suite, or tag selectors");
         } else if (load) {
             if (!set("scenario","template","flow","tool").contains(b.targetKind)) throw invalid("load target must be scenario, template, flow, or tool");
             if (b.target==null||b.target.trim().isEmpty()) throw invalid("load "+b.targetKind+" requires a target ID or path");

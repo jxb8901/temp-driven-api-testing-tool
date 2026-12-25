@@ -77,7 +77,10 @@ public final class VNextCommand {
         Map<String,Object> plan=new LinkedHashMap<String,Object>();
         plan.put("command",options.command());plan.put("targetKind",options.targetKind());plan.put("target",options.target());
         plan.put("packageId",options.packageId());plan.put("environment",options.environment());plan.put("all",Boolean.valueOf(options.all()));
-        if("validate".equals(options.command()))return plan;
+        if("validate".equals(options.command())) {
+            if(!options.caseIds().isEmpty())plan.put("caseIds",new ArrayList<String>(options.caseIds()));
+            return plan;
+        }
         plan.put("rerunFailed",Boolean.valueOf(options.rerunFailed()));plan.put("dryRun",Boolean.valueOf(options.dryRun()));
         plan.put("failFast",Boolean.valueOf(options.failFast()));plan.put("runId",options.runId());
         plan.put("quiet",Boolean.valueOf(options.quiet()));plan.put("verbose",Boolean.valueOf(options.verbose()));
@@ -169,6 +172,8 @@ public final class VNextCommand {
             if("case".equals(scope))cases.add(o.target());
             OperationResult validation=new att.api.DefaultAttService().validate(new ValidateRequest(packageRoot,config,o.environment(),
                     suites,o.suiteDirectory(),cases,o.tags(),o.excludeTags(),false,"selected"));
+            if(validation.summary().containsKey("definitionId"))
+                combined.context("selectedCaseIds",validation.summary().get("selectedCaseIds"));
             addDiagnostics(checks,validation.diagnostics(),packageRoot);
             if(validation.exitCode()!=0)checks.status("FAIL");
         } else if("load".equals(scope)) {

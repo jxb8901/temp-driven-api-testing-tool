@@ -118,8 +118,8 @@ public final class CaseRuntimeContext {
             beginStage(input, source.name(), source.directory());
             return;
         }
-        targetOutputPrefix = input.key();
-        applyActiveStageInput(input.values());
+        targetOutputPrefix = input == null ? "CASE" : input.key();
+        if (input != null) applyActiveStageInput(input.values());
         targetActions = new LinkedHashMap<String, Object>();
         currentActions = targetActions;
         actionsView.clear();
