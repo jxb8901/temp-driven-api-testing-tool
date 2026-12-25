@@ -16,7 +16,7 @@
 
 請使用 `Content-Type: application/json`。
 
-允許欄位：`command`、`targetKind`、`target`、`packageId`、`environment`、`all`。
+允許欄位：`command`、`targetKind`、`target`、`packageId`、`environment`、`all`、`caseIds`。
 
 | 欄位 | Contract |
 |---|---|
@@ -25,6 +25,7 @@
 | `target` | `case`、`suite`、`template`、`flow`、`tool` 及 `load` 必填。Case/Resource 使用邏輯 ID；Suite/Load 使用 Package-relative path。`config` 和 `package` 不接受此欄位。 |
 | `packageId` | `package` 和選中目標 scope 必填。`config` 可省略；提供時必須是已註冊 Package。 |
 | `environment` | 選填的 Environment Profile，供 Package scope validation 使用；Server 會套用已設定的 allow policy。 |
+| `caseIds` | 只適用於選取 testcase.yaml 的 suite。提供 1 至 1,000 個不重複的完整 Case ID，省略時選取全部。回應的 context.selectedCaseIds 按來源順序排列。 |
 | `all` | 選填 boolean。設為 `true` 時驗證整個安裝範圍；不得與 `targetKind`、`target`、`packageId` 或 `environment` 同時提供。 |
 
 Runtime Config 由 Server 管理。Client 不可傳送 Config 檔案路徑或其他任意欄位。省略 `packageId` 的 Config check 會檢查 Server Runtime Config；提供已註冊 `packageId` 時，則檢查該 Package 的有效 Config。Package 和選中目標檢查需要已註冊的 Package ID。

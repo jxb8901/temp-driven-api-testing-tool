@@ -569,7 +569,7 @@ def check_server_validation_api_contract():
     else:
         allowed_fields = set(re.findall(r'"([^"]+)"', allowed_match.group(1)))
     expected_request_fields = {
-        "command", "targetKind", "target", "packageId", "environment", "all",
+        "command", "targetKind", "target", "packageId", "environment", "all", "caseIds",
     }
     if allowed_fields != expected_request_fields:
         fail("Server validation request field set changed: %s" % sorted(allowed_fields))

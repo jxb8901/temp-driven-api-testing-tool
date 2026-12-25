@@ -446,6 +446,54 @@ class WorkerMainTest {
         assertTrue(debugLog(root.resolve("output-"+name+"-cli"),name+"-cli").contains(expectedLog));
     }
 
+    @Test void nativeInspectionAndWorkerExecuteEverySelectedIdBeyondPreviewInSourceOrder() throws Exception {
+        Path root = temp.resolve("native");
+        Path config = Files.createDirectories(root.resolve("config")).resolve("config.yaml");
+        Files.write(config, "schemaVersion: att-config/v2.13\nenvironment: SIT\nenvironments:\n  SIT: {}\n".getBytes(StandardCharsets.UTF_8));
+        Path flow = Files.createDirectories(root.resolve("templates/flows/sample")).resolve("flow.yaml");
+        Files.write(flow, ("schemaVersion: att-flow/v3.6\nid: sample.demo.v1\nname: Sample\ndescription: Test\nactions:\n"
+                + "  trace: {type: log, message: 'WORKER=${EXEC.INPUT.number}'}\n").getBytes(StandardCharsets.UTF_8));
+        String suite = "testcase/testcase.yaml";
+        Files.createDirectories(root.resolve("testcase"));
+        StringBuilder yaml = new StringBuilder("schemaVersion: att-testcase/v1\nid: sample\nflow: sample.demo.v1\ndataSource:\n  type: inline\n  records:\n");
+        List<String> expected = new ArrayList<>();
+        for (int i = 0; i <= att.testcase.TestCaseDefinitionResolver.PREVIEW_LIMIT; i++) {
+            expected.add("sample.r" + i);
+            yaml.append("    - {recordId: r"+i+", data: {number: "+i+"}}\n");
+        }
+        yaml.append("    - {recordId: hidden, data: {number: UNSELECTED_VALUE}}\n");
+        Files.write(root.resolve(suite),yaml.toString().getBytes(StandardCharsets.UTF_8));
+        List<String> ids = new ArrayList<>(expected);
+        Collections.reverse(ids);
+        Map<String,Object> request = fields("protocolVersion","att-worker/v1","jobId","native-check",
+                "command","inspect","packageRoot",root.toString(),"registeredPackageId","demo","environment","SIT",
+                "config",config.toString(),"inspectionAction","cli-validation","validationScope","suite",
+                "inspectionPath",suite,"caseIds",ids);
+        JsonNode report = runWorkerRequest(mapper.writeValueAsString(request)).path("summary").path("inspection");
+        assertEquals(mapper.valueToTree(expected), report.path("context").path("selectedCaseIds"), report.toString());
+        request.remove("inspectionPath");
+        request.remove("validationScope");
+        request.put("suites",Collections.singletonList(suite));
+        request.put("inspectionAction","run-input");
+        JsonNode draft = runWorkerRequest(mapper.writeValueAsString(request)).path("summary").path("inspection");
+        assertEquals(mapper.valueToTree(expected),draft.path("selectedCaseIds"));
+        assertEquals(expected.size()-1,draft.path("preview").size());
+        assertFalse(draft.toString().contains("UNSELECTED_VALUE"));
+        request.remove("inspectionAction");
+        request.put("command","run");
+        request.put("runId","native-batch");
+        request.put("expectedRevisionDigest",draft.path("revisionDigest").asText());
+        request.put("outputDirectory",temp.resolve("results").toString());
+        JsonNode run = runWorkerRequest(mapper.writeValueAsString(request)).path("summary");
+        JsonNode results = run.path("caseResults");
+        assertEquals(expected.size(),results.size(),run.toString());
+        for (int i=0;i<expected.size();i++) {
+            assertEquals(expected.get(i),results.get(i).path("caseId").asText());
+            Path log = temp.resolve("results/native-batch").resolve(results.get(i).path("caseLog").asText());
+            assertTrue(new String(Files.readAllBytes(log),StandardCharsets.UTF_8).contains("WORKER="+i));
+        }
+    }
+
     @Test void selectedWorkerValidationRejectsNestedStageReferencesOnlyForDirectFlows() throws Exception {
         Path root = temp.resolve("selected-package");
         Files.createDirectories(root.resolve("config"));
