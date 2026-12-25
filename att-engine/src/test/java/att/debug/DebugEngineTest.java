@@ -74,6 +74,21 @@ class DebugEngineTest {
         }
     }
 
+    @Test void legacyTemplateCanStillCallAFlowThatUsesItsTemplateId() throws Exception {
+        Path project = fixture();
+        FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"),
+                "SIT", 10000, Paths.get("templates"), Collections.<String, ToolConfig>emptyMap(), null, null);
+        Files.write(project.resolve("templates/SIMPLE/template.yaml"), ("schemaVersion: att-template/v3.4\n"
+                + "name: SIMPLE\ndescription: legacy\nactions:\n  nested: {type: flow, use: debug.echo.v1}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        Files.write(project.resolve("templates/flows/debug/echo/flow.yaml"), ("schemaVersion: att-flow/v3.4\n"
+                + "id: debug.echo.v1\nname: Echo\ndescription: legacy\nactions:\n"
+                + "  show: {type: log, message: 'caller=${META.TEMPLATE.id}'}\n").getBytes(StandardCharsets.UTF_8));
+        DebugEngine.Result result = run(project, config, "template", "SIMPLE");
+        assertEquals(ResultStatus.PASS, result.status());
+        assertTrue(new String(Files.readAllBytes(result.logPath()), StandardCharsets.UTF_8).contains("caller=SIMPLE"));
+    }
+
     @Test void classifiesSensitiveValuesForSafeSchedulePersistenceWithoutMaskingOrdinaryLoadData() {
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.<String, ToolConfig>emptyMap(), null, null);

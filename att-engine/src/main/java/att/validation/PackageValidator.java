@@ -104,15 +104,21 @@ public final class PackageValidator {
                 "inputs", mappingMode, null, localLayerName);
         validateTestdataMapping(stage.values(), global, loadTestdataDescriptors, debugInput,
                 "inputs.stage", mappingMode, null, localLayerName);
-        this.flows = selectedFlows;
-        if (template instanceof att.flow.FlowDefinition)
-            flows.validateRoot((att.flow.FlowDefinition) template);
         if (!(template instanceof StageTemplate)) {
             att.template.UnifiedTemplateEngine parser = expressionEngine;
             validateTargetReferences(debugVariables, parser);
             validateTargetReferences(testCase.caseData(), parser);
             validateTargetReferences(stage.values(), parser);
         }
+        validateTargetDefinition(template, selectedFlows);
+        validateTemplateValues(template, testCase, stage, global, debugInput, new LinkedHashSet<String>(), executionMode, legacyInputs, debugVariables);
+    }
+
+    /** Static validation shared by selected-resource validation and execution preflight. */
+    public void validateTargetDefinition(ActionSource template, att.flow.FlowRegistry selectedFlows) {
+        this.flows = selectedFlows;
+        if (template instanceof att.flow.FlowDefinition)
+            flows.validateRoot((att.flow.FlowDefinition) template);
         boolean previous = stageExpressionsAllowed;
         stageExpressionsAllowed = template instanceof StageTemplate;
         try {
@@ -121,7 +127,6 @@ public final class PackageValidator {
         } finally {
             stageExpressionsAllowed = previous;
         }
-        validateTemplateValues(template, testCase, stage, global, debugInput, new LinkedHashSet<String>(), executionMode, legacyInputs, debugVariables);
     }
 
     private void validateTargetReferences(Object value, att.template.UnifiedTemplateEngine parser) {
@@ -1085,6 +1090,7 @@ public final class PackageValidator {
         att.template.UnifiedTemplateEngine syntaxEngine = new att.template.UnifiedTemplateEngine(null);
         for (TemplateAction action : template.actions()) {
           try {
+            if (!stageExpressionsAllowed) validateTargetReferences(action.raw(), syntaxEngine);
             validateActionSyntax(action, template, syntaxEngine, config);
             if (action.id().contains(".")) throw new IllegalArgumentException("Action ID must not contain '.': " + action.id());
             if (!actionIds.add(action.id())) throw new IllegalArgumentException("Duplicate Action ID: " + action.id());
@@ -1114,6 +1120,7 @@ public final class PackageValidator {
                 for (Path payload : payloads) {
                     try {
                         String content = att.template.PayloadCache.readUtf8(payload);
+                        if (!stageExpressionsAllowed) validateTargetReferences(content, syntaxEngine);
                         validateFileExpressions(content, payload.getParent(), config);
                         validateStaticContextStructure(content, syntaxEngine, completedActions, false, action.id());
                         for (ToolCallParser.ParsedCall call : syntaxEngine.parseCalls(content)) validateCall(call, config);
@@ -1675,7 +1682,6 @@ public final class PackageValidator {
             boolean setConditional = !action.runWhen().trim().isEmpty();
             boolean setConsumesBootstrap = false;
             try {
-                if (!context.hasActiveStage()) validateTargetReferences(action.raw(), engine);
                 if (!actionIds.add(action.id())) throw new DiagnosticException(DiagnosticCodes.CONTEXT_INVALID,
                         "Duplicate expanded Action ID '" + action.id() + "'",
                         "Action IDs must be unique within the current Stage/Template/Flow scope.", null, sourceField,
@@ -1805,7 +1811,6 @@ public final class PackageValidator {
                         sourceFile = payload;
                         sourceField = "actions." + action.id() + ".payload";
                         String content = att.template.PayloadCache.readUtf8(payload);
-                        if (!context.hasActiveStage()) validateTargetReferences(content, engine);
                         validateContextStructure(content, engine, context, testCase, completedActions, action.id());
                         String partial = engine.renderValidationValues(content, context);
                         validateCallArgumentsIn(content, context, engine);

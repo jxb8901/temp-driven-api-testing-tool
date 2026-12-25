@@ -184,7 +184,7 @@ public final class VNextCommand {
         } else {
             checks=combined.addSection("Selected Resource / dependency closure",targetSource(scope,o),"PASS");
             try(PackageResourceInspector inspector=inspector(packageRoot,config,o.environment())) {
-                Map<String,Object> details=inspector.inspect("detail",scope,o.target(),null,0,1);
+                Map<String,Object> details=inspector.validateSelectedResource(scope,o.target());
                 Object resource=details.get("resource");
                 String state=resource instanceof Map?String.valueOf(((Map<?,?>)resource).get("state")):"missing";
                 if(!"ready".equalsIgnoreCase(state)) {
