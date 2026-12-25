@@ -5,6 +5,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class VNextOptionsTest {
+    @Test void nativeSuiteAcceptsExplicitSelectionForValidationAndRun() {
+        for(String command:new String[]{"validate","run"}) {
+            String path="testcase/demo/testcase.yaml";
+            assertEquals(2,VNextOptions.parse(new String[]{command,"suite",path,"--case","demo.b","--case","demo.a"}).caseIds().size());
+            assertThrows(IllegalArgumentException.class,()->VNextOptions.parse(new String[]{command,"suite",path,"--case","demo.a","--case","demo.a"}));
+            assertThrows(IllegalArgumentException.class,()->VNextOptions.parse(new String[]{command,"suite","suite.xlsx","--case","demo.a"}));
+        }
+    }
+
     @Test void recognizesOnlyTheThreeTypedCommandsAndParsesFlagsAroundThem() {
         assertTrue(VNextOptions.isVNextRequest(new String[]{"--server","sit","-p","payments","run","suite","testcase/payment.xlsx"}));
         VNextOptions options=VNextOptions.parse(new String[]{"-p","payments","validate","config","-e","UAT","--format","json"});

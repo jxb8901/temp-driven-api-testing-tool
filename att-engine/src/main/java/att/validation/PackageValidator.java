@@ -102,13 +102,13 @@ public final class PackageValidator {
                 ? "load-local" : "debug-local";
         validateTestdataMapping(testCase.caseData(), global, loadTestdataDescriptors, debugInput,
                 "inputs", mappingMode, null, localLayerName);
-        validateTestdataMapping(stage.values(), global, loadTestdataDescriptors, debugInput,
+        if (stage != null) validateTestdataMapping(stage.values(), global, loadTestdataDescriptors, debugInput,
                 "inputs.stage", mappingMode, null, localLayerName);
         if (!(template instanceof StageTemplate)) {
             att.template.UnifiedTemplateEngine parser = expressionEngine;
             validateTargetReferences(debugVariables, parser);
             validateTargetReferences(testCase.caseData(), parser);
-            validateTargetReferences(stage.values(), parser);
+            if (stage != null) validateTargetReferences(stage.values(), parser);
         }
         validateTargetDefinition(template, selectedFlows);
         validateTemplateValues(template, testCase, stage, global, debugInput, new LinkedHashSet<String>(), executionMode, legacyInputs, debugVariables);

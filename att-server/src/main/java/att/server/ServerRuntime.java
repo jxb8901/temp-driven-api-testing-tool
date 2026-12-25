@@ -2578,7 +2578,7 @@ final class ServerRuntime implements AutoCloseable {
 
     Map<String,Object> validateVNext(JsonNode input,String principal) throws Exception {
         if(input==null||!input.isObject())throw new IllegalArgumentException("A JSON validation plan is required");
-        Set<String> allowedFields=Set.of("command","targetKind","target","packageId","environment","all");
+        Set<String> allowedFields=Set.of("command","targetKind","target","packageId","environment","all","caseIds");
         java.util.Iterator<String> fields=input.fieldNames();while(fields.hasNext())if(!allowedFields.contains(fields.next()))
             throw new IllegalArgumentException("Remote validation accepts only typed targets and always uses Server-owned configuration");
         String command=optionalText(input,"command");
@@ -2586,7 +2586,7 @@ final class ServerRuntime implements AutoCloseable {
         boolean all=input.path("all").asBoolean(false);
         String targetKind=optionalText(input,"targetKind"),target=optionalText(input,"target"),packageId=optionalText(input,"packageId"),environment=optionalText(input,"environment");
         if(all) {
-            if(targetKind!=null||target!=null||packageId!=null||environment!=null)
+            if(targetKind!=null||target!=null||packageId!=null||environment!=null||input.has("caseIds"))
                 throw new IllegalArgumentException("validate --all cannot be combined with a target, Package, or Environment");
             return validateAllVNext();
         }
@@ -2613,6 +2613,16 @@ final class ServerRuntime implements AutoCloseable {
         if("suite".equals(scope)||"load".equals(scope))request.inspectionPath=safeRelative(target,scope);
         else if("case".equals(scope))request.inspectionResourceId=safeText(target,512,"target");
         else if(List.of("template","flow","tool").contains(scope)){request.inspectionType=scope;request.inspectionResourceId=safeText(target,512,"target");}
+        if(input.has("caseIds")) {
+            JsonNode ids=input.get("caseIds");
+            if(!"suite".equals(scope)||!"testcase.yaml".equals(Path.of(request.inspectionPath).getFileName().toString())
+                    ||!ids.isArray()||ids.isEmpty()||ids.size()>1000)
+                throw new IllegalArgumentException("Select 1 to 1000 qualified IDs for testcase.yaml");
+            Set<String> unique=new java.util.LinkedHashSet<>();
+            for(JsonNode id:ids) if(!id.isTextual()||id.asText().isBlank()||id.asText().length()>255||!unique.add(id.asText()))
+                throw new IllegalArgumentException("Invalid or duplicate Native Case ID");
+            request.caseIds=new ArrayList<>(unique);
+        }
         Map<String,Object> result=validationWorkerReport(executeInspection(workerRoot,request));
         result.put("requestId",request.jobId);
         return result;
