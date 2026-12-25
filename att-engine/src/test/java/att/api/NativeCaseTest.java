@@ -86,6 +86,76 @@ class NativeCaseTest {
         }
     }
 
+    @Test void nativeRunSharesCountersTimeAndTestdataUntilTheNextRun() throws Exception {
+        write(packageRoot.resolve("package.yaml"),"schemaVersion: att-package/v1\ntestdata: {descriptors: [testdata/accounts.yaml]}\n");
+        write(packageRoot.resolve("testdata/accounts.yaml"),"schemaVersion: att-testdata/v1.0\nid: accounts\n"
+                + "records: [{accountId: first}, {accountId: second}]\nselection: {strategy: sequential, exhaustion: error}\n");
+        write(packageRoot.resolve(path),ROWS
+                + "    - {recordId: a, data: {}}\n    - {recordId: b, data: {}}\n    - {recordId: c, data: {}}\n"
+                + "inputs: {account: {value: '@{accounts.accountId}'}}\n");
+        write(packageRoot.resolve("templates/flows/child/flow.yaml"),
+                "schemaVersion: att-flow/v3.6\nid: payment.child.v1\nname: Child\ndescription: Check\nactions:\n"
+                + "  named: {type: assign, name: payment, expression: \"#{seq.next('payment', 10)}\"}\n"
+                + "  counter: {type: assign, name: counter, expression: '#{seq.next()}'}\n"
+                + "  show: {type: log, message: 'ALLOC=${EXEC.INPUT.account}/${EXEC.VARS.payment}/${EXEC.VARS.counter} run=${EXEC.RUN_ID} start=${EXEC.RUN_STARTED_AT} end'}\n");
+        Set<String> executions = new HashSet<>();
+        for (String runId : Arrays.asList("batch", "again")) {
+            List<ExecutionEvent> events = new ArrayList<>();
+            boolean exhaust = "batch".equals(runId);
+            Set<String> selection = exhaust ? null : new LinkedHashSet<>(Arrays.asList("sample.b","sample.a"));
+            RunResult run = service.run(new RunRequest(packageRoot,config,null,temp.resolve("out"),runId,
+                    Collections.singletonList(path),null,selection,null,null,false,false,false,false,
+                    null,"reject",false,events::add));
+            assertEquals(exhaust ? "ERROR" : "PASS",run.status(),run.toMap().toString());
+            if (exhaust) {
+                assertEquals("sample.c",run.caseFailures().get(0).get("caseId"));
+                assertTrue(run.diagnostics().get(0).toJson().contains("selection exhausted"),run.diagnostics().get(0).toJson());
+            }
+            List<?> results = (List<?>)run.summary().get("caseResults");
+            assertEquals(exhaust ? 3 : 2,results.size());
+            Set<String> starts = new HashSet<>();
+            assertFalse(events.stream().anyMatch(event -> event.type()==ExecutionEvent.Type.DEBUG));
+            for (int i=0;i<results.size();i++) {
+                Map<?,?> result = (Map<?,?>)results.get(i);
+                String id = (String)result.get("caseId");
+                String execution = (String)result.get("executionId");
+                assertTrue(executions.add(execution));
+                List<String> lifecycle = new ArrayList<>();
+                boolean logged = false;
+                for (ExecutionEvent event : events) {
+                    if (!id.equals(event.caseId())) continue;
+                    assertEquals(runId,event.runId());
+                    assertEquals(execution,event.data().get("executionId"));
+                    if (event.type()==ExecutionEvent.Type.CASE_LOG) logged = true;
+                    else lifecycle.add(event.data().get("event")+"="+event.status());
+                }
+                assertTrue(logged,id);
+                assertEquals(Arrays.asList("CASE_STARTED=START","CASE_FINISHED="+(i==2?"ERROR":"PASS")),lifecycle);
+                Path file = temp.resolve("out").resolve(runId).resolve((String)result.get("caseLog"));
+                String log = new String(Files.readAllBytes(file),"UTF-8");
+                if (i==2) { assertFalse(log.contains("ALLOC=")); continue; }
+                String expected = i==0 ? "first/0000000001/1" : "second/0000000002/2";
+                String prefix = "ALLOC="+expected+" run="+runId+" start=";
+                assertTrue(log.contains(prefix),log);
+                int start = log.indexOf(prefix)+prefix.length();
+                starts.add(log.substring(start,log.indexOf(" end",start)));
+            }
+            assertEquals(1,starts.size());
+        }
+
+        Path debug = packageRoot.resolve("templates/flows/main/debug.yaml");
+        write(debug,"schemaVersion: att-debug/v1.2\ninputs: {account: '@{accounts.accountId}'}\n");
+        for (String id : Arrays.asList("debug-one","debug-two")) {
+            List<ExecutionEvent> events = new ArrayList<>();
+            DebugResult result = service.debug(new DebugRequest(packageRoot,config,null,temp.resolve("out"),id,
+                    "flow","payment.transfer.v1",debug,false,events::add));
+            assertEquals("PASS",result.status(),result.toMap().toString());
+            assertTrue(events.stream().anyMatch(event -> event.type()==ExecutionEvent.Type.DEBUG));
+            String log = new String(Files.readAllBytes(Paths.get(result.paths().get("log"))),"UTF-8");
+            assertTrue(log.contains("ALLOC=first/0000000001/1"),log);
+        }
+    }
+
     @Test void invalidBatchNeverStartsFirstCase() throws Exception {
         String first = ROWS+"    - {recordId: a, data: {payload: {retries: 2}}}\n";
         for(String yaml:Arrays.asList(first+"    - {recordId: A, data: {}}\n",

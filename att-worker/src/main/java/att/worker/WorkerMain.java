@@ -834,7 +834,9 @@ public final class WorkerMain {
     }
     private void emitExecution(att.api.ExecutionEvent event) {
         Map<String,Object> data = new LinkedHashMap<String,Object>();
-        if(event.runId()!=null)data.put("executionId",event.runId()); if(event.caseId()!=null)data.put("caseId",event.caseId());
+        // A Native Case has its own executionId in addition to the enclosing RUN.
+        if(event.runId()!=null)data.put(event.data().containsKey("executionId") ? "runId" : "executionId",event.runId());
+        if(event.caseId()!=null)data.put("caseId",event.caseId());
         if(event.stage()!=null)data.put("stage",event.stage()); if(event.action()!=null)data.put("action",event.action());
         if(event.status()!=null)data.put("status",event.status()); if(event.durationMs()!=null)data.put("durationMs",event.durationMs());
         if(event.message()!=null)data.put("message",event.message()); data.putAll(event.data());

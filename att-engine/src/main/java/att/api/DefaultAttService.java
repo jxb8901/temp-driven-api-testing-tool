@@ -238,12 +238,13 @@ public final class DefaultAttService implements AttService {
         paths.put("configuration", OperationResult.display(att.config.ConfigurationEvidence.write(directory,cfg),request.packageRoot()));
         List<Map<String,Object>> outcomes = new ArrayList<>(), failures = new ArrayList<>();
         List<ResultStatus> statuses = new ArrayList<>();
+        ExecutionOptions target = options(run, "run", null, null, null, null, null, false, false, false, false,
+                "selected", "flow", selected.get(0).flowId, null, false, null, null, null, null, null, null, null, null,
+                null, null, Collections.<String>emptyList()).withObserver(run.observer()).withRunId(opts.runId());
+        DebugEngine.NativeRun batch = flow.new NativeRun(target, directory, opts.identitySeed().startedAt());
         for (Selected item : selected) {
             if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
-            ExecutionOptions target = options(run, "run", null, null, null, null, null, false, false, false, false,
-                    "selected", "flow", item.flowId, null, false, null, null, null, null, null, null, null, null,
-                    null, null, Collections.<String>emptyList()).withObserver(run.observer()).withRunId(opts.runId());
-            DebugEngine.Result result = flow.runCase(target, item, directory);
+            DebugEngine.Result result = batch.runCase(item);
             Map<String,Object> outcome = caseIdentity(item);
             outcome.put("executionId", result.executionId());
             outcome.put("status", result.status().name());

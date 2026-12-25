@@ -484,11 +484,25 @@ class WorkerMainTest {
         request.put("runId","native-batch");
         request.put("expectedRevisionDigest",draft.path("revisionDigest").asText());
         request.put("outputDirectory",temp.resolve("results").toString());
-        JsonNode run = runWorkerRequest(mapper.writeValueAsString(request)).path("summary");
+        request.put("diagnosticMode",false);
+        List<JsonNode> events = new ArrayList<>();
+        JsonNode run = runWorkerRequest(mapper.writeValueAsString(request),events).path("summary");
         JsonNode results = run.path("caseResults");
         assertEquals(expected.size(),results.size(),run.toString());
         for (int i=0;i<expected.size();i++) {
             assertEquals(expected.get(i),results.get(i).path("caseId").asText());
+            List<String> lifecycle = new ArrayList<>();
+            boolean logged = false;
+            for (JsonNode event : events) {
+                assertNotEquals("DEBUG",event.path("executionEventType").asText());
+                if (!expected.get(i).equals(event.path("caseId").asText())) continue;
+                assertEquals("native-batch",event.path("runId").asText());
+                assertEquals(results.get(i).path("executionId"),event.path("executionId"));
+                if ("CASE_LOG".equals(event.path("executionEventType").asText())) logged = true;
+                else lifecycle.add(event.path("event").asText());
+            }
+            assertTrue(logged);
+            assertEquals(java.util.Arrays.asList("CASE_STARTED","CASE_FINISHED"),lifecycle);
             Path log = temp.resolve("results/native-batch").resolve(results.get(i).path("caseLog").asText());
             assertTrue(new String(Files.readAllBytes(log),StandardCharsets.UTF_8).contains("WORKER="+i));
         }
@@ -534,12 +548,17 @@ class WorkerMainTest {
     }
 
     private JsonNode runWorkerRequest(String request) throws Exception {
+        return runWorkerRequest(request,null);
+    }
+
+    private JsonNode runWorkerRequest(String request,List<JsonNode> events) throws Exception {
         Process process=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
                 System.getProperty("java.class.path"),WorkerMain.class.getName()).start();
         process.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8)); process.getOutputStream().close();
         String stdout=read(process.getInputStream()), stderr=read(process.getErrorStream());
         assertEquals(0,process.waitFor(),stderr+"\n"+stdout);
         String[] lines=stdout.trim().split("\\R");
+        if (events != null) for (String line : lines) events.add(mapper.readTree(line));
         return mapper.readTree(lines[lines.length-1]).get("result");
     }
 
