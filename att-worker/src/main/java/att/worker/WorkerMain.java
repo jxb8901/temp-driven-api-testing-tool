@@ -702,7 +702,7 @@ public final class WorkerMain {
             try {
                 Map<String,Object> details;
                 if("load".equals(scope)) details=inspector.validateLoadScenarioFile(request.inspectionPath);
-                else details=inspector.inspect("detail",request.inspectionType,request.inspectionResourceId,null,0,1);
+                else details=inspector.validateSelectedResource(request.inspectionType,request.inspectionResourceId);
                 Object resource=details.get("resource");
                 if(!"load".equals(scope)&&(!(resource instanceof Map)||!"ready".equalsIgnoreCase(String.valueOf(((Map<?,?>)resource).get("state")))))
                     selected.status("FAIL");

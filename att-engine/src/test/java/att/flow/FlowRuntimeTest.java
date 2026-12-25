@@ -54,6 +54,40 @@ class FlowRuntimeTest {
         }
     }
 
+    @Test void directFlowPublishesFailuresWithoutExposingChildActions() throws Exception {
+        writeFlow("fail", "schemaVersion: att-flow/v3.4\nid: common.fail.v1\nname: Fail\ndescription: Fail\nactions:\n"
+                + "  child: {type: assert, assert: 'false'}\n");
+        writeFlow("error", "schemaVersion: att-flow/v3.4\nid: common.error.v1\nname: Error\ndescription: Error\nactions:\n"
+                + "  child: {type: log, message: '${CASE.notPresent}'}\n");
+        FlowRegistry flows = new FlowRegistry(tempDir, tempDir.resolve("templates"));
+        for (ResultStatus expected : Arrays.asList(ResultStatus.FAIL, ResultStatus.ERROR)) {
+            FlowDefinition flow = flows.get(expected == ResultStatus.FAIL ? "common.fail.v1" : "common.error.v1");
+            TestCase test = new TestCase(2, "book", "group", "Cases", "TC1", Collections.<String>emptyList(),
+                    Collections.emptyMap(), Collections.emptyMap(), null);
+            Path logPath = tempDir.resolve(expected.name() + ".log");
+            CaseRuntimeContext context = new CaseRuntimeContext(test, tempDir, "R", tempDir, logPath);
+            context.beginTarget(new StageCaseData("DEBUG", flow.name(), Collections.emptyMap()), flow);
+            try (CaseExecutionLog log = new CaseExecutionLog(logPath)) {
+                ValidationResult result = new StageTemplateRunner(new UnifiedTemplateEngine(null), flows)
+                        .executeTarget("DEBUG", "debugFlow", flow, context, log).get(0);
+                assertEquals(expected, result.status());
+                if (expected == ResultStatus.ERROR) {
+                    assertEquals("child", result.diagnostic().action());
+                    assertNotNull(context.require("EXEC.ACTIONS.debugFlow.output.exception"));
+                }
+            }
+            assertEquals(expected.name(), context.require("EXEC.ACTIONS.debugFlow.output.status"));
+            assertEquals(Boolean.FALSE, context.require("EXEC.ACTIONS.debugFlow.output.success"));
+            assertNull(context.resolve("ACTIONS.debugFlow.flow"));
+            assertNull(context.resolve("EXEC.ACTIONS.debugFlow.flow"));
+            assertNull(context.resolve("META.FLOW"));
+            assertNotNull(CaseRuntimeContext.getPath(context.caseTree(), "ACTIONS.debugFlow.flow.actions.child"));
+            String evidence = new String(Files.readAllBytes(logPath), StandardCharsets.UTF_8);
+            assertTrue(evidence.contains("ACTION debugFlow"), evidence);
+            assertTrue(evidence.contains("action: debugFlow"), evidence);
+        }
+    }
+
     @Test void executesNestedFlowsInTheCallingTemplateContext() throws Exception {
         Path project = Paths.get("").toAbsolutePath().resolve("packages/default");
         FlowRegistry flows = new FlowRegistry(project, project.resolve("templates"));

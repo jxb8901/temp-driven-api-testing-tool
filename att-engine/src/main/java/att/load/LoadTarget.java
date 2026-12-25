@@ -1,7 +1,7 @@
 package att.load;
 
 import att.flow.FlowRegistry;
-import att.template.StageTemplate;
+import att.template.ActionSource;
 
 import java.nio.file.Path;
 import java.util.Collections;
@@ -20,20 +20,20 @@ public final class LoadTarget {
     }
     public Map<String, Object> bootstrapVars() { return bootstrapVars; }
     public boolean resourceOutputEnabled() { return resourceOutputEnabled; }
-    private final StageTemplate template;
+    private final ActionSource source;
     private final FlowRegistry flows;
     private att.template.FileExpressionResolver.FileExpressionSnapshot fileSnapshot;
     private att.testdata.CompiledTestdataMapping compiledTestdataMapping;
     private final Path templatesRoot;
     private final Path scenarioSource;
 
-    LoadTarget(String type, String id, StageTemplate template, FlowRegistry flows, Path templatesRoot, Path scenarioSource) {
-        this.type = type; this.id = id; this.template = template; this.flows = flows; this.templatesRoot = templatesRoot;
+    LoadTarget(String type, String id, ActionSource source, FlowRegistry flows, Path templatesRoot, Path scenarioSource) {
+        this.type = type; this.id = id; this.source = source; this.flows = flows; this.templatesRoot = templatesRoot;
         this.scenarioSource = scenarioSource;
     }
     public String type() { return type; }
     public String id() { return id; }
-    public StageTemplate template() { return template; }
+    public ActionSource source() { return source; }
     public FlowRegistry flows() { return flows; }
     public att.template.FileExpressionResolver.FileExpressionSnapshot fileSnapshot() { return fileSnapshot; }
     public Path templatesRoot() { return templatesRoot; }
@@ -55,8 +55,10 @@ public final class LoadTarget {
     }
     public Map<String, Object> toMap() {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
-        result.put("type", type); result.put("id", id); result.put("template", template.name());
-        result.put("source", template.sourceFile().toString());
+        result.put("type", type);
+        result.put("id", id);
+        if ("template".equals(type)) result.put("template", source.name());
+        result.put("source", source.sourceFile().toString());
         return Collections.unmodifiableMap(result);
     }
 }

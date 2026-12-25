@@ -1140,7 +1140,7 @@ class LoadScenarioTest {
         LoadExecutionContextAdapter strictAdapter = new LoadExecutionContextAdapter(project, config, strictTarget);
         TestCase strictCase = strictAdapter.testCase("debug-strict", strict.inputs());
         DiagnosticException error = assertThrows(DiagnosticException.class, () -> new PackageValidator(project, config)
-                .validateDebugTarget(strictTarget.template(), strictCase, strictAdapter.stage(), strictTarget.flows(),
+                .validateDebugTarget(strictTarget.source(), strictCase, strictAdapter.stage(), strictTarget.flows(),
                         strict.source(), "debug", strict.inputs()));
         assertTrue(error.format().contains("EXEC.MODE"), error.format());
         assertThrows(DiagnosticException.class, () -> new LoadTargetValidator(project, config).validate(strict, strictTarget));
@@ -1151,7 +1151,7 @@ class LoadScenarioTest {
         LoadTarget optionalTarget = new LoadTargetResolver(project, config).resolve(optional);
         LoadExecutionContextAdapter optionalAdapter = new LoadExecutionContextAdapter(project, config, optionalTarget);
         TestCase optionalCase = optionalAdapter.testCase("debug-optional", optional.inputs());
-        new PackageValidator(project, config).validateDebugTarget(optionalTarget.template(), optionalCase, optionalAdapter.stage(),
+        new PackageValidator(project, config).validateDebugTarget(optionalTarget.source(), optionalCase, optionalAdapter.stage(),
                 optionalTarget.flows(), optional.source(), "debug", optional.inputs());
         new LoadTargetValidator(project, config).validate(optional, optionalTarget);
     }

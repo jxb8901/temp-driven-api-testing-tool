@@ -11,6 +11,7 @@ import att.core.TestCase;
 import att.excel.ExcelTestSuiteLoader;
 import att.snapshot.TestcaseSnapshotService;
 import att.template.StageTemplate;
+import att.template.ActionSource;
 import att.template.StageTemplateLoader;
 import att.template.TemplateAction;
 import att.template.ToolCallParser;
@@ -45,6 +46,7 @@ public final class PackageValidator {
     private final boolean windows;
     private final Set<String> skippedWindowsShellExecutableChecks = new LinkedHashSet<String>();
     private att.flow.FlowRegistry flows;
+    private boolean stageExpressionsAllowed = true;
 
     public PackageValidator(Path projectRoot, FrameworkConfig global) {
         this(projectRoot, global, att.config.RuntimeConfigPath.infer(projectRoot, global), java.io.File.separatorChar == '\\');
@@ -66,20 +68,20 @@ public final class PackageValidator {
     }
 
     /** Validates only the selected debug target and its Flow dependency closure. */
-    public void validateDebugTarget(StageTemplate template, TestCase testCase, StageCaseData stage,
+    public void validateDebugTarget(ActionSource template, TestCase testCase, StageCaseData stage,
                                     att.flow.FlowRegistry selectedFlows, Path debugInput) throws Exception {
         validateDebugTarget(template, testCase, stage, selectedFlows, debugInput, "debug", null);
     }
 
     /** Validates a selected target against the Context tree for its execution mode. */
-    public void validateDebugTarget(StageTemplate template, TestCase testCase, StageCaseData stage,
+    public void validateDebugTarget(ActionSource template, TestCase testCase, StageCaseData stage,
                                     att.flow.FlowRegistry selectedFlows, Path debugInput,
                                     String executionMode, Map<String, Object> legacyInputs) throws Exception {
         validateDebugTarget(template, testCase, stage, selectedFlows, debugInput, executionMode, legacyInputs, null);
     }
 
     /** Validates a Debug target with its literal initial EXEC.VARS bootstrap. */
-    public void validateDebugTarget(StageTemplate template, TestCase testCase, StageCaseData stage,
+    public void validateDebugTarget(ActionSource template, TestCase testCase, StageCaseData stage,
                                     att.flow.FlowRegistry selectedFlows, Path debugInput,
                                     String executionMode, Map<String, Object> legacyInputs,
                                     Map<String, Object> debugVariables) throws Exception {
@@ -88,7 +90,7 @@ public final class PackageValidator {
     }
 
     /** Validates a selected target with additional descriptor imports owned by its Load scenario. */
-    public void validateDebugTarget(StageTemplate template, TestCase testCase, StageCaseData stage,
+    public void validateDebugTarget(ActionSource template, TestCase testCase, StageCaseData stage,
                                     att.flow.FlowRegistry selectedFlows, Path debugInput,
                                     String executionMode, Map<String, Object> legacyInputs,
                                     Map<String, Object> debugVariables,
@@ -102,22 +104,54 @@ public final class PackageValidator {
                 "inputs", mappingMode, null, localLayerName);
         validateTestdataMapping(stage.values(), global, loadTestdataDescriptors, debugInput,
                 "inputs.stage", mappingMode, null, localLayerName);
-        this.flows = selectedFlows;
-        validateTemplate(template, global);
-        validateReferencedToolsClosure(template, global, new LinkedHashSet<String>());
+        if (!(template instanceof StageTemplate)) {
+            att.template.UnifiedTemplateEngine parser = expressionEngine;
+            validateTargetReferences(debugVariables, parser);
+            validateTargetReferences(testCase.caseData(), parser);
+            validateTargetReferences(stage.values(), parser);
+        }
+        validateTargetDefinition(template, selectedFlows);
         validateTemplateValues(template, testCase, stage, global, debugInput, new LinkedHashSet<String>(), executionMode, legacyInputs, debugVariables);
     }
 
-    private void validateReferencedToolsClosure(StageTemplate template, FrameworkConfig config, Set<String> visitedFlows) {
+    /** Static validation shared by selected-resource validation and execution preflight. */
+    public void validateTargetDefinition(ActionSource template, att.flow.FlowRegistry selectedFlows) {
+        this.flows = selectedFlows;
+        if (template instanceof att.flow.FlowDefinition)
+            flows.validateRoot((att.flow.FlowDefinition) template);
+        boolean previous = stageExpressionsAllowed;
+        stageExpressionsAllowed = template instanceof StageTemplate;
+        try {
+            validateTemplate(template, global);
+            validateReferencedToolsClosure(template, global, new LinkedHashSet<String>());
+        } finally {
+            stageExpressionsAllowed = previous;
+        }
+    }
+
+    private void validateTargetReferences(Object value, att.template.UnifiedTemplateEngine parser) {
+        if (value instanceof Map) {
+            for (Object child : ((Map<?, ?>) value).values()) validateTargetReferences(child, parser);
+        } else if (value instanceof Iterable) {
+            for (Object child : (Iterable<?>) value) validateTargetReferences(child, parser);
+        } else if (value instanceof String && ((String) value).contains("${")) {
+            for (String path : parser.parseContextPaths((String) value)) {
+                if (att.core.ContextPathPolicy.requiresStage(path))
+                    throw incompatibleContextPath(path, DiagnosticCodes.CONTEXT_CROSS_SCOPE,
+                            "Stage and META.TEMPLATE references are unsupported for Flow and Tool targets.",
+                            "Use META.TARGET.type or META.TARGET.id for the selected target.");
+            }
+        }
+    }
+
+    private void validateReferencedToolsClosure(ActionSource template, FrameworkConfig config, Set<String> visitedFlows) {
         validateReferencedTools(template, config);
         for (TemplateAction action : template.actions()) {
             if (!"flow".equalsIgnoreCase(action.type())) continue;
             if (!visitedFlows.add(action.use())) continue;
             att.flow.FlowDefinition flow = flows.get(action.use());
             if (flow == null) throw new IllegalArgumentException("Unresolved Flow reference '" + action.use() + "'");
-            StageTemplate body = new StageTemplate(flow.name(), flow.directory(), flow.actions(), flow.templateSchemaVersion(),
-                    flow.directory().resolve("flow.yaml"));
-            validateReferencedToolsClosure(body, config, visitedFlows);
+            validateReferencedToolsClosure(flow, config, visitedFlows);
         }
     }
 
@@ -169,15 +203,14 @@ public final class PackageValidator {
             validatePackageLayout(diagnostics);
             for (String reference : loader.paths()) try {
                 templates.add(reference);
-                StageTemplate template = loader.load(reference);
+                ActionSource template = loader.load(reference);
                 addContextMigrationWarnings(diagnostics, template);
                 validateTemplate(template, global);
             }
             catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.TEMPLATE_INVALID, e, projectRoot.resolve(global.templatesRoot()).resolve(reference).resolve("template.yaml"))); }
             for (att.flow.FlowDefinition flow : flows.all()) try {
-                StageTemplate body = new StageTemplate(flow.name(), flow.directory(), flow.actions(), flow.templateSchemaVersion(), flow.directory().resolve("flow.yaml"));
-                addContextMigrationWarnings(diagnostics, body);
-                validateReferencedTools(body, global);
+                addContextMigrationWarnings(diagnostics, flow);
+                validateReferencedTools(flow, global);
             } catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.TEMPLATE_INVALID, e, flow.directory().resolve("flow.yaml"))); }
             validatePackageTools(diagnostics);
             validateDebugSidecars(diagnostics, loader);
@@ -212,7 +245,7 @@ public final class PackageValidator {
                             validateTestdataMapping(stage.values(), config, Collections.<Path>emptyList(), resolved,
                                     "inputs.stage." + stage.key(),
                                     att.core.ExecutionBootstrapVariables.InputMappingMode.TESTCASE, null);
-                            StageTemplate template = loader.load(stage.templateName());
+                            ActionSource template = loader.load(stage.templateName());
                             addCaseContextMigrationWarnings(diagnostics, template, testCase, stage, config,
                                     resolved, assignedCaseVariables);
                             validateTemplateValues(template, testCase, stage, config, resolved, assignedCaseVariables, "testcase", null, null);
@@ -308,21 +341,21 @@ public final class PackageValidator {
         @Override public String toString() { return file + "!" + sheet + ":" + row; }
     }
 
-    private void validateReferencedTools(StageTemplate template, FrameworkConfig config) {
+    private void validateReferencedTools(ActionSource template, FrameworkConfig config) {
         validateReferencedTools(template, config, null);
     }
 
-    private void validateReferencedTools(StageTemplate template, FrameworkConfig config,
+    private void validateReferencedTools(ActionSource template, FrameworkConfig config,
                                          List<Diagnostic> diagnostics) {
         validateReferencedTools(template, config, diagnostics, new LinkedHashSet<String>());
     }
 
-    private void validateReferencedTools(StageTemplate template, FrameworkConfig config,
+    private void validateReferencedTools(ActionSource template, FrameworkConfig config,
                                          List<Diagnostic> diagnostics, Set<String> visitedFlows) {
         Path previousSourceDirectory = validationSourceDirectories.get();
         Boolean previousLegacySqlFile = legacyDbSqlFileAllowed.get();
         validationSourceDirectories.set(template.directory());
-        legacyDbSqlFileAllowed.set(Boolean.valueOf(!att.Version.TEMPLATE_SCHEMA.equals(template.schemaVersion())));
+        legacyDbSqlFileAllowed.set(Boolean.valueOf(!att.Version.TEMPLATE_SCHEMA.equals(template.templateSchemaVersion())));
         try {
           att.template.UnifiedTemplateEngine syntaxEngine = new att.template.UnifiedTemplateEngine(null);
           for (TemplateAction action : template.actions()) {
@@ -334,7 +367,7 @@ public final class PackageValidator {
             if ("tool".equalsIgnoreCase(action.type())) {
                 try {
                     validateToolCall(action.call(), config, true,
-                            att.Version.TEMPLATE_SCHEMA.equals(template.schemaVersion()));
+                            att.Version.TEMPLATE_SCHEMA.equals(template.templateSchemaVersion()));
                     // validateToolCall checks the invocation shape and supplied arguments;
                     // every referenced definition still needs the same package-level
                     // checks as a tool used from an expression (including nested calls).
@@ -398,9 +431,7 @@ public final class PackageValidator {
             if ("flow".equalsIgnoreCase(action.type()) && flows != null && visitedFlows.add(action.use())) {
                 att.flow.FlowDefinition target = flows.get(action.use());
                 if (target != null) {
-                    StageTemplate body = new StageTemplate(target.name(), target.directory(), target.actions(),
-                            target.templateSchemaVersion(), target.directory().resolve("flow.yaml"));
-                    validateReferencedTools(body, config, diagnostics, visitedFlows);
+                    validateReferencedTools(target, config, diagnostics, visitedFlows);
                 }
             }
           }
@@ -410,7 +441,7 @@ public final class PackageValidator {
         }
     }
 
-    private void validateReferencedExpression(String expression, String field, StageTemplate template,
+    private void validateReferencedExpression(String expression, String field, ActionSource template,
                                                TemplateAction action, Path sourceFile,
                                                att.template.UnifiedTemplateEngine syntaxEngine,
                                                FrameworkConfig config) {
@@ -424,7 +455,7 @@ public final class PackageValidator {
     }
 
     /** Emits actionable 3.4.2 warnings for deterministic legacy aliases. */
-    private void addContextMigrationWarnings(List<Diagnostic> diagnostics, StageTemplate template) {
+    private void addContextMigrationWarnings(List<Diagnostic> diagnostics, ActionSource template) {
         att.template.UnifiedTemplateEngine engine = new att.template.UnifiedTemplateEngine(null);
         for (TemplateAction action : template.actions())
             addContextMigrationWarningsForAction(diagnostics, engine, template, action,
@@ -432,7 +463,7 @@ public final class PackageValidator {
     }
 
     /** Scans a concrete Case with the same Action publication phases as runtime. */
-    private void addCaseContextMigrationWarnings(List<Diagnostic> diagnostics, StageTemplate template,
+    private void addCaseContextMigrationWarnings(List<Diagnostic> diagnostics, ActionSource template,
                                                  TestCase testCase, StageCaseData stage, FrameworkConfig config,
                                                  Path caseFile, Set<String> assignedCaseVariables) {
         try {
@@ -462,7 +493,7 @@ public final class PackageValidator {
 
     private void addContextMigrationWarningsForAction(List<Diagnostic> diagnostics,
                                                        att.template.UnifiedTemplateEngine engine,
-                                                       StageTemplate template, TemplateAction action,
+                                                       ActionSource template, TemplateAction action,
                                                        MigrationPhase phase,
                                                        att.core.CaseRuntimeContext context) {
         String prefix = "actions." + action.id();
@@ -531,14 +562,14 @@ public final class PackageValidator {
 
     private void addContextMigrationWarnings(List<Diagnostic> diagnostics,
                                               att.template.UnifiedTemplateEngine engine,
-                                              StageTemplate template, TemplateAction action,
+                                              ActionSource template, TemplateAction action,
                                               String text, String field, Path sourceFile) {
         addContextMigrationWarnings(diagnostics, engine, template, action, text, field, sourceFile, null);
     }
 
     private void addContextMigrationWarnings(List<Diagnostic> diagnostics,
                                               att.template.UnifiedTemplateEngine engine,
-                                              StageTemplate template, TemplateAction action,
+                                              ActionSource template, TemplateAction action,
                                               String text, String field, Path sourceFile,
                                               att.core.CaseRuntimeContext context) {
         if (text == null || text.trim().isEmpty()) return;
@@ -596,7 +627,7 @@ public final class PackageValidator {
                 || root.indexOf(':') >= 0);
     }
 
-    private String rootlessReplacement(String path, StageTemplate template,
+    private String rootlessReplacement(String path, ActionSource template,
                                        att.core.CaseRuntimeContext context) {
         // A static Template does not know the Case input columns or the
         // runtime shape of EXEC.VARS.  An Action/variable name can therefore
@@ -628,7 +659,7 @@ public final class PackageValidator {
         return null;
     }
 
-    private DiagnosticException locateReferencedError(Exception error, StageTemplate template,
+    private DiagnosticException locateReferencedError(Exception error, ActionSource template,
                                                       TemplateAction action, String field, Path sourceFile) {
         DiagnosticException typed = DiagnosticException.find(error);
         DiagnosticException diagnostic = typed == null
@@ -1031,20 +1062,20 @@ public final class PackageValidator {
         return null;
     }
 
-    private void validateTemplate(StageTemplate template, FrameworkConfig config) {
+    private void validateTemplate(ActionSource template, FrameworkConfig config) {
         Set<String> actionIds = new LinkedHashSet<String>();
         Set<String> completedActions = new LinkedHashSet<String>();
         Set<String> assignmentNames = new LinkedHashSet<String>();
         validateTemplateActions(template, config, actionIds, completedActions, assignmentNames);
     }
 
-    private void validateTemplateActions(StageTemplate template, FrameworkConfig config,
+    private void validateTemplateActions(ActionSource template, FrameworkConfig config,
                                          Set<String> actionIds, Set<String> completedActions,
                                          Set<String> assignmentNames) {
         Path previousSourceDirectory = validationSourceDirectories.get();
         Boolean previousLegacySqlFile = legacyDbSqlFileAllowed.get();
         validationSourceDirectories.set(template.directory());
-        legacyDbSqlFileAllowed.set(Boolean.valueOf(!att.Version.TEMPLATE_SCHEMA.equals(template.schemaVersion())));
+        legacyDbSqlFileAllowed.set(Boolean.valueOf(!att.Version.TEMPLATE_SCHEMA.equals(template.templateSchemaVersion())));
         try {
             validateTemplateActionsInScope(template, config, actionIds, completedActions, assignmentNames);
         } finally {
@@ -1053,23 +1084,24 @@ public final class PackageValidator {
         }
     }
 
-    private void validateTemplateActionsInScope(StageTemplate template, FrameworkConfig config,
+    private void validateTemplateActionsInScope(ActionSource template, FrameworkConfig config,
                                                 Set<String> actionIds, Set<String> completedActions,
                                                 Set<String> assignmentNames) {
         att.template.UnifiedTemplateEngine syntaxEngine = new att.template.UnifiedTemplateEngine(null);
         for (TemplateAction action : template.actions()) {
           try {
+            if (!stageExpressionsAllowed) validateTargetReferences(action.raw(), syntaxEngine);
             validateActionSyntax(action, template, syntaxEngine, config);
             if (action.id().contains(".")) throw new IllegalArgumentException("Action ID must not contain '.': " + action.id());
             if (!actionIds.add(action.id())) throw new IllegalArgumentException("Duplicate Action ID: " + action.id());
             String type = action.type().toLowerCase(java.util.Locale.ROOT);
             if (!("render".equals(type) || "tool".equals(type) || "db".equals(type) || "assert".equals(type) || "log".equals(type) || "assign".equals(type) || "set".equals(type) || "flow".equals(type))) throw new IllegalArgumentException("Unsupported action type: " + action.type());
-            if ("set".equals(type) && !att.Version.TEMPLATE_SCHEMA.equals(template.schemaVersion()))
+            if ("set".equals(type) && !att.Version.TEMPLATE_SCHEMA.equals(template.templateSchemaVersion()))
                 throw new IllegalArgumentException("Set actions require " + att.Version.TEMPLATE_SCHEMA + ": " + action.id());
-            if ("db".equals(type) && att.Version.TEMPLATE_SCHEMA.equals(template.schemaVersion())) {
+            if ("db".equals(type) && att.Version.TEMPLATE_SCHEMA.equals(template.templateSchemaVersion())) {
                 throw new IllegalArgumentException("Action type 'db' is historical-only; use type: tool with a db.<helper>.query|scalar|update(...) call under " + att.Version.TEMPLATE_SCHEMA + ": " + action.id());
             }
-            if ("render".equals(type) && att.Version.TEMPLATE_SCHEMA.equals(template.schemaVersion())) {
+            if ("render".equals(type) && att.Version.TEMPLATE_SCHEMA.equals(template.templateSchemaVersion())) {
                 throw new IllegalArgumentException("Render actions are historical-only; use an Assign expression with &{package-relative-file} under " + att.Version.TEMPLATE_SCHEMA + ": " + action.id());
             }
             if (!"tool".equals(type) && action.raw().containsKey("evidence")) {
@@ -1088,6 +1120,7 @@ public final class PackageValidator {
                 for (Path payload : payloads) {
                     try {
                         String content = att.template.PayloadCache.readUtf8(payload);
+                        if (!stageExpressionsAllowed) validateTargetReferences(content, syntaxEngine);
                         validateFileExpressions(content, payload.getParent(), config);
                         validateStaticContextStructure(content, syntaxEngine, completedActions, false, action.id());
                         for (ToolCallParser.ParsedCall call : syntaxEngine.parseCalls(content)) validateCall(call, config);
@@ -1099,7 +1132,7 @@ public final class PackageValidator {
                     }
                 }
             }
-            if ("tool".equals(type)) { require(action.call(), "call is required for tool action " + action.id()); forbid(action, "name", "payload", "db", "query", "update", "expression", "message", "file", "fields", "format", "value", "templateFormat", "result", "render"); if (action.timeoutMs() != null && (action.timeoutMs() < 1 || action.timeoutMs() > 3600000)) throw new IllegalArgumentException("timeoutMs must be 1..3600000: " + action.id()); validateRetry(action); validateDbRetryContract(action, config); validateToolCall(action.call(), config, true, att.Version.TEMPLATE_SCHEMA.equals(template.schemaVersion())); validateSshRetryContract(action, config); validateEvidence(action, template, syntaxEngine, config, completedActions); }
+            if ("tool".equals(type)) { require(action.call(), "call is required for tool action " + action.id()); forbid(action, "name", "payload", "db", "query", "update", "expression", "message", "file", "fields", "format", "value", "templateFormat", "result", "render"); if (action.timeoutMs() != null && (action.timeoutMs() < 1 || action.timeoutMs() > 3600000)) throw new IllegalArgumentException("timeoutMs must be 1..3600000: " + action.id()); validateRetry(action); validateDbRetryContract(action, config); validateToolCall(action.call(), config, true, att.Version.TEMPLATE_SCHEMA.equals(template.templateSchemaVersion())); validateSshRetryContract(action, config); validateEvidence(action, template, syntaxEngine, config, completedActions); }
             if ("db".equals(type)) validateDbAction(action, template, syntaxEngine, config, completedActions);
             if ("assert".equals(type)) { require(action.assertion(), "assert is required for assert action " + action.id()); forbid(action, "name", "payload", "result", "expression", "call", "db", "query", "update", "message", "file", "level", "fields", "retry", "timeoutMs"); }
             if ("log".equals(type)) {
@@ -1136,10 +1169,10 @@ public final class PackageValidator {
                 validateStaticContextStructure(action.expression(), syntaxEngine, completedActions, false, action.id());
             }
             if ("flow".equals(type)) {
-                if (!att.Version.TEMPLATE_SCHEMA.equals(template.schemaVersion())
-                        && !att.Version.HISTORICAL_TEMPLATE_SCHEMA_V3_4.equals(template.schemaVersion())
-                        && !"att-template/v3.2".equals(template.schemaVersion())
-                        && !att.Version.PREVIOUS_TEMPLATE_SCHEMA.equals(template.schemaVersion())) throw new IllegalArgumentException("Flow actions require " + att.Version.PREVIOUS_TEMPLATE_SCHEMA + " or " + att.Version.TEMPLATE_SCHEMA + ": " + action.id());
+                if (!att.Version.TEMPLATE_SCHEMA.equals(template.templateSchemaVersion())
+                        && !att.Version.HISTORICAL_TEMPLATE_SCHEMA_V3_4.equals(template.templateSchemaVersion())
+                        && !"att-template/v3.2".equals(template.templateSchemaVersion())
+                        && !att.Version.PREVIOUS_TEMPLATE_SCHEMA.equals(template.templateSchemaVersion())) throw new IllegalArgumentException("Flow actions require " + att.Version.PREVIOUS_TEMPLATE_SCHEMA + " or " + att.Version.TEMPLATE_SCHEMA + ": " + action.id());
                 require(action.use(), "use is required for Flow action " + action.id());
                 forbid(action, "name", "payload", "result", "call", "db", "query", "update", "expression", "assert", "expected", "actual", "message", "file", "level", "fields", "retry", "timeoutMs");
                 if (flows == null) throw new IllegalStateException("Flow registry is unavailable");
@@ -1193,11 +1226,10 @@ public final class PackageValidator {
             }
             if ("flow".equals(type)) {
                 att.flow.FlowDefinition target = flows.get(action.use());
-                StageTemplate body = new StageTemplate(target.name(), target.directory(), target.actions(), target.templateSchemaVersion(), target.directory().resolve("flow.yaml"));
                 // A Flow invocation owns a fresh Action namespace.  Its
                 // internal IDs are intentionally not compared with the parent
                 // Template or with another Flow invocation.
-                validateTemplateActions(body, config, new LinkedHashSet<String>(),
+                validateTemplateActions(target, config, new LinkedHashSet<String>(),
                         new LinkedHashSet<String>(), assignmentNames);
             }
           } catch (DiagnosticException e) { throw att.config.YamlSupport.locate(e, template.sourceFile(),
@@ -1212,7 +1244,7 @@ public final class PackageValidator {
         }
     }
 
-    private void validateActionSyntax(TemplateAction action, StageTemplate template,
+    private void validateActionSyntax(TemplateAction action, ActionSource template,
                                       att.template.UnifiedTemplateEngine engine, FrameworkConfig config) {
         String[] fields = {"description", "expected", "actual", "assert", "runWhen", "call", "expression", "message", "file", "result.path"};
         String[] values = {action.description(), action.expected(), action.actual(), action.assertion(), action.runWhen(),
@@ -1230,7 +1262,7 @@ public final class PackageValidator {
         }
     }
 
-    private void validateDbAction(TemplateAction action, StageTemplate template,
+    private void validateDbAction(TemplateAction action, ActionSource template,
                                   att.template.UnifiedTemplateEngine engine, FrameworkConfig config,
                                   Set<String> completedActions) throws Exception {
         require(action.db(), "db is required for DB action " + action.id());
@@ -1344,7 +1376,7 @@ public final class PackageValidator {
         catch (IllegalArgumentException error) { throw new IllegalArgumentException(error.getMessage() + ": " + action.id(), error); }
     }
 
-    private void validateStaticRenderTargets(TemplateAction action, StageTemplate template, List<Path> payloads) throws Exception {
+    private void validateStaticRenderTargets(TemplateAction action, ActionSource template, List<Path> payloads) throws Exception {
         String path = action.resultConfig().path();
         if (path == null || path.trim().isEmpty() || "console".equalsIgnoreCase(path.trim())) return;
         String staticallyKnownPattern = att.template.RenderResultPath.maskExpressionsAndValidate(path);
@@ -1359,7 +1391,7 @@ public final class PackageValidator {
         }
     }
 
-    private void validateEvidence(TemplateAction action, StageTemplate template,
+    private void validateEvidence(TemplateAction action, ActionSource template,
                                   att.template.UnifiedTemplateEngine syntaxEngine,
                                   FrameworkConfig config, Set<String> completedActions) {
         if (action.evidence().isEmpty()) return;
@@ -1595,22 +1627,22 @@ public final class PackageValidator {
         return bestDistance <= Math.max(2, requested.length() / 3) ? best : null;
     }
 
-    private void validateTemplateValues(StageTemplate template, TestCase testCase, StageCaseData stage, FrameworkConfig config) {
+    private void validateTemplateValues(ActionSource template, TestCase testCase, StageCaseData stage, FrameworkConfig config) {
         validateTemplateValues(template, testCase, stage, config, null, new LinkedHashSet<String>(), "testcase", null, null);
     }
 
-    private void validateTemplateValues(StageTemplate template, TestCase testCase, StageCaseData stage,
+    private void validateTemplateValues(ActionSource template, TestCase testCase, StageCaseData stage,
                                         FrameworkConfig config, Path caseFile) {
         validateTemplateValues(template, testCase, stage, config, caseFile, new LinkedHashSet<String>(), "testcase", null, null);
     }
 
     /** Retained for package-validation reflection tests and internal callers. */
-    private void validateTemplateValues(StageTemplate template, TestCase testCase, StageCaseData stage,
+    private void validateTemplateValues(ActionSource template, TestCase testCase, StageCaseData stage,
                                         FrameworkConfig config, Path caseFile, Set<String> assignedCaseVariables) {
         validateTemplateValues(template, testCase, stage, config, caseFile, assignedCaseVariables, "testcase", null, null);
     }
 
-    private void validateTemplateValues(StageTemplate template, TestCase testCase, StageCaseData stage,
+    private void validateTemplateValues(ActionSource template, TestCase testCase, StageCaseData stage,
                                         FrameworkConfig config, Path caseFile, Set<String> assignedCaseVariables,
                                         String executionMode, Map<String, Object> legacyInputs,
                                         Map<String, Object> debugVariables) {
@@ -1621,15 +1653,22 @@ public final class PackageValidator {
         context.setLegacyInputsView(legacyInputs);
         context.seedDebugVariables(debugVariables);
         for (String name : assignedCaseVariables) context.noteValidationCaseVariableAssigned(name);
-        context.beginStage(stage, template.name(), template.directory());
+        boolean flow = template instanceof att.flow.FlowDefinition;
+        if (flow) context.setTargetMetadata("flow", ((att.flow.FlowDefinition) template).id());
+        else if (template instanceof att.template.DirectTool) context.setTargetMetadata("tool", template.name());
+        context.beginTarget(stage, template);
         att.template.UnifiedTemplateEngine engine = new att.template.UnifiedTemplateEngine(new att.exec.ToolInvoker(projectRoot, config));
-        Set<String> completedActions = new LinkedHashSet<String>();
-        Set<String> actionIds = new LinkedHashSet<String>();
-        validateTemplateRuntimeActions(template, testCase, config, caseFile, assignedCaseVariables,
-                context, engine, actionIds, completedActions);
+        if (flow) context.beginFlow(((att.flow.FlowDefinition) template).id(),
+                "load".equalsIgnoreCase(executionMode) ? "loadFlow" : "debugFlow");
+        try {
+            validateTemplateRuntimeActions(template, testCase, config, caseFile, assignedCaseVariables,
+                    context, engine, new LinkedHashSet<String>(), new LinkedHashSet<String>());
+        } finally {
+            if (flow) context.finishFlow();
+        }
     }
 
-    private void validateTemplateRuntimeActions(StageTemplate template, TestCase testCase, FrameworkConfig config,
+    private void validateTemplateRuntimeActions(ActionSource template, TestCase testCase, FrameworkConfig config,
                                                 Path caseFile, Set<String> assignedCaseVariables,
                                                 att.core.CaseRuntimeContext context,
                                                 att.template.UnifiedTemplateEngine engine,
@@ -1824,10 +1863,9 @@ public final class PackageValidator {
 
                 if ("flow".equalsIgnoreCase(action.type())) {
                     att.flow.FlowDefinition target = flows.get(action.use());
-                    StageTemplate body = new StageTemplate(target.name(), target.directory(), target.actions(), target.templateSchemaVersion(), target.directory().resolve("flow.yaml"));
                     context.beginFlow(action.use(), action.id());
                     try {
-                        validateTemplateRuntimeActions(body, testCase, config, caseFile, assignedCaseVariables,
+                        validateTemplateRuntimeActions(target, testCase, config, caseFile, assignedCaseVariables,
                                 context, engine, new LinkedHashSet<String>(), new LinkedHashSet<String>());
                     } finally {
                         context.finishFlow();
@@ -1851,7 +1889,7 @@ public final class PackageValidator {
     }
 
     private DiagnosticException sourceDiagnostic(DiagnosticException error, Path sourceFile, String sourceField,
-                                                 TestCase testCase, StageTemplate template, TemplateAction action,
+                                                 TestCase testCase, ActionSource template, TemplateAction action,
                                                  String caseSource) {
         DiagnosticException located = sourceFile.equals(template.sourceFile())
                 ? att.config.YamlSupport.locate(error, sourceFile, sourceField)
@@ -2080,6 +2118,7 @@ public final class PackageValidator {
         try {
             for (String path : fileExpressions.extractReferences(text)) {
                 att.template.FileExpressionResolver.CompiledFilePlan plan = fileExpressions.compile(path, sourceDirectory);
+                if (!stageExpressionsAllowed) validateTargetReferences(plan.source(), expressionEngine);
                 for (ToolCallParser.ParsedCall call : expressionEngine.parseCalls(plan.source())) validateCall(call, config);
             }
         } catch (Exception error) {

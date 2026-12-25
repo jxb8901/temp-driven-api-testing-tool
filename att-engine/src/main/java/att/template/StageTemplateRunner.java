@@ -52,29 +52,22 @@ public class StageTemplateRunner {
         this.performanceProfile = performanceProfile;
     }
 
-    public List<ValidationResult> execute(String stageName, StageTemplate template, CaseRuntimeContext context, CaseExecutionLog log) {
+    public List<ValidationResult> execute(String stageName, ActionSource template, CaseRuntimeContext context, CaseExecutionLog log) {
         try (UnifiedTemplateEngine.SourceScope ignored = templateEngine.pushSourceDirectory(template.directory())) {
             return executeScoped(stageName, template, context, log);
         }
     }
 
-    private List<ValidationResult> executeScoped(String stageName, StageTemplate template, CaseRuntimeContext context, CaseExecutionLog log) {
+    private List<ValidationResult> executeScoped(String stageName, ActionSource template, CaseRuntimeContext context, CaseExecutionLog log) {
         List<ValidationResult> results = new ArrayList<ValidationResult>();
         for (TemplateAction action : template.actions()) {
             if (executionPlan != null) executionPlan.recordEvaluation();
             CompiledExecutionPlan.ActionPlan actionPlan = actionPlan(action);
             Instant started = Instant.now();
             List<String> targets = new ArrayList<String>();
-            Map<String, Object> output = outcome(targets);
-            if ("flow".equalsIgnoreCase(action.type())) {
-                output.remove("result");
-            }
-            Map<String, Object> node = new LinkedHashMap<String, Object>();
-            node.put("id", action.id());
-            node.put("type", action.type());
+            Map<String, Object> output = outcome();
             String description = action.description();
-            node.put("description", description);
-            node.put("output", output);
+            Map<String, Object> node = actionNode(action.id(), action.type(), description, output);
             boolean recorded = false;
             boolean invocationSucceeded = true;
             ResultStatus toolStatus = null;
@@ -98,13 +91,7 @@ public class StageTemplateRunner {
                 }
                 executionField = "render".equals(type) ? "payload" : "tool".equals(type) ? "call" : "db".equals(type) ? (action.query().isEmpty() ? "update" : "query")
                         : "assert".equals(type) ? "expected" : "log".equals(type) ? "message" : ("assign".equals(type) || "set".equals(type)) ? "expression" : "use";
-                Map<String, Object> actionStart = new LinkedHashMap<String, Object>();
-                actionStart.put("stage", stageName);
-                actionStart.put("action", action.id());
-                actionStart.put("type", type);
-                actionStart.put("status", "START");
-                appendProgress(log, "ACTION", actionStart);
-                if (performanceProfile != null) performanceProfile.markFirstAction();
+                startAction(log, stageName, action.id(), type);
                 if ("render".equals(type)) executeRender(action, template, context, log, output, targets);
                 else if ("tool".equals(type)) toolStatus = executeTool(stageName, template, action, context, log, output, targets, node, actionPlan);
                 else if ("db".equals(type)) toolStatus = executeDb(stageName, action, context, log, output, targets);
@@ -147,9 +134,7 @@ public class StageTemplateRunner {
                 output.put("durationMs", Duration.between(started, Instant.now()).toMillis());
                 executionField = "description";
                 node.put("description", normalizeLines(templateEngine.render(description, context, log)));
-                publishLegacyActionViews(node, output);
-                context.updateAction(action.id(), node);
-                appendActionLog(log, "ACTION " + action.id(), node);
+                publishAction(context, log, action.id(), node, output, true, "");
                 String reportExpected = assertionReport ? joinLines(String.valueOf(node.get("description")), expected) : "";
                 results.add(new ValidationResult(stageName, action.id(), String.valueOf(node.get("description")), status,
                         reportExpected, assertionReport ? actual : "", assertionMessage(output), actionDiagnostic));
@@ -161,29 +146,8 @@ public class StageTemplateRunner {
                         : action.type().toLowerCase(java.util.Locale.ROOT) + "." + executionField;
                 InternalExceptionLogger.logIfInternal(log, internalPhase, e, java.util.Collections.<String>emptyList());
                 att.validation.DiagnosticException typed = detailed(e, template, action, executionField).withContext(context.diagnosticContext());
-                String message = typed.format();
-                output.put("status", "ERROR");
-                output.put("success", false);
-                output.put("durationMs", Duration.between(started, Instant.now()).toMillis());
-                Map<String, Object> exception = new LinkedHashMap<String, Object>();
-                exception.put("type", e.getClass().getName());
-                exception.put("code", typed.code());
-                exception.put("summary", typed.summary());
-                exception.put("detail", typed.detail());
-                exception.put("location", diagnosticLocation(typed));
-                exception.put("suggestion", typed.suggestion());
-                exception.put("message", message);
-                node.put("diagnostic", typed.toDiagnostic().toMap());
-                output.put("diagnostic", typed.toDiagnostic().toMap());
-                exception.put("context", typed.context().toMap());
-                output.put("exception", exception);
-                context.setActionOutput(output);
-                node.put("description", normalizeLines(templateEngine.renderValuesPreserving(description, context)));
-                try {
-                    publishLegacyActionViews(node, output);
-                    if (recorded) context.updateAction(action.id(), node); else context.addAction(action.id(), node);
-                    appendActionLog(log, "ACTION " + action.id() + " ERROR", node);
-                } catch (Exception evidenceError) { recordEvidenceError(node, evidenceError); }
+                String message = publishError(context, log, action.id(), description, node, output,
+                        started, recorded, e, typed);
                 String reportExpected = "assert".equalsIgnoreCase(action.type()) ? joinLines(String.valueOf(node.get("description")), expected) : "";
                 results.add(new ValidationResult(stageName, action.id(), String.valueOf(node.get("description")),
                         ResultStatus.ERROR, reportExpected, actual, message, typed.toDiagnostic()));
@@ -210,20 +174,111 @@ public class StageTemplateRunner {
         if (flows == null) throw new IllegalStateException("Flow execution is unavailable");
         FlowDefinition flow = actionPlan == null ? flows.get(action.use()) : actionPlan.flow();
         if (flow == null) throw new IllegalArgumentException("Unresolved Flow reference '" + action.use() + "'");
+        return executeFlow(stageName, action.id(), flow, context, log, output, node);
+    }
+
+    private Map<String, Object> actionNode(String id, String type, String description, Map<String, Object> output) {
+        if ("flow".equalsIgnoreCase(type)) output.remove("result");
+        Map<String, Object> node = new LinkedHashMap<String, Object>();
+        node.put("id", id);
+        node.put("type", type);
+        node.put("description", description);
+        node.put("output", output);
+        return node;
+    }
+
+    private void startAction(CaseExecutionLog log, String stageName, String id, String type) {
+        Map<String, Object> actionStart = new LinkedHashMap<String, Object>();
+        actionStart.put("stage", stageName);
+        actionStart.put("action", id);
+        actionStart.put("type", type);
+        actionStart.put("status", "START");
+        appendProgress(log, "ACTION", actionStart);
+        if (performanceProfile != null) performanceProfile.markFirstAction();
+    }
+
+    private void publishAction(CaseRuntimeContext context, CaseExecutionLog log, String id, Map<String, Object> node,
+                               Map<String, Object> output, boolean recorded, String suffix) {
+        publishLegacyActionViews(node, output);
+        if (recorded) context.updateAction(id, node);
+        else context.addAction(id, node);
+        appendActionLog(log, "ACTION " + id + suffix, node);
+    }
+
+    private String publishError(CaseRuntimeContext context, CaseExecutionLog log, String id, String description,
+                                Map<String, Object> node, Map<String, Object> output, Instant started,
+                                boolean recorded, Exception e, att.validation.DiagnosticException typed) {
+        String message = typed.format();
+        output.put("status", "ERROR");
+        output.put("success", false);
+        output.put("durationMs", Duration.between(started, Instant.now()).toMillis());
+        Map<String, Object> exception = new LinkedHashMap<String, Object>();
+        exception.put("type", e.getClass().getName());
+        exception.put("code", typed.code());
+        exception.put("summary", typed.summary());
+        exception.put("detail", typed.detail());
+        exception.put("location", diagnosticLocation(typed));
+        exception.put("suggestion", typed.suggestion());
+        exception.put("message", message);
+        node.put("diagnostic", typed.toDiagnostic().toMap());
+        output.put("diagnostic", typed.toDiagnostic().toMap());
+        exception.put("context", typed.context().toMap());
+        output.put("exception", exception);
+        context.setActionOutput(output);
+        node.put("description", normalizeLines(templateEngine.renderValuesPreserving(description, context)));
+        try {
+            publishAction(context, log, id, node, output, recorded, " ERROR");
+        } catch (Exception evidenceError) { recordEvidenceError(node, evidenceError); }
+        return message;
+    }
+
+    public List<ValidationResult> executeTarget(String stageName, String invocationId, ActionSource source,
+                                                CaseRuntimeContext context, CaseExecutionLog log) {
+        if (!(source instanceof FlowDefinition)) return execute(stageName, source, context, log);
+        FlowDefinition flow = (FlowDefinition) source;
+        Instant started = Instant.now();
+        Map<String, Object> output = outcome();
+        Map<String, Object> node = actionNode(invocationId, "flow", flow.name(), output);
+        try {
+            context.beginAction(output);
+            startAction(log, stageName, invocationId, "flow");
+            FlowExecutionResult result = executeFlow(stageName, invocationId, flow, context, log, output, node);
+            output.put("durationMs", Duration.between(started, Instant.now()).toMillis());
+            publishAction(context, log, invocationId, node, output, false, "");
+            return java.util.Collections.singletonList(new ValidationResult(stageName, invocationId, flow.name(),
+                    result.status, "", "", assertionMessage(output), result.diagnostic));
+        } catch (Exception error) {
+            InternalExceptionLogger.logIfInternal(log, "flow.use", error, java.util.Collections.<String>emptyList());
+            att.validation.DiagnosticException typed = att.validation.DiagnosticException.find(error);
+            if (typed == null) typed = new att.validation.DiagnosticException(att.validation.DiagnosticCodes.TEMPLATE_INVALID,
+                    "Flow '" + flow.id() + "' failed", safeMessage(error), null, "actions", null, null, null,
+                    flow.name(), invocationId, "Check the Flow actions and Case log.", error);
+            typed = typed.withContext(context.diagnosticContext());
+            String message = publishError(context, log, invocationId, flow.name(), node, output, started, false, error, typed);
+            return java.util.Collections.singletonList(new ValidationResult(stageName, invocationId, flow.name(),
+                    ResultStatus.ERROR, "", "", message, typed.toDiagnostic()));
+        } finally {
+            context.endAction();
+            context.clearActionOutput();
+        }
+    }
+
+    private FlowExecutionResult executeFlow(String stageName, String invocationId, FlowDefinition flow,
+                                            CaseRuntimeContext context, CaseExecutionLog log,
+                                            Map<String, Object> output, Map<String, Object> node) throws Exception {
         List<ValidationResult> internal = new ArrayList<ValidationResult>();
         CaseRuntimeContext.FlowEvidence evidence = null;
-        context.beginFlow(flow.id(), action.id());
         Map<String, Object> flowEvent = new LinkedHashMap<String, Object>();
         flowEvent.put("stage", stageName);
-        flowEvent.put("action", action.id());
+        flowEvent.put("action", invocationId);
         flowEvent.put("flowId", flow.id());
-        flowEvent.put("template", flow.name());
+        flowEvent.put("name", flow.name());
         flowEvent.put("status", "START");
-        appendProgress(log, "FLOW", flowEvent);
         String flowStatus = "ERROR";
+        context.beginFlow(flow.id(), invocationId);
         try {
-            StageTemplate body = new StageTemplate(flow.name(), flow.directory(), flow.actions(), flow.templateSchemaVersion(), flow.directory().resolve("flow.yaml"));
-            internal.addAll(execute(stageName + "." + action.id(), body, context, log));
+            appendProgress(log, "FLOW", flowEvent);
+            internal.addAll(execute(stageName + "." + invocationId, flow, context, log));
             ResultStatus status = aggregateFlow(internal);
             flowStatus = status.name();
             output.put("status", status.name()); output.put("success", status == ResultStatus.PASS);
@@ -269,7 +324,7 @@ public class StageTemplateRunner {
         return ResultStatus.PASS;
     }
 
-    private void executeRender(TemplateAction action, StageTemplate template, CaseRuntimeContext context, CaseExecutionLog log,
+    private void executeRender(TemplateAction action, ActionSource template, CaseRuntimeContext context, CaseExecutionLog log,
                                Map<String, Object> output, List<String> targets) throws Exception {
         RenderPlanCache.Plan plan = renderPlans.get(template, action.payload(), templateEngine);
         List<RenderPlanCache.Source> matches = plan.sources();
@@ -372,7 +427,7 @@ public class StageTemplateRunner {
     }
 
     @SuppressWarnings("unchecked")
-    private ResultStatus executeSet(String stageName, TemplateAction action, StageTemplate template,
+    private ResultStatus executeSet(String stageName, TemplateAction action, ActionSource template,
                                     CaseRuntimeContext context, CaseExecutionLog log,
                                     Map<String, Object> output) throws Exception {
         context.requireCaseVariablePresent(action.name());
@@ -609,7 +664,7 @@ public class StageTemplateRunner {
         return type == null ? null : String.valueOf(type);
     }
 
-    private ResultStatus executeTool(String stageName, StageTemplate template, TemplateAction action, CaseRuntimeContext context, CaseExecutionLog log, Map<String, Object> output,
+    private ResultStatus executeTool(String stageName, ActionSource template, TemplateAction action, CaseRuntimeContext context, CaseExecutionLog log, Map<String, Object> output,
                              List<String> targets, Map<String, Object> node, CompiledExecutionPlan.ActionPlan plan) throws Exception {
         Map<String, Object> retry = action.retry();
         int maxAttempts = integer(retry.get("maxAttempts"), 1);
@@ -780,7 +835,7 @@ public class StageTemplateRunner {
         return "SSH_TIMEOUT".equals(category) || "SSH_POOL_TIMEOUT".equals(category);
     }
 
-    private void runEvidenceCollectors(StageTemplate template, TemplateAction action, int attempt, CaseRuntimeContext context,
+    private void runEvidenceCollectors(ActionSource template, TemplateAction action, int attempt, CaseRuntimeContext context,
                                        CaseExecutionLog log, Map<String, Object> output,
                                        Map<String, Object> invocation) throws Exception {
         if (action.evidence().isEmpty()) return;
@@ -863,7 +918,7 @@ public class StageTemplateRunner {
         }
     }
 
-    private att.validation.DiagnosticException collectorDiagnostic(StageTemplate template, TemplateAction action,
+    private att.validation.DiagnosticException collectorDiagnostic(ActionSource template, TemplateAction action,
                                                                     EvidenceCollector collector, Map<String, Object> record,
                                                                     Throwable failure) {
         String field = "actions." + action.id() + ".evidence." + collector.id() + ".call";
@@ -1150,7 +1205,7 @@ public class StageTemplateRunner {
         catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw interrupted; }
     }
 
-    private Map<String, Object> outcome(List<String> targets) {
+    private Map<String, Object> outcome() {
         Map<String, Object> output = new LinkedHashMap<String, Object>();
         output.put("status", "PASS");
         output.put("success", true);
@@ -1287,7 +1342,7 @@ public class StageTemplateRunner {
         String message = safeMessage(error);
         node.put("evidenceError", existing == null ? message : String.valueOf(existing) + "; " + message);
     }
-    private att.validation.DiagnosticException phaseDiagnostic(Exception error, StageTemplate template,
+    private att.validation.DiagnosticException phaseDiagnostic(Exception error, ActionSource template,
                                                                TemplateAction action, String field) {
         att.validation.DiagnosticException typed = att.validation.DiagnosticException.find(error);
         if (typed == null) {
@@ -1299,13 +1354,13 @@ public class StageTemplateRunner {
         return phaseDiagnostic(typed, template, action, field);
     }
     private att.validation.DiagnosticException phaseDiagnostic(att.validation.DiagnosticException typed,
-                                                               StageTemplate template, TemplateAction action,
+                                                               ActionSource template, TemplateAction action,
                                                                String field) {
         if (typed.file() != null || template.sourceFile() == null) return typed;
         return att.config.YamlSupport.locate(typed, template.sourceFile(), field)
                 .withLocation(null, null, null, null, null, template.name(), action.id());
     }
-    private att.validation.DiagnosticException detailed(Exception error, StageTemplate template, TemplateAction action, String executionField) {
+    private att.validation.DiagnosticException detailed(Exception error, ActionSource template, TemplateAction action, String executionField) {
         att.validation.DiagnosticException typed = att.validation.DiagnosticException.find(error);
         if (typed == null && error instanceof att.exec.ToolExecutionException) {
             att.exec.ToolExecutionException tool = (att.exec.ToolExecutionException) error;

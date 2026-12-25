@@ -137,6 +137,49 @@ class VNextCommandTest {
         assertEquals("",missingPackage.stderr);
     }
 
+    @Test void selectedFlowValidationAndRunAgreeOnStageOnlyReferences() throws Exception {
+        Path home = packageRoot.resolve("home");
+        TestSchemas.install(home);
+        Path config = home.resolve("config/config.yaml");
+        Files.createDirectories(config.getParent());
+        Files.write(config, "schemaVersion: att-config/v2.13\nenvironment: SIT\nenvironments:\n  SIT: {}\n"
+                .getBytes(StandardCharsets.UTF_8));
+        Path project = Files.createDirectories(home.resolve("packages/demo"));
+        Files.write(project.resolve("package.yaml"), "schemaVersion: att-package/v1\n".getBytes(StandardCharsets.UTF_8));
+        Path flows = Files.createDirectories(project.resolve("templates/flows"));
+        String previous = System.getProperty("att.home");
+        try {
+            System.setProperty("att.home", home.toString());
+            for (String name : new String[]{"valid", "obsolete"}) {
+                String id = "demo." + name + ".v1";
+                String path = "valid".equals(name) ? "META.TARGET.id" : "META.TEMPLATE.id?";
+                Path directory = Files.createDirectories(flows.resolve(name));
+                Files.write(directory.resolve("flow.yaml"), ("schemaVersion: att-flow/v3.6\nid: " + id
+                        + "\nname: Demo\ndescription: selected\nactions:\n"
+                        + "  show: {type: log, message: '${" + path + "}'}\n").getBytes(StandardCharsets.UTF_8));
+                Files.write(directory.resolve("debug.yaml"), "schemaVersion: att-debug/v1.2\ninputs: {}\n"
+                        .getBytes(StandardCharsets.UTF_8));
+                String resourceId = "flow." + java.util.Base64.getUrlEncoder().withoutPadding()
+                        .encodeToString(("flow\n" + id).getBytes(StandardCharsets.UTF_8));
+                Captured validation = capture(() -> VNextCommand.run(new String[]{
+                        "--local", "-p", "demo", "validate", "flow", resourceId, "--format", "json"}));
+                Captured run = capture(() -> VNextCommand.run(new String[]{
+                        "--local", "-p", "demo", "run", "flow", id, "--output-dir", home.resolve("out").toString(),
+                        "--format", "json"}));
+                int expected = "valid".equals(name) ? 0 : 2;
+                assertEquals(expected, validation.exitCode, validation.stdout);
+                assertEquals(expected, run.exitCode, run.stdout);
+                if (expected == 2) {
+                    assertTrue(validation.stdout.contains("META.TEMPLATE"), validation.stdout);
+                    assertTrue(run.stdout.contains("META.TEMPLATE"), run.stdout);
+                }
+            }
+        } finally {
+            if (previous == null) System.clearProperty("att.home");
+            else System.setProperty("att.home", previous);
+        }
+    }
+
     @Test void missingSelectedFlowAndLoadScenarioProduceValidationReports() throws Exception {
         Path runtimeRoot=packageRoot.resolve("runtime");
         Path config=runtimeRoot.resolve("config/config.yaml");

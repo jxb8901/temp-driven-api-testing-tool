@@ -55,12 +55,10 @@ public final class LoadTargetValidator {
             } catch (att.validation.DiagnosticException error) {
                 throw error.withDetail("workloadId: " + workload.id());
             }
-            new PackageValidator(projectRoot, config).validateDebugTarget(target.template(), testCase, stage, target.flows(),
+            new PackageValidator(projectRoot, config).validateDebugTarget(target.source(), testCase, stage, target.flows(),
                     scenario.source(), "load", scenario.inputs(), scenario.vars(), scenario.testdataDescriptors());
             att.template.FileExpressionResolver files = new att.template.FileExpressionResolver(projectRoot);
-            target.withFileSnapshot("flow".equals(target.type())
-                    ? files.snapshotForLoadFlow(target.template(), target.flows(), target.id())
-                    : files.snapshotFor(target.template(), target.flows()));
+            target.withFileSnapshot(files.snapshotFor(target.source(), target.flows()));
         } catch (Exception e) {
             att.validation.DiagnosticException typed = att.validation.DiagnosticException.find(e);
             if (typed != null) throw typed;
@@ -70,7 +68,7 @@ public final class LoadTargetValidator {
                     "Invalid load target dependencies", cause == null || cause.trim().isEmpty()
                             ? dependency : dependency + ": " + cause,
                     scenario.source() == null ? "<inline Load scenario>" : scenario.source().toString(),
-                    "target", null, null, null, target.template().name(), null,
+                    "target", null, null, null, target.source().name(), null,
                     "Inspect the referenced Template/Flow/Tool and its nested dependencies; fix the reported LOAD validation error before retrying.", e);
         }
     }

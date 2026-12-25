@@ -148,7 +148,7 @@ class FileExpressionResolverTest {
         assertEquals(1, snapshot.size());
     }
 
-    @Test void directFlowLoadSnapshotTraversesTheActualFlowBehindItsSyntheticWrapper() throws Exception {
+    @Test void directFlowLoadSnapshotUsesTheFlowDescriptor() throws Exception {
         att.TestSchemas.install(project);
         Path flowDirectory = project.resolve("templates/flows/mqtest");
         Files.createDirectories(flowDirectory);
@@ -158,13 +158,8 @@ class FileExpressionResolverTest {
                 + "  request: {type: assign, name: request, expression: '&{./AFT19222.xml}'}\n")
                 .getBytes(StandardCharsets.UTF_8));
         att.flow.FlowRegistry flows = new att.flow.FlowRegistry(project, project.resolve("templates"), false);
-        Map<String, Object> wrapperAction = values("type", "flow", "use", "mqtest.v1");
-        StageTemplate wrapper = new StageTemplate("MQ Test", flowDirectory,
-                Collections.singletonList(new TemplateAction("loadFlow", wrapperAction, Version.TEMPLATE_SCHEMA)),
-                Version.TEMPLATE_SCHEMA, flowDirectory.resolve("flow.yaml"));
-
         FileExpressionResolver.FileExpressionSnapshot snapshot = new FileExpressionResolver(project)
-                .snapshotForLoadFlow(wrapper, flows, "mqtest.v1");
+                .snapshotFor(flows.get("mqtest.v1"), flows);
         assertEquals(1, snapshot.size());
         Files.write(source, "after-load".getBytes(StandardCharsets.UTF_8));
         FileExpressionResolver frozen = new FileExpressionResolver(project, snapshot);

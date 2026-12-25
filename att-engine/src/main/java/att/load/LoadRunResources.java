@@ -387,7 +387,7 @@ public final class LoadRunResources implements AutoCloseable {
     /** Resolves Render sources before the workload start gate, shared by all targets in this Load run. */
     public void prepareRenderPlans(LoadTarget target) throws Exception {
         ensureOpen();
-        renderPlans.freeze(target.template(), target.flows() == null ? null : target.flows().freezeFor(target.template()));
+        renderPlans.freeze(target.source(), target.flows() == null ? null : target.flows().freezeFor(target.source()));
     }
     public String nextDefaultExecutionId(String runId) {
         return nextExecutionId(runId);

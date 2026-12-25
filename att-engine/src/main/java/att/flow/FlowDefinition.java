@@ -9,7 +9,7 @@ import java.util.Collections;
 import java.util.List;
 
 /** Immutable versioned reusable Flow Action group. */
-public final class FlowDefinition {
+public final class FlowDefinition implements att.template.ActionSource {
     private final String id;
     private final String name;
     private final String description;
@@ -31,6 +31,7 @@ public final class FlowDefinition {
         return Version.HISTORICAL_FLOW_SCHEMA_V3_4.equals(schemaVersion)
                 ? Version.HISTORICAL_TEMPLATE_SCHEMA_V3_4 : Version.TEMPLATE_SCHEMA;
     }
+    public Path sourceFile() { return directory.resolve("flow.yaml"); }
     public Path directory() { return directory; }
     public List<TemplateAction> actions() { return actions; }
 }

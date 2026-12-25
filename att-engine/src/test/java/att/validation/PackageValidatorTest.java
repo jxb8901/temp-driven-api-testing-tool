@@ -92,7 +92,7 @@ class PackageValidatorTest {
     @Test void retryConditionUsesCompletedAttemptScopeAndRejectsForbiddenCalls() throws Exception {
         FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 1000, tempDir,
                 Collections.<String, ToolConfig>emptyMap(), null, null);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
         String[] valid = {"#{false}", "#{${output.status} == 'TIMEOUT'}",
                 "#{${output.evidence.mq.invocations[0].reasonCode?} != 2033}", "#{length(${output.result}) > 0}"};
@@ -118,7 +118,7 @@ class PackageValidatorTest {
     @Test void projectFileContextReferencesFollowActionOrderingAndScopeRules() throws Exception {
         FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 1000, tempDir,
                 Collections.<String, ToolConfig>emptyMap(), null, null);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
         String[] sources = {"${EXEC.ACTIONS.later.output.result}", "#{str.concat(a=${EXEC.ACTIONS.missing.output.result})}",
                 "${output.result}", "${CASE.STAGES.invoke.result}"};
@@ -323,7 +323,7 @@ class PackageValidatorTest {
     @Test void projectFileCallsFollowNormalToolAndHelperValidation() throws Exception {
         FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 1000, tempDir,
                 Collections.<String, ToolConfig>emptyMap(), null, null);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
         String[] sources = {"#{unknown.tool()}", "#{db.unknown.query(sql='select 1', params=[])}",
                 "#{ssh.unknown.execute(command='health')}"};
@@ -354,7 +354,7 @@ class PackageValidatorTest {
                 Collections.<String,att.config.HttpHelperConfig>emptyMap(), null, null, null, "", "", null, null,
                 1, "ignore", "", false, ProcessOutputConfig.defaults());
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
 
         TemplateAction escaping = new TemplateAction("upload", map("type", "tool",
@@ -381,7 +381,7 @@ class PackageValidatorTest {
                 Collections.singletonMap("paymentApi", helper), null, null, null, "", "", null, null, 1,
                 "ignore", "", false, ProcessOutputConfig.defaults());
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
         TemplateAction valid = new TemplateAction("fetch", map("type", "tool",
                 "call", "#{http.paymentApi.get(path='/v1/orders', query={status:'OPEN'})}"), "att-template/v3.4");
@@ -409,7 +409,7 @@ class PackageValidatorTest {
                 Collections.<String,ToolConfig>emptyMap(), Collections.singletonMap("orders", helper), null, null,
                 null,"","",null,null,1,"ignore","",false,ProcessOutputConfig.defaults());
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
 
         TemplateAction query = new TemplateAction("query", map("type","db","db","orders",
@@ -447,7 +447,7 @@ class PackageValidatorTest {
                 Collections.<String,ToolConfig>emptyMap(), Collections.singletonMap("orders", helper), null, null,
                 null,"","",null,null,1,"ignore","",false,ProcessOutputConfig.defaults());
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
 
         TemplateAction fileSql = new TemplateAction("file", map("type", "assign", "name", "value",
@@ -514,7 +514,7 @@ class PackageValidatorTest {
                 tools, Collections.singletonMap("orders", helper), null,null,null,"","",null,null,1,
                 "ignore","",false,ProcessOutputConfig.defaults());
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
 
         TemplateAction readExpression = new TemplateAction("read", map("type","assign","name","orders",
@@ -553,7 +553,7 @@ class PackageValidatorTest {
         PackageValidator selectedValidator = new PackageValidator(tempDir, selectedConfig);
         TemplateAction invalidReference = new TemplateAction("bad", map("type","tool",
                 "call","#{orders.invalid()}"), "att-template/v3.4");
-        java.lang.reflect.Method referenced = PackageValidator.class.getDeclaredMethod("validateReferencedTools", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method referenced = PackageValidator.class.getDeclaredMethod("validateReferencedTools", ActionSource.class, FrameworkConfig.class);
         referenced.setAccessible(true);
         assertThrows(java.lang.reflect.InvocationTargetException.class, () -> referenced.invoke(selectedValidator,
                 new StageTemplate("Facade", tempDir, Collections.singletonList(invalidReference), "att-template/v3.4"), selectedConfig));
@@ -610,7 +610,7 @@ class PackageValidatorTest {
         TemplateAction log = new TemplateAction("show", map("type", "log", "message", "customer=${customerId}"));
         StageTemplate template = new StageTemplate("T", tempDir, Collections.singletonList(log));
         java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod(
-                "addContextMigrationWarnings", List.class, StageTemplate.class);
+                "addContextMigrationWarnings", List.class, ActionSource.class);
         method.setAccessible(true);
         List<Diagnostic> diagnostics = new ArrayList<Diagnostic>();
         method.invoke(validator, diagnostics, template);
@@ -638,7 +638,7 @@ class PackageValidatorTest {
         StageTemplate template = new StageTemplate("T", tempDir,
                 Collections.singletonList(new TemplateAction("show", map("type", "log", "message", "${resultCode}"))));
         java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod(
-                "addCaseContextMigrationWarnings", List.class, StageTemplate.class, att.core.TestCase.class,
+                "addCaseContextMigrationWarnings", List.class, ActionSource.class, att.core.TestCase.class,
                 att.core.StageCaseData.class, FrameworkConfig.class, Path.class, Set.class);
         method.setAccessible(true);
         List<Diagnostic> diagnostics = new ArrayList<Diagnostic>();
@@ -655,7 +655,7 @@ class PackageValidatorTest {
         FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 10, tempDir,
                 Collections.<String,ToolConfig>emptyMap(), null, null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         method.setAccessible(true);
 
         TemplateAction optional = new TemplateAction("check", map("type", "assert",
@@ -776,7 +776,7 @@ class PackageValidatorTest {
         FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 10, tempDir,
                 Collections.<String,ToolConfig>emptyMap(), null, null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         method.setAccessible(true);
         Files.write(tempDir.resolve("p.txt"), new byte[]{1});
         Map<String,Object> invalidRender = map("type", "render", "payload", "p.txt",
@@ -816,7 +816,7 @@ class PackageValidatorTest {
         FrameworkConfig config = new FrameworkConfig(tempDir, tempDir, tempDir, "SIT", 10, tempDir,
                 Collections.<String,ToolConfig>emptyMap(), null, null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method method = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         method.setAccessible(true);
         Files.createDirectories(tempDir.resolve("data"));
         Files.write(tempDir.resolve("data/valid.json"), "{\"ok\":true}".getBytes("UTF-8"));
@@ -862,7 +862,7 @@ class PackageValidatorTest {
         render.put("type", "render"); render.put("payload", "request.txt");
         StageTemplate template = new StageTemplate("PAYMENT", tempDir,
                 Collections.singletonList(new TemplateAction("request", render, "att-template/v3.4")), "att-template/v3.4");
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
         java.lang.reflect.InvocationTargetException unknown = assertThrows(java.lang.reflect.InvocationTargetException.class,
                 () -> contract.invoke(validator, template, config));
@@ -875,7 +875,7 @@ class PackageValidatorTest {
         assertEquals("request", toolError.action());
 
         Files.write(payload, "case=${CASE.csaeId}".getBytes("UTF-8"));
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class);
         values.setAccessible(true);
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "PAYMENT", Collections.<String,Object>singletonMap("name", "PAYMENT"));
@@ -893,7 +893,7 @@ class PackageValidatorTest {
         FrameworkConfig config = new FrameworkConfig(tempDir,tempDir,tempDir,"SIT",1000,tempDir,
                 Collections.<String,ToolConfig>emptyMap(),null,null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class);
         values.setAccessible(true);
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "PAYMENT", Collections.<String,Object>singletonMap("name", "PAYMENT"));
@@ -921,9 +921,9 @@ class PackageValidatorTest {
         FrameworkConfig config = new FrameworkConfig(tempDir,tempDir,tempDir,"SIT",1000,tempDir,
                 Collections.<String,ToolConfig>emptyMap(),null,null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class);
         values.setAccessible(true);
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "PAYMENT", Collections.<String,Object>emptyMap());
@@ -961,7 +961,7 @@ class PackageValidatorTest {
         FrameworkConfig config = new FrameworkConfig(tempDir,tempDir,tempDir,"SIT",1000,tempDir,
                 Collections.<String,ToolConfig>emptyMap(),null,null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
         for (String reference : Arrays.asList("${EXEC.INPT.customerId}", "${EXEC.STAGES.PAYMENT.foo}", "${META.TARGETT.id}")) {
             StageTemplate template = new StageTemplate("UNREFERENCED", tempDir,
@@ -978,9 +978,9 @@ class PackageValidatorTest {
         FrameworkConfig config = new FrameworkConfig(tempDir,tempDir,tempDir,"SIT",1000,tempDir,
                 Collections.<String,ToolConfig>emptyMap(),null,null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class);
         values.setAccessible(true);
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "TOOL", Collections.<String,Object>emptyMap());
@@ -1021,7 +1021,7 @@ class PackageValidatorTest {
         FrameworkConfig config = new FrameworkConfig(tempDir,tempDir,tempDir,"SIT",1000,tempDir,
                 Collections.<String,ToolConfig>emptyMap(),null,null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class);
         values.setAccessible(true);
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "PAYMENT", Collections.<String,Object>singletonMap("name", "PAYMENT"));
@@ -1057,7 +1057,7 @@ class PackageValidatorTest {
         Map<String,ToolConfig> tools = new LinkedHashMap<String,ToolConfig>(); tools.put("fpp.invokeApi", invoke);
         FrameworkConfig config = new FrameworkConfig(tempDir,tempDir,tempDir,"SIT",1000,tempDir,tools,null,null);
         PackageValidator validator = new PackageValidator(tempDir, config);
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
 
         Map<String,Object> rendered = new LinkedHashMap<String,Object>();
@@ -1102,7 +1102,7 @@ class PackageValidatorTest {
         att.core.TestCase testCase = new att.core.TestCase(3, "payment2", "CT", "CT001", Collections.<String>emptyList(),
                 Collections.<String,Object>emptyMap(), Collections.singletonMap("invoke", stage), null);
         Path workbook = tempDir.resolve("testcase/payment2.xlsx");
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class, Path.class);
         values.setAccessible(true);
 
@@ -1138,7 +1138,7 @@ class PackageValidatorTest {
         logMap.put("type","log"); logMap.put("message","id=${CASE.VARS.txnSeq}");
         StageTemplate consumer = new StageTemplate("INVOKE",tempDir,
                 Collections.singletonList(new TemplateAction("useTxnSeq",logMap)));
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class, Path.class, Set.class);
         values.setAccessible(true);
         Set<String> assigned = new LinkedHashSet<String>();
@@ -1185,7 +1185,7 @@ class PackageValidatorTest {
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "COPY", Collections.<String,Object>emptyMap());
         att.core.TestCase testCase = new att.core.TestCase(2, "payment", "sheet", "TC001", Collections.<String>emptyList(),
                 Collections.<String,Object>emptyMap(), Collections.singletonMap("invoke", stage), null);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class, Path.class, Set.class);
         values.setAccessible(true);
         Set<String> assigned = new LinkedHashSet<String>();
@@ -1217,7 +1217,7 @@ class PackageValidatorTest {
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "ROOTLESS", Collections.<String,Object>emptyMap());
         att.core.TestCase testCase = new att.core.TestCase(2, "payment", "sheet", "TC001", Collections.<String>emptyList(),
                 Collections.<String,Object>emptyMap(), Collections.singletonMap("invoke", stage), null);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class, Path.class, Set.class);
         values.setAccessible(true);
         assertDoesNotThrow(() -> { try {
@@ -1233,7 +1233,7 @@ class PackageValidatorTest {
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "TIMING", Collections.<String,Object>emptyMap());
         att.core.TestCase testCase = new att.core.TestCase(2, "payment", "sheet", "TC001", Collections.<String>emptyList(),
                 Collections.<String,Object>emptyMap(), Collections.singletonMap("invoke", stage), null);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class, Path.class, Set.class);
         values.setAccessible(true);
 
@@ -1282,7 +1282,7 @@ class PackageValidatorTest {
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "Reference", Collections.<String, Object>emptyMap());
         att.core.TestCase testCase = new att.core.TestCase(2, "suite", "sheet", "TC1", Collections.<String>emptyList(),
                 Collections.<String, Object>emptyMap(), Collections.singletonMap("invoke", stage), null);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class, Path.class, Set.class);
         values.setAccessible(true);
         java.lang.reflect.InvocationTargetException error = assertThrows(java.lang.reflect.InvocationTargetException.class,
@@ -1300,7 +1300,7 @@ class PackageValidatorTest {
         att.core.StageCaseData stage = new att.core.StageCaseData("verify", "VERIFY", Collections.<String,Object>emptyMap());
         att.core.TestCase testCase = new att.core.TestCase(2,"payment","sheet","TC001",Collections.<String>emptyList(),
                 data,Collections.singletonMap("verify", stage),null);
-        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", StageTemplate.class,
+        java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues", ActionSource.class,
                 att.core.TestCase.class, att.core.StageCaseData.class, FrameworkConfig.class, Path.class, Set.class);
         values.setAccessible(true);
 
@@ -1342,7 +1342,7 @@ class PackageValidatorTest {
         java.lang.reflect.Field registryField = PackageValidator.class.getDeclaredField("flows");
         registryField.setAccessible(true);
         registryField.set(validator, new att.flow.FlowRegistry(tempDir, tempDir));
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate",StageTemplate.class,FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate",ActionSource.class,FrameworkConfig.class);
         contract.setAccessible(true);
 
         StageTemplate templateVsFlow = new StageTemplate("T", tempDir, Collections.singletonList(
@@ -1380,7 +1380,7 @@ class PackageValidatorTest {
         java.lang.reflect.Field registryField = PackageValidator.class.getDeclaredField("flows");
         registryField.setAccessible(true);
         registryField.set(validator, new att.flow.FlowRegistry(tempDir, tempDir));
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate",StageTemplate.class,FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate",ActionSource.class,FrameworkConfig.class);
         contract.setAccessible(true);
         StageTemplate template = new StageTemplate("T", tempDir, Arrays.asList(
                 new TemplateAction("outerAssign", map("type", "assign", "name", "sharedVariable", "expression", "template"), "att-template/v3.4"),
@@ -1396,7 +1396,7 @@ class PackageValidatorTest {
                 Collections.<String,ToolConfig>emptyMap(), null, null);
         PackageValidator validator = new PackageValidator(tempDir, config);
         java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues",
-                StageTemplate.class, att.core.TestCase.class, att.core.StageCaseData.class,
+                ActionSource.class, att.core.TestCase.class, att.core.StageCaseData.class,
                 FrameworkConfig.class, Path.class, Set.class);
         values.setAccessible(true);
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "T", Collections.<String,Object>emptyMap());
@@ -1439,7 +1439,7 @@ class PackageValidatorTest {
                 new TemplateAction("update", flowCall, att.Version.TEMPLATE_SCHEMA),
                 new TemplateAction("assignAfterFlow", map("type", "assign", "name", "counter", "expression", "2"), att.Version.TEMPLATE_SCHEMA)), att.Version.TEMPLATE_SCHEMA);
         java.lang.reflect.Method bootstrapValues = PackageValidator.class.getDeclaredMethod("validateTemplateValues",
-                StageTemplate.class, att.core.TestCase.class, att.core.StageCaseData.class,
+                ActionSource.class, att.core.TestCase.class, att.core.StageCaseData.class,
                 FrameworkConfig.class, Path.class, Set.class, String.class, Map.class, Map.class);
         bootstrapValues.setAccessible(true);
         assertDoesNotThrow(() -> {
@@ -1455,7 +1455,7 @@ class PackageValidatorTest {
                 Collections.<String,ToolConfig>emptyMap(), null, null);
         PackageValidator validator = new PackageValidator(tempDir, config);
         java.lang.reflect.Method values = PackageValidator.class.getDeclaredMethod("validateTemplateValues",
-                StageTemplate.class, att.core.TestCase.class, att.core.StageCaseData.class,
+                ActionSource.class, att.core.TestCase.class, att.core.StageCaseData.class,
                 FrameworkConfig.class, Path.class, Set.class, String.class, Map.class, Map.class);
         values.setAccessible(true);
         att.core.StageCaseData stage = new att.core.StageCaseData("invoke", "T", Collections.<String,Object>emptyMap());
@@ -1479,7 +1479,7 @@ class PackageValidatorTest {
                 Collections.<String,ToolConfig>emptyMap(), null, null);
         PackageValidator validator = new PackageValidator(tempDir, config);
         java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod(
-                "validateTemplate", StageTemplate.class, FrameworkConfig.class);
+                "validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
         Map<String,Object> assignment = map("type", "assign", "name", "counter", "expression", "#{0}");
         Map<String,Object> retry = map("maxAttempts", 2, "intervalMs", 0,
@@ -1521,7 +1521,7 @@ class PackageValidatorTest {
         assign.put("type","assign"); assign.put("name","txnSeq"); assign.put("expression","#{missing.getSeq()}");
         StageTemplate template = new StageTemplate("ASSIGN",tempDir,
                 Collections.singletonList(new TemplateAction("build",assign)));
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate",StageTemplate.class,FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate",ActionSource.class,FrameworkConfig.class);
         contract.setAccessible(true);
         java.lang.reflect.InvocationTargetException thrown = assertThrows(java.lang.reflect.InvocationTargetException.class,
                 () -> contract.invoke(validator,template,config));
@@ -1541,7 +1541,7 @@ class PackageValidatorTest {
         render.put("type", "render"); render.put("payload", "date.txt");
         StageTemplate template = new StageTemplate("DATES", tempDir,
                 Collections.singletonList(new TemplateAction("date", render, "att-template/v3.4")), "att-template/v3.4");
-        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", StageTemplate.class, FrameworkConfig.class);
+        java.lang.reflect.Method contract = PackageValidator.class.getDeclaredMethod("validateTemplate", ActionSource.class, FrameworkConfig.class);
         contract.setAccessible(true);
 
         java.lang.reflect.InvocationTargetException thrown = assertThrows(java.lang.reflect.InvocationTargetException.class,

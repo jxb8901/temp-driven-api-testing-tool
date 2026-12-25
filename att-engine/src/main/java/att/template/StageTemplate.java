@@ -12,7 +12,7 @@ import java.util.List;
 /**
  * Loaded V2 template directory.
  */
-public class StageTemplate {
+public class StageTemplate implements ActionSource {
     private final String name;
     private final String schemaVersion;
     private final Path directory;
@@ -33,6 +33,7 @@ public class StageTemplate {
     }
 
     public String name() { return name; }
+    public String templateSchemaVersion() { return schemaVersion; }
     public String schemaVersion() { return schemaVersion; }
     public Path directory() { return directory; }
     public Path sourceFile() { return sourceFile; }

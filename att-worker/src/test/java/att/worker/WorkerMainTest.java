@@ -446,10 +446,46 @@ class WorkerMainTest {
         assertTrue(debugLog(root.resolve("output-"+name+"-cli"),name+"-cli").contains(expectedLog));
     }
 
+    @Test void selectedWorkerValidationRejectsNestedStageReferencesOnlyForDirectFlows() throws Exception {
+        Path root = temp.resolve("selected-package");
+        Files.createDirectories(root.resolve("config"));
+        copyTree(Paths.get("schemas"), root.resolve("schemas"));
+        Files.write(root.resolve("config/config.yaml"), ("schemaVersion: att-config/v2.13\nenvironment: SIT\n"
+                + "environments:\n  SIT: {}\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("package.yaml"), "schemaVersion: att-package/v1\n".getBytes(StandardCharsets.UTF_8));
+        Path flows = root.resolve("templates/flows");
+        Path parent = Files.createDirectories(flows.resolve("parent"));
+        Path child = Files.createDirectories(flows.resolve("child"));
+        Files.write(parent.resolve("flow.yaml"), ("schemaVersion: att-flow/v3.6\nid: demo.parent.v1\n"
+                + "name: Parent\ndescription: selected\nactions:\n  nested: {type: flow, use: demo.child.v1}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        String encoded = "flow." + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("flow\ndemo.parent.v1".getBytes(StandardCharsets.UTF_8));
+        for (String field : new String[]{"META.TARGET.id", "META.TEMPLATE.id?"}) {
+            Files.write(child.resolve("flow.yaml"), ("schemaVersion: att-flow/v3.6\nid: demo.child.v1\n"
+                    + "name: Child\ndescription: selected\nactions:\n  show: {type: log, message: '${" + field + "}'}\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            String request = mapper.writeValueAsString(fields("protocolVersion", "att-worker/v1",
+                    "jobId", "validate-flow", "command", "inspect", "packageRoot", root.toString(),
+                    "config", root.resolve("config/config.yaml").toString(), "environment", "SIT",
+                    "registeredPackageId", "demo", "inspectionAction", "cli-validation",
+                    "validationScope", "flow", "inspectionType", "flow", "inspectionResourceId", encoded));
+            JsonNode report = runWorkerRequest(request).path("summary").path("inspection");
+            boolean valid = field.equals("META.TARGET.id");
+            assertEquals(valid ? "PASS" : "INVALID", report.path("overallStatus").asText(), report.toString());
+            assertEquals(valid ? 0 : 2, report.path("exitCode").asInt(-1));
+            if (!valid) assertTrue(report.toString().contains("META.TEMPLATE"), report.toString());
+        }
+    }
+
     private JsonNode runWorkerDebug(Path root,Path output,String id,String type,String targetId,List<String> overrides) throws Exception {
         String request=mapper.writeValueAsString(fields("protocolVersion","att-worker/v1","jobId",id,"command","debug",
                 "packageRoot",root.toString(),"outputDirectory",output.toString(),"runId",id,
                 "target",fields("type",type,"id",targetId),"overrides",overrides));
+        return runWorkerRequest(request);
+    }
+
+    private JsonNode runWorkerRequest(String request) throws Exception {
         Process process=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
                 System.getProperty("java.class.path"),WorkerMain.class.getName()).start();
         process.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8)); process.getOutputStream().close();

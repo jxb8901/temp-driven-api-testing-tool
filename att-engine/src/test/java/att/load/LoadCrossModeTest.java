@@ -256,6 +256,68 @@ class LoadCrossModeTest {
         assertPortableResult(load.context(), load.validations());
     }
 
+    @Test void directFlowMatchesTemplateActionsAndRestoresNestedContext() throws Exception {
+        Path project = fixture();
+        FrameworkConfig config = config();
+        String actions = "  copy: {type: assign, name: amount, expression: '${EXEC.INPUT.value}'}\n"
+                + "  invoke: {type: tool, call: '#{echo(value=${EXEC.VARS.amount})}'}\n"
+                + "  nested: {type: flow, use: shared.echo.v1}\n"
+                + "  check: {type: assert, assert: '${EXEC.ACTIONS.copy.output.result} == 17'}\n"
+                + "  after: {type: log, message: '${META.TARGET.id}|${EXEC.VARS.amount}'}\n";
+        write(project, "templates/SHARED/template.yaml", "schemaVersion: att-template/v3.4\n"
+                + "name: SHARED\ndescription: parity\nactions:\n" + actions);
+        write(project, "templates/flows/shared/root/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: shared.root.v1\nname: Root\ndescription: parity\nactions:\n" + actions
+                + "  identity: {type: log, message: '${META.FLOW.id}|${META.FLOW.depth}'}\n");
+        Map<?, ?> baseline = null;
+        for (String type : new String[]{"template", "flow"}) {
+            String id = "flow".equals(type) ? "shared.root.v1" : "SHARED";
+            Path file = write(project, type + ".yaml", "schemaVersion: att-load/v1.0\n"
+                    + "target: {type: " + type + ", id: " + id + "}\ninputs: {value: 17}\n"
+                    + "load: {users: 1, duration: 1s}\n");
+            LoadScenario scenario = new LoadScenarioLoader(project).load(file);
+            LoadTarget target = new LoadTargetResolver(project, config).resolve(scenario);
+            new LoadTargetValidator(project, config).validate(scenario, target);
+            try (LoadRunResources resources = new LoadRunResources(project, config)) {
+                IterationResult result = new IterationExecutor(project, config, target, resources).execute(
+                        IterationRequest.closed(type, type + "-1", 1, "STEADY", Instant.now(), "VU-1", scenario.inputs()));
+                CaseRuntimeContext context = result.context();
+                assertEquals(ResultStatus.PASS, result.status(), context.caseTree().toString());
+                assertEquals(17, ((Number) context.require("EXEC.VARS.amount")).intValue());
+                assertNull(context.resolve("META.FLOW"));
+                if ("template".equals(type)) {
+                    baseline = (Map<?, ?>) CaseRuntimeContext.getPath(context.caseTree(), "STAGES.LOAD.TEMPLATE.ACTIONS");
+                    continue;
+                }
+                assertTrue(target.source() instanceof att.flow.FlowDefinition);
+                assertNull(context.resolve("META.TEMPLATE"));
+                assertNull(context.resolve("EXEC.ACTIONS.copy.output.result"));
+                assertFalse(context.caseTree().containsKey("STAGES"));
+                assertNull(context.resolve("EXEC.ACTIONS.loadFlow.flow"));
+                assertNull(context.resolve("ACTIONS.loadFlow.flow"));
+                assertEquals("loadFlow", context.require("EXEC.ACTIONS.loadFlow.id"));
+                assertEquals("flow", context.require("EXEC.ACTIONS.loadFlow.type"));
+                assertEquals("Root", context.require("EXEC.ACTIONS.loadFlow.description"));
+                assertEquals("PASS", context.require("EXEC.ACTIONS.loadFlow.output.status"));
+                assertEquals(Boolean.TRUE, context.require("EXEC.ACTIONS.loadFlow.output.success"));
+                assertTrue(context.require("EXEC.ACTIONS.loadFlow.output.durationMs") instanceof Number);
+                Map<?, ?> outcome = (Map<?, ?>) context.require("EXEC.ACTIONS.loadFlow.output");
+                assertTrue(outcome.containsKey("exception"));
+                assertNull(outcome.get("exception"));
+                Map<?, ?> actual = (Map<?, ?>) CaseRuntimeContext.getPath(context.caseTree(), "ACTIONS.loadFlow.flow.actions");
+                assertEquals(java.util.Arrays.asList("copy", "invoke", "nested", "check", "after", "identity"),
+                        new java.util.ArrayList<Object>(actual.keySet()));
+                for (String path : new String[]{"copy.output.result", "invoke.output.result",
+                        "nested.flow.actions.flowLog.output.result", "check.output.result"}) {
+                    assertNotNull(CaseRuntimeContext.getPath(baseline, path), path);
+                    assertEquals(CaseRuntimeContext.getPath(baseline, path), CaseRuntimeContext.getPath(actual, path), path);
+                }
+                assertEquals("shared.root.v1|17", CaseRuntimeContext.getPath(actual, "after.output.result"));
+                assertEquals("shared.root.v1|1", CaseRuntimeContext.getPath(actual, "identity.output.result"));
+            }
+        }
+    }
+
     @Test void testdataInputsFeedLoadBootstrapVarsAndExecutionIdFormat() throws Exception {
         Path project = fixture();
         write(project, "templates/BOOTSTRAP/template.yaml", "schemaVersion: att-template/v3.6\n"
@@ -387,6 +449,8 @@ class LoadCrossModeTest {
                 IterationRequest.closed("tool-debug-load", "tool-debug-load-1", 1,
                         "STEADY", Instant.now(), "VU-1", scenario.inputs()));
         assertEquals(ResultStatus.PASS, result.status());
+        assertNull(result.context().resolve("META.TEMPLATE"));
+        assertEquals("echo", result.context().require("META.TARGET.id"));
         assertTrue(String.valueOf(result.context().resolve("EXEC.ACTIONS.loadTool.output.result")).contains("typed-load"));
     }
 

@@ -22,7 +22,8 @@ import att.flow.FlowDefinition;
 import att.flow.FlowRegistry;
 import att.template.StageTemplate;
 import att.template.StageTemplateLoader;
-import att.template.TemplateAction;
+import att.template.ActionSource;
+import att.template.DirectTool;
 import att.template.UnifiedTemplateEngine;
 import att.validation.DiagnosticCodes;
 import att.validation.DiagnosticException;
@@ -230,7 +231,7 @@ public final class DebugEngine {
 
     private void validateTargetInput(String type, String id, DebugInput input) throws Exception {
         ResolvedTarget resolved = resolveTarget(type, id, input);
-        StageCaseData stage = input.stage(resolved.template.name());
+        StageCaseData stage = input.stage(resolved.source.name());
         TestCase testCase = syntheticCase(type, id, input, stage);
         if ("template".equals(type) || "flow".equals(type)) {
             UnifiedTemplateEngine bootstrapEngine = new UnifiedTemplateEngine(null, null, null, null,
@@ -238,7 +239,7 @@ public final class DebugEngine {
             att.core.ExecutionBootstrapVariables.validate(input.vars, bootstrapEngine, input.inputs, input.path,
                     "vars", DiagnosticCodes.DEBUG_INVALID, att.core.ExecutionBootstrapVariables.Scope.DEBUG);
         }
-        new PackageValidator(projectRoot, config, runtimeConfigPath).validateDebugTarget(resolved.template, testCase, stage,
+        new PackageValidator(projectRoot, config, runtimeConfigPath).validateDebugTarget(resolved.source, testCase, stage,
                 resolved.flows, input.path, "debug", input.inputs, input.vars, input.testdataDescriptors);
     }
 
@@ -472,7 +473,7 @@ public final class DebugEngine {
             ResolvedTarget resolved;
             try { resolved = resolveTarget(targetType, targetId, input); }
             finally { if (performanceProfile != null) performanceProfile.end("debugTargetResolveMs", targetResolvePhase); }
-            StageCaseData stage = input.stage(resolved.template.name());
+            StageCaseData stage = input.stage(resolved.source.name());
             TestCase testCase = syntheticCase(targetType, targetId, input, stage);
             if ("tool".equals(targetType))
                 att.testdata.TestdataSyntax.rejectDirectReferences(input.arguments, "Debug Tool arguments");
@@ -490,7 +491,7 @@ public final class DebugEngine {
 
             long validationPhase = performanceProfile == null ? 0L : performanceProfile.begin();
             try {
-                new PackageValidator(projectRoot, config, runtimeConfigPath).validateDebugTarget(resolved.template, testCase, stage,
+                new PackageValidator(projectRoot, config, runtimeConfigPath).validateDebugTarget(resolved.source, testCase, stage,
                         resolved.flows, input.path, "debug", testCase.caseData(), input.vars, input.testdataDescriptors);
             } finally { if (performanceProfile != null) performanceProfile.end("debugValidationMs", validationPhase); }
 
@@ -503,7 +504,8 @@ public final class DebugEngine {
                 context.setUnsafeFailureDetails(options.unsafeFailureDetails());
                 context.setSourceMetadata("debug", options.inlineDebugInput() == null ? input.path : null, testCase.caseId());
                 context.setTargetMetadata(targetType, targetId);
-                context.setTemplateMetadata(resolved.template.name(), resolved.template.directory());
+                if ("template".equals(targetType))
+                    context.setTemplateMetadata(resolved.source.name(), resolved.source.directory());
                 context.put("CASE.environment", config.environment());
                 context.put("CASE.failureDetailMode", options.unsafeFailureDetails() ? "local-unsafe" : "safe-default");
                 att.testdata.TestdataInputResolver testdata = new att.testdata.TestdataInputResolver(
@@ -524,7 +526,7 @@ public final class DebugEngine {
                 debugHeader.put("input", options.inlineDebugInput() == null ? logicalInputName(input.path) : "inline");
                 debugHeader.put("caseId", testCase.caseId());
                 log.append("DEBUG TARGET", debugHeader);
-                context.beginStage(stage, resolved.template.name(), resolved.template.directory());
+                context.beginTarget(stage, resolved.source);
                 stageStarted = true;
             } finally { if (performanceProfile != null) performanceProfile.end("debugContextSetupMs", contextSetupPhase); }
 
@@ -543,14 +545,14 @@ public final class DebugEngine {
             long executionPhase = performanceProfile == null ? 0L : performanceProfile.begin();
             try {
                 actionResults.addAll(new att.template.StageTemplateRunner(engine, resolved.flows, performanceProfile)
-                        .execute(stage.key(), resolved.template, context, log));
+                        .executeTarget(stage.key(), "debugFlow", resolved.source, context, log));
                 actionResults.addAll(db.finishCase(context, log));
             } finally { if (performanceProfile != null) performanceProfile.end("debugExecutionMs", executionPhase); }
             status = ResultAggregator.aggregate(statuses(actionResults));
             exitCode = ResultAggregator.exitCode(status);
             context.put("CASE.status", status.name());
             context.put("CASE.durationMs", Duration.between(started, Instant.now()).toMillis());
-            context.finishStage(status.name(), Duration.between(started, Instant.now()).toMillis());
+            context.finishTarget(status.name(), Duration.between(started, Instant.now()).toMillis());
             stageFinished = true;
         } catch (DiagnosticException e) {
             diagnostic = e.withDetail("Debug input: " + debugInputDetail(options, input, targetType, targetId));
@@ -585,7 +587,7 @@ public final class DebugEngine {
                 if (context != null) {
                     context.put("CASE.durationMs", Duration.between(started, Instant.now()).toMillis());
                     if (stageStarted && !stageFinished) {
-                        try { context.finishStage(status.name(), Duration.between(started, Instant.now()).toMillis()); } catch (Exception ignored) { }
+                        try { context.finishTarget(status.name(), Duration.between(started, Instant.now()).toMillis()); } catch (Exception ignored) { }
                     }
                     try { Files.write(artifacts.resolve("case.yaml"), log.protectSnapshotText(new Yaml().dump(att.security.SecretProtection.value(att.core.PathPresentation.displayStructure(context.caseTree(), projectRoot)))).getBytes(StandardCharsets.UTF_8)); }
                     catch (Exception ignored) { /* result.yaml still records the primary outcome */ }
@@ -621,21 +623,12 @@ public final class DebugEngine {
         if ("flow".equals(type)) {
             FlowDefinition flow = flows.get(id);
             if (flow == null) throw debugError("Unknown Flow '" + id + "'", "Define the Flow below templates/flows and use its canonical .vN id.");
-            Map<String, Object> action = new LinkedHashMap<String, Object>();
-            action.put("type", "flow");
-            action.put("use", id);
-            List<TemplateAction> actions = Collections.singletonList(new TemplateAction("debugFlow", action, Version.TEMPLATE_SCHEMA));
-            return new ResolvedTarget(new StageTemplate(flow.name(), flow.directory(), actions, Version.TEMPLATE_SCHEMA,
-                    flow.directory().resolve("flow.yaml")), flows);
+            return new ResolvedTarget(flow, flows);
         }
         ToolConfig tool = findTool(id);
         if (tool == null) throw debugError("Unknown Tool '" + id + "'", "Use the qualified group.tool key from config/config.yaml or define that Tool.");
-        Map<String, Object> action = new LinkedHashMap<String, Object>();
-        action.put("type", "tool");
-        action.put("call", call(tool.key(), input.arguments));
-        List<TemplateAction> actions = Collections.singletonList(new TemplateAction("debugTool", action, Version.TEMPLATE_SCHEMA));
         Path source = tool.sourceFile() == null ? runtimeConfigPath : tool.sourceFile();
-        return new ResolvedTarget(new StageTemplate(tool.name(), source.getParent(), actions, Version.TEMPLATE_SCHEMA, source), flows);
+        return new ResolvedTarget(new DirectTool(id, source, "debugTool", call(tool.key(), input.arguments)), flows);
     }
 
     private TestCase syntheticCase(String type, String id, DebugInput input, StageCaseData stage) {
@@ -1007,8 +1000,8 @@ public final class DebugEngine {
     }
 
     private static final class ResolvedTarget {
-        private final StageTemplate template; private final FlowRegistry flows;
-        private ResolvedTarget(StageTemplate template, FlowRegistry flows) { this.template = template; this.flows = flows; }
+        private final ActionSource source; private final FlowRegistry flows;
+        private ResolvedTarget(ActionSource source, FlowRegistry flows) { this.source = source; this.flows = flows; }
     }
 
     private static final class DebugInput {

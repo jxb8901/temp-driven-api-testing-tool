@@ -330,11 +330,32 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (expectedRevisionDigest != null && !expectedRevisionDigest.equals(index.revisionDigest))
             throw new StaleResourceCursorException();
         if ("list".equals(action)) return page(index, type, query, offset, limit, sort, direction);
+        Resource resource = selectedResource(index, type, resourceId);
+        if ("source".equals(action)) return source(index, resource);
+        if ("source-file".equals(action)) return sourceFile(index, resource, query, sourceOriginPath);
+        return detail(index, resource);
+    }
+
+    private Resource selectedResource(Index index, String type, String resourceId) {
         if (resourceId == null || resourceId.length() > 512) throw new IllegalArgumentException("resourceId is invalid");
         Resource resource = index.byId.get(resourceId);
         if (resource == null || type != null && !type.equals(resource.type)) throw new ResourceNotFoundException();
-        if ("source".equals(action)) return source(index, resource);
-        if ("source-file".equals(action)) return sourceFile(index, resource, query, sourceOriginPath);
+        return resource;
+    }
+
+    /** A Flow selected for direct execution has stricter rules than a Flow called from a legacy Template. */
+    public Map<String, Object> validateSelectedResource(String type, String resourceId) throws Exception {
+        if (type != null && !supportedType(type)) throw new IllegalArgumentException("Unsupported resource type");
+        Index index = index();
+        Resource resource = selectedResource(index, type, resourceId);
+        if ("flow".equals(resource.type) && "ready".equals(resource.state)) {
+            FrameworkConfig config = frameworkConfig();
+            FlowRegistry registry = new FlowRegistry(packageRoot, config.templatesRoot(), false);
+            FlowDefinition flow = registry.get(resource.logicalId);
+            if (flow == null) throw new ResourceNotFoundException();
+            new att.validation.PackageValidator(packageRoot, config, resolveConfigFile())
+                    .validateTargetDefinition(flow, registry);
+        }
         return detail(index, resource);
     }
 
