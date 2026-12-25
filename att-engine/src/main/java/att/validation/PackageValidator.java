@@ -1659,7 +1659,8 @@ public final class PackageValidator {
         context.beginTarget(stage, template);
         att.template.UnifiedTemplateEngine engine = new att.template.UnifiedTemplateEngine(new att.exec.ToolInvoker(projectRoot, config));
         if (flow) context.beginFlow(((att.flow.FlowDefinition) template).id(),
-                "load".equalsIgnoreCase(executionMode) ? "loadFlow" : "debugFlow");
+                "load".equalsIgnoreCase(executionMode) ? "loadFlow"
+                        : "testcase".equalsIgnoreCase(executionMode) ? "caseFlow" : "debugFlow");
         try {
             validateTemplateRuntimeActions(template, testCase, config, caseFile, assignedCaseVariables,
                     context, engine, new LinkedHashSet<String>(), new LinkedHashSet<String>());

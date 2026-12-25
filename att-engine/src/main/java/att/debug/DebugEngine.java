@@ -481,7 +481,6 @@ public final class DebugEngine {
         Path debugDirectory = item == null ? createDebugDirectory(options, targetType, targetId, started)
                 : Files.createDirectory(batch.directory.resolve("case-" + java.util.UUID.randomUUID()));
         String executionId = debugDirectory.getFileName().toString();
-        String logIdentity = item == null ? "debug:" + targetType + ":" + targetId : item.id;
         Path artifacts = debugDirectory.resolve("artifacts");
         Path logPath = debugDirectory.resolve("case.log");
         Path resultPath = debugDirectory.resolve("result.yaml");
@@ -523,13 +522,18 @@ public final class DebugEngine {
                 eventData.put("output",att.core.PathPresentation.displayPath(debugDirectory,projectRoot));
                 options.emitEvent(new att.api.ExecutionEvent(att.api.ExecutionEvent.Type.DEBUG,debugDirectory.getFileName().toString(),null,null,null,"START",null,null,eventData));
             }
-            log = new CaseExecutionLog(logPath, config.caseLogYamlAnchors(),
-                    options.hasObserver()
-                            ? new att.core.CaseLogConsoleMirror(logIdentity, text -> {
-                                if (item == null) options.emitCaseLog(executionId, logIdentity, text);
-                                else caseEvent(options, item, executionId, null, null, null, text);
-                            })
-                            : null);
+            java.util.function.Consumer<String> mirror = null;
+            if (options.hasObserver()) {
+                if (item == null) {
+                    String identity = "debug:" + targetType + ":" + targetId;
+                    mirror = new att.core.CaseLogConsoleMirror(identity,
+                            text -> options.emitCaseLog(executionId, identity, text));
+                } else {
+                    // The Worker formatter adds the Case prefix from the structured event.
+                    mirror = text -> caseEvent(options, item, executionId, null, null, null, text);
+                }
+            }
+            log = new CaseExecutionLog(logPath, config.caseLogYamlAnchors(), mirror);
             log.setProjectRoot(projectRoot);
             long inputLoadPhase = performanceProfile == null ? 0L : performanceProfile.begin();
             try { input = item == null ? loadInput(options, targetType, targetId) : nativeInput(item); }
@@ -618,7 +622,7 @@ public final class DebugEngine {
             long executionPhase = performanceProfile == null ? 0L : performanceProfile.begin();
             try {
                 actionResults.addAll(new att.template.StageTemplateRunner(engine, resolved.flows, performanceProfile)
-                        .executeTarget(stage == null ? "CASE" : stage.key(), "debugFlow", resolved.source, context, log));
+                        .executeTarget(stage == null ? "CASE" : stage.key(), item == null ? "debugFlow" : "caseFlow", resolved.source, context, log));
                 actionResults.addAll(db.finishCase(context, log));
             } finally { if (performanceProfile != null) performanceProfile.end("debugExecutionMs", executionPhase); }
             status = ResultAggregator.aggregate(statuses(actionResults));
@@ -632,7 +636,7 @@ public final class DebugEngine {
             status = ResultStatus.INVALID;
             exitCode = 2;
             if (context != null) context.put("CASE.status", status.name());
-            appendError(log, diagnostic);
+            appendError(log, diagnostic, item);
         } catch (IllegalArgumentException e) {
             DiagnosticException typed = DiagnosticException.find(e);
             diagnostic = (typed == null
@@ -644,7 +648,7 @@ public final class DebugEngine {
             status = ResultStatus.INVALID;
             exitCode = 2;
             if (context != null) context.put("CASE.status", status.name());
-            appendError(log, diagnostic);
+            appendError(log, diagnostic, item);
         } catch (Exception e) {
             diagnostic = new DiagnosticException(DiagnosticCodes.RUN_FAILED, item == null ? "Debug execution failed" : "Case execution failed",
                     e.getMessage(), null, item == null ? "debug" : "testcase", null, null, null, targetId, null,
@@ -653,7 +657,7 @@ public final class DebugEngine {
             status = ResultStatus.ERROR;
             exitCode = 3;
             if (context != null) context.put("CASE.status", status.name());
-            appendError(log, diagnostic);
+            appendError(log, diagnostic, item);
             if (caseStarted && db != null) db.abortCase();
         } finally {
             long finalizationPhase = performanceProfile == null ? 0L : performanceProfile.begin();
@@ -1002,9 +1006,9 @@ public final class DebugEngine {
                 "vars", DiagnosticCodes.DEBUG_INVALID, bootstrapScope);
     }
 
-    private void appendError(CaseExecutionLog log, DiagnosticException error) {
+    private void appendError(CaseExecutionLog log, DiagnosticException error, Selected item) {
         if (log == null) return;
-        try { log.append("DEBUG ERROR", error.toDiagnostic().toMap()); } catch (Exception ignored) { }
+        try { log.append(item == null ? "DEBUG ERROR" : "ERROR", error.toDiagnostic().toMap()); } catch (Exception ignored) { }
     }
 
     private static void consoleLine(java.io.PrintStream output, String line) {

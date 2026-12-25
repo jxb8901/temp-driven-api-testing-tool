@@ -498,8 +498,13 @@ class WorkerMainTest {
                 if (!expected.get(i).equals(event.path("caseId").asText())) continue;
                 assertEquals("native-batch",event.path("runId").asText());
                 assertEquals(results.get(i).path("executionId"),event.path("executionId"));
-                if ("CASE_LOG".equals(event.path("executionEventType").asText())) logged = true;
-                else lifecycle.add(event.path("event").asText());
+                if ("CASE_LOG".equals(event.path("executionEventType").asText())) {
+                    String console = event.path("console").asText();
+                    String prefix = "[CASE-LOG case="+expected.get(i)+"]";
+                    assertTrue(console.startsWith(prefix), console);
+                    assertEquals(0,console.lastIndexOf(prefix),console);
+                    logged = true;
+                } else lifecycle.add(event.path("event").asText());
             }
             assertTrue(logged);
             assertEquals(java.util.Arrays.asList("CASE_STARTED","CASE_FINISHED"),lifecycle);

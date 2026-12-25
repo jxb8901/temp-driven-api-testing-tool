@@ -133,6 +133,8 @@ class NativeCaseTest {
                 assertEquals(Arrays.asList("CASE_STARTED=START","CASE_FINISHED="+(i==2?"ERROR":"PASS")),lifecycle);
                 Path file = temp.resolve("out").resolve(runId).resolve((String)result.get("caseLog"));
                 String log = new String(Files.readAllBytes(file),"UTF-8");
+                assertFalse(log.contains("DEBUG ERROR"));
+                assertFalse(log.contains("debugFlow"));
                 if (i==2) { assertFalse(log.contains("ALLOC=")); continue; }
                 String expected = i==0 ? "first/0000000001/1" : "second/0000000002/2";
                 String prefix = "ALLOC="+expected+" run="+runId+" start=";
