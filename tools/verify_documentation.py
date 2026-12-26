@@ -460,11 +460,11 @@ def check_vnext_cli_contract():
         value_options = set(re.findall(r'"([^"]+)"', takes_value.group(1)))
 
     if ("if (b.dryRun&&isResource(b.targetKind))" not in source
-            or "run --dry-run is not available for Template, Flow, or Tool targets" not in source):
-        fail("vNext parser no longer rejects dry-run for Template, Flow, and Tool RUN")
+            or "run --dry-run is not available for Flow or Tool targets" not in source):
+        fail("vNext parser no longer rejects dry-run for Flow and Tool RUN")
     if ("if (b.input!=null && !(run&&isResource(b.targetKind)))" not in source
-            or "--input is supported only for Template, Flow, or Tool RUN" not in source):
-        fail("vNext parser no longer limits input to Template, Flow, and Tool RUN")
+            or "--input is supported only for Flow or Tool RUN" not in source):
+        fail("vNext parser no longer limits input to Flow and Tool RUN")
 
     for rel in ("interfaces/cli/vnext-proposed.md",
                 "interfaces/cli/vnext-proposed.zh.md"):

@@ -92,21 +92,21 @@ async function main() {
         listCalls++;
         return jsonResponse(route, 200, {
           items: [
-            { type: 'template', resourceId: 'checkout', logicalId: 'checkout', name: 'checkout', state: 'ready', sourceAvailable: true },
-            { type: 'template', resourceId: 'empty', logicalId: 'empty', name: 'empty', state: 'ready', sourceAvailable: true },
+            { type: 'flow', resourceId: 'checkout', logicalId: 'checkout', name: 'checkout', state: 'ready', sourceAvailable: true },
+            { type: 'flow', resourceId: 'empty', logicalId: 'empty', name: 'empty', state: 'ready', sourceAvailable: true },
           ], total: 2, nextCursor: null,
         });
       }
-      const detailMatch = path.match(/^packages\/payments\/resources\/(template|tool|case)\/(checkout|empty|lookup|smoke-case)$/);
+      const detailMatch = path.match(/^packages\/payments\/resources\/(flow|tool|case)\/(checkout|empty|lookup|smoke-case)$/);
       if (method === 'GET' && detailMatch) {
         detailCalls++;
         const [, type, id] = detailMatch;
-        if ((type === 'template' && !['checkout', 'empty'].includes(id))
+        if ((type === 'flow' && !['checkout', 'empty'].includes(id))
             || (type === 'tool' && id !== 'lookup')
             || (type === 'case' && id !== 'smoke-case')) return jsonResponse(route, 404, { error: { code: 'FIXTURE_NOT_FOUND', summary: `No Explorer fixture route: ${method} ${path}` } });
         const definition = type === 'tool' ? { toolId: id, executionKind: 'call' }
           : type === 'case' ? { caseId: id, steps: [] }
-            : { template: id, inputs: ['credential'], actions: id === 'checkout' ? {
+            : { id, inputs: ['credential'], actions: id === 'checkout' ? {
               prepare: { type: 'assign', description: 'Prepare the request from authored inputs.', name: 'request', expression: '${EXEC.INPUT.credential}',
                 runWhen: '${EXEC.INPUT.enabled}', onFailure: 'continue', retry: { maxAttempts: 2 }, evidence: { collectors: ['response'] } },
               lookup: { type: 'tool', call: 'billing.lookup.v2' },
@@ -114,36 +114,36 @@ async function main() {
               'x-disabled': { type: 'log', message: 'extension action remains disabled' },
             } : {} };
         return jsonResponse(route, 200, {
-          resource: { type, resourceId: id, logicalId: id, name: id, state: 'ready', sourceAvailable: type === 'template', references: [], referencedBy: [] },
+          resource: { type, resourceId: id, logicalId: id, name: id, state: 'ready', sourceAvailable: type === 'flow', references: [], referencedBy: [] },
           definition,
-          ...(type === 'template' && id === 'checkout' ? { actionOrder: ['prepare', 'lookup', 'verify', 'x-disabled'] } : {}),
+          ...(type === 'flow' && id === 'checkout' ? { actionOrder: ['prepare', 'lookup', 'verify', 'x-disabled'] } : {}),
         });
       }
-      const sourceMatch = path.match(/^packages\/payments\/resources\/template\/(checkout|empty)\/source$/);
+      const sourceMatch = path.match(/^packages\/payments\/resources\/flow\/(checkout|empty)\/source$/);
       if (method === 'GET' && sourceMatch) {
         sourceCalls += 1;
         const id = sourceMatch[1];
         return jsonResponse(route, 200, {
           available: true,
           format: 'yaml',
-          logicalPath: 'templates/checkout/template.yaml',
+          logicalPath: 'templates/flows/checkout/flow.yaml',
           text: id === 'empty' ? '' : Array.from({ length: 5000 }, (_, index) => `step-${index + 1}: ${index === 0 ? `identity-${identityVersion} ` + '<img src=x onerror=alert(1)>' : 'safe'}`).join('\n') + '\npayload: &{./payloads/request.xml}\n',
-          fileReferences: id === 'empty' ? [] : [{ referenceId: resourceReferenceId, logicalPath: 'templates/checkout/payloads/request.xml', available: true }],
+          fileReferences: id === 'empty' ? [] : [{ referenceId: resourceReferenceId, logicalPath: 'templates/flows/checkout/payloads/request.xml', available: true }],
         });
       }
-      if (method === 'GET' && path === 'packages/payments/resources/template/checkout/source-file') {
+      if (method === 'GET' && path === 'packages/payments/resources/flow/checkout/source-file') {
         const referenceId = url.searchParams.get('referenceId');
         const origin = url.searchParams.get('origin');
         referenceRequests.push({ referenceId, origin });
         if (referenceId === resourceReferenceId) {
           return jsonResponse(route, 200, {
-            available: true, logicalPath: 'templates/checkout/payloads/request.xml', format: 'xml',
+            available: true, logicalPath: 'templates/flows/checkout/payloads/request.xml', format: 'xml',
             text: '<request>&{./refs/child.json}</request>',
-            fileReferences: [{ referenceId: nestedReferenceId, logicalPath: 'templates/checkout/payloads/refs/child.json', available: true }],
+            fileReferences: [{ referenceId: nestedReferenceId, logicalPath: 'templates/flows/checkout/payloads/refs/child.json', available: true }],
           });
         }
         if (referenceId === nestedReferenceId) {
-          return jsonResponse(route, 200, { available: true, logicalPath: 'templates/checkout/payloads/refs/child.json', format: 'json', text: '{"ok":true}', fileReferences: [] });
+          return jsonResponse(route, 200, { available: true, logicalPath: 'templates/flows/checkout/payloads/refs/child.json', format: 'json', text: '{"ok":true}', fileReferences: [] });
         }
       }
       if (method === 'GET' && (path === 'packages/payments/configuration' || path === 'configuration')) {
@@ -184,7 +184,7 @@ async function main() {
             'selection.strategy': { state: 'visible', value: 'roundRobin' },
             'selection.exhaustion': { state: 'visible', value: 'cycle' },
           },
-          references: [{ type: 'template', resourceId: 'checkout', resolution: 'resolved' }],
+          references: [{ type: 'flow', resourceId: 'checkout', resolution: 'resolved' }],
         }] : [];
         return jsonResponse(route, 200, {
           state: 'ready', environment: 'staging', section,
@@ -237,9 +237,9 @@ async function main() {
           redacted: false,
         });
       }
-      if (method === 'GET' && path === 'packages/payments/resources/template/checkout/quick-load-form') {
+      if (method === 'GET' && path === 'packages/payments/resources/flow/checkout/quick-load-form') {
         return jsonResponse(route, 200, {
-          target: { type: 'template', id: 'checkout' },
+          target: { type: 'flow', id: 'checkout' },
           model: url.searchParams.get('model') || 'virtualUsers',
           input: { inputs: { account: 'A-1' }, vars: {} }, redacted: false,
         });
@@ -248,13 +248,13 @@ async function main() {
         submittedLoadScenario = request.postDataJSON().scenario;
         return jsonResponse(route, 201, {
           draftId: 'LOAD-DRAFT-QUICK-99', packageId: 'payments',
-          preview: { status: 'PASS' }, previewYaml: 'schemaVersion: att-load/v1.6\nload:\n  users: 1\n  duration: 10s\nexecution:\n  thinkTime: 250ms\nevidence:\n  mode: failures\nworkloads:\n  - id: quick-load\n    load:\n      users: 2\n    target:\n      type: template\n      id: checkout\n    inputs:\n      account: A-1\n',
+          preview: { status: 'PASS' }, previewYaml: 'schemaVersion: att-load/v1.6\nload:\n  users: 1\n  duration: 10s\nexecution:\n  thinkTime: 250ms\nevidence:\n  mode: failures\nworkloads:\n  - id: quick-load\n    load:\n      users: 2\n    target:\n      type: flow\n      id: checkout\n    inputs:\n      account: A-1\n',
           redacted: false, diagnostics: [], expiresAt: new Date(Date.now() + 60_000).toISOString(),
         });
       }
-      if (method === 'GET' && path === 'packages/payments/resources/template/checkout/debug-form') {
+      if (method === 'GET' && path === 'packages/payments/resources/flow/checkout/debug-form') {
         return jsonResponse(route, 200, {
-          target: { type: 'template', id: 'checkout' },
+          target: { type: 'flow', id: 'checkout' },
           input: { inputs: { credential: { $attDebugKeepDefault: '/inputs/credential' } }, vars: { retries: 2 } },
           redacted: true,
         });
@@ -277,21 +277,21 @@ async function main() {
     });
 
     const base = `${fixture.origin}/att/ui/`;
-    await page.goto(`${base}#/packages/payments/resources/template/checkout`);
+    await page.goto(`${base}#/packages/payments/resources/flow/checkout`);
     await page.getByRole('heading', { name: 'Resource details', exact: true }).waitFor();
     await page.getByRole('heading', { name: 'checkout' }).waitFor();
     await page.getByRole('tab', { name: 'Visual' }).waitFor();
     const actionButtons = page.locator('.att-action-list li > button');
     await actionButtons.first().waitFor();
     assert.deepEqual(await page.locator('.att-action-list .att-action-name').allTextContents(), ['prepare', 'lookup', 'verify', 'x-disabled'],
-      'Template action nodes should follow the authored action order');
+      'Flow action nodes should follow the authored action order');
     const visualLight = await actionButtons.first().evaluate(element => {
       const rect = element.getBoundingClientRect();
       return { width: rect.width, height: rect.height, color: getComputedStyle(element.querySelector('.att-action-name')).color,
         background: getComputedStyle(element.closest('.att-action-list')).backgroundColor, text: element.innerText };
     });
     assert.ok(visualLight.width > 0 && visualLight.height > 0 && visualLight.color !== visualLight.background,
-      `Template Visual nodes must be visible in the light theme: ${JSON.stringify(visualLight)}`);
+      `Flow Visual nodes must be visible in the light theme: ${JSON.stringify(visualLight)}`);
     assert.match(visualLight.text, /Prepare the request from authored inputs/);
     assert.match(visualLight.text, /Conditional/);
     await actionButtons.nth(1).click();
@@ -306,16 +306,24 @@ async function main() {
         background: getComputedStyle(element.closest('.att-action-list')).backgroundColor };
     });
     assert.ok(visualDark.width > 0 && visualDark.height > 0 && visualDark.color !== visualDark.background,
-      `Template Visual nodes must be visible in the dark theme: ${JSON.stringify(visualDark)}`);
+      `Flow Visual nodes must be visible in the dark theme: ${JSON.stringify(visualDark)}`);
     await page.getByRole('button', { name: 'Switch to light theme' }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
-      'the Template Visual inspector should fit a mobile viewport without horizontal overflow');
+      'the Flow Visual inspector should fit a mobile viewport without horizontal overflow');
     assert.ok(await actionButtons.first().evaluate(element => element.getBoundingClientRect().width > 0),
       'ordered action nodes should remain visible at mobile width');
     await page.setViewportSize({ width: 1440, height: 1000 });
-    for (const [type, id, field] of [['tool', 'lookup', 'toolId'], ['case', 'smoke-case', 'caseId']]) {
+    for (const type of ['case', 'template']) {
+      const before = detailCalls;
+      await page.goto(`${base}#/packages/payments/resources/${type}/smoke-case`);
+      await page.getByRole('heading', { name: 'Package Explorer', exact: true }).waitFor();
+      assert.equal(detailCalls, before, 'retired routes must not request an executable resource');
+      assert.equal(await page.locator('.att-action-inspector').count(), 0);
+    }
+    {
+      const [type, id, field] = ['tool', 'lookup', 'toolId'];
       await page.goto(`${base}#/packages/payments/resources/${type}/${id}`);
       await page.getByRole('heading', { name: id }).waitFor();
       await page.getByRole('tab', { name: 'Definition' }).waitFor();
@@ -324,7 +332,7 @@ async function main() {
       assert.equal(await page.locator('.att-action-inspector').count(), 0, `${type} should retain the read-only Definition view`);
       assert.ok((await definitionEditor.innerText()).includes(field), `${type} Definition should remain visible through CodeMirror`);
     }
-    await page.goto(`${base}#/packages/payments/resources/template/checkout`);
+    await page.goto(`${base}#/packages/payments/resources/flow/checkout`);
     await page.getByRole('tab', { name: 'Visual' }).waitFor();
     await page.getByRole('tab', { name: 'Visual' }).focus();
     await page.keyboard.press('ArrowRight');
@@ -353,7 +361,7 @@ async function main() {
     for (let refresh = 0; refresh < 2; refresh++) {
       const expectedCalls = sourceCalls + 1;
       // Register before clicking and await the actual GET response, then the idle UI.
-      const response = page.waitForResponse(response => response.url().endsWith('/resources/template/checkout/source') && response.request().method() === 'GET');
+      const response = page.waitForResponse(response => response.url().endsWith('/resources/flow/checkout/source') && response.request().method() === 'GET');
       await page.getByRole('button', { name: 'Refresh source', exact: true }).click();
       await (await response).finished();
       await page.getByRole('button', { name: 'Refresh source', exact: true }).waitFor();
@@ -365,7 +373,7 @@ async function main() {
     // must replace the old session and fetch the same source for the new identity.
     await page.getByRole('tab', { name: 'Visual', exact: true }).click();
     identityVersion = 2;
-    const identityResponse = page.waitForResponse(response => response.url().endsWith('/resources/template/checkout/source'));
+    const identityResponse = page.waitForResponse(response => response.url().endsWith('/resources/flow/checkout/source'));
     await page.getByRole('tab', { name: 'Source', exact: true }).click();
     await (await identityResponse).finished();
     await page.getByRole('button', { name: 'Refresh source', exact: true }).waitFor();
@@ -379,7 +387,7 @@ async function main() {
     const firstReference = page.getByRole('link', { name: 'Open package file ./payloads/request.xml' });
     await firstReference.waitFor();
     await firstReference.click();
-    await page.getByRole('heading', { name: 'templates/checkout/payloads/request.xml', level: 1 }).waitFor();
+    await page.getByRole('heading', { name: 'templates/flows/checkout/payloads/request.xml', level: 1 }).waitFor();
     assert.equal(await page.locator('.att-package-source-file .att-code-language').innerText(), 'XML');
     await page.locator('.att-package-source-file .att-code-status').getByText('Code viewer ready.').waitFor();
     const nestedReference = page.getByRole('link', { name: 'Open package file ./refs/child.json' });
@@ -387,16 +395,16 @@ async function main() {
     await nestedReference.click();
     await page.getByText('{"ok":true}', { exact: true }).waitFor();
     assert.deepEqual(referenceRequests, [
-      { referenceId: resourceReferenceId, origin: 'templates/checkout/template.yaml' },
-      { referenceId: nestedReferenceId, origin: 'templates/checkout/payloads/request.xml' },
+      { referenceId: resourceReferenceId, origin: 'templates/flows/checkout/flow.yaml' },
+      { referenceId: nestedReferenceId, origin: 'templates/flows/checkout/payloads/request.xml' },
     ], 'linked-file clicks use the server-issued opaque reference and the current origin');
     await page.goBack();
     await page.getByRole('link', { name: 'Open package file ./refs/child.json' }).waitFor();
     await page.goBack();
     await page.getByRole('heading', { name: 'Resource details', exact: true }).waitFor();
-    assert.match(page.url(), /#\/packages\/payments\/resources\/template\/checkout(?:\?detail=source&id=checkout(?:&environment=[^&]*)?)?$/);
+    assert.match(page.url(), /#\/packages\/payments\/resources\/flow\/checkout(?:\?detail=source&id=checkout(?:&environment=[^&]*)?)?$/);
 
-    await page.goto(`${base}#/packages/payments/resources/template/empty`);
+    await page.goto(`${base}#/packages/payments/resources/flow/empty`);
     await page.getByRole('heading', { name: 'empty' }).waitFor();
     await page.getByRole('tab', { name: 'Visual' }).focus();
     await page.keyboard.press('ArrowRight');
@@ -408,11 +416,11 @@ async function main() {
     await page.getByRole('table', { name: 'Configuration profile comparison' }).waitFor();
     const comparisonText = await page.getByRole('table', { name: 'Configuration profile comparison' }).innerText();
     assert.equal(comparisonText.includes('hidden') && comparisonText.includes('not declared'), true, 'configuration comparison distinguishes hidden from missing');
-    await page.goto(`${base}#/packages/payments/resources/template/checkout`);
+    await page.goto(`${base}#/packages/payments/resources/flow/checkout`);
     await page.getByRole('heading', { name: 'checkout' }).waitFor();
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     await page.getByRole('heading', { name: 'Run', exact: true }).waitFor();
-    assert.match(page.url(), /#\/run\/payments\/template\/checkout\?(?:environment=[^&]*&)?id=checkout$/);
+    assert.match(page.url(), /#\/run\/payments\/flow\/checkout\?(?:environment=[^&]*&)?id=checkout$/);
     await page.getByText("Typed fields use the selected target's safe Debug defaults. Advanced JSON remains available for nested inputs.").waitFor();
     await page.getByRole('button', { name: 'Validate', exact: true }).click();
     try { await page.getByRole('heading', { name: 'Review', exact: true }).waitFor({ timeout: 10000 }); }
@@ -428,7 +436,7 @@ async function main() {
     await page.waitForURL(url => url.hash.startsWith('#/schedules/new'));
     await page.getByRole('heading', { name: 'New Schedule', exact: true }).waitFor();
     await page.getByText('Schedule form loaded from the validated RUN draft. Choose a recurrence and review the Server next-run preview.').waitFor();
-    assert.equal(await page.locator('#schedule-debug-target').inputValue(), 'template · checkout');
+    assert.equal(await page.locator('#schedule-debug-target').inputValue(), 'flow · checkout');
     await page.getByText('Review the validated RUN definition snapshot').click();
     assert.match(await page.locator('.att-schedule-snapshot-review pre').textContent(), /target: checkout/);
     await page.getByText(/^Next run:/).waitFor();
@@ -446,7 +454,7 @@ async function main() {
     assert.equal(Object.hasOwn(submittedScheduleInput, 'scenario'), false);
     assert.equal(submittedPrincipal, undefined, 'saving the schedule must not start a job');
 
-    await page.goto(`${base}#/run/payments/template/checkout?environment=staging&id=checkout`);
+    await page.goto(`${base}#/run/payments/flow/checkout?environment=staging&id=checkout`);
     await page.getByRole('heading', { name: 'Run', exact: true }).waitFor();
     await page.getByLabel('Debug diagnostics', { exact: true }).check();
     await page.locator('[data-nav="jobs"]').click();
@@ -506,7 +514,7 @@ async function main() {
     await page.getByText('A-001000', { exact: true }).last().waitFor();
     assert.deepEqual(generatedPreviewCalls, [false, true]);
 
-    await page.goto(`${base}#/quick-load/payments/template/checkout`);
+    await page.goto(`${base}#/quick-load/payments/flow/checkout`);
     await page.getByRole('heading', { name: 'Quick Load', level: 1 }).waitFor();
     await page.getByText(/selected model’s package policy or Server fallback is loaded|Safe model-specific policy defaults loaded/).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Schedule…' }).isDisabled(), true, 'scheduling requires a validated draft');
@@ -515,7 +523,7 @@ async function main() {
     await page.getByRole('button', { name: 'Validate' }).click();
     await page.getByText('The Server accepted this draft for review.').waitFor();
     assert.deepEqual(submittedLoadScenario.workloads[0], {
-      id: 'quick-load', load: { users: 2 }, target: { type: 'template', id: 'checkout' },
+      id: 'quick-load', load: { users: 2 }, target: { type: 'flow', id: 'checkout' },
       inputs: { account: 'A-1' },
     });
     assert.equal(submittedLoadScenario.load.duration, '10s');
@@ -561,7 +569,7 @@ async function main() {
     assert.deepEqual(pageErrors, [], 'Configuration and Quick Load should not produce uncaught browser errors');
 
     authFailure = true;
-    await page.goto(`${base}#/packages/payments/resources/template/checkout`);
+    await page.goto(`${base}#/packages/payments/resources/flow/checkout`);
     await page.getByRole('heading', { name: 'checkout' }).waitFor();
     await page.getByRole('tab', { name: 'Visual' }).focus();
     await page.keyboard.press('ArrowRight');

@@ -81,10 +81,10 @@ The Native definition keeps the workbook as a read-only Excel Data Source and re
 
 `migration.hk.v1` and `migration.overseas.v1` are migrated Case flows: their `recordEffect` call reads `META.SOURCE.caseId`. Do not call either unchanged as a standalone target or in LOAD, where there is no Native Case source identity. The Native Package therefore includes a separate no-resource `migration.direct.v1` smoke Flow with typed input fixture `templates/flows/migration/direct/debug.yaml` and `load/migration-direct.yaml`. It exercises only a log Action, so RUN, DEBUG and the bounded one-user/one-second LOAD make no external calls.
 
-With `ATT_PACKAGE_ROOT` set to the copied Native Package and `--config` set to the external runtime config, the candidate accepted this selected validation identity (an encoded resource ID; direct RUN/DEBUG use the canonical Flow ID):
+Set ATT_PACKAGE_ROOT and the external --config path. Validate, RUN and DEBUG use the canonical Flow ID. Validate also accepts the previous encoded resource ID.
 
 ```sh
-"$ATT_HOME/att.sh" validate flow flow.ZmxvdwptaWdyYXRpb24uZGlyZWN0LnYx \
+"$ATT_HOME/att.sh" validate flow migration.direct.v1 \
   --config "$RUNTIME_ROOT/config/config.yaml" --env SIT --format json
 ```
 
@@ -119,7 +119,7 @@ export ATT_PACKAGE_ROOT=/path/to/legacy-package-copy
   --suite testcase/migration.xlsx --format json
 ```
 
-For a packaged 4.8.0 candidate, use the same external config path and the Native Package copy. The current development build still carries its 4.2.11 package label; use the exact candidate package produced from the release branch:
+Use the same external config path and the Native Package copy. Check for 4.8.0-rc.1 with att.sh version. The earlier paired results below used a development build labeled 4.2.11.
 
 ```sh
 export ATT_HOME=/path/to/candidate-local-package
@@ -155,6 +155,12 @@ Validate each sheet group separately. Compare Server Job artifacts with Local pe
 - The [deliberately invalid multi-Stage/mixed-Flow fixture](../../examples/migrations/v4.8.0/native-package/testcase/invalid-multi-stage/testcase.yaml) puts two Flow IDs and a Stage list in one Definition. Native validation rejects it before Actions. Split the source into separate Definitions only after you can account for every Case; no row may disappear from the mapping table.
 - Keep the source Package, workbook, Sidecar and original config unchanged. Roll back by discarding the working copy and returning to that preserved source. For a later deployed change, restore the previous package/config from the deployment's own backup procedure.
 - Reconfigure old schedules and LOAD targets manually after review; this guide does not migrate them. Review historic Job evidence separately.
+
+### Server cutover and rollback
+
+Stop new submissions and pause schedules before taking a consistent backup. Drain queued and running Jobs or cancel them and verify Worker cleanup. Save the Server store, artifacts, package, external configuration and matching binaries together. Test restoration on an isolated copy with dispatch disabled.
+
+After restart, check authorized history and artifacts separately from replay. Keep old Template and workbook Jobs read-only. Verify affected schedules remain paused across a second restart. For file-backed LOAD, check every workload and mix member against the original definition, especially when the stored target preview is missing or truncated. Keep uncertain schedules disabled. Recreate reviewed Flow or Tool schedules manually and check their first controlled execution. Native Case supports validation and RUN only. For rollback, stop dispatch again and restore the matching backup set before resuming traffic.
 
 ## Evidence and known boundaries
 

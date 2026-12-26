@@ -42,19 +42,19 @@ async function renderTarget(type: 'template' | 'flow' | 'tool', resourceId = 're
   </NavigationGuardContext.Provider>));
 }
 it('validates before submit and clears review when the environment changes', async () => {
-  await change('Target ID', 'cases.default.C1');
+  await change('Target ID', 'payments.check.v1'); await settleDebugForm();
   expect(api.previewRun).not.toHaveBeenCalled(); expect(api.submitRun).not.toHaveBeenCalled();
   await click('Validate');
-  expect(api.previewRun).toHaveBeenCalledWith({ schemaVersion: 'att-execution/v1', executionType: 'run', packageId: 'payments', target: { type: 'case', id: 'cases.default.C1' }, options: { debug: false } });
+  expect(api.previewRun).toHaveBeenCalledWith({ schemaVersion: 'att-execution/v1', executionType: 'run', packageId: 'payments', target: { type: 'flow', id: 'payments.check.v1' }, input: {}, options: { debug: false } });
   expect(host.textContent).toContain('Validation passed'); expect(api.submitRun).not.toHaveBeenCalled();
-  await change('Environment', 'UAT'); expect(host.querySelector('[aria-label="Review RUN"]')).toBeNull();
+  await change('Environment', 'UAT'); await settleDebugForm(); expect(host.querySelector('[aria-label="Review RUN"]')).toBeNull();
   await click('Validate'); await click('Run Now');
   expect(api.submitRun).toHaveBeenCalledTimes(1); expect(api.submitRun).toHaveBeenCalledWith({ packageId: 'payments', draftId: 'R123' });
   expect(onAccepted).toHaveBeenCalledWith({ packageId: 'payments', jobId: 'J123' });
 });
 it('clears package-specific environment and target when changing the RUN package', async () => {
   await change('Environment', 'UAT');
-  await change('Target ID', 'cases.default.C1');
+  await change('Target ID', 'payments.check.v1'); await settleDebugForm();
   await click('Validate');
   expect(host.querySelector('[aria-label="Review RUN"]')).not.toBeNull();
   await change('Package ID', 'ledger');
@@ -81,7 +81,7 @@ it('schedules a mixed-version resource fallback as legacy Debug', async () => {
   expect(onSchedule).toHaveBeenCalledWith(expect.objectContaining({ draftId: 'D123', expiresAt: expect.any(String), executionType: 'run', legacyDebug: true }));
 });
 
-it.each(['case', 'template', 'flow', 'tool', 'batch'])('preserves the validated %s selection and Debug option when scheduling', async targetType => {
+it.each(['flow', 'tool', 'batch'])('preserves the validated %s selection and Debug option when scheduling', async targetType => {
   await change('Target type', targetType);
   await change('Environment', 'SIT');
   if (targetType !== 'batch') await change('Target ID', 'selected.target');
@@ -90,15 +90,21 @@ it.each(['case', 'template', 'flow', 'tool', 'batch'])('preserves the validated 
   if (targetType === 'batch') {
     const selection = host.querySelector('textarea[aria-label="Case selection"]')!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(selection, '{"suites":["payments"],"tags":["smoke"],"caseIds":["C1","C3"]}');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(selection, '{"suites":["testcase/payments/testcase.yaml"],"caseIds":["payments.C1","payments.C3"]}');
       selection.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
   await click('Validate');
   const validated = vi.mocked(api.previewRun).mock.calls.at(-1)![0];
   expect(validated).toMatchObject({ executionType: 'run', environment: 'SIT', options: { debug: true } });
-  if (targetType === 'batch') expect(validated.selection).toEqual({ suites: ['payments'], tags: ['smoke'], caseIds: ['C1', 'C3'] });
+  if (targetType === 'batch') expect(validated.selection).toEqual({ suites: ['testcase/payments/testcase.yaml'], caseIds: ['payments.C1', 'payments.C3'] });
   else expect(validated.target).toEqual({ type: targetType, id: 'selected.target' });
+  if (targetType === 'batch') {
+    expect(host.textContent).not.toContain('Schedule…');
+    await click('Run Now');
+    expect(api.submitRun).toHaveBeenCalledTimes(1);
+    return;
+  }
   await click('Schedule…');
   expect(onSchedule).toHaveBeenLastCalledWith(expect.objectContaining({ executionType: 'run', draftId: 'R123', environment: 'SIT' }));
   expect(api.previewRun).toHaveBeenCalledTimes(1);
@@ -243,7 +249,7 @@ it('renders one alert when a validated RUN replay becomes stale at submit', asyn
 });
 
 it('releases the dirty-form guard for an accepted validated Schedule handoff', async () => {
-  await change('Target ID', 'cases.default.C1');
+  await change('Target ID', 'payments.check.v1'); await settleDebugForm();
   await click('Validate');
   await click('Schedule…');
   expect(release).toHaveBeenCalled();
@@ -252,7 +258,7 @@ it('releases the dirty-form guard for an accepted validated Schedule handoff', a
 
 it('restores the dirty-form guard when the Schedule handoff is rejected', async () => {
   onSchedule.mockReturnValueOnce(false);
-  await change('Target ID', 'cases.default.C1');
+  await change('Target ID', 'payments.check.v1'); await settleDebugForm();
   await click('Validate');
   await click('Schedule…');
   expect(release).toHaveBeenCalled();
@@ -266,5 +272,5 @@ it('offers Batch RUN as the initial mode from the Explorer route', async () => {
   expect((control('Target type') as HTMLSelectElement).value).toBe('batch');
   expect(host.querySelector('[aria-label="Case selection"]')).not.toBeNull();
   await click('Validate');
-  expect(api.previewRun).toHaveBeenCalledWith(expect.objectContaining({ selection: { all: true } }));
+  expect(api.previewRun).toHaveBeenCalledWith(expect.objectContaining({ selection: { suites: ['testcase/example/testcase.yaml'] } }));
 });

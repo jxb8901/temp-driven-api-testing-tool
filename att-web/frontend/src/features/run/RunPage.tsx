@@ -16,7 +16,7 @@ export interface RunDefinition {
   options: { debug: boolean; failFast?: boolean };
 }
 function isDebugTarget(type: string): type is DebugResourceType {
-  return type === 'template' || type === 'flow' || type === 'tool';
+  return type === 'flow' || type === 'tool';
 }
 
 export function RunPage({ packageId: initialPackage = '', initialTarget, initialBatchMode = false, initialEnvironment = '', replayDraftId, replaySourceJobId, onAccepted, onSchedule, schedulingEnabled }: {
@@ -32,14 +32,14 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
   const [environmentState, setEnvironmentState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [environmentReload, setEnvironmentReload] = useState(0);
   const [environmentNotice, setEnvironmentNotice] = useState('');
-  const [targetType, setType] = useState(initialBatchMode ? 'batch' : initialTarget?.type || 'case');
+  const [targetType, setType] = useState(initialBatchMode ? 'batch' : initialTarget?.type || 'flow');
   const [targetId, setId] = useState(initialTarget?.logicalId || initialTarget?.resourceId || '');
   const [businessInput, setInput] = useState('{}');
   const [debugForm, setDebugForm] = useState<DebugFormResponse | null>(null);
   const [debugFormState, setDebugFormState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [formValid, setFormValid] = useState(true);
   const [formResetKey, setFormResetKey] = useState(0);
-  const [selection, setSelection] = useState('{"all": true}');
+  const [selection, setSelection] = useState('{"suites":["testcase/example/testcase.yaml"]}');
   const [debug, setDebug] = useState(false);
   const [failFast, setFailFast] = useState(false);
   const [draft, setDraft] = useState<DraftResponse | null>(null);
@@ -70,8 +70,8 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
       replayPackageDefaultEnvironment.current=replayEnvironmentOrigin.current==='package'?String(draft.configuration?.environment||''):'';
       setPackage(retained.packageId);setEnvironment(replayEnvironmentOrigin.current==='package'?'':retained.environment||String(draft.configuration?.environment||''));
       setMissingReplayFields(draft.missingFields||[]);
-      if(retained.target){setType(retained.target.type);setId(retained.target.id);}else if(retained.selection){setType('batch');setId('');}else{setType('case');setId('');}
-      setSelection(JSON.stringify(retained.selection||{all:true},null,2));replayInputRef.current=JSON.stringify(retained.input||{},null,2);
+      if(retained.target){setType(retained.target.type);setId(retained.target.id);}else if(retained.selection){setType('batch');setId('');}else{setType('batch');setId('');}
+      setSelection(JSON.stringify(retained.selection||{},null,2));replayInputRef.current=JSON.stringify(retained.input||{},null,2);
       setInput(replayInputRef.current);setDebug(Boolean(retained.options?.debug));setFailFast(Boolean(retained.options?.failFast));
       setReplaySourceDefinition((draft.originalDefinition||retained) as unknown as RunDefinition);
       setReplayReview({jobId:draft.sourceJobId,available:true,...draft,definition:draft.definition,originalDefinition:draft.originalDefinition||draft.definition});
@@ -159,7 +159,7 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
       if (targetType === 'batch') body.selection = object(selection);
       else {
         body.target = debugForm?.target || { type: targetType, id: targetId.trim() };
-        if (targetType !== 'case') body.input = object(businessInput);
+        body.input = object(businessInput);
       }
       if(replaySourceJobId) {
         const selectedEnvironment=body.environment||'';
@@ -212,7 +212,7 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
       {initialTarget ? <p><strong>Package:</strong> {packageId}<br /><strong>Target:</strong> {initialTarget.type} · {initialTarget.resourceId}</p>
         : <label>Package ID<input value={packageId} disabled={Boolean(replaySourceJobId)} onChange={e => changed(() => {
           setPackage(e.target.value); setEnvironment(''); setId(''); setInput('{}');
-          setSelection('{"all": true}'); setDebugForm(null); setValidationDiagnostics([]);
+          setSelection('{"suites":["testcase/example/testcase.yaml"]}'); setDebugForm(null); setValidationDiagnostics([]);
           replayInputRef.current = undefined;
         })} /></label>}
       {replaySourceJobId && <p>Replay uses the source Job's Package. Start a new RUN to use a different Package.</p>}
@@ -221,12 +221,12 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
       </select></label>
       <EnvironmentResolutionNotice packageId={packageId} environment={environment} />
       {!initialTarget && <label>Target type<select value={targetType} onChange={e => changed(() => setType(e.target.value))}>
-        <option value="case">Case</option><option value="template">Template</option><option value="flow">Flow</option><option value="tool">Tool</option><option value="batch">Batch selection</option>
+        <option value="flow">Flow</option><option value="tool">Tool</option><option value="batch">Native Case</option>
       </select></label>}
       {!initialTarget && targetType !== 'batch' && <label>Target ID<input value={targetId} onChange={e => changed(() => setId(e.target.value))} /></label>}
       {environmentState === 'error' && <p role="alert">Environment profiles could not be loaded. Package default remains available. <button className="button button-quiet" type="button" onClick={() => setEnvironmentReload(value => value + 1)}>Retry profiles</button></p>}
       {environmentNotice && <p role="status">{environmentNotice}</p>}
-      {targetType === 'batch' ? <><p>Use suites, suiteDirectory, caseIds, tags, excludeTags, all or rerunFailed. Combined filters retain the existing CLI selection rules.</p>
+      {targetType === 'batch' ? <><p>Set suites to one testcase.yaml path. Add caseIds with one or more qualified IDs, or omit caseIds to run the complete definition.</p>
         <CodeEditor label="Case selection" readOnly={false} value={selection} language="json" onChange={value => changed(() => setSelection(value))} /></>
         : isDebugTarget(targetType) ? <>
           {debugFormState === 'loading' && <p role="status">Loading typed target defaults…</p>}
@@ -241,7 +241,7 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
             </>
             : <CodeEditor label="Target input" readOnly={false} value={businessInput} language="json" onChange={value => {replayInputRef.current=value;changed(() => setInput(value));}} />}
         </>
-        : targetType === 'case' && !initialTarget ? <p>Case inputs come from the package Excel and sidecar definitions.</p> : null}
+        : null}
       <label className="att-run-diagnostics"><input type="checkbox" checked={debug} onChange={e => changed(() => setDebug(e.target.checked))} />Debug diagnostics</label>
       <label><input type="checkbox" checked={failFast} onChange={e => changed(() => setFailFast(e.target.checked))} />Stop after the first failed Case</label>
       <button className="button button-primary" type="button" onClick={() => void validate()}>Validate</button>
@@ -257,7 +257,7 @@ export function RunPage({ packageId: initialPackage = '', initialTarget, initial
         <details><summary>Review changes from the source Job</summary><p>Before → after</p><pre>{JSON.stringify({before:replaySourceDefinition,after:replayReview.definition||definition},null,2)}</pre></details></>}
       <CodeEditor label="Validated RUN preview" language={draft.previewYaml ? 'yaml' : 'json'} value={draft.previewYaml || JSON.stringify(draft.preview || draft, null, 2)} readOnly />
       <button className="button button-primary" type="button" disabled={busy||Boolean(replaySourceJobId&&(!replayReview?.intentId||replayReview.missingFields?.length))} onClick={() => void submit()}>{replaySourceJobId?'Run new Job':'Run Now'}</button>
-      {schedulingEnabled&&!replaySourceJobId && <button className="button button-primary" type="button" disabled={busy} onClick={() => {
+      {schedulingEnabled&&definition.target&&!replaySourceJobId && <button className="button button-primary" type="button" disabled={busy} onClick={() => {
         releaseNavigationGuard.current();
         releaseNavigationGuard.current = () => {};
         const accepted = onSchedule({ packageId: definition.packageId, environment: definition.environment, draftId: draft.draftId,

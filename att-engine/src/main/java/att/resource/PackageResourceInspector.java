@@ -339,10 +339,12 @@ public final class PackageResourceInspector implements AutoCloseable {
         return resource;
     }
 
-    /** A Flow selected for direct execution has stricter rules than a Flow called from a legacy Template. */
+    /** Resolve canonical Flow IDs only for validation. Keep opaque IDs for Explorer access. */
     public Map<String, Object> validateSelectedResource(String type, String resourceId) throws Exception {
         if (type != null && !supportedType(type)) throw new IllegalArgumentException("Unsupported resource type");
         Index index = index();
+        if ("flow".equals(type) && resourceId != null && resourceId.length() <= 512 && !index.byId.containsKey(resourceId))
+            resourceId = resourceId("flow", resourceId);
         Resource resource = selectedResource(index, type, resourceId);
         if ("flow".equals(resource.type) && "ready".equals(resource.state)) {
             FrameworkConfig config = frameworkConfig();

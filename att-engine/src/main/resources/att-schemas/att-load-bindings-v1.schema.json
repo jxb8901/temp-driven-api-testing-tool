@@ -24,7 +24,6 @@
             "properties": {
               "type": {
                 "enum": [
-                  "template",
                   "flow",
                   "tool"
                 ]
@@ -67,7 +66,6 @@
               "properties": {
                 "type": {
                   "enum": [
-                    "template",
                     "flow",
                     "tool"
                   ]

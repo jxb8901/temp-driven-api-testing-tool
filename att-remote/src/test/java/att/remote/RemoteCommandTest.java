@@ -96,6 +96,28 @@ class RemoteCommandTest {
         assertEquals(0,client.posts);
     }
 
+    @Test void nativeRunForwardsDefinitionAndExactSelectionButRejectsRetiredTargetsBeforePost() throws Exception {
+        MockClient client=new MockClient(){
+            @Override public JsonNode get(String path)throws RemoteException {
+                if("/version".equals(path))return RemoteHttpClient.JSON.createObjectNode().put("apiVersion",ServerApi.VERSION).put("version","test");
+                return super.get(path);
+            }
+        };
+        String plan="{\"command\":\"run\",\"packageId\":\"payments\",\"targetKind\":\"suite\","
+                +"\"target\":\"cases/testcase.yaml\",\"caseIds\":[\"hk.B\",\"hk.A\"]}";
+        for(String rejected:Arrays.asList(plan.replace("testcase.yaml","cases.xlsx"),plan.replace("suite","template"))) {
+            assertNotEquals(0,RemoteCommand.run(new String[]{"--server","https://example.invalid","--format","json","vnext",rejected},
+                    java.util.Collections.<String,String>emptyMap(),null,null,(profile,password,username,provider)->client));
+            assertEquals(0,client.posts);
+        }
+        assertEquals(0,RemoteCommand.run(new String[]{"--server","https://example.invalid","--format","json","vnext",plan},
+                java.util.Collections.<String,String>emptyMap(),null,null,(profile,password,username,provider)->client));
+        assertEquals(1,client.posts);
+        assertEquals("/jobs/run",client.lastPath);
+        assertEquals("[\"cases/testcase.yaml\"]",client.lastBody.path("suites").toString());
+        assertEquals("[\"hk.B\",\"hk.A\"]",client.lastBody.path("caseIds").toString());
+    }
+
     @Test void vNextValidationUsesReadOnlyEndpointAndReturnsValidationExitCode() throws Exception {
         MockClient client=new MockClient(){
             @Override public JsonNode get(String path)throws RemoteException {

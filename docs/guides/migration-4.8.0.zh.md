@@ -81,10 +81,10 @@ Native definition 將 workbook 保留為唯讀 Excel Data Source，並在 Case p
 
 `migration.hk.v1` 和 `migration.overseas.v1` 是已遷移的 Case Flow；其 `recordEffect` call 讀取 `META.SOURCE.caseId`。沒有 Native Case source identity 時，不可原樣直接執行這兩個 target 或放入 LOAD。本 Native Package 因此另加一個無 resource 的 `migration.direct.v1` smoke Flow，以及 typed input fixture `templates/flows/migration/direct/debug.yaml` 和 `load/migration-direct.yaml`。它只執行 log Action，所以 RUN、DEBUG 和 bounded one-user/one-second LOAD 都不會呼叫外部服務。
 
-`ATT_PACKAGE_ROOT` 指向 Native Package 副本，`--config` 指向外部 runtime config。Candidate 實際接受下列 selected validation identity（encoded resource ID；直接 RUN／DEBUG 使用 canonical Flow ID）：
+設定 ATT_PACKAGE_ROOT 和外部 --config 後，Validate、RUN、DEBUG 均使用 canonical Flow ID。Validate 仍接受原有 encoded resource ID。
 
 ```sh
-"$ATT_HOME/att.sh" validate flow flow.ZmxvdwptaWdyYXRpb24uZGlyZWN0LnYx \
+"$ATT_HOME/att.sh" validate flow migration.direct.v1 \
   --config "$RUNTIME_ROOT/config/config.yaml" --env SIT --format json
 ```
 
@@ -119,7 +119,7 @@ export ATT_PACKAGE_ROOT=/path/to/legacy-package-copy
   --suite testcase/migration.xlsx --format json
 ```
 
-打包的 4.8.0 candidate 使用相同 external config path 和 Native Package 副本。目前 development build 仍使用 4.2.11 package label；請指向 release branch 產生的 exact candidate package：
+候選套件使用同一個外部設定路徑及 Native Package 副本。以 att.sh version 核對 4.8.0-rc.1。下方早期的配對紀錄使用標示為 4.2.11 的開發建置。
 
 ```sh
 export ATT_HOME=/path/to/candidate-local-package
@@ -155,6 +155,12 @@ Server/Worker 使用註冊好的 Package ID，並透過打包 Server URL 執行�
 - [刻意無效的 multi-Stage/mixed-Flow fixture](../../examples/migrations/v4.8.0/native-package/testcase/invalid-multi-stage/testcase.yaml) 在同一份 Definition 放入兩個 Flow ID 和 Stage list。Native validation 會在 Actions 前拒絕。只有拆分為不同 Definition 並能對應每個 Case 後，才可手工遷移；對照表不得漏列來源 row。
 - 保持 source Package、workbook、Sidecar 和原 config 不變。Rollback 時丟棄工作副本並回到已保留的來源。已部署變更則依 deployment 自身的 backup 流程還原先前 package/config。
 - Review 後手工重新設定舊 schedules 和 LOAD targets；本指南不遷移它們。另行檢查歷史 Job evidence。
+
+### Server 切換及回復
+
+先停止接收新提交並暫停排程。等待排隊中和執行中的 Job 完成，或取消後確認 Worker 已清理資源。將 Server 資料庫、產物、套件、外部設定和相應版本的執行檔一併備份。在停用派發的隔離副本上測試還原。
+
+重啟後，分開核對歷史紀錄和產物的存取權限，以及重播行為。舊 Template 和 workbook Job 只供查閱。再次重啟並確認受影響的排程仍暫停。檔案式 LOAD 須逐一對照原始定義中的 workload 和 mix 成員，尤其當已儲存的目標預覽缺漏或遭截短時。未能確認的排程保持停用。手動重建已審核的 Flow 或 Tool 排程，並核對首次受控執行。Native Case 僅支援驗證及 RUN。需要回復時，先停止派發，還原整套相應備份後才恢復流量。
 
 ## Evidence 和已知界線
 

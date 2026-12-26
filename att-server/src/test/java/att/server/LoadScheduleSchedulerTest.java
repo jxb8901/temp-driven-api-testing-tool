@@ -25,6 +25,42 @@ import static org.junit.jupiter.api.Assertions.*;
 class LoadScheduleSchedulerTest {
     @TempDir Path temp;
 
+    @Test void retiredSchedulesRemainPausedAfterReopen() throws Exception {
+        ServerConfig config=config("retirement",1,"continue",1);
+        Instant now=Instant.parse("2026-01-01T00:00:00Z");
+        try(JobStore store=new JobStore(config)) {
+            LoadSchedule old=schedule("SOLD",now);
+            old.jobType="run";
+            old.runInput=java.util.Map.of("suites",java.util.List.of("old.xlsx"));
+            store.saveSchedule(old);
+            for (String type : java.util.List.of("template","flow","tool")) {
+                LoadSchedule file=schedule("SFILE"+type,now);
+                file.scenario="load/"+type+".yaml";
+                file.inlineScenario=null;
+                file.listSummary=java.util.Map.of("type","load","targets",java.util.List.of(
+                        java.util.Map.of("type","flow","id","other"),
+                        java.util.Map.of("type",type,"id","same")));
+                store.saveSchedule(file);
+            }
+            LoadSchedule supported=schedule("SFLOW",now);
+            supported.jobType="run";
+            supported.debugTargetType="flow";
+            store.saveSchedule(supported);
+            store.pauseRetiredSchedules(now);
+        }
+        try(JobStore store=new JobStore(config)) {
+            store.pauseRetiredSchedules(now.plusSeconds(60));
+            assertFalse(store.schedule("SOLD").enabled);
+            assertEquals(now.toString(),store.schedule("SOLD").autoPausedAt);
+            assertEquals(java.util.List.of("old.xlsx"),store.schedule("SOLD").runInput.get("suites"));
+            assertTrue(store.schedule("SFLOW").enabled);
+            assertFalse(store.schedule("SFILEtemplate").enabled);
+            assertEquals("load/template.yaml",store.schedule("SFILEtemplate").scenario);
+            assertTrue(store.schedule("SFILEflow").enabled);
+            assertTrue(store.schedule("SFILEtool").enabled);
+        }
+    }
+
     @Test void typedRevisionMismatchPausesOnlyTheExpectedDefinitionAndIsIdempotent() throws Exception {
         MutableClock clock=new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));ServerConfig config=config("source-change",1,"continue",1);
         try(JobStore store=new JobStore(config);LoadScheduleScheduler scheduler=new LoadScheduleScheduler(config.scheduling,store,(schedule,id)->{throw new ServerRuntime.ScheduleSourceChangedException("old","new","pause");},clock)) {

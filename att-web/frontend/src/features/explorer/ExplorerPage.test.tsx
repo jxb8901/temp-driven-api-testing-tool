@@ -77,12 +77,12 @@ function click(element: HTMLElement) {
 function apiWith(overrides: Partial<ExplorerApi>): ExplorerApi {
   const fallback = {
     listResources: vi.fn(async () => ({ items: [], total: 0, nextCursor: null })),
-    getResource: vi.fn(async () => ({ resource: { type: 'template', resourceId: 'template-1' } as ResourceSummary, definition: {} })),
+    getResource: vi.fn(async () => ({ resource: { type: 'flow', resourceId: 'template-1' } as ResourceSummary, definition: {} })),
     getSafeSource: vi.fn(async () => ({ available: true, text: 'safe: true\n', format: 'yaml' })),
     getDeclaredConfiguration: vi.fn(async () => ({ state: 'ready', environments: [], globals: {}, sections: [] })),
     getEffectiveConfiguration: vi.fn(async () => ({ state: 'ready', globals: {}, sections: [] })),
     compareConfiguration: vi.fn(async () => ({ state: 'ready', fields: [] })),
-    getDebugForm: vi.fn(async () => ({ target: { type: 'template' as const, id: 'template-1' }, input: {} })),
+    getDebugForm: vi.fn(async () => ({ target: { type: 'flow' as const, id: 'template-1' }, input: {} })),
     previewDebug: vi.fn(async () => ({ draftId: 'draft-1', previewYaml: 'accepted: true' })),
     submitDebug: vi.fn(async () => ({ jobId: 'job-debug-1' })),
     runCase: vi.fn(async () => ({ jobId: 'job-case-1' })),
@@ -142,7 +142,7 @@ describe('Explorer source viewer', () => {
   });
 
   it('distinguishes browseable metadata from unresolved execution dependencies', async () => {
-    const target = resource('template', 'dependent', {
+    const target = resource('flow', 'dependent', {
       metadataState: 'available',
       executionReadiness: { state: 'dependency-unresolved', environment: 'SIT', diagnostics: [{
         code: 'ATT-RESOURCE-ENV-REQUIRED', summary: 'Execution requires environment variable ORDERS_DB_PASSWORD',
@@ -150,7 +150,7 @@ describe('Explorer source viewer', () => {
       }] },
     });
     const api = apiWith({ getResource: vi.fn(async () => ({ resource: target, definition: { name: 'Dependent' } })) });
-    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'dependent' }} environment="SIT"
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'flow', resourceId: 'dependent' }} environment="SIT"
       registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
     const readiness = container.querySelector('[aria-label="Execution readiness"]');
     expect(readiness?.textContent).toContain('Metadata available');
@@ -160,11 +160,11 @@ describe('Explorer source viewer', () => {
     expect(container.querySelector('[aria-label="Visual action inspector"]')).not.toBeNull();
   });
 
-  it('maps the legacy definition tab to Template Visual and retains Tool Definition', async () => {
-    const api = apiWith({ getResource: vi.fn(async (identity: ResourceIdentity) => (identity.type === 'template'
-      ? { resource: resource('template', identity.resourceId), definition: { actions: { first: { type: 'log', message: 'safe' } } } }
+  it('maps the legacy definition tab to Flow Visual and retains Tool Definition', async () => {
+    const api = apiWith({ getResource: vi.fn(async (identity: ResourceIdentity) => (identity.type === 'flow'
+      ? { resource: resource('flow', identity.resourceId), definition: { actions: { first: { type: 'log', message: 'safe' } } } }
       : { resource: resource('tool', identity.resourceId), definition: { toolId: 'lookup', executionKind: 'call' } }) as ResourceDetail) });
-    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'checkout', tab: 'definition' }} environment="SIT"
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'flow', resourceId: 'checkout', tab: 'definition' }} environment="SIT"
       registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
     expect(container.querySelector('[data-tab="definition"]')?.textContent).toBe('Visual');
     expect(container.querySelector('.att-action-list .att-action-name')?.textContent).toBe('first');
@@ -179,38 +179,38 @@ describe('Explorer source viewer', () => {
     let resolveDetail!: (detail: ResourceDetail) => void;
     const pendingDetail = new Promise<ResourceDetail>(resolve => { resolveDetail = resolve; });
     const delayedApi = apiWith({ getResource: vi.fn(() => pendingDetail) });
-    await render(<ExplorerPage api={delayedApi} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'slow' }} environment="SIT"
+    await render(<ExplorerPage api={delayedApi} packageId="payments" resourceRoute={{ type: 'flow', resourceId: 'slow' }} environment="SIT"
       registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
     expect(container.textContent).toContain('Loading action definition…');
     expect(container.querySelector('[aria-label="Visual action inspector"]')).toBeNull();
     expect(container.textContent).not.toContain('Actions are unavailable');
 
-    await act(async () => resolveDetail({ resource: resource('template', 'slow'), definition: {} }));
+    await act(async () => resolveDetail({ resource: resource('flow', 'slow'), definition: {} }));
     await settle();
     expect(container.textContent).toContain('Actions are unavailable because the safe definition does not contain an action map');
 
-    const missingApi = apiWith({ getResource: vi.fn(async () => ({ resource: resource('template', 'missing') })) });
-    await render(<ExplorerPage api={missingApi} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'missing' }} environment="SIT"
+    const missingApi = apiWith({ getResource: vi.fn(async () => ({ resource: resource('flow', 'missing') })) });
+    await render(<ExplorerPage api={missingApi} packageId="payments" resourceRoute={{ type: 'flow', resourceId: 'missing' }} environment="SIT"
       registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onJobAccepted={() => {}} />);
     expect(container.textContent).toContain('No definition projection is available.');
     expect(container.textContent).not.toContain('Actions are unavailable');
   });
 
   it('routes a selected resolved Flow action to its detail and leaves unresolved targets inert', async () => {
-    const flow = resource('template', 'flow-caller', { references: [{ type: 'flow', logicalId: 'common.compose.v1', resourceId: 'flow-target',
+    const flow = resource('flow', 'flow-caller', { references: [{ type: 'flow', logicalId: 'common.compose.v1', resourceId: 'flow-target',
       resolution: 'resolved', callSite: { actionId: 'compose' } }] });
     const api = apiWith({ getResource: vi.fn(async () => ({ resource: flow,
       definition: { actions: { compose: { type: 'flow', use: 'common.compose.v1' } } } })) });
     const onResourceRouteChange = vi.fn();
-    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'flow-caller' }} environment="SIT"
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'flow', resourceId: 'flow-caller' }} environment="SIT"
       registerUnsavedChanges={() => () => {}} onResourceRouteChange={onResourceRouteChange} onJobAccepted={() => {}} />);
     click(button('Open referenced Flow · common.compose.v1'));
     expect(onResourceRouteChange).toHaveBeenLastCalledWith({ type: 'flow', resourceId: 'flow-target', tab: 'definition' });
 
-    const unresolvedApi = apiWith({ getResource: vi.fn(async () => ({ resource: resource('template', 'flow-caller', {
+    const unresolvedApi = apiWith({ getResource: vi.fn(async () => ({ resource: resource('flow', 'flow-caller', {
       references: [{ type: 'flow', logicalId: 'common.compose.v1', resolution: 'unresolved', callSite: { actionId: 'compose' } }],
     }), definition: { actions: { compose: { type: 'flow', use: 'common.compose.v1' } } } })) });
-    await render(<ExplorerPage api={unresolvedApi} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'flow-caller' }} environment="SIT"
+    await render(<ExplorerPage api={unresolvedApi} packageId="payments" resourceRoute={{ type: 'flow', resourceId: 'flow-caller' }} environment="SIT"
       registerUnsavedChanges={() => () => {}} onResourceRouteChange={onResourceRouteChange} onJobAccepted={() => {}} />);
     expect(container.textContent).toContain('Referenced Flow is unresolved or invalid');
     expect([...container.querySelectorAll('button')].some(item => item.textContent?.includes('Open referenced Flow'))).toBe(false);
@@ -224,10 +224,10 @@ describe('Explorer source viewer', () => {
     expect(container.querySelector('.att-query-filter-panel[aria-label="Resource filters"]')).not.toBeNull();
     expect(container.querySelector('.att-query-results-panel[aria-label="Resource results"]')).not.toBeNull();
     expect(container.querySelector('.att-explorer-table.att-data-table')).not.toBeNull();
-    click(button('Templates'));
+    click(button('Flows'));
     await new Promise(resolve => window.setTimeout(resolve, 10));
     await settle();
-    expect(vi.mocked(api.listResources).mock.calls.at(-1)?.[1].type).toBe('template');
+    expect(vi.mocked(api.listResources).mock.calls.at(-1)?.[1].type).toBe('flow');
     click(button('Clear filters'));
     await new Promise(resolve => window.setTimeout(resolve, 10));
     await settle();
@@ -252,7 +252,7 @@ describe('Explorer source viewer', () => {
     const source = Array.from({ length: 5000 }, (_, index) => `line-${index + 1}: ${index === 0 ? '<img src=x onerror=alert(1)>' : 'value'}`).join('\n');
     const getSafeSource = vi.fn(async () => ({ available: true, text: version++ === 0 ? source : `${source}\nrefreshed`, format: 'yaml' }));
     const api = apiWith({ getSafeSource });
-    const identity: ResourceIdentity = { packageId: 'payments', type: 'template', resourceId: 'checkout' };
+    const identity: ResourceIdentity = { packageId: 'payments', type: 'flow', resourceId: 'checkout' };
     const clipboardWrite = vi.fn<(text: string) => Promise<void>>(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboardWrite } });
 
@@ -280,7 +280,7 @@ describe('Explorer source viewer', () => {
     const clipboardWrite = vi.fn<(text: string) => Promise<void>>(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboardWrite } });
     const api = apiWith({ getSafeSource: vi.fn(async () => ({ available: true, text: source, format: 'yaml', projectionKind: 'original' })) });
-    const identity: ResourceIdentity = { packageId: 'payments', type: 'template', resourceId: 'checkout' };
+    const identity: ResourceIdentity = { packageId: 'payments', type: 'flow', resourceId: 'checkout' };
     await render(<SourceViewer api={api} identity={identity} available active />);
 
     expect(container.querySelector('.att-source-toolbar')?.textContent).toContain('Original source');
@@ -336,22 +336,22 @@ describe('Explorer source viewer', () => {
     const fileReference = { type: 'file' as const, targetKind: 'package-file', logicalId: 'templates/checkout/CT001_Confirm.xml',
       originPath: 'templates/checkout/template.yaml', referenceId, resolution: 'resolved', available: true,
       callSites: [{ kind: 'action', actionId: 'sendCT001Confirm' }] };
-    const selected = resource('template', 'checkout', { references: [fileReference] });
+    const selected = resource('flow', 'checkout', { references: [fileReference] });
     const api = apiWith({ getResource: vi.fn(async () => ({ resource: selected,
       definition: { actions: { sendCT001Confirm: { type: 'tool', call: "#{send(payload='&{./CT001_Confirm.xml}')}" } } } })) });
     const onOpenConfigurationFile = vi.fn();
-    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'template', resourceId: 'checkout', tab: 'definition' }} environment="SIT"
+    await render(<ExplorerPage api={api} packageId="payments" resourceRoute={{ type: 'flow', resourceId: 'checkout', tab: 'definition' }} environment="SIT"
       registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}} onOpenConfigurationFile={onOpenConfigurationFile} onJobAccepted={() => {}} />);
     await settle();
 
     click(button('View file'));
     expect(onOpenConfigurationFile).toHaveBeenLastCalledWith('templates/checkout/CT001_Confirm.xml', 'templates/checkout/template.yaml', {
-      type: 'template', resourceId: 'checkout', referenceId, returnTab: 'definition', actionId: 'sendCT001Confirm',
+      type: 'flow', resourceId: 'checkout', referenceId, returnTab: 'definition', actionId: 'sendCT001Confirm',
     });
     click(button('Dependencies'));
     click(button('templates/checkout/CT001_Confirm.xml'));
     expect(onOpenConfigurationFile).toHaveBeenLastCalledWith('templates/checkout/CT001_Confirm.xml', 'templates/checkout/template.yaml', {
-      type: 'template', resourceId: 'checkout', referenceId, returnTab: 'relations',
+      type: 'flow', resourceId: 'checkout', referenceId, returnTab: 'relations',
     });
   });
 
@@ -407,7 +407,7 @@ describe('Explorer source viewer', () => {
   it('caps the safe source projection before rendering', async () => {
     const text = 'x'.repeat(sourceViewerLimits.maxCharacters + 100);
     const api = apiWith({ getSafeSource: vi.fn(async () => ({ available: true, text })) });
-    await render(<SourceViewer api={api} identity={{ packageId: 'p', type: 'template', resourceId: 'r' }} available active />);
+    await render(<SourceViewer api={api} identity={{ packageId: 'p', type: 'flow', resourceId: 'r' }} available active />);
     expect(container.textContent).toContain('Source exceeds the viewer limit.');
     expect(container.querySelector('.att-code-editor pre')?.textContent?.length).toBeLessThanOrEqual(sourceViewerLimits.maxCharacters);
   });
@@ -559,7 +559,7 @@ describe('Explorer page integration', () => {
 
   it('restores the Dependencies deep link and routes resolved references to the target definition', async () => {
     const origin = resource('flow', 'payment-flow', {
-      references: [{ type: 'template', resourceId: 'payment-template', logicalId: 'payment-template', resolution: 'resolved' }],
+      references: [{ type: 'flow', resourceId: 'payment-template', logicalId: 'payment-template', resolution: 'resolved' }],
       referencedBy: [],
     });
     const api = apiWith({ getResource: vi.fn(async () => ({ resource: origin, definition: {} })) });
@@ -571,7 +571,7 @@ describe('Explorer page integration', () => {
 
     expect(container.querySelector('[data-tab="relations"]')?.getAttribute('aria-selected')).toBe('true');
     click(button('payment-template'));
-    expect(onResourceRouteChange).toHaveBeenLastCalledWith({ type: 'template', resourceId: 'payment-template', tab: 'definition' });
+    expect(onResourceRouteChange).toHaveBeenLastCalledWith({ type: 'flow', resourceId: 'payment-template', tab: 'definition' });
 
     const helperApi = apiWith({ getResource: vi.fn(async () => ({ resource: resource('flow', 'helper-caller', {
       references: [{ type: 'tool', logicalId: 'MQHelper.publish', targetKind: 'helper', resolution: 'resolved' }],
@@ -586,10 +586,10 @@ describe('Explorer page integration', () => {
   });
 
   it('supports keyboard source tabs, registers dirty sidecar edits, and carries anonymous labels into accepted jobs', async () => {
-    const template = resource('template', 'checkout');
+    const template = resource('flow', 'checkout');
     const debugInput: JsonObject = { inputs: { credential: { $attDebugKeepDefault: '/inputs/credential' } }, vars: { retries: 2 } };
     const getSafeSource = vi.fn(async () => ({ available: true, text: 'template: checkout\n', format: 'yaml' }));
-    const getDebugForm = vi.fn(async () => ({ target: { type: 'template' as const, id: 'checkout' }, input: debugInput, redacted: true }));
+    const getDebugForm = vi.fn(async () => ({ target: { type: 'flow' as const, id: 'checkout' }, input: debugInput, redacted: true }));
     const submitDebug = vi.fn(async () => ({ jobId: 'job-99' }));
     const api = apiWith({
       listResources: vi.fn(async () => ({ items: [template], total: 1, nextCursor: null })),
@@ -605,7 +605,7 @@ describe('Explorer page integration', () => {
       return () => {};
     });
     const props = {
-      api, packageId: 'payments', resourceRoute: { type: 'template' as const, resourceId: 'checkout' }, environment: '',
+      api, packageId: 'payments', resourceRoute: { type: 'flow' as const, resourceId: 'checkout' }, environment: '',
       registerUnsavedChanges, onResourceRouteChange, onEnvironmentChange: vi.fn(), onJobAccepted, onScheduleDebug,
     };
     await render(<ExplorerPage {...props} />);
@@ -626,11 +626,11 @@ describe('Explorer page integration', () => {
     click(button('Schedule…'));
     await settle();
     expect(api.previewDebug).toHaveBeenCalledWith(expect.objectContaining({
-      packageId: 'payments', target: { type: 'template', id: 'checkout' }, input: debugInput,
+      packageId: 'payments', target: { type: 'flow', id: 'checkout' }, input: debugInput,
     }));
     expect(onScheduleDebug).toHaveBeenCalledWith(expect.objectContaining({
       packageId: 'payments', draftId: 'draft-1', executionType: 'run', legacyDebug: true,
-      target: { type: 'template', id: 'checkout' },
+      target: { type: 'flow', id: 'checkout' },
     }));
     click(container.querySelector('.att-sidecar-keep-default input')!);
     const type = [...container.querySelectorAll('select')].find(item => item.getAttribute('aria-label') === 'credential value type');
@@ -659,9 +659,9 @@ describe('Explorer page integration', () => {
   });
 
   it('keeps an open Debug form and authored edits across tab visibility restores', async () => {
-    const template = resource('template', 'checkout');
+    const template = resource('flow', 'checkout');
     const getDebugForm = vi.fn(async () => ({
-      target: { type: 'template' as const, id: 'checkout' },
+      target: { type: 'flow' as const, id: 'checkout' },
       input: { inputs: { credential: 'package-default' } },
     }));
     const api = apiWith({
@@ -670,7 +670,7 @@ describe('Explorer page integration', () => {
       getDebugForm,
     });
     await render(<ExplorerPage api={api} packageId="payments"
-      resourceRoute={{ type: 'template' as const, resourceId: 'checkout' }} environment=""
+      resourceRoute={{ type: 'flow' as const, resourceId: 'checkout' }} environment=""
       registerUnsavedChanges={() => () => {}} onResourceRouteChange={() => {}}
       onJobAccepted={() => {}} />);
     await settle();
