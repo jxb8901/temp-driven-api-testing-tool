@@ -119,7 +119,7 @@ export ATT_PACKAGE_ROOT=/path/to/legacy-package-copy
   --suite testcase/migration.xlsx --format json
 ```
 
-For a packaged 4.8.0 candidate, use the same external config path and the Native Package copy. The current development build still carries its 4.2.11 package label; use the exact candidate package produced from the release branch:
+Use the same external config path and the Native Package copy. Check for 4.8.0-rc.1 with att.sh version. The earlier paired results below used a development build labeled 4.2.11.
 
 ```sh
 export ATT_HOME=/path/to/candidate-local-package

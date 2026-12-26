@@ -119,7 +119,7 @@ export ATT_PACKAGE_ROOT=/path/to/legacy-package-copy
   --suite testcase/migration.xlsx --format json
 ```
 
-打包的 4.8.0 candidate 使用相同 external config path 和 Native Package 副本。目前 development build 仍使用 4.2.11 package label；請指向 release branch 產生的 exact candidate package：
+候選套件使用同一個外部設定路徑及 Native Package 副本。以 att.sh version 核對 4.8.0-rc.1。下方早期的配對紀錄使用標示為 4.2.11 的開發建置。
 
 ```sh
 export ATT_HOME=/path/to/candidate-local-package
