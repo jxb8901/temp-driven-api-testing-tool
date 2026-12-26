@@ -113,8 +113,6 @@ public final class IterationExecutor implements LoadIterationRunner {
                             request.iterationId(), pending, pending.resolve("case.log"));
             context = prepared.context();
             context.setResourceOutputEnabled(target.resourceOutputEnabled());
-            if ("template".equals(target.type()))
-                context.setTemplateMetadata(target.source().name(), target.source().directory());
             context.beginExecutionIdInitialization();
             try {
                 if (testdataResolver != null)

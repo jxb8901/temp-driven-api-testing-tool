@@ -175,7 +175,7 @@ public final class CliOptions {
         if (args.length == 0 || "--help".equals(args[0]) || "help".equals(args[0])) return empty("help");
         String command = args[0].startsWith("--") ? "run" : args[0];
         int start = args[0].startsWith("--") ? 0 : 1;
-        if (!("run".equals(command) || "validate".equals(command) || "snapshot".equals(command) || "docs".equals(command) || "report".equals(command) || "build".equals(command) || "clean".equals(command) || "version".equals(command) || "debug".equals(command) || "load".equals(command))) {
+        if (!("run".equals(command) || "validate".equals(command) || "docs".equals(command) || "report".equals(command) || "build".equals(command) || "clean".equals(command) || "version".equals(command) || "debug".equals(command) || "load".equals(command))) {
             throw new IllegalArgumentException("Unknown command: " + command);
         }
         String debugTargetType = "";
@@ -184,10 +184,10 @@ public final class CliOptions {
             if (args.length == 2 && "--help".equals(args[1])) return empty("help");
             if (args.length == 1 || args[1].startsWith("--")) start = 1;
             else {
-                if (args.length < 3) throw new IllegalArgumentException("debug requires template|flow|tool and a target id, or no target for discovery");
+                if (args.length < 3) throw new IllegalArgumentException("debug requires flow|tool and a target id, or no target for discovery");
                 debugTargetType = args[1].toLowerCase(java.util.Locale.ROOT);
-                if (!("template".equals(debugTargetType) || "flow".equals(debugTargetType) || "tool".equals(debugTargetType)))
-                    throw new IllegalArgumentException("debug target must be template, flow, or tool");
+                if (!("flow".equals(debugTargetType) || "tool".equals(debugTargetType)))
+                    throw new IllegalArgumentException("debug target must be flow or tool");
                 debugTargetId = args[2];
                 if (debugTargetId.trim().isEmpty()) throw new IllegalArgumentException("debug target id must not be blank");
                 start = 3;
@@ -202,17 +202,17 @@ public final class CliOptions {
             else if ("--debug".equals(args[1])) {
                 if (args.length > 2 && args[2].startsWith("--")) { templateDebug = true; start = 2; }
                 else {
-                if (args.length < 4) throw new IllegalArgumentException("load --debug requires template|flow|tool and a target id");
+                if (args.length < 4) throw new IllegalArgumentException("load --debug requires flow|tool and a target id");
                 debugTargetType = args[2].toLowerCase(java.util.Locale.ROOT);
-                if (!("template".equals(debugTargetType) || "flow".equals(debugTargetType) || "tool".equals(debugTargetType)))
-                    throw new IllegalArgumentException("load --debug target must be template, flow, or tool");
+                if (!("flow".equals(debugTargetType) || "tool".equals(debugTargetType)))
+                    throw new IllegalArgumentException("load --debug target must be flow or tool");
                 debugTargetId = args[3];
                 if (debugTargetId.trim().isEmpty()) throw new IllegalArgumentException("load --debug target id must not be blank");
                 start = 4;
                 }
             } else {
                 if (args.length < 2 || args[1].trim().isEmpty())
-                    throw new IllegalArgumentException("load requires a scenario path, --debug template|flow|tool <id>, or no target for discovery");
+                    throw new IllegalArgumentException("load requires a scenario path, --debug flow|tool <id>, or no target for discovery");
                 if (args[1].startsWith("--")) start = 1;
                 else { loadScenario = Paths.get(args[1]); start = 2; }
             }
@@ -273,7 +273,6 @@ public final class CliOptions {
             else if ("--rerun-failed".equals(arg)) rerun = true;
             else if ("--dry-run".equals(arg)) dry = true;
             else if ("--fail-fast".equals(arg)) failFast = true;
-            else if ("--update-snapshot".equals(arg)) updateSnapshot = true;
             else if ("--profile".equals(arg)) profile = true;
             else if ("--quiet".equals(arg)) quiet = true;
             else if ("--verbose".equals(arg)) { verbose = true; explicitVerbose = true; }
@@ -296,7 +295,6 @@ public final class CliOptions {
             else throw new IllegalArgumentException("Unsupported option: " + arg);
         }
         if ("validate".equals(command)) dry = true;
-        if ("snapshot".equals(command) && !all && suites.isEmpty() && suiteDir == null) all = true;
         if (packageScope && selectedScope) throw new IllegalArgumentException("--package and --selected are mutually exclusive");
         if ("debug".equals(command) && (packageScope || selectedScope)) throw new IllegalArgumentException("--package/--selected are not valid for debug");
         if ("load".equals(command) && loadScenario != null && debugInput != null) throw new IllegalArgumentException("--input is valid only for load --debug");
@@ -311,9 +309,6 @@ public final class CliOptions {
         if ("run".equals(command) && !rerun && !all && suites.isEmpty() && suiteDir == null && caseIds.isEmpty() && tags.isEmpty()) {
             throw new IllegalArgumentException(command + " requires --all, --suite, --case, or --tag");
         }
-        if ("snapshot".equals(command) && !all && suites.isEmpty() && suiteDir == null) {
-            throw new IllegalArgumentException("snapshot requires --all, --suite, or --suite-dir");
-        }
         if ("validate".equals(command) && "selected".equals(validationScope) && !all && suites.isEmpty() && suiteDir == null && caseIds.isEmpty() && tags.isEmpty()) throw new IllegalArgumentException("validate --selected requires --all, --suite, --case, or --tag");
         if (!("human".equals(format) || "json".equals(format))) throw new IllegalArgumentException("--format must be human or json");
         if (seenOptions.contains("--queue") && (seenOptions.contains("--parallel") || seenOptions.contains("--allow-parallel-runs"))) throw new IllegalArgumentException("--queue and --allow-parallel-runs are mutually exclusive");
@@ -327,7 +322,7 @@ public final class CliOptions {
         if (loadBindings != null && (!templateDebug || loadTemplate == null))
             throw new IllegalArgumentException("--bindings requires load --debug --load-template without a positional target");
         if (loadTemplate != null && !templateDebug && debugTargetType.isEmpty())
-            throw new IllegalArgumentException("--load-template requires load --debug template|flow|tool <id>, or --debug with --bindings");
+            throw new IllegalArgumentException("--load-template requires load --debug flow|tool <id>, or --debug with --bindings");
         if (previewLoadTemplate && loadTemplate == null) throw new IllegalArgumentException("--preview requires --load-template");
         if (listLoadTemplates && (loadTemplate != null || loadScenario != null || !debugTargetType.isEmpty() || templateDebug))
             throw new IllegalArgumentException("--list-templates cannot be combined with an execution target");
@@ -351,9 +346,8 @@ public final class CliOptions {
 
     private static void validateAllowed(String command, Set<String> seen) {
         Set<String> allowed = new LinkedHashSet<String>(java.util.Arrays.asList("--config", "--help"));
-        if ("run".equals(command)) allowed.addAll(java.util.Arrays.asList("--suite", "--suite-dir", "--case", "--case-id", "--tag", "--exclude-tag", "--run-id", "--output-dir", "--format", "--ci-output", "--queue", "--parallel", "--allow-parallel-runs", "--profile", "--all", "--rerun-failed", "--dry-run", "--fail-fast", "--quiet", "--verbose", "--update-snapshot", "--env", "--substitute-package-root", "--substitute-external-basename"));
+        if ("run".equals(command)) allowed.addAll(java.util.Arrays.asList("--suite", "--suite-dir", "--case", "--case-id", "--tag", "--exclude-tag", "--run-id", "--output-dir", "--format", "--ci-output", "--queue", "--parallel", "--allow-parallel-runs", "--profile", "--all", "--rerun-failed", "--dry-run", "--fail-fast", "--quiet", "--verbose", "--env", "--substitute-package-root", "--substitute-external-basename"));
         else if ("validate".equals(command)) allowed.addAll(java.util.Arrays.asList("--suite", "--suite-dir", "--case", "--case-id", "--tag", "--exclude-tag", "--format", "--all", "--package", "--selected", "--quiet", "--verbose", "--env", "--substitute-package-root", "--substitute-external-basename"));
-        else if ("snapshot".equals(command)) allowed.addAll(java.util.Arrays.asList("--suite", "--suite-dir", "--all", "--substitute-package-root", "--substitute-external-basename"));
         else if ("report".equals(command)) allowed.addAll(java.util.Arrays.asList("--run-id", "--output-dir"));
         else if ("build".equals(command)) allowed.add("--output-dir");
         else if ("debug".equals(command)) allowed.addAll(java.util.Arrays.asList("--input", "--set", "--debug-id", "--output-dir", "--profile", "--format", "--quiet", "--verbose", "--env", "--unsafe-failure-details", "--substitute-package-root", "--substitute-external-basename"));

@@ -32,7 +32,7 @@ class ServerRuntimeJobReplayTest {
     private Fixture fixture() throws Exception {
         Path root=Files.createDirectories(temp.resolve("unified-package"));
         Files.createDirectories(root.resolve("testcase"));
-        Files.createDirectories(root.resolve("templates/SIMPLE"));Files.createDirectories(root.resolve("templates/BAD"));Files.createDirectories(root.resolve("templates/flows/simple"));
+        Files.createDirectories(root.resolve("templates/flows/bad"));Files.createDirectories(root.resolve("templates/flows/simple"));
         Path javaBin=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name","").toLowerCase().contains("win")?"java.exe":"java");
         Path runtimeConfig=temp.resolve("unified-runtime/config/config.yaml");Files.createDirectories(runtimeConfig.getParent());
         Files.writeString(runtimeConfig,"schemaVersion: att-config/v2.12\nenvironment: SIT\nenvironments: {SIT: {}, UAT: {}}\ntemplates: {root: templates}\ntestcase: {root: testcase}\n");
@@ -40,18 +40,18 @@ class ServerRuntimeJobReplayTest {
         Files.writeString(Files.createDirectories(root.resolve("tools")).resolve("version.yaml"),
                 "schemaVersion: att-tool/v1\nid: version\nname: Version\ndescription: Local runtime version\n"
                 +"command: ["+ServerRuntimeTestSupport.yaml(javaBin)+", '-version']\nstdoutFormat: text\narguments: {}\n");
-        Files.writeString(root.resolve("templates/SIMPLE/template.yaml"),"schemaVersion: att-template/v3.6\nname: SIMPLE\ndescription: Unified RUN fixture\nactions:\n  show: {type: log, message: once}\n");
-        Files.writeString(root.resolve("templates/BAD/template.yaml"),"schemaVersion: att-template/v3.6\nname: BAD\ndescription: Failed Case fixture\nactions:\n  check: {type: assert, assert: '#{1 == 2}'}\n");
+        Files.writeString(root.resolve("templates/flows/bad/flow.yaml"),"schemaVersion: att-flow/v3.6\nid: bad.flow.v1\nname: BAD\ndescription: Failed Case fixture\nactions:\n  check: {type: assert, assert: '#{1 == 2}'}\n");
         Files.writeString(root.resolve("templates/flows/simple/flow.yaml"),"schemaVersion: att-flow/v3.6\nid: simple.flow.v1\nname: Simple flow\ndescription: Unified RUN flow\nactions:\n  show: {type: log, message: once}\n");
-        Path workbook=root.resolve("testcase/cases.xlsx");
-        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=Files.newOutputStream(workbook)) {
-            var sheet=book.createSheet("Cases");String[] columns={"ID","Tags","Template"};var header=sheet.createRow(0);
-            for(int i=0;i<columns.length;i++)header.createCell(i).setCellValue(columns[i]);
-            for(int i=1;i<=2;i++){var row=sheet.createRow(i);row.createCell(0).setCellValue("C"+i);row.createCell(1).setCellValue(i==1?"smoke":"slow");row.createCell(2).setCellValue("name: "+(i==1?"SIMPLE":"BAD"));}
-            book.write(out);
-        }
-        Files.writeString(root.resolve("testcase/cases.yaml"),"schemaVersion: att-sidecar/v2.2\nid: cases\nexcel:\n  sheet: default=Cases\n  caseId: ID\n  tags: Tags\nstages:\n  - key: main\n    template: Template\n    required: true\n");
-        new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(root,runtimeConfig,"SIT",List.of(workbook),null,java.util.Set.of(),false));
+        Files.writeString(root.resolve("testcase/testcase.yaml"), """
+                schemaVersion: att-testcase/v1
+                id: cases.default
+                flow: simple.flow.v1
+                dataSource:
+                  type: inline
+                  records:
+                    - {recordId: C1, data: {amount: 1}}
+                    - {recordId: C2, data: {amount: 2}}
+                """);
         Path server=temp.resolve("unified-server.yaml");
         Files.writeString(server,"server:\n  runtimeConfigPath: "+ServerRuntimeTestSupport.yaml(runtimeConfig)+"\n  dataDir: "+ServerRuntimeTestSupport.yaml(temp.resolve("unified-data"))+"\n  javaExecutable: "+ServerRuntimeTestSupport.yaml(javaBin)+"\n  auth: {mode: local}\n  inspection:\n    enabled: true\n    timeoutMs: 30000\n  inlineLoad: {enabled: true, maxDurationSeconds: 86400}\n  scheduling:\n    enabled: true\nworkers:\n  maxConcurrent: 1\n  queuedLimit: 2\npackages:\n  allowedRoots: ["+ServerRuntimeTestSupport.yaml(root)+"]\n  entries:\n    p: "+ServerRuntimeTestSupport.yaml(root)+"\n");
         Path libs=Files.createDirectory(temp.resolve("unified-libs"));
@@ -59,7 +59,7 @@ class ServerRuntimeJobReplayTest {
         ServerRuntimeTestSupport.addWorkerClasspathJars(libs);
 
         Files.createDirectories(root.resolve("load"));
-        Files.writeString(root.resolve("load/smoke.yaml"),"schemaVersion: att-load/v1.6\nworkloads:\n  - id: smoke\n    target: {type: template, id: SIMPLE}\n    load: {users: 1, duration: 1s}\n");
+        Files.writeString(root.resolve("load/smoke.yaml"),"schemaVersion: att-load/v1.6\nworkloads:\n  - id: smoke\n    target: {type: flow, id: simple.flow.v1}\n    load: {users: 1, duration: 1s}\n");
         return new Fixture(root,server,libs);
     }
     private static void users(ServerRuntime runtime) throws Exception {
@@ -93,7 +93,7 @@ class ServerRuntimeJobReplayTest {
         try(ServerRuntime runtime=fixture.open(clock)) {
             users(runtime);
             var definition=ServerRuntime.JSON.createObjectNode();definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");definition.put("packageId","p");definition.put("environment","SIT");
-            definition.putObject("target").put("type","template").put("id","SIMPLE");definition.putObject("input");
+            definition.putObject("target").put("type","flow").put("id","simple.flow.v1");definition.putObject("input");
             Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
             var request=ServerRuntime.JSON.valueToTree(Map.of("name","Policy test","executionType","run","packageId","p","environment","SIT","draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",true));
             LoadSchedule strict=runtime.createLoadSchedule(request,"alice");strictId=strict.id;stored=strict.expectedRevisionDigest;
@@ -101,7 +101,7 @@ class ServerRuntimeJobReplayTest {
             LoadSchedule pause=runtime.createLoadSchedule(pauseRequest,"alice");pauseId=pause.id;
             var ignoreRequest=((com.fasterxml.jackson.databind.node.ObjectNode)request).deepCopy().put("packageChangePolicy","ignore");
             LoadSchedule ignore=runtime.createLoadSchedule(ignoreRequest,"alice");ignoreId=ignore.id;
-            Path unrelated=fixture.root.resolve("templates/BAD/template.yaml");String originalUnrelated=Files.readString(unrelated);
+            Path unrelated=fixture.root.resolve("templates/flows/bad/flow.yaml");String originalUnrelated=Files.readString(unrelated);
             Files.writeString(unrelated,originalUnrelated+"# unrelated change\n");
             Map<String,Object> blocked=runtime.triggerLoadSchedule(strictId,"alice");
             assertEquals("package-revision-changed",blocked.get("reason"));assertNull(blocked.get("jobId"));
@@ -130,7 +130,7 @@ class ServerRuntimeJobReplayTest {
         try(ServerRuntime runtime=fixture.open(clock)) {
             assertEquals("Renamed stale RUN",runtime.loadSchedule(strictId).name);
             assertFalse(runtime.loadSchedule(pauseId).enabled);assertEquals(stored,runtime.loadSchedule(ignoreId).expectedRevisionDigest);
-            Path target=fixture.root.resolve("templates/SIMPLE/template.yaml");
+            Path target=fixture.root.resolve("templates/flows/simple/flow.yaml");
             Files.writeString(target,Files.readString(target).replace("message: once","message: compatible latest target"));
             clock.advance(Duration.ofMinutes(16));
             Map<String,Object> compatible=runtime.triggerLoadSchedule(ignoreId,"alice");assertEquals("submitted",compatible.get("status"),compatible.toString());
@@ -150,10 +150,10 @@ class ServerRuntimeJobReplayTest {
         Files.writeString(fixture.server,configured);
         try(ServerRuntime runtime=fixture.open()) {
             Map<String,Object> exact=Map.of("load",Map.of("users",1,"duration",864000000),
-                    "workloads",List.of(Map.of("id","inherited","target",Map.of("type","template","id","SIMPLE"))));
+                    "workloads",List.of(Map.of("id","inherited","target",Map.of("type","flow","id","simple.flow.v1"))));
             assertDoesNotThrow(()->ServerRuntime.validateScheduledLoadLimits(runtime.config.inlineLoad,exact),"Root load settings are inherited by workloads");
             Map<String,Object> excess=Map.of("load",Map.of("users",1,"duration",864000001),
-                    "workloads",List.of(Map.of("id","inherited","target",Map.of("type","template","id","SIMPLE"))));
+                    "workloads",List.of(Map.of("id","inherited","target",Map.of("type","flow","id","simple.flow.v1"))));
             String message=assertThrows(ServerRuntime.InlineLoadLimitException.class,
                     ()->ServerRuntime.validatePackageBackedReplayLoadLimits(runtime.config.inlineLoad,excess)).getMessage();
             assertTrue(message.contains("864000001 ms"),message);assertTrue(message.contains("864000000 ms"),message);
@@ -216,11 +216,21 @@ class ServerRuntimeJobReplayTest {
             for(String type:List.of("case","template","flow","tool","batch")) {
                 var definition=ServerRuntime.JSON.createObjectNode();definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");definition.put("packageId","p");definition.put("environment","SIT");
                 definition.putObject("options").put("debug",!"case".equals(type));
-                if("batch".equals(type))definition.putObject("selection").putArray("caseIds").add("cases.default.C1");
+                if("batch".equals(type)) {
+                    var selection=definition.putObject("selection");
+                    selection.putArray("suites").add("testcase/testcase.yaml");
+                    selection.putArray("caseIds").add("cases.default.C1");
+                }
                 else {
                     String target=switch(type){case "case"->"cases.default.C1";case "template"->"SIMPLE";case "flow"->"simple.flow.v1";default->"version";};
                     definition.set("target",ServerRuntime.JSON.valueToTree(Map.of("type",type,"id",target)));
                     if(!"case".equals(type))definition.putObject("input");
+                }
+                if ("template".equals(type) || "case".equals(type)) {
+                    long before=jobCount(runtime,"alice");
+                    assertThrows(IllegalArgumentException.class,()->runtime.createRunDraft(definition,"alice"));
+                    assertEquals(before,jobCount(runtime,"alice"));
+                    continue;
                 }
                 Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
                 long inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
@@ -264,7 +274,7 @@ class ServerRuntimeJobReplayTest {
         try(ServerRuntime runtime=fixture.open(clock)) {
             users(runtime);
             original=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of("packageId","p","scenario","load/smoke.yaml","environment","SIT")),"alice").get("jobId"));await(runtime,original);
-            JsonNode scenario=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion","att-load/v1.6","workloads",List.of(Map.of("id","inline","target",Map.of("type","template","id","SIMPLE"),"load",Map.of("users",1,"duration","1s")))));
+            JsonNode scenario=ServerRuntime.JSON.valueToTree(Map.of("schemaVersion","att-load/v1.6","workloads",List.of(Map.of("id","inline","target",Map.of("type","flow","id","simple.flow.v1"),"load",Map.of("users",1,"duration","1s")))));
             var body=ServerRuntime.JSON.createObjectNode();body.put("packageId","p");body.put("environment","SIT");body.set("scenario",scenario);
             Map<String,Object> draft=runtime.createAdvancedLoadDraft(body,"alice");
             long inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
@@ -272,7 +282,7 @@ class ServerRuntimeJobReplayTest {
             assertEquals(inspectionsBeforeSubmit+1,runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH),
                     "Advanced Load submission should perform only its freshness check, not validate the scenario twice");
             var quick=ServerRuntime.JSON.createObjectNode();quick.put("packageId","p");quick.put("environment","SIT");quick.put("model","virtualUsers");
-            quick.putObject("target").put("type","template").put("id","SIMPLE");quick.putObject("input");quick.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","1s")));
+            quick.putObject("target").put("type","flow").put("id","simple.flow.v1");quick.putObject("input");quick.set("load",ServerRuntime.JSON.valueToTree(Map.of("users",1,"duration","1s")));
             Map<String,Object> quickDraft=runtime.createQuickLoadDraft(quick,"alice");
             inspectionsBeforeSubmit=runtime.inspectionMetrics.count(att.metrics.InspectionMetrics.Stage.DISPATCH);
             quickJob=String.valueOf(runtime.submitQuickLoadDraft(submit(String.valueOf(quickDraft.get("draftId"))),"alice").get("jobId"));await(runtime,quickJob);
@@ -304,7 +314,7 @@ class ServerRuntimeJobReplayTest {
             runtime.store.setAuthActive("alice",false);
             assertThrows(ServerRuntime.NotFoundException.class,()->runtime.rerunJob(original,ServerRuntime.JSON.valueToTree(Map.of("confirm",true,"intentId",review.get("intentId"))),"alice"));
             runtime.store.setAuthActive("alice",true);
-            Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),"# changed\n",java.nio.file.StandardOpenOption.APPEND);
+            Files.writeString(fixture.root.resolve("templates/flows/simple/flow.yaml"),"# changed\n",java.nio.file.StandardOpenOption.APPEND);
             ServerRuntime.JobConflictException mismatch=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.createJobReplayDraft(original,"alice"));
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",mismatch.code);
             ServerRuntime.JobConflictException stale=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.rerunJob(original,ServerRuntime.JSON.valueToTree(Map.of("confirm",true,"intentId",review.get("intentId"))),"alice"));
@@ -317,14 +327,14 @@ class ServerRuntimeJobReplayTest {
         Files.writeString(fixture.root.resolve("load/smoke.yaml"),"schemaVersion: att-load/v1.9\n"
                 +"load: {warmup: 0ms, rampUp: 0ms, duration: 1s, rampDown: 0ms}\n"
                 +"workloads:\n"
-                +"  - id: smoke-a\n    target: {type: template, id: SIMPLE}\n    load: {users: 1}\n"
-                +"  - id: smoke-b\n    mix: [{id: simple, weight: 100, target: {type: template, id: SIMPLE}}]\n    load: {users: 1}\n"
+                +"  - id: smoke-a\n    target: {type: flow, id: simple.flow.v1}\n    load: {users: 1}\n"
+                +"  - id: smoke-b\n    mix: [{id: simple, weight: 100, target: {type: flow, id: simple.flow.v1}}]\n    load: {users: 1}\n"
                 +"thresholds: {minThroughput: '>= 0/s'}\nevidence: {mode: metrics, maxSamples: 10}\n");
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
             original=String.valueOf(runtime.submit("load",ServerRuntime.JSON.valueToTree(Map.of("packageId","p","scenario","load/smoke.yaml","environment","SIT")),"alice").get("jobId"));await(runtime,original);
             originalResult=(String)runtime.store.get(original).get("resultJson");originalRevision=JobExecutionSpec.parse(runtime.store.executionSpec(original).get("spec")).revision();
-            Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),"# compatible current package change\n",java.nio.file.StandardOpenOption.APPEND);
+            Files.writeString(fixture.root.resolve("templates/flows/simple/flow.yaml"),"# compatible current package change\n",java.nio.file.StandardOpenOption.APPEND);
             ServerRuntime.JobConflictException strict=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.createJobReplayDraft(original,"alice",ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","strict"))));
             assertEquals("ATT-SERVER-REPLAY-REVISION-CONFLICT",strict.code);
             Map<String,Object> edits=Map.of("load",Map.of("duration","24h"),
@@ -364,7 +374,7 @@ class ServerRuntimeJobReplayTest {
 
             Map<String,Object> staleReview=runtime.createJobReplayDraft(original,"alice",ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","current")));
             long jobsBeforeStaleSubmit=jobCount(runtime,"alice");
-            Files.writeString(fixture.root.resolve("templates/SIMPLE/template.yaml"),"# changed after validation\n",java.nio.file.StandardOpenOption.APPEND);
+            Files.writeString(fixture.root.resolve("templates/flows/simple/flow.yaml"),"# changed after validation\n",java.nio.file.StandardOpenOption.APPEND);
             ServerRuntime.JobConflictException stale=assertThrows(ServerRuntime.JobConflictException.class,()->runtime.rerunJob(original,ServerRuntime.JSON.valueToTree(Map.of("confirm",true,"intentId",staleReview.get("intentId"),"sourcePolicy","current")),"alice"));
             assertEquals("ATT-SERVER-REPLAY-DRAFT-STALE",stale.code);
             assertEquals(jobsBeforeStaleSubmit,jobCount(runtime,"alice"),"A stale validated replay must not create a Job");
@@ -376,8 +386,8 @@ class ServerRuntimeJobReplayTest {
         Fixture fixture=fixture();
         Files.writeString(fixture.root.resolve("load/replay-limits.yaml"),"schemaVersion: att-load/v1.9\n"
                 +"load: {warmup: 1s, rampUp: 2s, duration: 10s, rampDown: 1s}\nworkloads:\n"
-                +"  - id: paced\n    target: {type: template, id: SIMPLE}\n    load: {users: 1}\n"
-                +"  - id: paced-mix\n    mix: [{id: simple, weight: 100, target: {type: template, id: SIMPLE}}]\n    load: {users: 1}\n"
+                +"  - id: paced\n    target: {type: flow, id: simple.flow.v1}\n    load: {users: 1}\n"
+                +"  - id: paced-mix\n    mix: [{id: simple, weight: 100, target: {type: flow, id: simple.flow.v1}}]\n    load: {users: 1}\n"
                 +"thresholds: {minThroughput: '>= 0/s'}\nevidence: {mode: metrics, maxSamples: 10}\n");
         String original;
         try(ServerRuntime runtime=fixture.open()) {
@@ -406,17 +416,17 @@ class ServerRuntimeJobReplayTest {
                 assertTrue(diagnostics.isArray()&&diagnostics.size()>0);
                 assertTrue(diagnostics.get(0).path("summary").asText().contains(limits.get(index)),diagnostics.toString());
             }
-            Map<String,Object> excessArrival=Map.of("load",Map.of("duration","10s"),"workloads",List.of(Map.of("id","paced","target",Map.of("type","template","id","SIMPLE"),"load",Map.of("warmup","0ms","rampUp","0ms","duration","10s","rampDown","0ms","arrivalRate","11/s","maxConcurrent",4))));
+            Map<String,Object> excessArrival=Map.of("load",Map.of("duration","10s"),"workloads",List.of(Map.of("id","paced","target",Map.of("type","flow","id","simple.flow.v1"),"load",Map.of("warmup","0ms","rampUp","0ms","duration","10s","rampDown","0ms","arrivalRate","11/s","maxConcurrent",4))));
             assertTrue(assertThrows(ServerRuntime.InlineLoadLimitException.class,()->ServerRuntime.validateScheduledLoadLimits(runtime.config.inlineLoad,excessArrival)).getMessage().contains("maxAggregateArrivalRatePerSecond"));
-            Map<String,Object> excessConcurrency=Map.of("load",Map.of("duration","10s"),"workloads",List.of(Map.of("id","paced","target",Map.of("type","template","id","SIMPLE"),"load",Map.of("warmup","0ms","rampUp","0ms","duration","10s","rampDown","0ms","arrivalRate","2/s","maxConcurrent",11))));
+            Map<String,Object> excessConcurrency=Map.of("load",Map.of("duration","10s"),"workloads",List.of(Map.of("id","paced","target",Map.of("type","flow","id","simple.flow.v1"),"load",Map.of("warmup","0ms","rampUp","0ms","duration","10s","rampDown","0ms","arrivalRate","2/s","maxConcurrent",11))));
             assertTrue(assertThrows(ServerRuntime.InlineLoadLimitException.class,()->ServerRuntime.validateScheduledLoadLimits(runtime.config.inlineLoad,excessConcurrency)).getMessage().contains("maxConcurrentPerWorkload"));
-            Map<String,Object> perWorkloadTiming=Map.of("workloads",List.of(Map.of("id","paced","target",Map.of("type","template","id","SIMPLE"),"load",Map.of("warmup","0ms","rampUp","0ms","duration","100ms","rampDown","0ms","users",1))));
+            Map<String,Object> perWorkloadTiming=Map.of("workloads",List.of(Map.of("id","paced","target",Map.of("type","flow","id","simple.flow.v1"),"load",Map.of("warmup","0ms","rampUp","0ms","duration","100ms","rampDown","0ms","users",1))));
             assertDoesNotThrow(()->ServerRuntime.validateScheduledLoadLimits(runtime.config.inlineLoad,perWorkloadTiming));
             Map<String,Object> withinMixedDuration=Map.of("load",Map.of("duration",3599999),
-                    "workloads",List.of(Map.of("id","paced","target",Map.of("type","template","id","SIMPLE"),"load",Map.of("warmup","0ms","rampUp","0ms","duration","1s","rampDown","0ms","users",1))));
+                    "workloads",List.of(Map.of("id","paced","target",Map.of("type","flow","id","simple.flow.v1"),"load",Map.of("warmup","0ms","rampUp","0ms","duration","1s","rampDown","0ms","users",1))));
             assertDoesNotThrow(()->ServerRuntime.validatePackageBackedReplayLoadLimits(runtime.config.inlineLoad,withinMixedDuration));
             Map<String,Object> overRootEnvelope=Map.of("load",Map.of("warmup",0,"rampUp","1ms","duration",3600000,"rampDown",0),
-                    "workloads",List.of(Map.of("id","paced","target",Map.of("type","template","id","SIMPLE"),"load",Map.of("users",1))));
+                    "workloads",List.of(Map.of("id","paced","target",Map.of("type","flow","id","simple.flow.v1"),"load",Map.of("users",1))));
             assertTrue(assertThrows(ServerRuntime.InlineLoadLimitException.class,()->ServerRuntime.validatePackageBackedReplayLoadLimits(runtime.config.inlineLoad,overRootEnvelope)).getMessage().contains("maxDurationSeconds"));
         }
     }
@@ -426,18 +436,18 @@ class ServerRuntimeJobReplayTest {
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
             var definition=ServerRuntime.JSON.createObjectNode();definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");definition.put("packageId","p");definition.put("environment","SIT");
-            definition.putObject("target").put("type","template").put("id","SIMPLE");definition.putObject("input");definition.putObject("options").put("debug",false);
+            definition.putObject("target").put("type","flow").put("id","simple.flow.v1");definition.putObject("input");definition.putObject("options").put("debug",false);
             Map<String,Object> validated=runtime.createRunDraft(definition,"alice");
             String original=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(validated.get("draftId"))),"alice","alice").get("jobId"));await(runtime,original);
-            Files.delete(fixture.root.resolve("templates/SIMPLE/template.yaml"));long count=jobCount(runtime,"alice");
+            Files.delete(fixture.root.resolve("templates/flows/simple/flow.yaml"));long count=jobCount(runtime,"alice");
             Map<String,Object> invalid=runtime.createJobReplayDraft(original,"alice",ServerRuntime.JSON.valueToTree(Map.of("sourcePolicy","current")));
             assertEquals("invalid",invalid.get("validationState"));assertEquals("ATT-SERVER-REPLAY-RESOURCE-MISSING",invalid.get("errorCode"));
             assertNull(invalid.get("intentId"),"An unresolved target cannot receive a runnable confirmation intent");
-            assertEquals("SIMPLE",ServerRuntime.JSON.valueToTree(invalid.get("definition")).path("target").path("id").asText());
+            assertEquals("simple.flow.v1",ServerRuntime.JSON.valueToTree(invalid.get("definition")).path("target").path("id").asText());
             assertFalse(((List<?>)invalid.get("diagnostics")).isEmpty());
             Map<String,Object> editor=runtime.getJobReplayEditorDraft(original,String.valueOf(invalid.get("draftRef")),"alice");
             assertEquals("ATT-SERVER-REPLAY-RESOURCE-MISSING",editor.get("errorCode"));
-            assertEquals("SIMPLE",ServerRuntime.JSON.valueToTree(editor.get("definition")).path("target").path("id").asText());
+            assertEquals("simple.flow.v1",ServerRuntime.JSON.valueToTree(editor.get("definition")).path("target").path("id").asText());
             assertEquals(count,jobCount(runtime,"alice"));
         }
     }
@@ -479,7 +489,7 @@ class ServerRuntimeJobReplayTest {
         Path runtimeConfig=fixture.server.getParent().resolve("unified-runtime/config/config.yaml");
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);var definition=ServerRuntime.JSON.createObjectNode();definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");definition.put("packageId","p");
-            definition.putObject("target").put("type","template").put("id","SIMPLE");definition.putObject("input");definition.putObject("options").put("debug",false);
+            definition.putObject("target").put("type","flow").put("id","simple.flow.v1");definition.putObject("input");definition.putObject("options").put("debug",false);
             Map<String,Object> validated=runtime.createRunDraft(definition,"alice");
             original=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(validated.get("draftId"))),"alice","alice").get("jobId"));await(runtime,original);
             Map<String,String> stored=runtime.store.executionSpec(original);JobExecutionSpec spec=JobExecutionSpec.parse(stored.get("spec"));
@@ -503,7 +513,7 @@ class ServerRuntimeJobReplayTest {
         var workloads=scenario.putArray("workloads");
         for(String id:List.of("primary","mixed")) {
             var workload=workloads.addObject();workload.put("id",id);workload.putObject("load").put("arrivalRate","2/s").put("maxConcurrent",4).put("overloadPolicy","drop").put("duration","primary".equals(id)?"30m":"1800s");
-            if("mixed".equals(id))workload.putArray("mix").addObject().put("id","checkout-slot").put("weight",100).putObject("target").put("type","template").put("id","SIMPLE");
+            if("mixed".equals(id))workload.putArray("mix").addObject().put("id","checkout-slot").put("weight",100).putObject("target").put("type","flow").put("id","simple.flow.v1");
         }
         scenario.putObject("thresholds").put("p95Ms",800);scenario.putObject("evidence").put("mode","failures");
         Map<String,Object> edits=Map.of("load",Map.of("duration","24h"),"workloads",List.of(
@@ -530,7 +540,8 @@ class ServerRuntimeJobReplayTest {
         var source=(com.fasterxml.jackson.databind.node.ObjectNode)ServerRuntime.JSON.readTree("""
                 {"schemaVersion":"att-execution/v1","executionType":"run","packageId":"p","selection":{"caseIds":["cases.default.C1","cases.default.C2"],"suites":["testcase/cases.xlsx"],"tags":["smoke"]},"options":{"debug":false,"failFast":false}}
                 """);
-        assertDoesNotThrow(() -> RunDefinition.parseRetained(source));
+        assertDoesNotThrow(() -> RunDefinition.validateHistory(source));
+        assertThrows(IllegalArgumentException.class, () -> RunDefinition.parseRetained(source));
         var updated=JobReplayOverrides.apply(source,ServerRuntime.JSON.readTree("{\"options\":{\"failFast\":true}}"));
         assertEquals(true,updated.path("options").path("failFast").asBoolean());
         assertEquals(false,updated.path("options").path("debug").asBoolean());
@@ -538,7 +549,15 @@ class ServerRuntimeJobReplayTest {
         assertEquals(List.of("testcase/cases.xlsx"),ServerRuntime.JSON.convertValue(updated.path("selection").path("suites"),List.class));
         assertFalse(updated.path("selection").has("suiteDirectory"));
         assertEquals(List.of("smoke"),ServerRuntime.JSON.convertValue(updated.path("selection").path("tags"),List.class));
-        assertDoesNotThrow(() -> RunDefinition.parseRetained(updated));
+        assertDoesNotThrow(() -> RunDefinition.validateHistory(updated));
+        assertThrows(IllegalArgumentException.class, () -> RunDefinition.parseRetained(updated));
+        var nativeRun=source.deepCopy();
+        var selection=nativeRun.putObject("selection");
+        selection.putArray("suites").add("testcase/testcase.yaml");
+        selection.set("caseIds",source.path("selection").path("caseIds").deepCopy());
+        var replay=JobReplayOverrides.apply(nativeRun,ServerRuntime.JSON.readTree("{\"options\":{\"failFast\":true}}"));
+        assertEquals(selection,replay.path("selection"));
+        assertDoesNotThrow(() -> RunDefinition.parseRetained(replay));
         assertEquals(List.of("cases.default.C1","cases.default.C2"),ServerRuntime.JSON.convertValue(source.path("selection").path("caseIds"),List.class));
     }
 
@@ -642,7 +661,7 @@ class ServerRuntimeJobReplayTest {
     @Test void replayRespectsWorkloadModelInheritedFromRootLoad() {
         var source=ServerRuntime.JSON.createObjectNode();source.put("executionType","load");
         var scenario=source.putObject("scenario");scenario.putObject("load").put("duration","10s").put("arrivalRate","5/s").put("maxConcurrent",10);
-        scenario.putArray("workloads").addObject().put("id","one").putObject("target").put("type","template").put("id","SIMPLE");
+        scenario.putArray("workloads").addObject().put("id","one").putObject("target").put("type","flow").put("id","simple.flow.v1");
         var overrides=ServerRuntime.JSON.valueToTree(Map.of("workloads",List.of(Map.of("id","one","load",Map.of("arrivalRate","6/s")))));
         var result=JobReplayOverrides.apply(source,overrides).path("scenario");
         assertEquals("6/s",result.path("workloads").get(0).path("load").path("arrivalRate").asText());
@@ -674,7 +693,7 @@ class ServerRuntimeJobReplayTest {
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
             var definition=ServerRuntime.JSON.createObjectNode();definition.put("schemaVersion",RunDefinition.VERSION);definition.put("executionType","run");definition.put("packageId","p");
-            definition.putObject("target").put("type","template").put("id","SIMPLE");
+            definition.putObject("target").put("type","flow").put("id","simple.flow.v1");
             definition.putObject("input").putObject("inputs").put("password","NEVER-RETAIN-THIS");
             Map<String,Object> draft=runtime.createRunDraft(definition,"alice");
             String id=String.valueOf(runtime.submitRunDraft(submit(String.valueOf(draft.get("draftId"))),"alice","alice").get("jobId"));await(runtime,id);
@@ -714,7 +733,7 @@ class ServerRuntimeJobReplayTest {
         Fixture fixture=fixture();
         try(ServerRuntime runtime=fixture.open()) {
             users(runtime);
-            var request=ServerRuntime.JSON.createObjectNode();request.put("packageId","p");request.putObject("target").put("type","template").put("id","SIMPLE");request.putObject("input");
+            var request=ServerRuntime.JSON.createObjectNode();request.put("packageId","p");request.putObject("target").put("type","flow").put("id","simple.flow.v1");request.putObject("input");
             Map<String,Object> draft=runtime.createDebugDraft(request,"alice");
             LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of("name","Legacy Debug","packageId","p","jobType","debug","draftId",draft.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
             String original=String.valueOf(runtime.triggerLoadSchedule(schedule.id,"alice").get("jobId"));await(runtime,original);

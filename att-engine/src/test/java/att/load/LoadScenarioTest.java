@@ -38,7 +38,7 @@ class LoadScenarioTest {
 
     @Test void splitQuotaSchemaAndSemanticValidationRejectsConflictsBeforeExecution() throws Exception {
         Path project=project();
-        String base="schemaVersion: att-load/v1.7\nworkloads:\n  - id: quota\n    target: {type: template, id: LOAD_TEMPLATE}\n    load: {users: 1, duration: 1s}\nevidence: ";
+        String base="schemaVersion: att-load/v1.7\nworkloads:\n  - id: quota\n    target: {type: flow, id: fixture.loadtemplate.v1}\n    load: {users: 1, duration: 1s}\nevidence: ";
         for(String evidence:new String[]{"{maxSuccessSamples: 1}","{maxSamples: 1, maxSuccessSamples: 1, maxFailureSamples: 1}",
                 "{maxFailureSamples: -1}","{maxFailureSamples: 1.5}","{maxFailureSamples: 1000001}","{maxFailureSamples: '1'}"}) {
             Path file=write(project,"invalid-split.yaml",base+evidence+"\n");
@@ -53,12 +53,12 @@ class LoadScenarioTest {
     @Test void independentQuotasBoundRealEvidenceUnderBothConcurrentSchedulers() throws Exception {
         for(boolean arrival:new boolean[]{false,true}) {
             Path project=project();
-            Files.createDirectories(project.resolve("templates/SPLIT_QUOTA"));
-            write(project,"templates/SPLIT_QUOTA/template.yaml","schemaVersion: att-template/v3.6\nname: SPLIT_QUOTA\ndescription: mixed quota stress\nactions:\n"
+            Files.createDirectories(project.resolve("templates/flows/SPLIT_QUOTA"));
+            write(project,"templates/flows/SPLIT_QUOTA/flow.yaml","schemaVersion: att-flow/v3.6\nid: fixture.splitquota.v1\nname: SPLIT_QUOTA\ndescription: mixed quota stress\nactions:\n"
                     +"  check: {type: assert, assert: \"(${EXEC.LOAD.ITERATION?} is null) or (${EXEC.LOAD.ITERATION?} <= 10)\", expected: 'true', actual: \"${EXEC.LOAD.ITERATION?}\"}\n");
             String load=arrival?"arrivalRate: 200/s, maxConcurrent: 8, overloadPolicy: drop":"users: 8";
             Path file=write(project,"split-"+arrival+".yaml","schemaVersion: att-load/v1.7\nworkloads:\n  - id: quota\n"
-                    +"    target: {type: template, id: SPLIT_QUOTA}\n    load: {"+load+", duration: 1s}\n"
+                    +"    target: {type: flow, id: fixture.splitquota.v1}\n    load: {"+load+", duration: 1s}\n"
                     +"evidence: {mode: samples, sampleRate: 1, maxSuccessSamples: 3, maxFailureSamples: 5}\n");
             LoadScenario scenario=new LoadScenarioLoader(project).load(file);
             FrameworkConfig config=new FrameworkConfig(Paths.get("output"),Paths.get("report"),Paths.get("logs"),"SIT",10000,Paths.get("templates"),Collections.emptyMap(),null,null);
@@ -119,7 +119,7 @@ class LoadScenarioTest {
         Path project = project();
         Path legacy = project.resolve("legacy-v10.yaml");
         Files.write(legacy, ("schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load: {users: 1, duration: 1s}\n").getBytes(StandardCharsets.UTF_8));
         DiagnosticException unsupported = assertThrows(DiagnosticException.class,
                 () -> new LoadScenarioLoader(project).load(legacy));
@@ -127,7 +127,7 @@ class LoadScenarioTest {
 
         Path current = write(project, "full-v12.yaml", "schemaVersion: att-load/v1.3\nworkloads:\n"
                 + "  - id: default\n"
-                + "    target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "    target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "    load: {users: 1, duration: 1s}\n"
                 + "evidence: {success: full, failure: full}\n");
         LoadScenario scenario = new LoadScenarioLoader(project).load(current);
@@ -135,7 +135,7 @@ class LoadScenarioTest {
         assertEquals(LoadEvidencePolicy.Failure.FULL, LoadEvidencePolicy.from(scenario).failure());
 
         Path prior = write(project, "prior-v12.yaml", "schemaVersion: att-load/v1.2\nworkloads:\n"
-                + "  - id: default\n    target: {type: template, id: LOAD_TEMPLATE}\n    load: {users: 1, duration: 1s}\n");
+                + "  - id: default\n    target: {type: flow, id: fixture.loadtemplate.v1}\n    load: {users: 1, duration: 1s}\n");
         DiagnosticException oldCurrent = assertThrows(DiagnosticException.class, () -> new LoadScenarioLoader(project).load(prior));
         assertTrue(oldCurrent.getMessage().contains(att.Version.LOAD_SCHEMA_CURRENT), oldCurrent.getMessage());
     }
@@ -143,7 +143,7 @@ class LoadScenarioTest {
     @Test void currentWorkloadVarsRemainDefinitionsAndCliOverridesAreAppliedBeforeEvaluation() throws Exception {
         Path project = project();
         Path file = write(project, "bootstrap.yaml", "schemaVersion: att-load/v1.3\nworkloads:\n"
-                + "  - id: payments\n    target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "  - id: payments\n    target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "    inputs: {amount: 7}\n    vars: {base: 2, derived: '${EXEC.VARS.base}', nested: {value: old}}\n"
                 + "    load: {users: 1, duration: 1s}\n");
         ExecutionOptions options = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", file.toString(),
@@ -165,7 +165,7 @@ class LoadScenarioTest {
     @Test void unifiedSetOverridesInputAndToolArgumentWithTypedValues() throws Exception {
         Path project = project();
         Path templateFile = write(project, "input-set.yaml", "schemaVersion: att-load/v1.3\nworkloads:\n"
-                + "  - id: template\n    target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "  - id: template\n    target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "    inputs: {customer: {ids: [1, 2]}}\n    load: {users: 1, duration: 1s}\n");
         ExecutionOptions inputOptions = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", templateFile.toString(),
                 "--set", "input.customer.ids[1]=false", "--set", "input.customer.active=true"});
@@ -183,8 +183,8 @@ class LoadScenarioTest {
         assertEquals(19, tool.targetArguments().get("amount"));
 
         Path multi = write(project, "multi-set.yaml", "schemaVersion: att-load/v1.3\nworkloads:\n"
-                + "  - id: first\n    target: {type: template, id: LOAD_TEMPLATE}\n    load: {users: 1, duration: 1s}\n"
-                + "  - id: second\n    target: {type: template, id: LOAD_TEMPLATE}\n    load: {users: 1, duration: 1s}\n");
+                + "  - id: first\n    target: {type: flow, id: fixture.loadtemplate.v1}\n    load: {users: 1, duration: 1s}\n"
+                + "  - id: second\n    target: {type: flow, id: fixture.loadtemplate.v1}\n    load: {users: 1, duration: 1s}\n");
         ExecutionOptions multiOptions = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", multi.toString(), "--set", "input.value=1"});
         DiagnosticException ambiguous = assertThrows(DiagnosticException.class,
                 () -> new LoadScenarioLoader(project).load(multi, LoadOverrides.from(multiOptions)));
@@ -199,9 +199,9 @@ class LoadScenarioTest {
                 + "thresholds: {p95: '< 20ms'}\nevidence: {mode: metrics}\nseed: 7\n");
         Map<String, Object> policy = new LoadProfileLoader(project).loadDefault();
         assertNotNull(policy);
-        ExecutionOptions options = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", "--debug", "template", "LOAD_TEMPLATE",
+        ExecutionOptions options = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", "--debug", "flow", "fixture.loadtemplate.v1",
                 "--users", "4", "--duration", "2s"});
-        LoadScenario scenario = new LoadScenarioLoader(project).fromDebugInput(profile, "template", "LOAD_TEMPLATE",
+        LoadScenario scenario = new LoadScenarioLoader(project).fromDebugInput(profile, "flow", "fixture.loadtemplate.v1",
                 Collections.<String, Object>emptyMap(), Collections.<String, Object>emptyMap(),
                 Collections.<String, Object>emptyMap(), policy, options);
         assertEquals(4, scenario.users());
@@ -211,9 +211,9 @@ class LoadScenarioTest {
         assertEquals(LoadEvidencePolicy.Failure.NONE, LoadEvidencePolicy.from(scenario).failure());
         assertEquals(1L, scenario.thinkTime().toMillis());
 
-        ExecutionOptions arrivalOptions = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", "--debug", "template", "LOAD_TEMPLATE",
+        ExecutionOptions arrivalOptions = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", "--debug", "flow", "fixture.loadtemplate.v1",
                 "--arrival-rate", "5/s", "--duration", "2s", "--max-concurrent", "2", "--overload-policy", "drop"});
-        LoadScenario arrivalScenario = new LoadScenarioLoader(project).fromDebugInput(profile, "template", "LOAD_TEMPLATE",
+        LoadScenario arrivalScenario = new LoadScenarioLoader(project).fromDebugInput(profile, "flow", "fixture.loadtemplate.v1",
                 Collections.<String, Object>emptyMap(), Collections.<String, Object>emptyMap(),
                 Collections.<String, Object>emptyMap(), policy, arrivalOptions);
         assertEquals(LoadScenario.Model.ARRIVAL_RATE, arrivalScenario.model());
@@ -225,9 +225,9 @@ class LoadScenarioTest {
         assertTrue(Files.exists(invalid));
         assertNull(new LoadProfileLoader(temp.resolve("no-profile")).loadDefault());
 
-        ExecutionOptions incomplete = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", "--debug", "template", "LOAD_TEMPLATE"});
+        ExecutionOptions incomplete = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", "--debug", "flow", "fixture.loadtemplate.v1"});
         DiagnosticException missingPolicy = assertThrows(DiagnosticException.class,
-                () -> new LoadScenarioLoader(project).fromDebugInput(profile, "template", "LOAD_TEMPLATE",
+                () -> new LoadScenarioLoader(project).fromDebugInput(profile, "flow", "fixture.loadtemplate.v1",
                         Collections.<String, Object>emptyMap(), Collections.<String, Object>emptyMap(), incomplete));
         assertTrue(missingPolicy.getMessage().contains("Quick Load needs a policy"), missingPolicy.getMessage());
     }
@@ -245,10 +245,10 @@ class LoadScenarioTest {
         assertEquals("1/s", ((Map<?, ?>) arrivalPolicy.get("load")).get("arrivalRate"), "Missing package policy uses the bundled fallback");
 
         Map<String, Object> input = mapOf("inputs", mapOf("amount", 7L), "vars", mapOf("reference", "REF001"));
-        LoadScenario template = new LoadScenarioBuilder(loader).buildQuickLoad("virtualUsers", "template", "LOAD_TEMPLATE",
+        LoadScenario template = new LoadScenarioBuilder(loader).buildQuickLoad("virtualUsers", "flow", "fixture.loadtemplate.v1",
                 input, usersPolicy, mapOf("users", 4), mapOf("thinkTime", "10ms"),
                 Collections.singletonList("testdata/quick-load.yaml"));
-        assertEquals("template", template.targetType()); assertEquals("LOAD_TEMPLATE", template.targetId());
+        assertEquals("flow", template.targetType()); assertEquals("fixture.loadtemplate.v1", template.targetId());
         assertEquals(4, template.users()); assertEquals(7L, template.inputs().get("amount"));
         assertEquals("REF001", template.vars().get("reference"));
         assertEquals(1, template.testdataDescriptors().size());
@@ -262,7 +262,7 @@ class LoadScenarioTest {
         assertEquals(3L, tool.targetArguments().get("limit"));
 
         assertThrows(IllegalArgumentException.class, () -> new LoadScenarioBuilder(loader).buildQuickLoad(
-                "virtualUsers", "template", "LOAD_TEMPLATE", input, arrivalPolicy, mapOf(), mapOf(), Collections.emptyList()));
+                "virtualUsers", "flow", "fixture.loadtemplate.v1", input, arrivalPolicy, mapOf(), mapOf(), Collections.emptyList()));
         assertThrows(IllegalArgumentException.class, () -> new LoadScenarioBuilder(loader).buildQuickLoad(
                 "arrivalRate", "tool", "sample.lookup", mapOf("vars", mapOf("bad", true)),
                 arrivalPolicy, mapOf(), mapOf(), Collections.emptyList()));
@@ -325,7 +325,7 @@ class LoadScenarioTest {
     @Test void validatesBothWorkloadModelsAndExplicitOverridesWin() throws Exception {
         Path project = project();
         Path closed = write(project, "closed.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load:\n  users: 2\n  duration: 5s\n");
         LoadScenario scenario = new LoadScenarioLoader(project).load(closed);
         assertEquals(LoadScenario.Model.CLOSED, scenario.model());
@@ -346,14 +346,14 @@ class LoadScenarioTest {
         assertEquals(4, open.maxConcurrent());
 
         Path closedArrivalThreshold = write(project, "closed-arrival-threshold.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load: {users: 1, duration: 1s}\n"
                 + "thresholds: {achievedArrivalRate: '>= 1%'}\n");
         DiagnosticException closedThresholdError = assertThrows(DiagnosticException.class, () -> new LoadScenarioLoader(project).load(closedArrivalThreshold));
         assertEquals("thresholds.achievedArrivalRate", closedThresholdError.field());
 
         Path arrivalThroughputThreshold = write(project, "arrival-throughput-threshold.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load: {arrivalRate: 1/s, duration: 1s, maxConcurrent: 1, overloadPolicy: drop}\n"
                 + "thresholds: {minThroughput: '>= 1/s', achievedArrivalRate: '>= 99%'}\n");
         LoadScenario arrivalThresholds = new LoadScenarioLoader(project).load(arrivalThroughputThreshold);
@@ -361,14 +361,14 @@ class LoadScenarioTest {
         assertEquals(">= 99%", arrivalThresholds.thresholds().get("achievedArrivalRate"));
 
         Path arrivalRateThreshold = write(project, "arrival-rate-threshold.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load: {arrivalRate: 1/s, duration: 1s, maxConcurrent: 1, overloadPolicy: drop}\n"
                 + "thresholds: {achievedArrivalRate: '>= 95/s'}\n");
         LoadScenario arrivalRateThresholdScenario = new LoadScenarioLoader(project).load(arrivalRateThreshold);
         assertEquals(">= 95/s", arrivalRateThresholdScenario.thresholds().get("achievedArrivalRate"));
 
         Path arrivalPerMinuteThreshold = write(project, "arrival-per-minute-threshold.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load: {arrivalRate: 1/s, duration: 1s, maxConcurrent: 1, overloadPolicy: drop}\n"
                 + "thresholds: {achievedArrivalRate: '>= 5700/m'}\n");
         LoadScenario arrivalPerMinuteThresholdScenario = new LoadScenarioLoader(project).load(arrivalPerMinuteThreshold);
@@ -382,8 +382,8 @@ class LoadScenarioTest {
                 + "execution: {thinkTime: 10ms}\n"
                 + "thresholds: {p95: '< 100ms'}\n"
                 + "workloads:\n"
-                + "  - id: first\n    target: {type: template, id: LOAD_TEMPLATE}\n    load: {users: 3}\n    thresholds: {p99: '< 200ms'}\n"
-                + "  - id: second\n    target: {type: template, id: LOAD_TEMPLATE}\n    load: {users: 2}\n");
+                + "  - id: first\n    target: {type: flow, id: fixture.loadtemplate.v1}\n    load: {users: 3}\n    thresholds: {p99: '< 200ms'}\n"
+                + "  - id: second\n    target: {type: flow, id: fixture.loadtemplate.v1}\n    load: {users: 2}\n");
         LoadScenario scenario = new LoadScenarioLoader(project).load(scenarioFile);
         assertEquals(3, scenario.workload("first").users());
         assertEquals(2, scenario.workload("second").users());
@@ -396,7 +396,7 @@ class LoadScenarioTest {
 
         Path singleFile = write(project, "v14-single.yaml", "schemaVersion: att-load/v1.4\n"
                 + "load: {users: 2, duration: 5s}\n"
-                + "workloads:\n  - id: only\n    target: {type: template, id: LOAD_TEMPLATE}\n");
+                + "workloads:\n  - id: only\n    target: {type: flow, id: fixture.loadtemplate.v1}\n");
         ExecutionOptions options = att.core.ExecutionOptionsTestSupport.parse(new String[]{"load", singleFile.toString(), "--users", "7", "--duration", "2s"});
         LoadScenario overridden = new LoadScenarioLoader(project).load(singleFile, LoadOverrides.from(options));
         assertEquals(7, overridden.workload().users());
@@ -410,10 +410,10 @@ class LoadScenarioTest {
                 + "thresholds: {minThroughput: '>= 100/s'}\n"
                 + "workloads:\n"
                 + "  - id: first\n"
-                + "    target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "    target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "    load: {users: 1, duration: 1s}\n"
                 + "  - id: second\n"
-                + "    target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "    target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "    load: {users: 1, duration: 1s}\n");
 
         LoadScenario scenario = new LoadScenarioLoader(project).load(scenarioFile);
@@ -427,7 +427,7 @@ class LoadScenarioTest {
     @Test void rejectsAmbiguousWorkloadAndClosedOnlyOptionsWithSourceDiagnostics() throws Exception {
         Path project = project();
         Path invalid = write(project, "invalid.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load:\n  users: 2\n  arrivalRate: 10/s\n  duration: 1s\n");
         DiagnosticException error = assertThrows(DiagnosticException.class, () -> new LoadScenarioLoader(project).load(invalid));
         assertEquals("ATT-LOAD-001", error.code());
@@ -435,20 +435,20 @@ class LoadScenarioTest {
         assertTrue(error.field() != null);
 
         Path invalidThink = write(project, "invalid-think.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load: {arrivalRate: 10/s, duration: 1s, maxConcurrent: 2, overloadPolicy: drop}\n"
                 + "execution: {thinkTime: 10ms}\n");
         DiagnosticException thinkError = assertThrows(DiagnosticException.class, () -> new LoadScenarioLoader(project).load(invalidThink));
         assertEquals("workloads[0].execution.thinkTime", thinkError.field());
 
         Path invalidArguments = write(project, "invalid-arguments.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE, arguments: {ignored: true}}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1, arguments: {ignored: true}}\n"
                 + "load: {users: 1, duration: 1s}\n");
         DiagnosticException argumentsError = assertThrows(DiagnosticException.class, () -> new LoadScenarioLoader(project).load(invalidArguments));
         assertEquals("workloads[0].target.arguments", argumentsError.field());
 
         Path invalidMaxConcurrent = write(project, "invalid-max-concurrent.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "load: {arrivalRate: 10/s, duration: 1s, maxConcurrent: invalid, overloadPolicy: drop}\n");
         DiagnosticException maxConcurrentError = assertThrows(DiagnosticException.class, () -> new LoadScenarioLoader(project).load(invalidMaxConcurrent));
         assertEquals("workloads[0].load.maxConcurrent", maxConcurrentError.field());
@@ -457,7 +457,7 @@ class LoadScenarioTest {
     @Test void iterationExecutorIsolatesLoadAndCaseStateForClosedAndArrivalIterations() throws Exception {
         Path project = project();
         Path scenarioFile = write(project, "closed.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\n"
                 + "inputs: {input: validated}\n"
                 + "load: {users: 2, duration: 1s}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
@@ -491,14 +491,14 @@ class LoadScenarioTest {
             assertEquals(Long.valueOf(1L), a.context().resolve("EXEC.LOAD.ITERATION"));
             assertEquals("STEADY", a.context().resolve("EXEC.LOAD.PHASE"));
             assertEquals("one", a.context().resolve("EXEC.INPUT.input"));
-            assertEquals("one", a.context().resolve("EXEC.ACTIONS.phase.output.result"));
-            assertEquals("two", b.context().resolve("EXEC.ACTIONS.phase.output.result"));
+            assertEquals("one", att.core.CaseRuntimeContext.getPath(a.context().caseTree(), "ACTIONS.loadFlow.flow.actions.phase.output.result"));
+            assertEquals("two", att.core.CaseRuntimeContext.getPath(b.context().caseTree(), "ACTIONS.loadFlow.flow.actions.phase.output.result"));
             assertEquals("one", a.context().resolve("EXEC.VARS.flowInput"));
             assertEquals("two", b.context().resolve("EXEC.VARS.flowInput"));
             assertNull(a.context().resolve("output.result"));
             assertNull(a.context().resolve("EXEC.INPUT.inputs.input"));
             assertEquals("one", a.context().resolve("CASE.inputs.input"));
-            assertEquals("LOAD_TEMPLATE", a.context().resolve("META.TARGET.id"));
+            assertEquals("fixture.loadtemplate.v1", a.context().resolve("META.TARGET.id"));
             assertEquals("load", a.context().resolve("META.SOURCE.type"));
             assertEquals("closed", a.context().resolve("META.SOURCE.scenario"));
             assertNull(a.context().resolve("META.SOURCE.caseId"));
@@ -520,12 +520,12 @@ class LoadScenarioTest {
 
     @Test void iterationWorkspaceAndFailureEvidenceUseResolvedLoadOutputRoot() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/FAIL_TEMPLATE"));
-        write(project, "templates/FAIL_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: FAIL_TEMPLATE\ndescription: retained failure\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/FAIL_TEMPLATE"));
+        write(project, "templates/flows/FAIL_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.failtemplate.v1\nname: FAIL_TEMPLATE\ndescription: retained failure\nactions:\n"
                 + "  verify: {type: assert, assert: \"${EXEC.INPUT.value} == 'expected'\", expected: expected, actual: \"${EXEC.INPUT.value}\"}\n");
         Path scenarioFile = write(project, "failure.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: FAIL_TEMPLATE}\ninputs: {value: actual}\n"
+                + "target: {type: flow, id: fixture.failtemplate.v1}\ninputs: {value: actual}\n"
                 + "load: {users: 1, duration: 1s}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("configured-output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.emptyMap(), null, null);
@@ -572,15 +572,15 @@ class LoadScenarioTest {
 
     @Test void fileProducingActionGetsAnIsolatedWorkspaceWithoutEvidenceRetention() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/FILE_TEMPLATE"));
-        Path payload = write(project, "templates/FILE_TEMPLATE/payload.txt", "payload\n");
+        Files.createDirectories(project.resolve("templates/flows/FILE_TEMPLATE"));
+        Path payload = write(project, "templates/flows/FILE_TEMPLATE/payload.txt", "payload\n");
         String sourcePath = payload.toAbsolutePath().toString();
         String call = "#{fileWriter(source='" + sourcePath + "', target='${EXEC.OUTPUT_DIR}/rendered.txt')}";
-        write(project, "templates/FILE_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: FILE_TEMPLATE\ndescription: file-producing load action\nactions:\n"
+        write(project, "templates/flows/FILE_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.filetemplate.v1\nname: FILE_TEMPLATE\ndescription: file-producing load action\nactions:\n"
                 + "  write: {type: tool, call: \"" + call + "\"}\n");
         Path scenarioFile = write(project, "file.yaml", "schemaVersion: att-load/v1.3\n"
-                + "workloads:\n  - id: files\n    target: {type: template, id: FILE_TEMPLATE}\n"
+                + "workloads:\n  - id: files\n    target: {type: flow, id: fixture.filetemplate.v1}\n"
                 + "    load: {users: 1, duration: 1s}\n");
         Map<String, ToolArgumentConfig> arguments = new LinkedHashMap<String, ToolArgumentConfig>();
         arguments.put("source", new ToolArgumentConfig("source", "Source", "Payload source", true, ""));
@@ -607,12 +607,12 @@ class LoadScenarioTest {
     }
     @Test void metricsOnlyFailureDoesNotMaterializeOrLinkEvidence() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/METRICS_FAIL_TEMPLATE"));
-        write(project, "templates/METRICS_FAIL_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: METRICS_FAIL_TEMPLATE\ndescription: metrics-only failure\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/METRICS_FAIL_TEMPLATE"));
+        write(project, "templates/flows/METRICS_FAIL_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.metricsfailtemplate.v1\nname: METRICS_FAIL_TEMPLATE\ndescription: metrics-only failure\nactions:\n"
                 + "  verify: {type: assert, assert: \"${EXEC.INPUT.value} == 'expected'\", expected: expected, actual: \"${EXEC.INPUT.value}\"}\n");
         Path scenarioFile = write(project, "metrics-failure.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: METRICS_FAIL_TEMPLATE}\ninputs: {value: actual}\n"
+                + "target: {type: flow, id: fixture.metricsfailtemplate.v1}\ninputs: {value: actual}\n"
                 + "load: {users: 1, duration: 1s}\nevidence: {mode: metrics}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.emptyMap(), null, null);
@@ -642,12 +642,12 @@ class LoadScenarioTest {
 
     @Test void zeroFailureCapacitySkipsFailureLogCaptureBeforeExecution() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/ZERO_CAP_FAIL_TEMPLATE"));
-        write(project, "templates/ZERO_CAP_FAIL_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: ZERO_CAP_FAIL_TEMPLATE\ndescription: zero-capacity failure\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/ZERO_CAP_FAIL_TEMPLATE"));
+        write(project, "templates/flows/ZERO_CAP_FAIL_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.zerocapfailtemplate.v1\nname: ZERO_CAP_FAIL_TEMPLATE\ndescription: zero-capacity failure\nactions:\n"
                 + "  verify: {type: assert, assert: \"${EXEC.INPUT.value} == 'expected'\", expected: expected, actual: \"${EXEC.INPUT.value}\"}\n");
         Path scenarioFile = write(project, "zero-cap-failure.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: ZERO_CAP_FAIL_TEMPLATE}\ninputs: {value: actual}\n"
+                + "target: {type: flow, id: fixture.zerocapfailtemplate.v1}\ninputs: {value: actual}\n"
                 + "load: {users: 1, duration: 1s}\nevidence: {mode: failures, maxSamples: 0}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.emptyMap(), null, null);
@@ -671,12 +671,12 @@ class LoadScenarioTest {
 
     @Test void metricsOnlyNonFileIterationDoesNotCreateExecutionWorkspace() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/METRICS_PROBE_TEMPLATE"));
-        write(project, "templates/METRICS_PROBE_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: METRICS_PROBE_TEMPLATE\ndescription: metrics-only workspace probe\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/METRICS_PROBE_TEMPLATE"));
+        write(project, "templates/flows/METRICS_PROBE_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.metricsprobetemplate.v1\nname: METRICS_PROBE_TEMPLATE\ndescription: metrics-only workspace probe\nactions:\n"
                 + "  probe: {type: tool, call: \"#{str.lower('FALSE')}\", assert: \"${output.result} == 'false'\"}\n");
         Path scenarioFile = write(project, "metrics-probe.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: METRICS_PROBE_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.metricsprobetemplate.v1}\n"
                 + "load: {users: 1, duration: 1s}\nevidence: {mode: metrics}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.emptyMap(), null, null);
@@ -688,7 +688,7 @@ class LoadScenarioTest {
             IterationResult result = new IterationExecutor(project, config, target, resources, outputRoot).execute(
                     IterationRequest.closed("metrics-probe-run", "metrics-probe-1", 1, "STEADY", Instant.now(), "VU-1", scenario.inputs()));
             assertEquals(ResultStatus.PASS, result.status(), result.diagnostic() == null ? "" : result.diagnostic().toString());
-            assertEquals("false", result.context().resolve("ACTIONS.probe.output.result"));
+            assertEquals("false", att.core.CaseRuntimeContext.getPath(result.context().caseTree(), "ACTIONS.loadFlow.flow.actions.probe.output.result"));
             assertFalse(Files.exists(result.outputDirectory()), "metrics-only non-file iterations must keep EXEC.OUTPUT_DIR logical");
             assertFalse(Files.exists(outputRoot.resolve("load/metrics-probe-run/executions")));
         } finally { resources.close(); }
@@ -696,12 +696,12 @@ class LoadScenarioTest {
 
     @Test void deferredFailureEvidenceMaterializesTheBoundedLogAfterRetentionClaim() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/DEFERRED_FAIL_TEMPLATE"));
-        write(project, "templates/DEFERRED_FAIL_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: DEFERRED_FAIL_TEMPLATE\ndescription: deferred failure evidence\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/DEFERRED_FAIL_TEMPLATE"));
+        write(project, "templates/flows/DEFERRED_FAIL_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.deferredfailtemplate.v1\nname: DEFERRED_FAIL_TEMPLATE\ndescription: deferred failure evidence\nactions:\n"
                 + "  verify: {type: assert, assert: \"${EXEC.INPUT.value} == 'expected'\", expected: expected, actual: \"${EXEC.INPUT.value}\"}\n");
         Path scenarioFile = write(project, "deferred-failure.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: DEFERRED_FAIL_TEMPLATE}\ninputs: {value: actual}\n"
+                + "target: {type: flow, id: fixture.deferredfailtemplate.v1}\ninputs: {value: actual}\n"
                 + "load: {users: 1, duration: 1s}\nevidence: {mode: failures}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.emptyMap(), null, null);
@@ -729,12 +729,12 @@ class LoadScenarioTest {
 
     @Test void reservedSuccessFailureDoesNotOverrideFailureNone() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/RESERVED_FAIL_TEMPLATE"));
-        write(project, "templates/RESERVED_FAIL_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: RESERVED_FAIL_TEMPLATE\ndescription: reserved sample failure\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/RESERVED_FAIL_TEMPLATE"));
+        write(project, "templates/flows/RESERVED_FAIL_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.reservedfailtemplate.v1\nname: RESERVED_FAIL_TEMPLATE\ndescription: reserved sample failure\nactions:\n"
                 + "  verify: {type: assert, assert: \"${EXEC.INPUT.value} == 'expected'\", expected: expected, actual: \"${EXEC.INPUT.value}\"}\n");
         Path scenarioFile = write(project, "reserved-failure.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: RESERVED_FAIL_TEMPLATE}\ninputs: {value: actual}\n"
+                + "target: {type: flow, id: fixture.reservedfailtemplate.v1}\ninputs: {value: actual}\n"
                 + "load: {users: 1, duration: 1s}\n"
                 + "evidence: {success: sample, failure: none, sampleRate: 1.0, maxSamples: 1}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
@@ -767,12 +767,12 @@ class LoadScenarioTest {
 
     @Test void concurrentFailureEvidenceReservationsBoundWorkspacesAndRetainedLinks() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/CAPPED_FAIL_TEMPLATE"));
-        write(project, "templates/CAPPED_FAIL_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: CAPPED_FAIL_TEMPLATE\ndescription: capped concurrent failures\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/CAPPED_FAIL_TEMPLATE"));
+        write(project, "templates/flows/CAPPED_FAIL_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.cappedfailtemplate.v1\nname: CAPPED_FAIL_TEMPLATE\ndescription: capped concurrent failures\nactions:\n"
                 + "  verify: {type: assert, assert: \"'actual' == 'expected'\", expected: expected, actual: actual}\n");
         Path scenarioFile = write(project, "capped-failures.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: CAPPED_FAIL_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.cappedfailtemplate.v1}\n"
                 + "load: {users: 8, duration: 150ms}\n"
                 + "evidence: {mode: failures, maxSamples: 3}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
@@ -804,12 +804,12 @@ class LoadScenarioTest {
 
     @Test void sampledSuccessRetainsBoundedEvidenceWithoutChangingResult() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/SAMPLE_TEMPLATE"));
-        write(project, "templates/SAMPLE_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: SAMPLE_TEMPLATE\ndescription: sampled success\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/SAMPLE_TEMPLATE"));
+        write(project, "templates/flows/SAMPLE_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.sampletemplate.v1\nname: SAMPLE_TEMPLATE\ndescription: sampled success\nactions:\n"
                 + "  record: {type: log, message: sampled}\n");
         Path scenarioFile = write(project, "sample.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: SAMPLE_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.sampletemplate.v1}\n"
                 + "load: {users: 1, duration: 1s}\n"
                 + "evidence: {success: sample, failure: full, sampleRate: 1.0, maxSamples: 3}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
@@ -860,12 +860,12 @@ class LoadScenarioTest {
 
     @Test void allSuccessEvidenceRetainsEverySuccessfulIteration() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/ALL_EVIDENCE_TEMPLATE"));
-        write(project, "templates/ALL_EVIDENCE_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: ALL_EVIDENCE_TEMPLATE\ndescription: all success evidence\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/ALL_EVIDENCE_TEMPLATE"));
+        write(project, "templates/flows/ALL_EVIDENCE_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.allevidencetemplate.v1\nname: ALL_EVIDENCE_TEMPLATE\ndescription: all success evidence\nactions:\n"
                 + "  record: {type: log, message: all-mode}\n");
         Path scenarioFile = write(project, "all-evidence.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: ALL_EVIDENCE_TEMPLATE}\n"
+                + "target: {type: flow, id: fixture.allevidencetemplate.v1}\n"
                 + "load: {users: 1, duration: 1s}\n"
                 + "evidence: {mode: all, failure: full}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
@@ -896,12 +896,12 @@ class LoadScenarioTest {
 
     @Test void successReservedSampleFailureRetainsItsFullDeferredLogAtCapacity() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/SAMPLED_FAIL_TEMPLATE"));
-        write(project, "templates/SAMPLED_FAIL_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: SAMPLED_FAIL_TEMPLATE\ndescription: pre-reserved sample failure\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/SAMPLED_FAIL_TEMPLATE"));
+        write(project, "templates/flows/SAMPLED_FAIL_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.sampledfailtemplate.v1\nname: SAMPLED_FAIL_TEMPLATE\ndescription: pre-reserved sample failure\nactions:\n"
                 + "  verify: {type: assert, assert: \"${EXEC.INPUT.value} == 'expected'\", expected: expected, actual: \"${EXEC.INPUT.value}\"}\n");
         Path scenarioFile = write(project, "sampled-failure.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: SAMPLED_FAIL_TEMPLATE}\ninputs: {value: actual}\n"
+                + "target: {type: flow, id: fixture.sampledfailtemplate.v1}\ninputs: {value: actual}\n"
                 + "load: {users: 1, duration: 1s}\n"
                 + "evidence: {mode: samples, sampleRate: 1.0, maxSamples: 1}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
@@ -943,13 +943,13 @@ class LoadScenarioTest {
     @SuppressWarnings("unchecked")
     @Test void concurrentIterationsIsolateNestedMapAndListInputMutation() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/NESTED_TEMPLATE"));
-        write(project, "templates/NESTED_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: NESTED_TEMPLATE\ndescription: nested input isolation\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/NESTED_TEMPLATE"));
+        write(project, "templates/flows/NESTED_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.nestedtemplate.v1\nname: NESTED_TEMPLATE\ndescription: nested input isolation\nactions:\n"
                 + "  mapValue: {type: log, message: \"${EXEC.INPUT.payload.value}\"}\n"
                 + "  listValue: {type: log, message: \"${EXEC.INPUT.payload.items[0].value}\"}\n");
         Path scenarioFile = write(project, "nested.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: NESTED_TEMPLATE}\nload: {users: 2, duration: 1s}\n");
+                + "target: {type: flow, id: fixture.nestedtemplate.v1}\nload: {users: 2, duration: 1s}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.emptyMap(), null, null);
         LoadScenario scenario = new LoadScenarioLoader(project).load(scenarioFile);
@@ -1005,18 +1005,18 @@ class LoadScenarioTest {
 
     @Test void cancellationRetainsFailureEvidenceAndStopsActiveToolIteration() throws Exception {
         Path project = project();
-        Files.createDirectories(project.resolve("templates/SLOW_TEMPLATE"));
+        Files.createDirectories(project.resolve("templates/flows/SLOW_TEMPLATE"));
         Path started = temp.resolve("slow-started");
         Path completed = temp.resolve("slow-completed");
         Path slowScript = project.resolve("tools/slow-tool.sh");
         Files.createDirectories(slowScript.getParent());
         Files.write(slowScript, ("#!/bin/sh\ntouch '" + started + "'\nsleep 1\ntouch '" + completed + "'\n").getBytes("UTF-8"));
         slowScript.toFile().setExecutable(true);
-        write(project, "templates/SLOW_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: SLOW_TEMPLATE\ndescription: cancellable load action\nactions:\n"
+        write(project, "templates/flows/SLOW_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.slowtemplate.v1\nname: SLOW_TEMPLATE\ndescription: cancellable load action\nactions:\n"
                 + "  run: {type: tool, call: \"#{slow()}\"}\n");
         Path scenarioFile = write(project, "slow.yaml", "schemaVersion: att-load/v1.3\n"
-                + "workloads:\n  - id: slow\n    target: {type: template, id: SLOW_TEMPLATE}\n"
+                + "workloads:\n  - id: slow\n    target: {type: flow, id: fixture.slowtemplate.v1}\n"
                 + "    load: {users: 1, duration: 10s}\n");
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.singletonMap("slow", new ToolConfig("slow", "Slow", "Slow", slowScript.toString(), "text", Collections.emptyMap())), null, null);
@@ -1061,7 +1061,7 @@ class LoadScenarioTest {
         Map<String, Object> evidenceConfig = new LinkedHashMap<String, Object>();
         evidenceConfig.put("mode", "failures");
         evidenceConfig.put("maxSamples", Integer.valueOf(1));
-        LoadScenario scenario = new LoadScenario(Paths.get("failure-race.yaml"), "template", "LOAD_TEMPLATE",
+        LoadScenario scenario = new LoadScenario(Paths.get("failure-race.yaml"), "flow", "fixture.loadtemplate.v1",
                 Collections.<String, Object>emptyMap(), Collections.<String, Object>emptyMap(), LoadScenario.Model.CLOSED,
                 2, 0.0, null, Duration.ZERO, Duration.ZERO, Duration.ofMillis(200L), Duration.ZERO,
                 Duration.ofSeconds(1L), 0, "drop", Collections.<String, Object>emptyMap(), evidenceConfig);
@@ -1124,17 +1124,17 @@ class LoadScenarioTest {
         Path project = project();
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.emptyMap(), null, null);
-        Files.createDirectories(project.resolve("templates/STRICT_TEMPLATE"));
-        Files.createDirectories(project.resolve("templates/OPTIONAL_TEMPLATE"));
-        write(project, "templates/STRICT_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: STRICT_TEMPLATE\ndescription: strict load context\nactions:\n"
+        Files.createDirectories(project.resolve("templates/flows/STRICT_TEMPLATE"));
+        Files.createDirectories(project.resolve("templates/flows/OPTIONAL_TEMPLATE"));
+        write(project, "templates/flows/STRICT_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.stricttemplate.v1\nname: STRICT_TEMPLATE\ndescription: strict load context\nactions:\n"
                 + "  strict:\n    type: log\n    message: \"${EXEC.MODE}\"\n");
-        write(project, "templates/OPTIONAL_TEMPLATE/template.yaml", "schemaVersion: att-template/v3.4\n"
-                + "name: OPTIONAL_TEMPLATE\ndescription: optional load context\nactions:\n"
+        write(project, "templates/flows/OPTIONAL_TEMPLATE/flow.yaml", "schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.optionaltemplate.v1\nname: OPTIONAL_TEMPLATE\ndescription: optional load context\nactions:\n"
                 + "  optional:\n    type: log\n    message: \"${EXEC.INPUT.input}\"\n");
 
         Path strictFile = write(project, "strict.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: STRICT_TEMPLATE}\ninputs: {input: strict}\nload: {users: 1, duration: 1s}\n");
+                + "target: {type: flow, id: fixture.stricttemplate.v1}\ninputs: {input: strict}\nload: {users: 1, duration: 1s}\n");
         LoadScenario strict = new LoadScenarioLoader(project).load(strictFile);
         LoadTarget strictTarget = new LoadTargetResolver(project, config).resolve(strict);
         LoadExecutionContextAdapter strictAdapter = new LoadExecutionContextAdapter(project, config, strictTarget);
@@ -1146,7 +1146,7 @@ class LoadScenarioTest {
         assertThrows(DiagnosticException.class, () -> new LoadTargetValidator(project, config).validate(strict, strictTarget));
 
         Path optionalFile = write(project, "optional.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: OPTIONAL_TEMPLATE}\ninputs: {input: optional}\nload: {users: 1, duration: 1s}\n");
+                + "target: {type: flow, id: fixture.optionaltemplate.v1}\ninputs: {input: optional}\nload: {users: 1, duration: 1s}\n");
         LoadScenario optional = new LoadScenarioLoader(project).load(optionalFile);
         LoadTarget optionalTarget = new LoadTargetResolver(project, config).resolve(optional);
         LoadExecutionContextAdapter optionalAdapter = new LoadExecutionContextAdapter(project, config, optionalTarget);
@@ -1161,7 +1161,7 @@ class LoadScenarioTest {
         FrameworkConfig config = new FrameworkConfig(Paths.get("output"), Paths.get("report"), Paths.get("logs"), "SIT", 10000,
                 Paths.get("templates"), Collections.emptyMap(), null, null);
         Path scenarioFile = write(project, "collision.yaml", "schemaVersion: att-load/v1.0\n"
-                + "target: {type: template, id: LOAD_TEMPLATE}\nload: {users: 1, duration: 1s}\n");
+                + "target: {type: flow, id: fixture.loadtemplate.v1}\nload: {users: 1, duration: 1s}\n");
         LoadScenario scenario = new LoadScenarioLoader(project).load(scenarioFile);
         LoadTarget target = new LoadTargetResolver(project, config).resolve(scenario);
         Map<String, Object> inputs = new LinkedHashMap<String, Object>();
@@ -1261,11 +1261,11 @@ class LoadScenarioTest {
     private Path project() throws Exception {
         Path project = temp.resolve("project-" + System.nanoTime());
         att.TestSchemas.install(project);
-        Files.createDirectories(project.resolve("templates/LOAD_TEMPLATE"));
+        Files.createDirectories(project.resolve("templates/flows/LOAD_TEMPLATE"));
         Files.createDirectories(project.resolve("templates/flows/load/echo"));
         Files.createDirectories(project.resolve("output"));
-        Files.write(project.resolve("templates/LOAD_TEMPLATE/template.yaml"), (
-                "schemaVersion: att-template/v3.4\nname: LOAD_TEMPLATE\ndescription: load fixture\nactions:\n"
+        Files.write(project.resolve("templates/flows/LOAD_TEMPLATE/flow.yaml"), (
+                "schemaVersion: att-flow/v3.4\nid: fixture.loadtemplate.v1\nname: LOAD_TEMPLATE\ndescription: load fixture\nactions:\n"
                 + "  iteration:\n    type: assign\n    name: iteration\n    expression: \"${EXEC.INPUT.input}\"\n"
                 + "  phase:\n    type: log\n    message: \"${EXEC.INPUT.input}\"\n"
                 + "  nested:\n    type: flow\n    use: load.echo.v1\n").getBytes(StandardCharsets.UTF_8));

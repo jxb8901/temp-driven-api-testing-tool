@@ -56,7 +56,7 @@ final class JobExecutionSpec {
         JsonNode definition=value.get("definition");
         if(!Set.of("run","load").contains(definition.path("executionType").asText())||definition.path("packageId").asText().isBlank())
             throw new IllegalArgumentException("Invalid execution identity");
-        if("run".equals(definition.path("executionType").asText()))RunDefinition.parseRetained(definition);
+        if("run".equals(definition.path("executionType").asText()))RunDefinition.validateHistory(definition);
         else {
             definition.fieldNames().forEachRemaining(field->{if(!Set.of("executionType","packageId","environment","scenario").contains(field))throw new IllegalArgumentException("Unknown Load snapshot field");});
             if(!definition.path("scenario").isObject())throw new IllegalArgumentException("Load snapshot requires a validated scenario");

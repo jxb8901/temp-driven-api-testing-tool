@@ -4,14 +4,11 @@ package att.report;
 import att.Version;
 import att.config.FrameworkConfig;
 import att.config.DbHelperConfig;
-import att.config.SuiteConfigResolver;
 import att.config.ToolArgumentConfig;
 import att.config.ToolConfig;
 import att.core.CaseRuntimeContext;
 import att.core.StageCaseData;
 import att.core.TestCase;
-import att.excel.ExcelTestSuiteLoader;
-import att.template.StageTemplateLoader;
 import att.template.TemplateAction;
 import att.template.UnifiedTemplateEngine;
 import org.yaml.snakeyaml.Yaml;
@@ -36,118 +33,16 @@ public final class PackageDocumentationGenerator {
         Path output = projectRoot.resolve("build/docs");
         GeneratedOutputCleaner.deleteDirectory(output);
         Files.createDirectories(output);
-        Map<String, Set<String>> filters = filterValues(projectRoot, config);
-        String controls = "<nav aria-label=\"Package index\"><div class=\"index-links\"><strong>Index</strong><a href=\"#testcases\">Testcases</a><a href=\"#templates\">Templates</a><a href=\"#flows\">Flows</a><a href=\"#tools\">Tools</a><a href=\"#dbhelpers\">DB helpers</a><a href=\"#builtins\">Built-ins</a></div><div class=\"filters\"><input id=\"search\" type=\"search\" placeholder=\"Search any keyword\">" + select("workbookFilter", "All workbooks", filters.get("workbook")) + select("sheetFilter", "All sheets", filters.get("sheet")) + select("caseFilter", "All Case IDs", filters.get("caseid")) + select("toolFilter", "All tools / DB helpers / built-ins", filters.get("tool")) + "</div></nav>";
-        String single = page("ATT V" + Version.PRODUCT + " Single-page Reference", "<header><h1>ATT V" + Version.PRODUCT + " Package Reference</h1><p>Testcases · Templates · Flows · Tools · DB helpers · Built-ins</p></header>" + controls
-                + section("testcases", testcasePage(projectRoot, config, new ArrayList<String>()))
-                + section("templates", templatePage(projectRoot, config, new ArrayList<String>()))
+        String controls = "<nav><a href='#flows'>Flows</a><a href='#tools'>Tools</a><a href='#dbhelpers'>DB helpers</a><a href='#builtins'>Built-ins</a><input id='search' type='search' placeholder='Search'></nav>";
+        String single = page("ATT V" + Version.PRODUCT + " Single-page Reference", "<header><h1>ATT V" + Version.PRODUCT + " Package Reference</h1><p>Flows · Tools · DB helpers · Built-ins</p></header>" + controls
                 + section("flows", flowPage(projectRoot, config))
                 + section("tools", toolPage(config, new ArrayList<String>()))
                 + section("dbhelpers", dbHelperPage(config))
                 + section("builtins", builtInPage())
-                + "<script>(()=>{const q=document.querySelector('#search'),w=document.querySelector('#workbookFilter'),s=document.querySelector('#sheetFilter'),c=document.querySelector('#caseFilter'),t=document.querySelector('#toolFilter');function apply(){const term=q.value.trim().toLowerCase();document.querySelectorAll('.doc-item').forEach(x=>{const d=x.dataset;x.hidden=!((!term||x.innerText.toLowerCase().includes(term))&&(!w.value||d.workbook===w.value)&&(!s.value||d.sheet===s.value)&&(!c.value||d.caseid===c.value)&&(!t.value||(d.tool||'').split(' ').includes(t.value)))})}[q,w,s,c,t].forEach(x=>x.addEventListener(x===q?'input':'change',apply));apply()})();</script>");
+                + "<script>document.querySelector('#search').oninput=function(){for(const item of document.querySelectorAll('.doc-item'))item.hidden=!item.innerText.toLowerCase().includes(this.value.toLowerCase())}</script>");
         Path index = output.resolve("index.html");
         write(index, single);
         return index;
-    }
-
-    private String testcasePage(Path root, FrameworkConfig global, List<String> search) throws Exception {
-        StringBuilder body = new StringBuilder("<h1>Testcases</h1><p><a href=\"../index.html\">Home</a></p>");
-        StageTemplateLoader templateLoader = new StageTemplateLoader(root, global.templatesRoot());
-        for (Path workbook : files(root.resolve(global.testcasesRoot()), ".xlsx")) {
-            if (!Files.isRegularFile(workbook.resolveSibling(workbook.getFileName().toString().replaceFirst("(?i)\\.xlsx$", ".yaml")))) continue;
-            FrameworkConfig suite = new SuiteConfigResolver(root, global).resolve(workbook);
-            List<TestCase> cases = new ExcelTestSuiteLoader(suite).load(workbook);
-            Map<String, List<TestCase>> casesBySheet = new LinkedHashMap<String, List<TestCase>>();
-            for (TestCase test : cases) {
-                if (!casesBySheet.containsKey(test.sheetName())) casesBySheet.put(test.sheetName(), new ArrayList<TestCase>());
-                casesBySheet.get(test.sheetName()).add(test);
-            }
-            body.append("<h2>").append(escape(workbook.getFileName().toString())).append("</h2>");
-            search.add(workbook.getFileName().toString());
-            for (Map.Entry<String, List<TestCase>> sheet : casesBySheet.entrySet()) {
-                body.append("<section class=\"sheet-group\" data-sheet=\"").append(escape(sheet.getKey())).append("\"><h3>Sheet: ").append(escape(sheet.getKey())).append("</h3><table><tr><th>Case ID</th><th>Name</th><th>Tags</th><th>Stages → Templates</th><th>Expected Result</th></tr>");
-                for (TestCase test : sheet.getValue()) {
-                    String templates = test.stages().values().stream().map(StageCaseData::templateName).reduce((a,b)->a+" "+b).orElse("");
-                    Set<String> usedTools = new LinkedHashSet<String>();
-                    UnifiedTemplateEngine callParser = new UnifiedTemplateEngine(null);
-                    for (StageCaseData stage : test.stages().values()) for (TemplateAction action : templateLoader.load(stage.templateName()).actions()) {
-                        if ("db".equalsIgnoreCase(action.type())) usedTools.add("db." + action.db());
-                        String call=action.call();
-                        if(call.startsWith("#{")&&call.indexOf('(')>2) usedTools.add(call.substring(2,call.indexOf('(')));
-                        if (("assign".equalsIgnoreCase(action.type()) || "set".equalsIgnoreCase(action.type()))
-                                && !action.expression().trim().isEmpty()) for (att.template.ToolCallParser.ParsedCall parsed : callParser.parseCalls(action.expression())) {
-                            if (suite.tool(parsed.name()) != null) usedTools.add(parsed.name());
-                        }
-                    }
-                    String expectedResult = expectedResult(root, suite, test, templateLoader);
-                    String searchable=(test.workbookId()+" "+test.sheetName()+" "+test.caseId()+" "+test.caseName()+" "+test.tags()+" "+expectedResult.replace('\n', ' ')+" "+templates+" "+String.join(" ",usedTools)).toLowerCase(java.util.Locale.ROOT);
-                    body.append("<tr class=\"doc-item\" data-search=\"").append(escape(searchable)).append("\" data-workbook=\"").append(escape(test.workbookId())).append("\" data-sheet=\"").append(escape(test.sheetName())).append("\" data-caseid=\"").append(escape(test.caseId())).append("\" data-tool=\"").append(escape(String.join(" ",usedTools))).append("\" data-template=\"").append(escape(templates)).append("\"><td>").append(escape(test.caseId())).append("</td><td>").append(escape(test.caseName())).append("</td><td>").append(escape(String.valueOf(test.tags()))).append("</td><td>");
-                    for (StageCaseData stage : test.stages().values()) {
-                        String canonical = templateLoader.load(stage.templateName()).name();
-                        body.append(escape(stage.key())).append(" → <a href=\"../templates/index.html#").append(anchor(canonical)).append("\">").append(escape(stage.templateName())).append("</a><br>");
-                    }
-                    body.append("</td><td class=\"multiline\">").append(escape(expectedResult)).append("</td></tr>"); search.add(test.caseId()); search.add(test.caseName());
-                }
-                body.append("</table></section>");
-            }
-        }
-        return page("Testcases", body.toString());
-    }
-
-    private String expectedResult(Path root, FrameworkConfig suite, TestCase test, StageTemplateLoader loader) throws Exception {
-        CaseRuntimeContext context = new CaseRuntimeContext(test, root.resolve("build/docs"), "DOCS", root.resolve("build/docs"), root.resolve("build/docs/docs.log"));
-        context.put("CASE.environment", suite.environment());
-        UnifiedTemplateEngine engine = new UnifiedTemplateEngine(null);
-        StringBuilder result = new StringBuilder();
-        for (StageCaseData stage : test.stages().values()) {
-            att.template.StageTemplate template = loader.load(stage.templateName());
-            context.beginStage(stage, template.name(), template.directory());
-            for (TemplateAction action : template.actions()) {
-                if ("assign".equalsIgnoreCase(action.type()) || "set".equalsIgnoreCase(action.type()))
-                    context.putValidationPlaceholder("EXEC.VARS." + action.name());
-                if ("assert".equalsIgnoreCase(action.type())) {
-                    appendLine(result, engine.renderValidationValues(action.description(), context));
-                    appendLine(result, engine.renderValidationValues(action.expected(), context));
-                }
-            }
-        }
-        return result.toString();
-    }
-
-    private void appendLine(StringBuilder output, String value) {
-        String normalized = value == null ? "" : value.replace("\r\n", "\n").replace('\r', '\n').trim();
-        if (normalized.isEmpty()) return;
-        if (output.length() > 0) output.append('\n');
-        output.append(normalized);
-    }
-
-    @SuppressWarnings("unchecked")
-    private String templatePage(Path root, FrameworkConfig config, List<String> search) throws Exception {
-        Path templateRoot = config.templatesRoot().isAbsolute() ? config.templatesRoot() : root.resolve(config.templatesRoot());
-        StringBuilder body = new StringBuilder("<h1>Templates</h1><p><a href=\"../index.html\">Home</a></p>");
-        for (Path file : files(templateRoot, "template.yaml")) {
-            Map<String, Object> yaml = yaml(file);
-            String path = templateRoot.relativize(file.getParent()).toString().replace('\\', '/');
-            String name = String.valueOf(yaml.get("name") == null ? path : yaml.get("name"));
-            body.append("<section class=\"doc-item\" data-search=\"").append(escape((name+" "+path+" "+String.valueOf(yaml.get("description"))).toLowerCase(java.util.Locale.ROOT))).append("\" data-template=\"").append(escape(name + " " + path)).append("\" id=\"").append(anchor(name)).append("\"><h2>").append(escape(name)).append("</h2><p><code>").append(escape(path)).append("</code></p><p>").append(escape(String.valueOf(yaml.get("description") == null ? "" : yaml.get("description")))).append("</p>");
-            Object actions = yaml.get("actions");
-            body.append("<table><tr><th>Action</th><th>Type</th><th>Tool / Details</th></tr>");
-            if (actions instanceof Map) for (Map.Entry<?, ?> action : ((Map<?, ?>) actions).entrySet()) {
-                Map<?, ?> value = action.getValue() instanceof Map ? (Map<?, ?>) action.getValue() : Collections.emptyMap();
-                String call = String.valueOf(value.get("call") == null ? "" : value.get("call"));
-                String tool = call.startsWith("#{") && call.indexOf('(') > 2 ? call.substring(2, call.indexOf('(')) : "";
-                String db = String.valueOf(value.get("db") == null ? "" : value.get("db"));
-                body.append("<tr><td>").append(escape(String.valueOf(action.getKey()))).append("</td><td>").append(escape(String.valueOf(value.get("type")))).append("</td><td>");
-                if (!tool.isEmpty()) body.append("<a href=\"../tools/index.html#").append(anchor(tool)).append("\">").append(escape(tool)).append("</a>");
-                else if (!db.isEmpty()) body.append("<a href=\"#dbhelper-").append(anchor(db)).append("\">db.").append(escape(db)).append("</a>");
-                else if (value.get("use") != null) body.append("Flow: <code>").append(escape(String.valueOf(value.get("use")))).append("</code>");
-                else body.append(escape(String.valueOf(value.get("payload") == null ? value.get("assert") : value.get("payload"))));
-                body.append("</td></tr>");
-            }
-            body.append("</table></section>"); search.add(name); search.add(path);
-        }
-        return page("Templates", body.toString());
     }
 
     private String flowPage(Path root, FrameworkConfig config) throws Exception {
@@ -222,22 +117,6 @@ public final class PackageDocumentationGenerator {
         body.append("</div>");
         for (String[] fn : functions) body.append("<section class=\"doc-item\" data-search=\"").append((fn[0]+" "+fn[2]).toLowerCase(java.util.Locale.ROOT)).append("\" data-tool=\"").append(fn[0]).append("\" id=\"builtin-").append(anchor(fn[0])).append("\"><h2>").append(fn[0]).append("</h2><p>").append(fn[2]).append("</p><p><code>#{").append(fn[1]).append("}</code></p></section>");
         return page("Built-in functions", body.toString());
-    }
-
-    private Map<String, Set<String>> filterValues(Path root, FrameworkConfig global) throws Exception {
-        Map<String, Set<String>> values = new LinkedHashMap<String, Set<String>>();
-        values.put("workbook", new LinkedHashSet<String>()); values.put("sheet", new LinkedHashSet<String>()); values.put("caseid", new LinkedHashSet<String>()); values.put("tool", new LinkedHashSet<String>());
-        for (Path workbook : files(root.resolve(global.testcasesRoot()), ".xlsx")) {
-            if (!Files.isRegularFile(workbook.resolveSibling(workbook.getFileName().toString().replaceFirst("(?i)\\.xlsx$", ".yaml")))) continue;
-            FrameworkConfig suite = new SuiteConfigResolver(root, global).resolve(workbook);
-            for (TestCase test : new ExcelTestSuiteLoader(suite).load(workbook)) {
-                values.get("workbook").add(test.workbookId()); values.get("sheet").add(test.sheetName()); values.get("caseid").add(test.caseId());
-            }
-        }
-        values.get("tool").addAll(global.tools().keySet());
-        for (String helper : global.dbHelpers().keySet()) values.get("tool").add("db." + helper);
-        values.get("tool").addAll(new att.template.DefaultBuiltInProvider().names());
-        return values;
     }
 
     private String select(String id, String label, Set<String> values) {

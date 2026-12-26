@@ -26,8 +26,6 @@ import att.exec.MqHelperExecutor;
 import att.exec.ToolInvoker;
 import att.flow.FlowDefinition;
 import att.flow.FlowRegistry;
-import att.template.StageTemplate;
-import att.template.StageTemplateLoader;
 import att.template.ActionSource;
 import att.template.DirectTool;
 import att.template.UnifiedTemplateEngine;
@@ -49,7 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Runs one real Template, Flow, or Tool outside the Excel testcase loop. */
+/** Runs one real Flow or Tool outside the Excel testcase loop. */
 public final class DebugEngine {
     private static final String KEEP_DEFAULT_MARKER = "$attDebugKeepDefault";
     private final Path projectRoot;
@@ -123,7 +121,7 @@ public final class DebugEngine {
         return Files.isRegularFile(sidecar) && !Files.isSymbolicLink(sidecar) ? sidecar : null;
     }
 
-    /** Returns typed, redacted defaults for the selected Template, Flow, or Tool. */
+    /** Returns typed, redacted defaults for the selected Flow or Tool. */
     public Map<String, Object> projectDiscoverableInput(String type, String id) throws Exception {
         ExecutionOptions options = targetOptions("debug", type, id);
         Path sidecar = safeAutoInput(type, id);
@@ -149,8 +147,8 @@ public final class DebugEngine {
     /** Projects and validates only business values supported by a Load workload. */
     public Map<String, Object> projectLoadBusinessInput(String type, String id,
                                                         Map<String, Object> values) throws Exception {
-        if (!"template".equals(type) && !"flow".equals(type) && !"tool".equals(type))
-            throw new IllegalArgumentException("Quick Load target must be a Template, Flow, or Tool");
+        if (!"flow".equals(type) && !"tool".equals(type))
+            throw new IllegalArgumentException("Quick Load target must be a Flow or Tool");
         DebugInput input;
         if (values == null) {
             Path sidecar = safeAutoInput(type, id);
@@ -239,7 +237,7 @@ public final class DebugEngine {
         ResolvedTarget resolved = resolveTarget(type, id, input);
         StageCaseData stage = input.stage(resolved.source.name());
         TestCase testCase = syntheticCase(type, id, input, stage);
-        if ("template".equals(type) || "flow".equals(type)) {
+        if ("flow".equals(type)) {
             UnifiedTemplateEngine bootstrapEngine = new UnifiedTemplateEngine(null, null, null, null,
                     new att.template.DefaultBuiltInProvider(new att.template.SequenceService()));
             att.core.ExecutionBootstrapVariables.validate(input.vars, bootstrapEngine, input.inputs, input.path,
@@ -580,8 +578,6 @@ public final class DebugEngine {
                 context.setUnsafeFailureDetails(options.unsafeFailureDetails());
                 context.setSourceMetadata(item == null ? "debug" : "testcase", options.inlineDebugInput() == null ? input.path : null, testCase.caseId());
                 context.setTargetMetadata(targetType, targetId);
-                if ("template".equals(targetType))
-                    context.setTemplateMetadata(resolved.source.name(), resolved.source.directory());
                 context.put("CASE.environment", config.environment());
                 context.put("CASE.failureDetailMode", options.unsafeFailureDetails() ? "local-unsafe" : "safe-default");
                 TestdataInputResolver testdata = batch == null
@@ -589,7 +585,7 @@ public final class DebugEngine {
                                 input.testdataDescriptors, "debug-local"))
                         : batch.allocator.forExecutionScope(item.id);
                 context.replaceInputValues(testdata.resolve(testCase.caseData(), context, null, null));
-                if ("template".equals(targetType) || "flow".equals(targetType))
+                if ("flow".equals(targetType))
                     att.core.ExecutionBootstrapVariables.evaluate(input.vars, context, bootstrapEngine,
                             att.core.ExecutionBootstrapVariables.Scope.DEBUG);
                 if (stage != null) stage = new StageCaseData(stage.key(), stage.templateName(),
@@ -692,12 +688,13 @@ public final class DebugEngine {
         if (item != null) caseEvent(options, item, executionId, "CASE_FINISHED", status.name(), durationMs, null);
         return new Result(status, exitCode, durationMs, debugDirectory, logPath, resultPath, diagnostic);
     }
+    private static void requireTargetType(String type) {
+        if (!"flow".equals(type) && !"tool".equals(type))
+            throw new IllegalArgumentException("Only Flow and Tool targets are supported");
+    }
 
     private ResolvedTarget resolveTarget(String type, String id, DebugInput input) throws Exception {
-        if ("template".equals(type)) {
-            StageTemplate template = new StageTemplateLoader(projectRoot, config.templatesRoot(), false).loadSelected(id);
-            return new ResolvedTarget(template, new FlowRegistry(projectRoot, config.templatesRoot(), false));
-        }
+        requireTargetType(type);
         FlowRegistry flows = new FlowRegistry(projectRoot, config.templatesRoot(), false);
         if ("flow".equals(type)) {
             FlowDefinition flow = flows.get(id);
@@ -880,10 +877,7 @@ public final class DebugEngine {
     }
 
     private Path autoInput(String type, String id) throws Exception {
-        if ("template".equals(type)) {
-            StageTemplate template = new StageTemplateLoader(projectRoot, config.templatesRoot(), false).loadSelected(id);
-            return template.directory().resolve("debug.yaml");
-        }
+        requireTargetType(type);
         if ("flow".equals(type)) {
             FlowDefinition flow = new FlowRegistry(projectRoot, config.templatesRoot(), false).get(id);
             if (flow == null) throw debugError("Unknown Flow '" + id + "'", "Define the Flow before creating its debug.yaml sidecar.");

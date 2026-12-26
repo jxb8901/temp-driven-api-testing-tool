@@ -4,7 +4,6 @@ package att.core;
 import att.Version;
 import att.exec.CommandRunner;
 import att.template.PayloadCache;
-import att.template.StageTemplateLoader;
 import att.validation.JsonSchemaVerifier;
 
 import java.nio.charset.StandardCharsets;
@@ -21,7 +20,6 @@ public final class PerformanceProfile {
     private final Map<String, Object> phases = new LinkedHashMap<String, Object>();
     private final Map<String, Object> counters = new LinkedHashMap<String, Object>();
     private final JsonSchemaVerifier.Stats schemaStart;
-    private final StageTemplateLoader.Stats templateStart;
     private final PayloadCache.Stats payloadStart;
     private final CommandRunner.Stats processStart;
     private long firstActionNanos;
@@ -33,7 +31,6 @@ public final class PerformanceProfile {
         this.started = startedAtNanos;
         this.timingOrigin = timingOrigin == null || timingOrigin.trim().isEmpty() ? "engine-entry" : timingOrigin;
         this.schemaStart = enabled ? JsonSchemaVerifier.stats() : null;
-        this.templateStart = enabled ? StageTemplateLoader.stats() : null;
         this.payloadStart = enabled ? PayloadCache.stats() : null;
         this.processStart = enabled ? CommandRunner.stats() : null;
     }
@@ -57,13 +54,10 @@ public final class PerformanceProfile {
     public void write(Path runDirectory) throws Exception {
         if (!enabled) return;
         JsonSchemaVerifier.Stats schemas = JsonSchemaVerifier.stats();
-        StageTemplateLoader.Stats templates = StageTemplateLoader.stats();
         PayloadCache.Stats payloads = PayloadCache.stats();
         CommandRunner.Stats process = CommandRunner.stats();
         counters.put("schemasCompiled", schemas.compiles() - schemaStart.compiles());
         counters.put("schemaCacheHits", schemas.hits() - schemaStart.hits());
-        counters.put("templatesLoaded", templates.loads() - templateStart.loads());
-        counters.put("templateCacheHits", templates.hits() - templateStart.hits());
         counters.put("payloadsLoaded", payloads.loads() - payloadStart.loads());
         counters.put("payloadCacheHits", payloads.hits() - payloadStart.hits());
         counters.put("processStdoutBytes", process.stdoutBytes() - processStart.stdoutBytes());

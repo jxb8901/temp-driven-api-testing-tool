@@ -16,10 +16,22 @@ final class RunDefinition {
         this.definition=definition;this.workerInput=workerInput;this.resourceTarget=resourceTarget;this.debug=debug;
     }
 
-    static RunDefinition parse(JsonNode value) {return parse(value,false);}
+    static RunDefinition parse(JsonNode value) {return parse(value,false,false);}
     /** Only server-retained selections may contain the full resolved 10000-case batch. */
-    static RunDefinition parseRetained(JsonNode value) {return parse(value,true);}
-    private static RunDefinition parse(JsonNode value,boolean retained) {
+    static RunDefinition parseRetained(JsonNode value) {return parse(value,true,false);}
+    /** Stored definitions are displayable even when no longer executable. */
+    static void validateHistory(JsonNode value) { parse(value,true,true); }
+
+    static boolean retired(JsonNode value) {
+        if (!"run".equals(value.path("executionType").asText())) return false;
+        if (value.has("target")) return !Set.of("flow","tool").contains(value.path("target").path("type").asText());
+        JsonNode selection=value.path("selection");
+        JsonNode suites=selection.path("suites");
+        return !suites.isArray() || suites.size()!=1 || !suites.get(0).asText().matches("(?:.*/)?testcase[.]yaml")
+                || selection.size()!=(selection.has("caseIds") ? 2 : 1);
+    }
+
+    private static RunDefinition parse(JsonNode value,boolean retained,boolean history) {
         fields(value,"schemaVersion","executionType","packageId","environment","config","target","selection","input","options");
         if(!VERSION.equals(text(value,"schemaVersion")))throw invalid("Unsupported execution schemaVersion");
         if(!"run".equals(text(value,"executionType")))throw invalid("executionType must be run");
@@ -29,6 +41,7 @@ final class RunDefinition {
             worker.set(name,value.get(name).deepCopy());
         }
         if(value.has("target")==value.has("selection"))throw invalid("Provide exactly one target or selection");
+        if (!history && retired(value)) throw invalid("Retired RUN target. Select a Flow, Tool or one Native Case testcase.yaml");
         boolean resource=false;
         if(value.has("target")) {
             JsonNode target=value.get("target");fields(target,"type","id");
@@ -71,7 +84,7 @@ final class RunDefinition {
                 worker.set("failFast",options.get("failFast"));
             }
         }
-        if(value.has("input")&&!resource)throw invalid("Case RUN uses Excel/sidecar bindings; input is only valid for Template, Flow or Tool");
+        if(value.has("input")&&!resource)throw invalid("Native Case inputs come from testcase.yaml");
         if(resource) {
             JsonNode input=value.get("input");
             if(input==null||!input.isObject())throw invalid("Resource RUN requires an input object");

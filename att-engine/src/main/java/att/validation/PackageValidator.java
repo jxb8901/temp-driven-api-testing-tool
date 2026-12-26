@@ -2,17 +2,12 @@
 package att.validation;
 
 import att.config.FrameworkConfig;
-import att.config.SuiteConfigResolver;
 import att.config.ToolArgumentConfig;
 import att.config.ToolConfig;
 import att.core.ExecutionOptions;
 import att.core.StageCaseData;
 import att.core.TestCase;
-import att.excel.ExcelTestSuiteLoader;
-import att.snapshot.TestcaseSnapshotService;
-import att.template.StageTemplate;
 import att.template.ActionSource;
-import att.template.StageTemplateLoader;
 import att.template.TemplateAction;
 import att.template.ToolCallParser;
 import att.template.EvidenceCollector;
@@ -46,7 +41,6 @@ public final class PackageValidator {
     private final boolean windows;
     private final Set<String> skippedWindowsShellExecutableChecks = new LinkedHashSet<String>();
     private att.flow.FlowRegistry flows;
-    private boolean stageExpressionsAllowed = true;
 
     public PackageValidator(Path projectRoot, FrameworkConfig global) {
         this(projectRoot, global, att.config.RuntimeConfigPath.infer(projectRoot, global), java.io.File.separatorChar == '\\');
@@ -104,12 +98,10 @@ public final class PackageValidator {
                 "inputs", mappingMode, null, localLayerName);
         if (stage != null) validateTestdataMapping(stage.values(), global, loadTestdataDescriptors, debugInput,
                 "inputs.stage", mappingMode, null, localLayerName);
-        if (!(template instanceof StageTemplate)) {
             att.template.UnifiedTemplateEngine parser = expressionEngine;
             validateTargetReferences(debugVariables, parser);
             validateTargetReferences(testCase.caseData(), parser);
             if (stage != null) validateTargetReferences(stage.values(), parser);
-        }
         validateTargetDefinition(template, selectedFlows);
         validateTemplateValues(template, testCase, stage, global, debugInput, new LinkedHashSet<String>(), executionMode, legacyInputs, debugVariables);
     }
@@ -119,14 +111,8 @@ public final class PackageValidator {
         this.flows = selectedFlows;
         if (template instanceof att.flow.FlowDefinition)
             flows.validateRoot((att.flow.FlowDefinition) template);
-        boolean previous = stageExpressionsAllowed;
-        stageExpressionsAllowed = template instanceof StageTemplate;
-        try {
             validateTemplate(template, global);
             validateReferencedToolsClosure(template, global, new LinkedHashSet<String>());
-        } finally {
-            stageExpressionsAllowed = previous;
-        }
     }
 
     private void validateTargetReferences(Object value, att.template.UnifiedTemplateEngine parser) {
@@ -171,9 +157,8 @@ public final class PackageValidator {
         catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.CONFIG_INVALID, e, projectRoot.resolve(options.configPath()))); }
         try { att.core.ExecutionIdentityFormat.validateDebugIdFormat(global.run().debugIdFormat()); }
         catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.CONFIG_INVALID, e, projectRoot.resolve(options.configPath()))); }
-        List<Path> suites;
-        try { suites = suites(options); }
-        catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.TESTCASE_INVALID, e, null)); return invalid(options.validationScope(), diagnostics); }
+        if (!options.suitePaths().isEmpty() || options.suiteDirectory() != null || !options.caseIds().isEmpty())
+            throw new IllegalArgumentException("Legacy workbook selection is retired. Select a Native Case testcase.yaml.");
         int cases = 0;
         Set<String> templates = new LinkedHashSet<String>();
         if ("package".equals(options.validationScope())) {
@@ -191,92 +176,32 @@ public final class PackageValidator {
         // validation adds warnings only while walking its dependency closure.
         // This keeps an unrelated Tool from affecting a selected run.
         if ("package".equals(options.validationScope())) addToolInputShorthandWarnings(diagnostics, global.tools());
-        Map<String, Path> workbookIds = new LinkedHashMap<String, Path>();
-        Map<String, CaseLocation> fullCaseIds = new LinkedHashMap<String, CaseLocation>();
-        SuiteConfigResolver resolver = new SuiteConfigResolver(projectRoot, global);
-        StageTemplateLoader loader;
-        try { loader = new StageTemplateLoader(projectRoot, global.templatesRoot()); }
-        catch (Exception e) { return invalid(options.validationScope(), Collections.singletonList(diagnostic(DiagnosticCodes.TEMPLATE_INVALID, e, global.templatesRoot()))); }
         try { flows = new att.flow.FlowRegistry(projectRoot, global.templatesRoot(), "package".equals(options.validationScope())); }
         catch (Exception e) { return invalid(options.validationScope(), Collections.singletonList(diagnostic(DiagnosticCodes.TEMPLATE_INVALID, e, global.templatesRoot().resolve("flows")))); }
         if ("package".equals(options.validationScope())) {
             validatePackageLayout(diagnostics);
-            for (String reference : loader.paths()) try {
-                templates.add(reference);
-                ActionSource template = loader.load(reference);
-                addContextMigrationWarnings(diagnostics, template);
-                validateTemplate(template, global);
-            }
-            catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.TEMPLATE_INVALID, e, projectRoot.resolve(global.templatesRoot()).resolve(reference).resolve("template.yaml"))); }
             for (att.flow.FlowDefinition flow : flows.all()) try {
                 addContextMigrationWarnings(diagnostics, flow);
-                validateReferencedTools(flow, global);
+                validateTargetDefinition(flow, flows);
             } catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.TEMPLATE_INVALID, e, flow.directory().resolve("flow.yaml"))); }
             validatePackageTools(diagnostics);
-            validateDebugSidecars(diagnostics, loader);
-        }
-        for (Path suite : suites) {
-            try {
-                Path resolved = suite.isAbsolute() ? suite : projectRoot.resolve(suite).normalize();
-                Path canonicalProject = att.core.IdentifierValidator.canonicalPath(projectRoot, "package root");
-                Path canonicalSuite = att.core.IdentifierValidator.canonicalPath(resolved, "workbook");
-                if (!canonicalSuite.startsWith(canonicalProject) || Files.isSymbolicLink(resolved)) throw new IllegalArgumentException("Workbook escapes package root or is a symbolic link: " + suite);
-                resolved = canonicalSuite;
-                FrameworkConfig config = resolver.resolve(resolved);
-                Path previousWorkbook = workbookIds.put(config.workbookId(), resolved);
-                if (previousWorkbook != null) diagnostics.add(diagnostic(DiagnosticCodes.TESTCASE_INVALID,
-                        new IllegalArgumentException("Duplicate workbook id '" + config.workbookId() + "'; first declared by " + previousWorkbook), resolved));
-                List<TestCase> loaded = new ExcelTestSuiteLoader(config).load(resolved);
-                try { new TestcaseSnapshotService().verify(resolved, config, loaded); }
-                catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.TESTCASE_INVALID, e, resolved)); }
-                for (TestCase testCase : loaded) {
-                    if ("selected".equals(options.validationScope()) && !options.matches(testCase)) continue;
-                    CaseLocation previousCase = fullCaseIds.put(testCase.caseId(), new CaseLocation(resolved, testCase.sheetName(), testCase.rowNumber()));
-                    if (previousCase != null) diagnostics.add(new Diagnostic(DiagnosticCodes.TESTCASE_INVALID, Diagnostic.Severity.ERROR,
-                            "Duplicate full Case ID '" + testCase.caseId() + "'; first declared at " + previousCase,
-                            resolved.toString(), testCase.sheetName(), testCase.rowNumber(), null, null, null));
-                    cases++;
-                    Set<String> assignedCaseVariables = new LinkedHashSet<String>();
-                    try { validateTestdataMapping(testCase.caseData(), config, Collections.<Path>emptyList(),
-                            resolved, "inputs", att.core.ExecutionBootstrapVariables.InputMappingMode.TESTCASE, null); }
-                    catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.TESTCASE_INVALID, e, resolved)); }
-                    for (StageCaseData stage : testCase.stages().values()) {
-                        try {
-                            validateTestdataMapping(stage.values(), config, Collections.<Path>emptyList(), resolved,
-                                    "inputs.stage." + stage.key(),
-                                    att.core.ExecutionBootstrapVariables.InputMappingMode.TESTCASE, null);
-                            ActionSource template = loader.load(stage.templateName());
-                            addCaseContextMigrationWarnings(diagnostics, template, testCase, stage, config,
-                                    resolved, assignedCaseVariables);
-                            validateTemplateValues(template, testCase, stage, config, resolved, assignedCaseVariables, "testcase", null, null);
-                            if ("package".equals(options.validationScope())) continue;
-                            if (!templates.add(template.name())) continue;
-                            validateTemplate(template, config);
-                            validateReferencedTools(template, config, diagnostics);
-                        } catch (Exception e) { diagnostics.add(diagnostic(DiagnosticCodes.TEMPLATE_INVALID, e, resolved)); }
-                    }
-                }
-            } catch (Exception e) {
-                diagnostics.add(diagnostic(DiagnosticCodes.TESTCASE_INVALID, e, suite));
-            }
+            validateDebugSidecars(diagnostics);
         }
         addWindowsShellExecutableWarning(diagnostics);
         if ("package".equals(options.validationScope())) {
-            diagnostics.addAll(SchemaVersionDiagnostics.collect(projectRoot));
             removeRedundantHistoricalSchemaWarnings(diagnostics);
         }
         deduplicateMigrationDiagnostics(diagnostics);
         if (cases == 0 && !"package".equals(options.validationScope())) diagnostics.add(new Diagnostic(DiagnosticCodes.SELECTION_EMPTY, Diagnostic.Severity.ERROR, "Case selection is empty", null, null, null, null, null, null));
         if ("selected".equals(options.validationScope())) diagnostics.add(new Diagnostic(DiagnosticCodes.SELECTED_SCOPE, Diagnostic.Severity.INFO, "Only the selected dependency closure was validated; unselected package content was not validated", null, null, null, null, null, null));
         Collections.sort(diagnostics);
-        return new ValidationSummary(options.validationScope(), suites.size(), cases, templates.size(), global.tools().size(), diagnostics, new ArrayList<String>(fullCaseIds.keySet()));
+        return new ValidationSummary(options.validationScope(), 0, cases, templates.size(), global.tools().size(), diagnostics, Collections.<String>emptyList());
     }
 
-    private void validateDebugSidecars(List<Diagnostic> diagnostics, StageTemplateLoader loader) throws Exception {
+    private void validateDebugSidecars(List<Diagnostic> diagnostics) throws Exception {
         att.debug.DebugEngine debug = new att.debug.DebugEngine(projectRoot, runtimeConfigPath, global,
                 new att.exec.IbmMqClientFactory(), true, Collections.<String>emptyList(), Collections.<String>emptyList());
         for (String id : global.tools().keySet()) validateDebugSidecar(debug, "tool", id, diagnostics);
-        for (String id : loader.paths()) validateDebugSidecar(debug, "template", id, diagnostics);
         for (att.flow.FlowDefinition flow : flows.all()) validateDebugSidecar(debug, "flow", flow.id(), diagnostics);
     }
 
@@ -463,32 +388,6 @@ public final class PackageValidator {
     }
 
     /** Scans a concrete Case with the same Action publication phases as runtime. */
-    private void addCaseContextMigrationWarnings(List<Diagnostic> diagnostics, ActionSource template,
-                                                 TestCase testCase, StageCaseData stage, FrameworkConfig config,
-                                                 Path caseFile, Set<String> assignedCaseVariables) {
-        try {
-            att.core.CaseRuntimeContext context = new att.core.CaseRuntimeContext(testCase, projectRoot,
-                    "VALIDATE", projectRoot, projectRoot.resolve(".att-validation.log"));
-            context.setProject(projectRoot);
-            context.put("CASE.environment", config.environment());
-            for (String name : assignedCaseVariables) context.noteValidationCaseVariableAssigned(name);
-            context.beginStage(stage, template.name(), template.directory());
-            att.template.UnifiedTemplateEngine engine = new att.template.UnifiedTemplateEngine(null);
-            for (TemplateAction action : template.actions()) {
-                addContextMigrationWarningsForAction(diagnostics, engine, template, action,
-                        MigrationPhase.PRE_PUBLICATION, context);
-                context.putValidationPlaceholder("EXEC.ACTIONS." + action.id() + ".output");
-                if ("assign".equalsIgnoreCase(action.type()) || "set".equalsIgnoreCase(action.type()))
-                    context.putValidationPlaceholder("EXEC.VARS." + action.name());
-                addContextMigrationWarningsForAction(diagnostics, engine, template, action,
-                        MigrationPhase.POST_PUBLICATION, context);
-            }
-        } catch (Exception ignored) {
-            // The normal case-bound validator owns Context errors. Migration
-            // scanning must not replace its source-located diagnostic.
-        }
-    }
-
     private enum MigrationPhase { STATIC, PRE_PUBLICATION, POST_PUBLICATION }
 
     private void addContextMigrationWarningsForAction(List<Diagnostic> diagnostics,
@@ -1090,7 +989,7 @@ public final class PackageValidator {
         att.template.UnifiedTemplateEngine syntaxEngine = new att.template.UnifiedTemplateEngine(null);
         for (TemplateAction action : template.actions()) {
           try {
-            if (!stageExpressionsAllowed) validateTargetReferences(action.raw(), syntaxEngine);
+            validateTargetReferences(action.raw(), syntaxEngine);
             validateActionSyntax(action, template, syntaxEngine, config);
             if (action.id().contains(".")) throw new IllegalArgumentException("Action ID must not contain '.': " + action.id());
             if (!actionIds.add(action.id())) throw new IllegalArgumentException("Duplicate Action ID: " + action.id());
@@ -1120,7 +1019,7 @@ public final class PackageValidator {
                 for (Path payload : payloads) {
                     try {
                         String content = att.template.PayloadCache.readUtf8(payload);
-                        if (!stageExpressionsAllowed) validateTargetReferences(content, syntaxEngine);
+                        validateTargetReferences(content, syntaxEngine);
                         validateFileExpressions(content, payload.getParent(), config);
                         validateStaticContextStructure(content, syntaxEngine, completedActions, false, action.id());
                         for (ToolCallParser.ParsedCall call : syntaxEngine.parseCalls(content)) validateCall(call, config);
@@ -2119,7 +2018,7 @@ public final class PackageValidator {
         try {
             for (String path : fileExpressions.extractReferences(text)) {
                 att.template.FileExpressionResolver.CompiledFilePlan plan = fileExpressions.compile(path, sourceDirectory);
-                if (!stageExpressionsAllowed) validateTargetReferences(plan.source(), expressionEngine);
+                validateTargetReferences(plan.source(), expressionEngine);
                 for (ToolCallParser.ParsedCall call : expressionEngine.parseCalls(plan.source())) validateCall(call, config);
             }
         } catch (Exception error) {
@@ -2702,18 +2601,7 @@ public final class PackageValidator {
         return previous[right.length()];
     }
 
-    private List<Path> suites(ExecutionOptions options) throws Exception {
-        List<Path> result = new ArrayList<Path>();
-        if (options.suiteDirectory() != null || options.suitePaths().isEmpty()) {
-            Path configured = options.suiteDirectory() == null ? global.testcasesRoot() : options.suiteDirectory();
-            Path directory = configured.isAbsolute() ? configured : projectRoot.resolve(configured);
-            try (Stream<Path> stream = Files.walk(directory)) {
-                stream.filter(Files::isRegularFile).filter(p -> p.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".xlsx")).sorted().forEach(result::add);
-            }
-        } else result.addAll(options.suitePaths());
-        if (result.isEmpty() && !"package".equals(options.validationScope())) throw new IllegalArgumentException("No Excel suites selected");
-        return result;
-    }
+
 
     public static final class ValidationSummary {
         public final int suites, cases, templates, tools;

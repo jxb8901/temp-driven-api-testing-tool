@@ -167,7 +167,7 @@ class WorkerMainTest {
     @Test void terminatingWorkerStopsAnActiveCommandBackedTool() throws Exception {
         Path root=temp.resolve("worker-tool-termination");
         Files.createDirectories(root.resolve("config"));
-        Files.createDirectories(root.resolve("templates/SLOW"));
+        Files.createDirectories(root.resolve("templates/flows/SLOW"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("tools"));
         copyTree(Paths.get("schemas"),root.resolve("schemas"));
@@ -185,12 +185,12 @@ class WorkerMainTest {
                 +yamlQuote(parentStarted)+", "+yamlQuote(started)+", "+yamlQuote(completed)+"]\n"
                 +"stdoutFormat: text\narguments: {}\n")
                 .getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("templates/SLOW/template.yaml"),("schemaVersion: att-template/v3.4\nname: SLOW\n"
+        Files.write(root.resolve("templates/flows/SLOW/flow.yaml"),("schemaVersion: att-flow/v3.6\nid: worker.slow.v1\nname: SLOW\n"
                 +"description: command termination boundary\nactions:\n  invoke:\n    type: tool\n    call: \"#{slow()}\"\n")
                 .getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("templates/SLOW/debug.yaml"),"schemaVersion: att-debug/v1.2\ninputs: {}\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("templates/flows/SLOW/debug.yaml"),"schemaVersion: att-debug/v1.2\ninputs: {}\n".getBytes(StandardCharsets.UTF_8));
         String request=mapper.writeValueAsString(fields("protocolVersion","att-worker/v1","jobId","terminate-tool-job",
-                "command","debug","packageRoot",root.toString(),"target",fields("type","template","id","SLOW")));
+                "command","debug","packageRoot",root.toString(),"target",fields("type","flow","id","worker.slow.v1")));
         Path workerError=root.resolve("worker.stderr");
         Process worker=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
                 System.getProperty("java.class.path"),WorkerMain.class.getName()).redirectError(workerError.toFile()).start();
@@ -224,19 +224,19 @@ class WorkerMainTest {
     @Test void terminatingActiveWorkerLeavesPackageAuthoredFilesUntouched() throws Exception {
         Path root=temp.resolve("terminated-worker-package");
         Files.createDirectories(root.resolve("config"));
-        Files.createDirectories(root.resolve("templates/SIMPLE"));
+        Files.createDirectories(root.resolve("templates/flows/SIMPLE"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("load"));
         copyTree(Paths.get("schemas"),root.resolve("schemas"));
         Path config=root.resolve("config/config.yaml");
-        Path template=root.resolve("templates/SIMPLE/template.yaml");
+        Path template=root.resolve("templates/flows/SIMPLE/flow.yaml");
         Path scenario=root.resolve("load/long-running.yaml");
         Files.write(config,("schemaVersion: att-config/v2.11\nenvironment: SIT\noutputDirectory: output\n"
                 +"templates: {root: templates}\ntestcase: {root: testcase}\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(template,("schemaVersion: att-template/v3.4\nname: SIMPLE\ndescription: termination boundary\n"
+        Files.write(template,("schemaVersion: att-flow/v3.6\nid: worker.simple.v1\nname: SIMPLE\ndescription: termination boundary\n"
                 +"actions: {show: {type: log, message: worker-termination}}\n").getBytes(StandardCharsets.UTF_8));
         Files.write(scenario,("schemaVersion: att-load/v1.6\nworkloads:\n- id: long-running\n"
-                +"  target: {type: template, id: SIMPLE}\n  load: {users: 1, duration: 30s}\n")
+                +"  target: {type: flow, id: worker.simple.v1}\n  load: {users: 1, duration: 30s}\n")
                 .getBytes(StandardCharsets.UTF_8));
         byte[] originalConfig=Files.readAllBytes(config);
         byte[] originalTemplate=Files.readAllBytes(template);
@@ -295,20 +295,20 @@ class WorkerMainTest {
 
     @Test void oversizedCaseLogDoesNotLoseMissingJdbcDriverError() throws Exception {
         Path root=temp.resolve("large-jdbc-error");
-        Files.createDirectories(root.resolve("config/dbhelpers"));Files.createDirectories(root.resolve("templates/JDBC"));
+        Files.createDirectories(root.resolve("config/dbhelpers"));Files.createDirectories(root.resolve("templates/flows/JDBC"));
         Files.createDirectories(root.resolve("testcase"));
         Files.write(root.resolve("config/config.yaml"),("schemaVersion: att-config/v2.12\nenvironment: SIT\n"
                 +"templates: {root: templates}\ntestcase: {root: testcase}\ndbhelpers: [config/dbhelpers/orders.yaml]\n").getBytes(StandardCharsets.UTF_8));
         String driver="missing.Driver";
         Files.write(root.resolve("config/dbhelpers/orders.yaml"),("schemaVersion: att-dbhelper/v2.6\nid: orders\nname: Orders\ndescription: missing JDBC driver\n"
                 +"connection:\n  driverClass: "+driver+"\n  url: jdbc:missing:test\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("templates/JDBC/template.yaml"),("schemaVersion: att-template/v3.6\nname: JDBC\ndescription: large driver failure\nactions:\n"
+        Files.write(root.resolve("templates/flows/JDBC/flow.yaml"),("schemaVersion: att-flow/v3.6\nid: worker.jdbc.v1\nname: JDBC\ndescription: large driver failure\nactions:\n"
                 +"  largeLog:\n    type: log\n    message: '"+repeated('x',1100000)+"'\n"
                 +"  query:\n    type: tool\n    call: \"#{db.orders.query(sql='select 1')}\"\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("templates/JDBC/debug.yaml"),"schemaVersion: att-debug/v1.2\ninputs: {}\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("templates/flows/JDBC/debug.yaml"),"schemaVersion: att-debug/v1.2\ninputs: {}\n".getBytes(StandardCharsets.UTF_8));
         Path output=root.resolve("output");Path stderr=temp.resolve("large-jdbc-stderr.log");
         String request=mapper.writeValueAsString(fields("protocolVersion","att-worker/v1","jobId","jdbc-job","command","debug",
-                "packageRoot",root.toString(),"outputDirectory",output.toString(),"debugId","jdbc-error","target",fields("type","template","id","JDBC")));
+                "packageRoot",root.toString(),"outputDirectory",output.toString(),"debugId","jdbc-error","target",fields("type","flow","id","worker.jdbc.v1")));
         Process worker=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin",isWindows()?"java.exe":"java").toString(),
                 "-cp",System.getProperty("java.class.path"),WorkerMain.class.getName()).redirectError(stderr.toFile()).start();
         worker.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8));worker.getOutputStream().close();
@@ -352,17 +352,17 @@ class WorkerMainTest {
     }
 
     @Test void workerAndDirectApiReturnEquivalentDebugOutcomesAndKeepStdoutMachineReadable() throws Exception {
-        Path root=temp.resolve("package"); Files.createDirectories(root.resolve("config")); Files.createDirectories(root.resolve("templates/SIMPLE"));
+        Path root=temp.resolve("package"); Files.createDirectories(root.resolve("config")); Files.createDirectories(root.resolve("templates/flows/SIMPLE"));
         Files.createDirectories(root.resolve("testcase"));
         copyTree(Paths.get("schemas"),root.resolve("schemas"));
         Files.write(root.resolve("config/config.yaml"),("schemaVersion: att-config/v2.11\nenvironment: SIT\ntemplates: {root: templates}\ntestcase: {root: testcase}\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("templates/SIMPLE/template.yaml"),("schemaVersion: att-template/v3.4\nname: SIMPLE\ndescription: worker parity\nactions: {show: {type: log, message: 'amount=${EXEC.INPUT.amount}|seed=${EXEC.VARS.seed}'}}\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("templates/SIMPLE/debug.yaml"),("schemaVersion: att-debug/v1.2\ninputs: {amount: 1}\nvars: {seed: default}\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("templates/flows/SIMPLE/flow.yaml"),("schemaVersion: att-flow/v3.6\nid: worker.simple.v1\nname: SIMPLE\ndescription: worker parity\nactions: {show: {type: log, message: 'amount=${EXEC.INPUT.amount}|seed=${EXEC.VARS.seed}'}}\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("templates/flows/SIMPLE/debug.yaml"),("schemaVersion: att-debug/v1.2\ninputs: {amount: 1}\nvars: {seed: default}\n").getBytes(StandardCharsets.UTF_8));
         List<String> templateOverrides=java.util.Arrays.asList("input.amount=42","vars.seed=api");
         Path apiOutput=root.resolve("output-api");
-        DebugResult direct=new DefaultAttService().debug(new DebugRequest(root,null,null,apiOutput,"api-job","template","SIMPLE",null,false,null,null,templateOverrides));
+        DebugResult direct=new DefaultAttService().debug(new DebugRequest(root,null,null,apiOutput,"api-job","flow","worker.simple.v1",null,false,null,null,templateOverrides));
         assertEquals("api-job", direct.executionId());
-        String request=mapper.writeValueAsString(fields("protocolVersion","att-worker/v1","jobId","worker-job","command","debug","packageRoot",root.toString(),"outputDirectory",root.resolve("output-worker").toString(),"runId","worker-run","debugId","worker-debug-id","target",fields("type","template","id","SIMPLE"),"overrides",java.util.Arrays.asList("input.amount=42","vars.seed=worker")));
+        String request=mapper.writeValueAsString(fields("protocolVersion","att-worker/v1","jobId","worker-job","command","debug","packageRoot",root.toString(),"outputDirectory",root.resolve("output-worker").toString(),"runId","worker-run","debugId","worker-debug-id","target",fields("type","flow","id","worker.simple.v1"),"overrides",java.util.Arrays.asList("input.amount=42","vars.seed=worker")));
         Process process=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",System.getProperty("java.class.path"),WorkerMain.class.getName()).start();
         process.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8)); process.getOutputStream().close();
         String stdout=read(process.getInputStream()); String stderr=read(process.getErrorStream());
@@ -379,7 +379,7 @@ class WorkerMainTest {
         assertEquals("worker-debug-id",terminal.get("result").get("executionId").asText());
         assertFalse(terminal.get("result").has("jobId"));
         assertTrue(stdout.startsWith("{\"type\":\"STATUS\""),stdout);
-        Process cli=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",System.getProperty("java.class.path"),"att.FrameworkRunner","debug","template","SIMPLE","--debug-id","cli-job","--output-dir",root.resolve("output-cli").toString(),"--set","input.amount=42","--set","vars.seed=cli","--format","json","--quiet").directory(root.toFile()).start();
+        Process cli=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",System.getProperty("java.class.path"),"att.FrameworkRunner","debug","flow","worker.simple.v1","--debug-id","cli-job","--output-dir",root.resolve("output-cli").toString(),"--set","input.amount=42","--set","vars.seed=cli","--format","json","--quiet").directory(root.toFile()).start();
         String cliOut=read(cli.getInputStream()); String cliErr=read(cli.getErrorStream()); assertEquals(direct.exitCode(),cli.waitFor(),cliErr+"\\n"+cliOut);
         JsonNode cliResult=mapper.readTree(cliOut); assertEquals(direct.status(),cliResult.get("status").asText()); assertEquals(direct.exitCode(),cliResult.get("exitCode").asInt());
         assertEquals("cli-job",cliResult.get("executionId").asText());
@@ -387,9 +387,9 @@ class WorkerMainTest {
         assertTrue(new String(Files.readAllBytes(root.resolve("output-worker/debug/worker-debug-id/case.log")), StandardCharsets.UTF_8).contains("amount=42|seed=worker"));
         assertTrue(new String(Files.readAllBytes(root.resolve("output-cli/debug/cli-job/case.log")), StandardCharsets.UTF_8).contains("amount=42|seed=cli"));
         assertEquals(direct.diagnostics().size(),cliResult.get("diagnostics").size());
-        DebugResult failedDirect=new DefaultAttService().debug(new DebugRequest(root,null,null,null,null,"template","MISSING",null,false));
+        DebugResult failedDirect=new DefaultAttService().debug(new DebugRequest(root,null,null,null,null,"flow","worker.missing.v1",null,false));
         Process failedCli=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",
-                System.getProperty("java.class.path"),"att.FrameworkRunner","debug","template","MISSING","--output-dir",
+                System.getProperty("java.class.path"),"att.FrameworkRunner","debug","flow","worker.missing.v1","--output-dir",
                 root.resolve("output-failed-cli").toString(),"--format","json","--quiet").directory(root.toFile()).start();
         String failedOut=read(failedCli.getInputStream()); String failedErr=read(failedCli.getErrorStream());
         assertEquals(failedDirect.exitCode(),failedCli.waitFor(),failedErr+"\\n"+failedOut);
@@ -585,12 +585,12 @@ class WorkerMainTest {
 
 
     @Test void workerAndDirectApiReturnEquivalentLoadOutcomesWithVersionedWorkerSummary() throws Exception {
-        Path root=temp.resolve("load-package"); Files.createDirectories(root.resolve("config")); Files.createDirectories(root.resolve("templates/SIMPLE"));
+        Path root=temp.resolve("load-package"); Files.createDirectories(root.resolve("config")); Files.createDirectories(root.resolve("templates/flows/SIMPLE"));
         Files.createDirectories(root.resolve("testcase")); Files.createDirectories(root.resolve("load"));
         copyTree(Paths.get("schemas"),root.resolve("schemas"));
         Files.write(root.resolve("config/config.yaml"),("schemaVersion: att-config/v2.11\nenvironment: SIT\ntemplates: {root: templates}\ntestcase: {root: testcase}\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("templates/SIMPLE/template.yaml"),("schemaVersion: att-template/v3.4\nname: SIMPLE\ndescription: worker load parity\nactions: {show: {type: log, message: worker-load-parity}}\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("load/scenario.yaml"),("schemaVersion: att-load/v1.6\nworkloads:\n- id: worker-parity\n  target: {type: template, id: SIMPLE}\n  load: {users: 1, duration: 20ms}\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("templates/flows/SIMPLE/flow.yaml"),("schemaVersion: att-flow/v3.6\nid: worker.simple.v1\nname: SIMPLE\ndescription: worker load parity\nactions: {show: {type: log, message: worker-load-parity}}\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("load/scenario.yaml"),("schemaVersion: att-load/v1.6\nworkloads:\n- id: worker-parity\n  target: {type: flow, id: worker.simple.v1}\n  load: {users: 1, duration: 20ms}\n").getBytes(StandardCharsets.UTF_8));
         LoadResult direct=new DefaultAttService().load(new LoadRequest(root,null,null,null,"api-load",root.resolve("load/scenario.yaml"),null,null,null,null,null,null,null,null,null,null,null,Collections.<String>emptyList()));
         try (WorkerMain.CheckpointProjection projection=new WorkerMain.CheckpointProjection(root.resolve("output"),"api-load")) {
             Map<String,Object> progress=new java.util.LinkedHashMap<String,Object>();
@@ -633,12 +633,12 @@ class WorkerMainTest {
     }
 
     @Test void workerLoadWithoutRunIdPrintsTheGeneratedRunId() throws Exception {
-        Path root=temp.resolve("load-generated-id"); Files.createDirectories(root.resolve("config")); Files.createDirectories(root.resolve("templates/SIMPLE"));
+        Path root=temp.resolve("load-generated-id"); Files.createDirectories(root.resolve("config")); Files.createDirectories(root.resolve("templates/flows/SIMPLE"));
         Files.createDirectories(root.resolve("testcase")); Files.createDirectories(root.resolve("load"));
         copyTree(Paths.get("schemas"),root.resolve("schemas"));
         Files.write(root.resolve("config/config.yaml"),("schemaVersion: att-config/v2.11\nenvironment: SIT\ntemplates: {root: templates}\ntestcase: {root: testcase}\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("templates/SIMPLE/template.yaml"),("schemaVersion: att-template/v3.4\nname: SIMPLE\ndescription: generated load id\nactions: {show: {type: log, message: generated-load-id}}\n").getBytes(StandardCharsets.UTF_8));
-        Files.write(root.resolve("load/scenario.yaml"),("schemaVersion: att-load/v1.6\nworkloads:\n- id: generated-id\n  target: {type: template, id: SIMPLE}\n  load: {users: 1, duration: 20ms}\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("templates/flows/SIMPLE/flow.yaml"),("schemaVersion: att-flow/v3.6\nid: worker.simple.v1\nname: SIMPLE\ndescription: generated load id\nactions: {show: {type: log, message: generated-load-id}}\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(root.resolve("load/scenario.yaml"),("schemaVersion: att-load/v1.6\nworkloads:\n- id: generated-id\n  target: {type: flow, id: worker.simple.v1}\n  load: {users: 1, duration: 20ms}\n").getBytes(StandardCharsets.UTF_8));
         String request=mapper.writeValueAsString(fields("protocolVersion","att-worker/v1","jobId","worker-generated-load","command","load","packageRoot",root.toString(),"scenario","load/scenario.yaml"));
         Process process=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-cp",System.getProperty("java.class.path"),WorkerMain.class.getName()).start();
         process.getOutputStream().write(request.getBytes(StandardCharsets.UTF_8)); process.getOutputStream().close();

@@ -15,12 +15,13 @@ This is the canonical documentation map for ATT 4.2.11. It separates task guidan
 | Integrator | [Server API v1](interfaces/server-api/README.md) |
 | Contributor | [Documentation architecture](system-design/documentation-architecture.md) · [Reference source guide](reference/README.md) |
 
-The Quick Start is a current 4.2.11 workflow. Snapshot generation is explicit authoring; VALIDATE is read-only and does not create or update snapshots.
+Start at the repository root and set ATT_HOME to the unpacked Local candidate. This offline fixture writes results under its own output directory.
 
 ~~~sh
-./att.sh snapshot --suite testcase/quick_start.xlsx
-./att.sh validate --package
-./att.sh run --suite testcase/quick_start.xlsx --case quickStart.default.QS001
+export ATT_PACKAGE_ROOT="$PWD/examples/migrations/v4.8.0/native-package"
+cfg="$PWD/examples/migrations/v4.8.0/runtime/config/config.yaml"
+"$ATT_HOME/att.sh" validate flow migration.direct.v1 --config "$cfg" --env SIT --format json
+"$ATT_HOME/att.sh" run suite testcase/hk/testcase.yaml --case migration.hk.HK01 --config "$cfg" --env SIT --format json
 ~~~
 
 ## Common tasks

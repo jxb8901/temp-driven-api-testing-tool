@@ -8,6 +8,14 @@ class JobExecutionSpecTest {
         var value=ServerRuntime.JSON.createObjectNode();value.put("schemaVersion",RunDefinition.VERSION);value.put("executionType","run");value.put("packageId","p");
         value.putObject("selection").putArray("caseIds").add("suite.C1");return value;
     }
+    @Test void oldCaseSelectionIsReadableButCannotCreateADraft() throws Exception {
+        var old = new JobExecutionSpec(run(),"a".repeat(64),"testcase/cases.xlsx");
+        var saved = JobExecutionSpec.parse(old.json()).definition();
+        assertEquals(run(), saved);
+        assertThrows(IllegalArgumentException.class, () -> RunDefinition.parse(saved));
+        assertThrows(IllegalArgumentException.class, () -> RunDefinition.parseRetained(saved));
+    }
+
     @Test void schemaAndPackageRelativeSourceAreStrict() throws Exception {
         for(String path:new String[]{"/srv/private/file.yaml","../file.yaml","C:/private/file.yaml","dir/../file.yaml","dir\\file.yaml"})
             assertThrows(IllegalArgumentException.class,()->new JobExecutionSpec(run(),"a".repeat(64),path));

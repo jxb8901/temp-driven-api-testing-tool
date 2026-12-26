@@ -4,16 +4,12 @@ import att.config.FrameworkConfig;
 import att.config.FrameworkConfigLoader;
 import att.config.EnvironmentRequirement;
 import att.config.RuntimeConfigPath;
-import att.config.SuiteConfigResolver;
 import att.config.ToolArgumentConfig;
 import att.config.ToolConfig;
 import att.core.StageCaseData;
 import att.core.TestCase;
-import att.excel.ExcelTestSuiteLoader;
 import att.flow.FlowDefinition;
 import att.flow.FlowRegistry;
-import att.template.StageTemplate;
-import att.template.StageTemplateLoader;
 import att.template.TemplateAction;
 import att.template.HelperCallOperations;
 import att.template.FileExpressionResolver;
@@ -1043,12 +1039,10 @@ public final class PackageResourceInspector implements AutoCloseable {
         Path templatesRoot = optionalPackageDirectory(templatesCandidate, "resources.templatesRoot");
 
         if (templatesRoot != null) {
-            indexTemplates(index, config, templatesRoot);
             indexFlows(index, config, templatesRoot);
         }
         indexTools(index, config);
         indexRuntimeConfigFiles(index);
-        indexCases(index, config);
         indexDebugSidecars(index, config);
         indexQuickLoadPolicies(index);
         resolveReferences(index, config);
@@ -1843,45 +1837,6 @@ public final class PackageResourceInspector implements AutoCloseable {
         if (watch != null) watch.close();
     }
 
-    private void indexTemplates(Index index, FrameworkConfig config, Path templatesRoot) {
-        try {
-            StageTemplateLoader loader = new StageTemplateLoader(packageRoot, templatesRoot, false);
-            for (String relative : loader.paths()) {
-                if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
-                Path descriptor = templatesRoot.resolve(relative).resolve("template.yaml");
-                StageTemplate template;
-                Resource resource = new Resource("template", resourceId("template", relative), relative);
-                try {
-                    descriptor = resources.fromInternalPath(descriptor, PackageResourceResolver.Kind.FILE).canonicalPath();
-                    indexFile(index, descriptor);
-                    template = loader.load(relative);
-                    resource.name = template.name();
-                    Map<String,Object> authored=yamlMap(descriptor);
-                    resource.description = stringValue(authored.get("description"));
-                    resource.state = "ready";
-                    resource.yamlSource = descriptor;
-                    resource.definition = sourceYamlMap(authored,resources.fromInternalPath(descriptor,PackageResourceResolver.Kind.FILE).logicalName());
-                    indexReferencedSources(index, resource);
-                    index.templateAliases.put(alias("template", relative), resource);
-                    index.templateAliases.put(alias("template", template.name()), resource);
-                    index.templateAliases.put(alias("template", resource.name), resource);
-                    addActions(index, resource, template.actions());
-                } catch (Exception error) {
-                    resource.state = "invalid";
-                    resource.diagnostics.add(diagnostic("ATT-RESOURCE-TEMPLATE-INVALID", "Template definition is invalid"));
-                    if (Files.isRegularFile(descriptor)) {
-                        try { indexFile(index, descriptor); } catch (Exception ignored) { }
-                    }
-                }
-                index.add(resource);
-            }
-        } catch (ResourceLimitException error) {
-            throw error;
-        } catch (Exception error) {
-            throw invalidResourceRoot("resources.templatesRoot");
-        }
-    }
-
     private void indexFlows(Index index, FrameworkConfig config, Path templatesRoot) {
         try {
             FlowRegistry registry = new FlowRegistry(packageRoot, templatesRoot, false);
@@ -1970,110 +1925,6 @@ public final class PackageResourceInspector implements AutoCloseable {
             index.toolAliases.put(alias("tool", key), resource);
             index.add(resource);
         }
-    }
-
-    private void indexCases(Index index, FrameworkConfig config) {
-        Path testcasesRoot = config.testcasesRoot().isAbsolute()
-                ? config.testcasesRoot() : packageRoot.resolve(config.testcasesRoot());
-        testcasesRoot = optionalPackageDirectory(testcasesRoot, "resources.testcaseRoot");
-        if (testcasesRoot == null) return;
-        List<Path> workbooks = new ArrayList<Path>();
-        try (Stream<Path> paths = Files.walk(testcasesRoot)) {
-            paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
-                    .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".xlsx"))
-                    .forEach(path -> {
-                        if (workbooks.size() >= MAX_WORKBOOKS)
-                            throw new ResourceLimitException("resourceInspector.maxWorkbooks", MAX_WORKBOOKS, workbooks.size() + 1L);
-                        workbooks.add(path);
-                    });
-        } catch (ResourceLimitException limit) {
-            throw limit;
-        } catch (Exception error) {
-            throw invalidResourceRoot("resources.testcaseRoot");
-        }
-        Collections.sort(workbooks);
-        long totalWorkbookBytes = 0;
-        for (Path workbook : workbooks) {
-            if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
-            try {
-                Path canonical = resources.fromInternalPath(workbook, PackageResourceResolver.Kind.FILE).canonicalPath();
-                String suite = resources.fromInternalPath(canonical, PackageResourceResolver.Kind.FILE).logicalName();
-                long workbookBytes=Files.size(canonical);totalWorkbookBytes+=workbookBytes;
-                if (workbookBytes > MAX_WORKBOOK_BYTES) {
-                    index.add(invalidSuite(suite, "Workbook exceeds the inspection size limit", "resourceInspector.maxWorkbookBytes", MAX_WORKBOOK_BYTES, workbookBytes));
-                    continue;
-                }
-                if (totalWorkbookBytes > MAX_TOTAL_WORKBOOK_BYTES) {
-                    index.add(invalidSuite(suite, "Workbook inventory exceeds the inspection size limit", "resourceInspector.maxTotalWorkbookBytes", MAX_TOTAL_WORKBOOK_BYTES, totalWorkbookBytes));
-                    continue;
-                }
-                indexFile(index, canonical);
-                FrameworkConfig suiteConfig = new SuiteConfigResolver(packageRoot, config).resolve(canonical);
-                Path sidecar = sidecar(canonical);
-                indexFile(index, resources.fromInternalPath(sidecar, PackageResourceResolver.Kind.FILE).canonicalPath());
-                long workbookStarted = System.nanoTime();
-                List<TestCase> cases = new ExcelTestSuiteLoader(suiteConfig).load(canonical);
-                InspectionMetrics.JVM.record(WORKBOOK_PARSE, System.nanoTime() - workbookStarted);
-                for (TestCase testCase : cases) {
-                    if (index.ordered.size() >= MAX_RESOURCES) throw new ResourceLimitException("resourceInspector.maxResources", MAX_RESOURCES, index.ordered.size() + 1L);
-                    Resource resource = new Resource("case",
-                            resourceId("case", suite + "\n" + testCase.caseId()), testCase.caseId());
-                    resource.name = testCase.caseName();
-                    resource.state = "ready";
-                    for (String tag : testCase.tags()) resource.tags.add(scrub(tag));
-                    resource.provenance.put("suite", suite);
-                    resource.provenance.put("workbookId", testCase.workbookId());
-                    resource.provenance.put("groupId", testCase.groupId());
-                    resource.provenance.put("sheet", testCase.sheetName());
-                    resource.provenance.put("rowNumber", Integer.valueOf(testCase.rowNumber()));
-                    resource.definition.put("caseDataState", "hidden");
-                    resource.definition.put("caseId", testCase.caseId());
-                    resource.definition.put("tags", new ArrayList<String>(resource.tags));
-                    List<Map<String, Object>> stages = new ArrayList<Map<String, Object>>();
-                    for (Map.Entry<String, StageCaseData> stageEntry : testCase.stages().entrySet()) {
-                        StageCaseData stage = stageEntry.getValue();
-                        Map<String, Object> value = new LinkedHashMap<String, Object>();
-                        value.put("key", stage.key());
-                        value.put("template", scrub(stage.templateName()));
-                        value.put("valuesState", "hidden");
-                        stages.add(value);
-                        Map<String,Object> stageSite = new LinkedHashMap<String,Object>();
-                        stageSite.put("kind", "stage"); stageSite.put("resourceId", resource.resourceId);
-                        stageSite.put("stageKey", scrub(stage.key()));
-                        resource.relations.add(new Relation("template", stage.templateName(), stageSite));
-                    }
-                    resource.definition.put("stages", stages);
-                    index.add(resource);
-                }
-            } catch (ResourceLimitException error) {
-                throw error;
-            } catch (Exception error) {
-                String logical;
-                try { logical = resources.fromInternalPath(workbook, PackageResourceResolver.Kind.FILE).logicalName(); }
-                catch (Exception ignored) { continue; }
-                index.add(invalidSuite(logical, "Workbook or sidecar could not be inspected"));
-            }
-        }
-    }
-
-    private Resource invalidSuite(String logicalSuite, String message) {
-        Resource resource = new Resource("case", resourceId("case-suite", logicalSuite), logicalSuite);
-        resource.name = Paths.get(logicalSuite).getFileName().toString();
-        resource.state = "invalid";
-        resource.provenance.put("suite", logicalSuite);
-        resource.diagnostics.add(diagnostic("ATT-RESOURCE-CASE-INVALID", message));
-        return resource;
-    }
-
-    private Resource invalidSuite(String logicalSuite, String message, String limitName, long limit, long observed) {
-        Resource resource = new Resource("case", resourceId("case-suite", logicalSuite), logicalSuite);
-        resource.name = Paths.get(logicalSuite).getFileName().toString();
-        resource.state = "invalid";
-        resource.provenance.put("suite", logicalSuite);
-        resource.diagnostics.add(LimitDiagnostic.create("ATT-RESOURCE-CASE-INVALID", message, limitName, limit, observed,
-                "package", LimitOutcome.DATA_TRUNCATED, "inspection",
-                "Reduce workbook size or split the workbook inventory; this suite remains listed as invalid.", null));
-        return resource;
     }
 
     private void addActions(Index index, Resource resource, List<TemplateAction> actions) {

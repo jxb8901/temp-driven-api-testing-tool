@@ -11,8 +11,6 @@ import att.load.LoadTarget;
 import att.load.LoadTargetResolver;
 import att.load.LoadTargetValidator;
 import att.load.LoadWorkload;
-import att.template.StageTemplate;
-import att.template.StageTemplateLoader;
 import att.validation.DiagnosticException;
 
 import java.nio.charset.StandardCharsets;
@@ -111,14 +109,6 @@ public final class CliDiscovery {
         Collections.sort(toolIds);
         for (String id : toolIds) addDebugTarget(targets, engine, canonicalRoot, "tool", id);
 
-        StageTemplateLoader templates = new StageTemplateLoader(canonicalRoot, config.templatesRoot(), false);
-        for (String path : templates.paths()) {
-            try {
-                StageTemplate template = templates.load(path);
-                addDebugTarget(targets, engine, canonicalRoot, "template", path, template.name());
-            } catch (Exception ignored) { }
-        }
-
         FlowRegistry flows = new FlowRegistry(canonicalRoot, config.templatesRoot(), false);
         for (String id : flows.ids()) addDebugTarget(targets, engine, canonicalRoot, "flow", id);
         sortTargets(targets);
@@ -134,14 +124,6 @@ public final class CliDiscovery {
         List<String> toolIds = new ArrayList<String>(config.tools().keySet());
         Collections.sort(toolIds);
         for (String id : toolIds) addQuickLoadTarget(targets, engine, canonicalRoot, "tool", id, id, quickLoadPolicy);
-
-        StageTemplateLoader templates = new StageTemplateLoader(canonicalRoot, config.templatesRoot(), false);
-        for (String path : templates.paths()) {
-            try {
-                StageTemplate template = templates.load(path);
-                addQuickLoadTarget(targets, engine, canonicalRoot, "template", path, template.name(), quickLoadPolicy);
-            } catch (Exception ignored) { }
-        }
 
         FlowRegistry flows = new FlowRegistry(canonicalRoot, config.templatesRoot(), false);
         for (String id : flows.ids()) addQuickLoadTarget(targets, engine, canonicalRoot, "flow", id, id, quickLoadPolicy);
@@ -165,7 +147,7 @@ public final class CliDiscovery {
         }
         @SuppressWarnings("unchecked") List<Map<String, Object>> targets = (List<Map<String, Object>>) result.get("targets");
         System.out.println("Debug targets:");
-        for (String type : new String[]{"tool", "template", "flow"}) {
+        for (String type : new String[]{"tool", "flow"}) {
             boolean heading = false;
             for (Map<String, Object> target : targets) if (type.equals(target.get("type"))) {
                 if (!heading) { System.out.println("  " + Character.toUpperCase(type.charAt(0)) + type.substring(1) + "s:"); heading = true; }

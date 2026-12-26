@@ -124,7 +124,6 @@ class DiscoveryConfigurationTest {
         assertThrows(IllegalStateException.class, () -> new att.exec.HttpHelperExecutor(root, metadata));
         assertThrows(IllegalStateException.class, () -> new att.exec.SshResourceExecutor(root, metadata));
         assertThrows(IllegalStateException.class, () -> new att.debug.DebugEngine(root, metadata).run(null));
-        assertThrows(IllegalStateException.class, () -> new att.core.FrameworkEngine(root, metadata).run(null));
         assertThrows(IllegalStateException.class, () -> new att.exec.ToolInvoker(root, metadata).invoke(null, "missing", null, null, null));
     }
 

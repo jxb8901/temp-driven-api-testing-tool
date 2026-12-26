@@ -22,7 +22,7 @@ class LoadMqIdleTeardownTest {
     @Test void passedIterationsKeepReportAndJobErrorWhenIdleDisconnectsBreak() throws Exception {
         Path root = temp.resolve("load-mq-2009");
         Files.createDirectories(root.resolve("config/mqhelpers"));
-        Files.createDirectories(root.resolve("templates/SIMPLE"));
+        Files.createDirectories(root.resolve("templates/flows/SIMPLE"));
         Files.createDirectories(root.resolve("testcase"));
         Files.createDirectories(root.resolve("tools"));
         Files.createDirectories(root.resolve("load"));
@@ -35,14 +35,14 @@ class LoadMqIdleTeardownTest {
                 + "testcase: {root: testcase}\n"
                 + "mqhelpers: [config/mqhelpers/fromeaimqhk.yaml, config/mqhelpers/fromeaimqcb.yaml, config/mqhelpers/toeaimq.yaml]\n")
                 .getBytes("UTF-8"));
-        Files.write(root.resolve("templates/SIMPLE/template.yaml"), ("schemaVersion: att-template/v3.4\n"
-                + "name: SIMPLE\ndescription: idle disconnect diagnostic\nactions:\n"
+        Files.write(root.resolve("templates/flows/SIMPLE/flow.yaml"), ("schemaVersion: att-flow/v3.4\n"
+                + "id: fixture.simple.v1\nname: SIMPLE\ndescription: idle disconnect diagnostic\nactions:\n"
                 + "  hk:\n    type: tool\n    call: \"#{mq.fromeaimqhk.send(queue='REQUEST.Q', payload='ok')}\"\n"
                 + "  cb:\n    type: tool\n    call: \"#{mq.fromeaimqcb.send(queue='REQUEST.Q', payload='ok')}\"\n"
                 + "  toe:\n    type: tool\n    call: \"#{mq.toeaimq.send(queue='REQUEST.Q', payload='ok')}\"\n").getBytes("UTF-8"));
         Path scenario = root.resolve("load/scenario.yaml");
         Files.write(scenario, ("schemaVersion: att-load/v1.9\nworkloads:\n"
-                + "  - id: steady\n    target: {type: template, id: SIMPLE}\n"
+                + "  - id: steady\n    target: {type: flow, id: fixture.simple.v1}\n"
                 + "    load: {users: 1, duration: 300ms}\n    execution: {thinkTime: 0ms}\n"
                 + "evidence: {mode: metrics}\n").getBytes("UTF-8"));
 
