@@ -5,7 +5,7 @@ excel:
   headerRows: 1
   caseId: Case ID
   tags: Tags
-  dataColumns: caseName=Case Name, expectedStatus=ExpectedCtStus, caseNumber=cinNo, expected=ExpectedResult(yaml)
+  dataColumns: caseName=Case Name, expectedStatus=ExpectedCtStus, caseNumber=cinNo, expected=ExpectedResult(yaml), channel=CaseChannel, caseChannelSource=CaseChannel, payload=CasePayload(yaml), casePayloadSource=CasePayload(yaml), scalarNull=ScalarNull(yaml), blankScalar=BlankScalar(yaml)
 stages:
   - key: main
     template: Template

@@ -15,6 +15,18 @@
           <entry name="amount" type="integer">12</entry>
           <entry name="note" type="null"/>
         </field>
+        <field name="channel" type="string">case/HK01</field>
+        <field name="caseChannelSource" type="string">case/HK01</field>
+        <field name="payload" type="map">
+          <entry name="origin" type="string">case</entry>
+          <entry name="amount" type="integer">912</entry>
+        </field>
+        <field name="casePayloadSource" type="map">
+          <entry name="origin" type="string">case</entry>
+          <entry name="amount" type="integer">912</entry>
+        </field>
+        <field name="scalarNull" type="string"></field>
+        <field name="blankScalar" type="string"></field>
       </data>
       <stages>
         <stage key="main">
@@ -48,6 +60,18 @@
           <entry name="status" type="string">ACCEPTED</entry>
           <entry name="amount" type="integer">30</entry>
         </field>
+        <field name="channel" type="string">case/HK02</field>
+        <field name="caseChannelSource" type="string">case/HK02</field>
+        <field name="payload" type="map">
+          <entry name="origin" type="string">case</entry>
+          <entry name="amount" type="integer">930</entry>
+        </field>
+        <field name="casePayloadSource" type="map">
+          <entry name="origin" type="string">case</entry>
+          <entry name="amount" type="integer">930</entry>
+        </field>
+        <field name="scalarNull" type="string"></field>
+        <field name="blankScalar" type="string"></field>
       </data>
       <stages>
         <stage key="main">
@@ -82,6 +106,18 @@
           <entry name="status" type="string">ACCEPTED</entry>
           <entry name="amount" type="integer">8</entry>
         </field>
+        <field name="channel" type="string">case/OS01</field>
+        <field name="caseChannelSource" type="string">case/OS01</field>
+        <field name="payload" type="map">
+          <entry name="origin" type="string">case</entry>
+          <entry name="amount" type="integer">808</entry>
+        </field>
+        <field name="casePayloadSource" type="map">
+          <entry name="origin" type="string">case</entry>
+          <entry name="amount" type="integer">808</entry>
+        </field>
+        <field name="scalarNull" type="string"></field>
+        <field name="blankScalar" type="string"></field>
       </data>
       <stages>
         <stage key="main">
@@ -116,6 +152,18 @@
           <entry name="status" type="string">ACCEPTED</entry>
           <entry name="amount" type="integer">19</entry>
         </field>
+        <field name="channel" type="string">case/OS02</field>
+        <field name="caseChannelSource" type="string">case/OS02</field>
+        <field name="payload" type="map">
+          <entry name="origin" type="string">case</entry>
+          <entry name="amount" type="integer">819</entry>
+        </field>
+        <field name="casePayloadSource" type="map">
+          <entry name="origin" type="string">case</entry>
+          <entry name="amount" type="integer">819</entry>
+        </field>
+        <field name="scalarNull" type="string"></field>
+        <field name="blankScalar" type="string"></field>
       </data>
       <stages>
         <stage key="main">
