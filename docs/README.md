@@ -1,6 +1,6 @@
 # ATT documentation
 
-This is the canonical documentation map for ATT 4.2.11. It separates task guidance from normative Reference contracts and identifies which interfaces are shipped, legacy-compatible or planned.
+This is the canonical documentation map for ATT 4.8.0-rc.1. It separates task guidance from normative Reference contracts and identifies which interfaces are shipped, legacy-compatible or planned.
 
 ## Start here
 

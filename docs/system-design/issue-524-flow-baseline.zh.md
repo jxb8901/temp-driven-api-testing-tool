@@ -1,4 +1,4 @@
-# #524 ATT 4.2.11 調用鏈與 Golden 回歸基準
+# #524 ATT 基準版本 4.2.11 調用鏈與 Golden 回歸基準
 
 基準取自 GitHub `master` 的 `fa0f01dd6e66b6f3b23ba3628ace41fe3da402df`。根 POM 版本為 4.2.11。[基準提交](https://github.com/jxb8901/temp-driven-api-testing-tool/commit/fa0f01dd6e66b6f3b23ba3628ace41fe3da402df) · [#524](https://github.com/jxb8901/temp-driven-api-testing-tool/issues/524)
 

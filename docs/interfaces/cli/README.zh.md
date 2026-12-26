@@ -1,8 +1,11 @@
 <!-- att-doc-status: current release=4.2.11 -->
 
+> **4.8.0-rc.1 介面變更**　以下 4.2.11 說明只供舊版對照。請使用 Flow、Tool 或綁定 Flow 的 testcase.yaml。舊活頁簿、Snapshot、Template 不可執行。實際命令和驗證請參閱遷移指引。
+
+
 # CLI interfaces
 
-ATT 4.2.11 發行 legacy Local CLI 及 ATT Remote 相容用戶端。
+ATT 基準版本 4.2.11 發行 legacy Local CLI 及 ATT Remote 相容用戶端。
 
 | Interface | 狀態 | 指南 |
 |---|---|---|

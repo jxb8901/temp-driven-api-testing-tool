@@ -1,8 +1,11 @@
 # Run mode
 
+> **4.8.0-rc.1 interface changes**  The 4.2.11 behavior below is historical. Use Flow, Tool or a testcase.yaml bound to a Flow. Workbook execution, snapshots and Template targets are retired. See the migration guide for current commands and validation.
+
+
 <!-- att-doc-status: current release=4.2.11 -->
 
-The ATT 4.2.11 Local CLI run command is a legacy Case adapter: it executes selected authored Testcases from a workbook. The broader functional model and direct resource targets are defined in [Unified RUN](unified-run.md).
+The ATT baseline 4.2.11 Local CLI run command is a legacy Case adapter: it executes selected authored Testcases from a workbook. The broader functional model and direct resource targets are defined in [Unified RUN](unified-run.md).
 
 ```sh
 ./att.sh run --all

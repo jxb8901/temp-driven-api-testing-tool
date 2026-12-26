@@ -1,4 +1,4 @@
-# ATT 4.2.11 — API and integration testing
+# ATT 4.8.0-rc.1 — API and integration testing
 
 ATT is a Package-oriented platform for functional API and integration testing and controlled Load testing. A Package groups Native Cases, Flows, Tools, Testdata and other business resources behind one registered root. Shared Runtime Configuration and Environment profiles bind those resources to SIT, UAT or another environment.
 

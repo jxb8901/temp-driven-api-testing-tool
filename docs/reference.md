@@ -1,7 +1,7 @@
-# ATT v4.2.11 reference manual
+# ATT v4.8.0-rc.1 reference manual
 
 Author: Jeffrey + ChatGPT
-Version: 4.2.11
+Version: 4.8.0-rc.1
 Status: Normative end-user documentation; generated from modular sources
 
 <!-- GENERATED FILE. Edit docs/reference*/ modules, not this combined output. -->
@@ -101,7 +101,7 @@ Status: Normative end-user documentation; generated from modular sources
   - [API paths](#api-paths)
 - [CLI reference](#cli-reference)
   - [Choose a command](#choose-a-command)
-  - [Availability in ATT 4.2.11](#availability-in-att-4211)
+  - [Availability in ATT baseline 4.2.11](#availability-in-att-baseline-4211)
   - [Build a source checkout](#build-a-source-checkout)
   - [Find syntax, options, and examples by task](#find-syntax-options-and-examples-by-task)
   - [Use ATT Server from the CLI](#use-att-server-from-the-cli)
@@ -968,9 +968,12 @@ All adapters resolve the environment, construct canonical Context, validate the 
 
 ### Unified RUN and schedules
 
+> **4.8.0-rc.1 interface changes**  The 4.2.11 behavior below is historical. Use Flow, Tool or a testcase.yaml bound to a Flow. Workbook execution, snapshots and Template targets are retired. See the migration guide for current commands and validation.
+
+
 <!-- att-doc-status: current release=4.2.11 -->
 
-ATT 4.2.11 represents functional one-shot execution as **RUN**. A RUN executes a Case, Template, Flow, Tool, or a selected batch of Cases. **Debug** is an optional diagnostic mode of RUN. **LOAD** retains its performance engine, pacing controls and specialized reports.
+ATT baseline 4.2.11 represents functional one-shot execution as **RUN**. A RUN executes a Case, Template, Flow, Tool, or a selected batch of Cases. **Debug** is an optional diagnostic mode of RUN. **LOAD** retains its performance engine, pacing controls and specialized reports.
 
 The released Local CLI keeps its interface-specific compatibility boundary: its run verb selects workbook Cases, and standalone debug runs one Template, Flow or Tool. ATT Remote retains its legacy Server commands. This shared RUN model does not mean the proposed vNext CLI grammar is released; see the [Planned vNext page](interfaces/cli/vnext-proposed.md).
 
@@ -1099,9 +1102,12 @@ Schedule creation uses its normal validated draft contract. Debug remains `optio
 
 ### Run mode
 
+> **4.8.0-rc.1 interface changes**  The 4.2.11 behavior below is historical. Use Flow, Tool or a testcase.yaml bound to a Flow. Workbook execution, snapshots and Template targets are retired. See the migration guide for current commands and validation.
+
+
 <!-- att-doc-status: current release=4.2.11 -->
 
-The ATT 4.2.11 Local CLI run command is a legacy Case adapter: it executes selected authored Testcases from a workbook. The broader functional model and direct resource targets are defined in [Unified RUN](reference/execution-modes/unified-run.md).
+The ATT baseline 4.2.11 Local CLI run command is a legacy Case adapter: it executes selected authored Testcases from a workbook. The broader functional model and direct resource targets are defined in [Unified RUN](reference/execution-modes/unified-run.md).
 
 ```sh
 ./att.sh run --all
@@ -3014,6 +3020,9 @@ Source revision conflicts return `409`; denied source access or Environment poli
 
 ## CLI reference
 
+> **4.8.0-rc.1 interface changes**  The 4.2.11 behavior below is historical. Use Flow, Tool or a testcase.yaml bound to a Flow. Workbook execution, snapshots and Template targets are retired. See the migration guide for current commands and validation.
+
+
 <!-- att-doc-status: current release=4.2.11 -->
 
 
@@ -3033,11 +3042,11 @@ Source revision conflicts return `409`; denied source access or Environment poli
 | `clean` | Remove documented ATT-generated output | No |
 | `remote` | Submit and manage jobs through ATT Server's REST/SSE API | ATT Server |
 
-The commands in this table are the ATT 4.2.11 CLI. The separate vNext proposal is not part of this release.
+The commands in this table are the ATT baseline 4.2.11 CLI. The separate vNext proposal is not part of this release.
 
-### Availability in ATT 4.2.11
+### Availability in ATT baseline 4.2.11
 
-This Reference describes the CLI shipped with ATT 4.2.11. The vNext grammar is a separate [Planned proposal](interfaces/cli/vnext-proposed.md); it is not a current command interface. Legacy commands remain supported in this release.
+This Reference describes the CLI shipped with ATT baseline 4.2.11. The vNext grammar is a separate [Planned proposal](interfaces/cli/vnext-proposed.md); it is not a current command interface. Legacy commands remain supported in this release.
 
 ### Build a source checkout
 
@@ -3560,7 +3569,7 @@ Do not place passwords, tokens, private keys, or sensitive customer data in work
 ```json
 {
   "schemaVersion": "att-validation/v2.1",
-  "attVersion": "4.2.11",
+  "attVersion": "4.8.0-rc.1",
   "valid": false,
   "mode": "package",
   "summary": {"errors": 1, "warnings": 0, "suites": 1, "cases": 22, "templates": 7, "tools": 7},

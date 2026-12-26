@@ -1,8 +1,11 @@
 <!-- att-doc-status: current release=4.2.11 -->
 
+> **4.8.0-rc.1 interface changes**  The 4.2.11 behavior below is historical. Use Flow, Tool or a testcase.yaml bound to a Flow. Workbook execution, snapshots and Template targets are retired. See the migration guide for current commands and validation.
+
+
 # CLI interfaces
 
-ATT 4.2.11 ships the legacy Local CLI and the ATT Remote compatibility client.
+ATT baseline 4.2.11 ships the legacy Local CLI and the ATT Remote compatibility client.
 
 | Interface | Status | Guide |
 |---|---|---|

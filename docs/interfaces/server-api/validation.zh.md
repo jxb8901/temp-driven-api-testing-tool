@@ -1,8 +1,11 @@
 <!-- att-doc-status: planned release=unreleased issue=287 -->
 
+> **4.8.0-rc.1 介面變更**　以下 4.2.11 說明只供舊版對照。請使用 Flow、Tool 或綁定 Flow 的 testcase.yaml。舊活頁簿、Snapshot、Template 不可執行。實際命令和驗證請參閱遷移指引。
+
+
 # Proposed Server Validation API
 
-> **規劃中，尚未發佈。** 此擬議 route 不屬於 ATT 4.2.11。現行 path-based validation 請使用 [REST API v1](v1.zh.md) 的 `POST /api/v1/jobs/validate`；該 endpoint 會提交非同步 Job。
+> **規劃中，尚未發佈。** 此擬議 route 不屬於 ATT 基準版本 4.2.11。現行 path-based validation 請使用 [REST API v1](v1.zh.md) 的 `POST /api/v1/jobs/validate`；該 endpoint 會提交非同步 Job。
 
 ## Endpoint
 

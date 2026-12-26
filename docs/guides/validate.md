@@ -1,6 +1,6 @@
 # Validate configuration and Packages
 
-The current ATT 4.2.11 VALIDATE command checks authored inputs without running business work.
+The current ATT 4.8.0-rc.1 VALIDATE command checks authored inputs without running business work.
 
 ## Validate the Package
 
