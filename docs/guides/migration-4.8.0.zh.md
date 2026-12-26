@@ -156,6 +156,12 @@ Server/Worker 使用註冊好的 Package ID，並透過打包 Server URL 執行�
 - 保持 source Package、workbook、Sidecar 和原 config 不變。Rollback 時丟棄工作副本並回到已保留的來源。已部署變更則依 deployment 自身的 backup 流程還原先前 package/config。
 - Review 後手工重新設定舊 schedules 和 LOAD targets；本指南不遷移它們。另行檢查歷史 Job evidence。
 
+### Server 切換及回復
+
+先停止接收新提交並暫停排程。等待排隊中和執行中的 Job 完成，或取消後確認 Worker 已清理資源。將 Server 資料庫、產物、套件、外部設定和相應版本的執行檔一併備份。在停用派發的隔離副本上測試還原。
+
+重啟後，分開核對歷史紀錄和產物的存取權限，以及重播行為。舊 Template 和 workbook Job 只供查閱。再次重啟並確認受影響的排程仍暫停。檔案式 LOAD 須逐一對照原始定義中的 workload 和 mix 成員，尤其當已儲存的目標預覽缺漏或遭截短時。未能確認的排程保持停用。手動重建已審核的 Flow 或 Tool 排程，並核對首次受控執行。Native Case 僅支援驗證及 RUN。需要回復時，先停止派發，還原整套相應備份後才恢復流量。
+
 ## Evidence 和已知界線
 
 ### 固定 artifact 和 build

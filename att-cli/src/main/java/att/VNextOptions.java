@@ -180,9 +180,9 @@ public final class VNextOptions {
             if (!run) throw invalid("RUN selection and execution options are valid only for run");
         }
         if (b.input!=null && !(run&&isResource(b.targetKind)))
-            throw invalid("--input is supported only for Template, Flow, or Tool RUN");
+            throw invalid("--input is supported only for Flow or Tool RUN");
         if (!b.overrides.isEmpty() && !(run&&isResource(b.targetKind)||load&&isResource(b.targetKind)))
-            throw invalid("--set requires a Template, Flow, or Tool target");
+            throw invalid("--set requires a Flow or Tool target");
         if (load&&b.dryRun) throw invalid("load --dry-run is not available in the minimal CLI");
         if (b.users!=null||b.arrivalRate!=null||b.warmup!=null||b.rampUp!=null||b.duration!=null||b.rampDown!=null||b.thinkTime!=null||b.maxConcurrent!=null||b.overloadPolicy!=null) {
             if (!load) throw invalid("Load pacing options are valid only for load");
@@ -191,7 +191,7 @@ public final class VNextOptions {
         if (run) {
             if (!set("case","cases","suite","flow","tool").contains(b.targetKind)) throw invalid("run target must be case, cases, suite, flow or tool");
             if (b.dryRun&&isResource(b.targetKind))
-                throw invalid("run --dry-run is not available for Template, Flow, or Tool targets");
+                throw invalid("run --dry-run is not available for Flow or Tool targets");
             if ("cases".equals(b.targetKind)) {
                 if (b.target!=null) throw invalid("run cases does not take a target ID");
                 if (b.all&&(!b.suites.isEmpty()||b.suiteDirectory!=null||!b.caseIds.isEmpty()||!b.tags.isEmpty()||!b.excludeTags.isEmpty()))

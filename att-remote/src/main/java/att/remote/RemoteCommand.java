@@ -227,8 +227,9 @@ public final class RemoteCommand {
             if(java.util.Arrays.asList("flow","tool").contains(targetKind)) {
                 ObjectNode value=body.putObject("target");value.put("type",targetKind);value.put("id",target);
                 copyLogicalPath(plan,body,"input","debugInput");
-            } else if("case".equals(targetKind))body.withArray("caseIds").add(target);
-            else if("suite".equals(targetKind))body.withArray("suites").add(logicalPath(target,"suite"));
+            } else if("suite".equals(targetKind) && target!=null && ("testcase.yaml".equals(target)||target.endsWith("/testcase.yaml"))) {
+                body.withArray("suites").add(logicalPath(target,"suite"));
+            } else throw new IllegalArgumentException("Remote RUN requires a Flow, Tool or Native Case testcase.yaml");
         } else {
             if("scenario".equals(targetKind)||"load".equals(targetKind))body.put("scenario",logicalPath(target,"scenario"));
             else {ObjectNode value=body.putObject("target");value.put("type",targetKind);value.put("id",target);}

@@ -373,7 +373,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
   };
 
   const previewDebug = async (): Promise<DraftResponse | null> => {
-    if (!debugForm || !identity) { setDebugError('Open Debug for a Template, Flow, or Tool first.'); return null; }
+    if (!debugForm || !identity) { setDebugError('Open Debug for a Flow or Tool first.'); return null; }
     if (!formValid) { setDebugError('Correct the typed fields or Advanced JSON before validating.'); return null; }
     const generation = ++debugValidationGeneration.current;
     const body: DebugDraftRequest = { packageId, target: debugForm.target, input: debugInput };
@@ -499,7 +499,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
       </aside>
 
       <section className="att-explorer-detail" aria-label="Resource details" hidden={!identity}>
-        {!identity && <div className="att-explorer-empty-state"><h2>Select a resource</h2><p>Choose a Case, Template, Flow, or Tool from the resource list.</p></div>}
+        {!identity && <div className="att-explorer-empty-state"><h2>Select a resource</h2><p>Choose a Flow or Tool from the resource list.</p></div>}
         {identity && <>
           <button className="button button-quiet" type="button" onClick={() => onResourceRouteChange(null)}>Back to resources</button>
           <header className="att-resource-title">

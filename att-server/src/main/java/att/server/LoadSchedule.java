@@ -11,7 +11,15 @@ final class LoadSchedule {
     boolean retiredTarget() {
         if ("run".equals(jobType) || "debug".equals(jobType))
             return !"flow".equals(debugTargetType) && !"tool".equals(debugTargetType);
-        return containsRetiredTarget(inlineScenario);
+        if (inlineScenario != null) return containsRetiredTarget(inlineScenario);
+        // Inspect the pinned identity, never a replacement file at the same path.
+        if (listSummary == null) return false;
+        if ("template".equals(listSummary.get("type"))) return true;
+        if (listSummary.get("targets") instanceof List<?> targets) {
+            for (Object item : targets)
+                if (item instanceof Map<?,?> target && "template".equals(target.get("type"))) return true;
+        }
+        return containsRetiredTarget(listSummary);
     }
 
     private static boolean containsRetiredTarget(Object node) {

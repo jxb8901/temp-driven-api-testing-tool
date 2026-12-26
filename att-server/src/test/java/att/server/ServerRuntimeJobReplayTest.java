@@ -261,7 +261,15 @@ class ServerRuntimeJobReplayTest {
                 assertEquals(original,runtime.jobRecord(peerRerun).get("rerunOfJobId"));
                 assertEquals("bob",runtime.jobRecord(peerRerun).get("executionPrincipal"));
                 Map<String,Object> scheduleReview=runtime.createJobReplayDraft(original,"alice");
-                LoadSchedule schedule=runtime.createLoadSchedule(ServerRuntime.JSON.valueToTree(Map.of("name",type,"executionType","run","packageId","p","environment","SIT","draftId",scheduleReview.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false)),"alice");
+                var scheduleRequest=ServerRuntime.JSON.valueToTree(Map.of("name",type,"executionType","run","packageId","p","environment","SIT","draftId",scheduleReview.get("draftId"),"timezone","UTC","cron","0 2 * * *","enabled",false));
+                if ("batch".equals(type)) {
+                    long count=jobCount(runtime,"alice");
+                    var rejection=assertThrows(IllegalArgumentException.class,()->runtime.createLoadSchedule(scheduleRequest,"alice"));
+                    assertEquals("Native Case scheduling is unsupported",rejection.getMessage());
+                    assertEquals(count,jobCount(runtime,"alice"));
+                    continue;
+                }
+                LoadSchedule schedule=runtime.createLoadSchedule(scheduleRequest,"alice");
                 assertEquals(original,schedule.sourceJobId);
                 String scheduled=String.valueOf(runtime.triggerLoadSchedule(schedule.id,"alice").get("jobId"));await(runtime,scheduled);
                 assertEquals(schedule.id,runtime.jobReplay(scheduled,"alice").get("originatingScheduleId"));

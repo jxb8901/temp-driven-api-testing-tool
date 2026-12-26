@@ -33,6 +33,15 @@ class LoadScheduleSchedulerTest {
             old.jobType="run";
             old.runInput=java.util.Map.of("suites",java.util.List.of("old.xlsx"));
             store.saveSchedule(old);
+            for (String type : java.util.List.of("template","flow","tool")) {
+                LoadSchedule file=schedule("SFILE"+type,now);
+                file.scenario="load/"+type+".yaml";
+                file.inlineScenario=null;
+                file.listSummary=java.util.Map.of("type","load","targets",java.util.List.of(
+                        java.util.Map.of("type","flow","id","other"),
+                        java.util.Map.of("type",type,"id","same")));
+                store.saveSchedule(file);
+            }
             LoadSchedule supported=schedule("SFLOW",now);
             supported.jobType="run";
             supported.debugTargetType="flow";
@@ -45,6 +54,10 @@ class LoadScheduleSchedulerTest {
             assertEquals(now.toString(),store.schedule("SOLD").autoPausedAt);
             assertEquals(java.util.List.of("old.xlsx"),store.schedule("SOLD").runInput.get("suites"));
             assertTrue(store.schedule("SFLOW").enabled);
+            assertFalse(store.schedule("SFILEtemplate").enabled);
+            assertEquals("load/template.yaml",store.schedule("SFILEtemplate").scenario);
+            assertTrue(store.schedule("SFILEflow").enabled);
+            assertTrue(store.schedule("SFILEtool").enabled);
         }
     }
 

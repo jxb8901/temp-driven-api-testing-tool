@@ -156,6 +156,12 @@ Validate each sheet group separately. Compare Server Job artifacts with Local pe
 - Keep the source Package, workbook, Sidecar and original config unchanged. Roll back by discarding the working copy and returning to that preserved source. For a later deployed change, restore the previous package/config from the deployment's own backup procedure.
 - Reconfigure old schedules and LOAD targets manually after review; this guide does not migrate them. Review historic Job evidence separately.
 
+### Server cutover and rollback
+
+Stop new submissions and pause schedules before taking a consistent backup. Drain queued and running Jobs or cancel them and verify Worker cleanup. Save the Server store, artifacts, package, external configuration and matching binaries together. Test restoration on an isolated copy with dispatch disabled.
+
+After restart, check authorized history and artifacts separately from replay. Keep old Template and workbook Jobs read-only. Verify affected schedules remain paused across a second restart. For file-backed LOAD, check every workload and mix member against the original definition, especially when the stored target preview is missing or truncated. Keep uncertain schedules disabled. Recreate reviewed Flow or Tool schedules manually and check their first controlled execution. Native Case supports validation and RUN only. For rollback, stop dispatch again and restore the matching backup set before resuming traffic.
+
 ## Evidence and known boundaries
 
 ### Pinned artifacts and build
