@@ -184,10 +184,10 @@ public final class CliOptions {
             if (args.length == 2 && "--help".equals(args[1])) return empty("help");
             if (args.length == 1 || args[1].startsWith("--")) start = 1;
             else {
-                if (args.length < 3) throw new IllegalArgumentException("debug requires template|flow|tool and a target id, or no target for discovery");
+                if (args.length < 3) throw new IllegalArgumentException("debug requires flow|tool and a target id, or no target for discovery");
                 debugTargetType = args[1].toLowerCase(java.util.Locale.ROOT);
-                if (!("template".equals(debugTargetType) || "flow".equals(debugTargetType) || "tool".equals(debugTargetType)))
-                    throw new IllegalArgumentException("debug target must be template, flow, or tool");
+                if (!("flow".equals(debugTargetType) || "tool".equals(debugTargetType)))
+                    throw new IllegalArgumentException("debug target must be flow or tool");
                 debugTargetId = args[2];
                 if (debugTargetId.trim().isEmpty()) throw new IllegalArgumentException("debug target id must not be blank");
                 start = 3;
@@ -202,17 +202,17 @@ public final class CliOptions {
             else if ("--debug".equals(args[1])) {
                 if (args.length > 2 && args[2].startsWith("--")) { templateDebug = true; start = 2; }
                 else {
-                if (args.length < 4) throw new IllegalArgumentException("load --debug requires template|flow|tool and a target id");
+                if (args.length < 4) throw new IllegalArgumentException("load --debug requires flow|tool and a target id");
                 debugTargetType = args[2].toLowerCase(java.util.Locale.ROOT);
-                if (!("template".equals(debugTargetType) || "flow".equals(debugTargetType) || "tool".equals(debugTargetType)))
-                    throw new IllegalArgumentException("load --debug target must be template, flow, or tool");
+                if (!("flow".equals(debugTargetType) || "tool".equals(debugTargetType)))
+                    throw new IllegalArgumentException("load --debug target must be flow or tool");
                 debugTargetId = args[3];
                 if (debugTargetId.trim().isEmpty()) throw new IllegalArgumentException("load --debug target id must not be blank");
                 start = 4;
                 }
             } else {
                 if (args.length < 2 || args[1].trim().isEmpty())
-                    throw new IllegalArgumentException("load requires a scenario path, --debug template|flow|tool <id>, or no target for discovery");
+                    throw new IllegalArgumentException("load requires a scenario path, --debug flow|tool <id>, or no target for discovery");
                 if (args[1].startsWith("--")) start = 1;
                 else { loadScenario = Paths.get(args[1]); start = 2; }
             }
@@ -327,7 +327,7 @@ public final class CliOptions {
         if (loadBindings != null && (!templateDebug || loadTemplate == null))
             throw new IllegalArgumentException("--bindings requires load --debug --load-template without a positional target");
         if (loadTemplate != null && !templateDebug && debugTargetType.isEmpty())
-            throw new IllegalArgumentException("--load-template requires load --debug template|flow|tool <id>, or --debug with --bindings");
+            throw new IllegalArgumentException("--load-template requires load --debug flow|tool <id>, or --debug with --bindings");
         if (previewLoadTemplate && loadTemplate == null) throw new IllegalArgumentException("--preview requires --load-template");
         if (listLoadTemplates && (loadTemplate != null || loadScenario != null || !debugTargetType.isEmpty() || templateDebug))
             throw new IllegalArgumentException("--list-templates cannot be combined with an execution target");

@@ -8,11 +8,8 @@ import att.core.ResultStatus;
 import att.config.FrameworkConfigLoader;
 import att.config.RuntimeConfigPath;
 import att.core.ExecutionOptions;
-import att.core.FrameworkEngine;
-import att.core.RunSummary;
 import att.debug.DebugEngine;
 import att.load.*;
-import att.snapshot.SnapshotCommand;
 import att.validation.Diagnostic;
 import att.validation.DiagnosticException;
 import att.validation.PackageValidator;
@@ -84,59 +81,23 @@ public final class DefaultAttService implements AttService {
 
     @Override public RunResult run(RunRequest request) throws Exception {
         long started=System.nanoTime();
-        att.core.PerformanceProfile profile=new att.core.PerformanceProfile(request.profile());
-        long phase=profile.begin(); FrameworkConfig cfg=config(request); profile.end("configLoadMs",phase);
+        FrameworkConfig cfg = config(request);
         ExecutionOptions opts=options(request,"run",request.suites(),request.suiteDirectory(),request.caseIds(),request.tags(),request.excludeTags(),request.all(),request.rerunFailed(),request.dryRun(),request.failFast(),"selected",null,null,null,false,null,null,null,null,null,null,null,null,null,null,Collections.<String>emptyList())
                 .withRunPolicies(request.ciOutputs(),request.concurrencyMode(),request.profile())
                 .withObserver(request.observer())
                 .withIdentitySeed(att.core.ExecutionIdentitySeed.now());
-        FrameworkEngine engine=new FrameworkEngine(request.packageRoot(),cfg);
-        opts=opts.withRunId(engine.effectiveRunId(opts));
-        if (nativeSelection(opts)) return nativeCases(request, cfg, opts, started);
-        if(request.updateSnapshot()) {
-            List<Path> updated=new SnapshotCommand().updateForRun(request.packageRoot(),cfg,opts);
-            for(Path snapshot:updated) if(request.observer()!=null) request.observer().onEvent(new ExecutionEvent(
-                    ExecutionEvent.Type.STATUS,opts.runId(),null,null,null,"SNAPSHOT_UPDATED",null,
-                    "Snapshot updated: "+request.packageRoot().relativize(snapshot.toAbsolutePath().normalize()).toString().replace('\\','/'),
-                    Collections.<String,Object>emptyMap()));
-        }
-        engine.assertRunIdAvailable(opts);
-        phase=profile.begin(); PackageValidator.ValidationSummary validation=new PackageValidator(request.packageRoot(),cfg,
-                RuntimeConfigPath.resolve(request.configPath(), request.packageRoot())).validate(opts);
-        profile.end("validationMs",phase);
-        if(!validation.valid()) return new RunResult(opts.runId(),"INVALID",2,elapsed(started),validation.diagnostics,Collections.<String,String>emptyMap(),withConfiguration(validationMap(validation), cfg));
-        if(request.observer()!=null) {
-            Map<String,Object> progress = new LinkedHashMap<String,Object>();
-            progress.put("productVersion", att.Version.PRODUCT);
-            progress.put("cases", validation.cases);
-            progress.put("suites", validation.suites);
-            progress.put("templates", validation.templates);
-            progress.put("tools", validation.tools);
-            progress.put("event", "RUN_VALIDATION_SUMMARY");
-            request.observer().onEvent(new ExecutionEvent(ExecutionEvent.Type.PROGRESS, opts.runId(), null, null, null,
-                    "VALIDATION_PASS", null, "Validation passed", progress));
-            List<Diagnostic> visible=new ArrayList<Diagnostic>(validation.diagnostics);
-            if(!visible.isEmpty()) {
-                for(int i=0;i<visible.size();i++) {
-                    Map<String,Object> diagnostic = new LinkedHashMap<String,Object>();
-                    diagnostic.put("diagnostic", visible.get(i).toMap());
-                    emitExecutionEvent(request.observer(), opts.runId(), "VALIDATION_DIAGNOSTIC", null, diagnostic);
-                }
-            }
-            emitExecutionEvent(request.observer(), opts.runId(), "RUN_SELECTION_SUMMARY", "Cases selected", progress);
-            emitExecutionEvent(request.observer(), opts.runId(), "RUN_EXECUTION_START", "Executing cases", Collections.<String,Object>emptyMap());
-        }
-        RunSummary result=engine.run(opts,validation.diagnostics,profile);
-        Map<String,Object> summary=new LinkedHashMap<String,Object>(); summary.put("total",result.total()); summary.put("passed",result.passed()); summary.put("failed",result.failed()); summary.put("error",result.error()); summary.put("skipped",result.skipped()); summary.put("invalid",result.invalid());
-        List<Map<String,Object>> failures=new ArrayList<Map<String,Object>>();
-        for(att.core.TestResult item:result.results()) if(item.status()!=att.core.ResultStatus.PASS&&item.status()!=att.core.ResultStatus.SKIPPED) {
-            Map<String,Object> failure=new LinkedHashMap<String,Object>(); failure.put("status",item.status().name()); failure.put("caseId",item.caseId());
-            failure.put("caseLog",item.caseLogPath()==null?null:OperationResult.display(item.caseLogPath(),request.packageRoot())); failures.add(failure);
-        }
-        summary = withConfiguration(summary, cfg);
-        return new RunResult(result.runId(),result.status().name(),result.exitCode(),elapsed(started),validation.diagnostics,paths("report",OperationResult.display(result.reportPath(),request.packageRoot()),"configuration",OperationResult.display(result.reportPath().getParent().getParent().resolve("configuration.json"),request.packageRoot())),summary,failures);
+        Path source = opts.suitePaths().isEmpty() ? cfg.testcasesRoot() : opts.suitePaths().get(0);
+        String id = request.runId() == null || request.runId().trim().isEmpty()
+                ? att.core.ExecutionIdentityFormat.runId(cfg.run().runIdFormat(),
+                        java.time.format.DateTimeFormatter.ofPattern(cfg.run().timestampFormat()).format(java.time.LocalDateTime.now()),
+                        request.packageRoot(), "testcase", request.packageRoot().resolve(source), opts.identitySeed().startedAt())
+                : att.core.IdentifierValidator.runId(request.runId());
+        return nativeCases(request, cfg, opts.withRunId(id), started);
     }
+
     @Override public DebugResult debug(DebugRequest request) throws Exception {
+        if (!"flow".equals(request.targetType()) && !"tool".equals(request.targetType()))
+            throw new IllegalArgumentException("Only Flow and Tool targets are supported");
         long serviceStarted=System.nanoTime();
         DebugStartupMetrics startupMetrics=request.startupMetrics();
         long profileStarted=startupMetrics==null?serviceStarted:startupMetrics.javaMainEntryNanos();
@@ -199,7 +160,7 @@ public final class DefaultAttService implements AttService {
         Map<String,String> paths = new LinkedHashMap<>();
         String current = null;
         try {
-            if (opts.suitePaths().size() != 1 || opts.suiteDirectory() != null || opts.all()
+            if (!nativeSelection(opts) || opts.suitePaths().size() != 1 || opts.suiteDirectory() != null || opts.all()
                     || !opts.tags().isEmpty() || !opts.excludeTags().isEmpty() || opts.rerunFailed()
                     || (request instanceof RunRequest && ((RunRequest)request).updateSnapshot()))
                 throw new IllegalArgumentException("Select one testcase.yaml and optional qualified Case IDs");
@@ -277,13 +238,7 @@ public final class DefaultAttService implements AttService {
     }
 
     @Override public SnapshotResult snapshot(SnapshotRequest request) throws Exception {
-        long started=System.nanoTime();
-        ExecutionOptions opts=options(request,"snapshot",request.suites(),request.suiteDirectory(),request.caseIds(),Collections.<String>emptySet(),Collections.<String>emptySet(),request.all(),false,false,false,"selected",null,null,null,false,null,null,null,null,null,null,null,null,null,null,Collections.<String>emptyList());
-        FrameworkConfig cfg=config(request);
-        List<Path> generated=new SnapshotCommand().generate(request.packageRoot(),cfg,opts);
-        List<String> items=new ArrayList<String>(); for(Path p:generated) items.add(OperationResult.display(p,request.packageRoot()));
-        Map<String,Object> summary=new LinkedHashMap<String,Object>(); summary.put("snapshots",items.size()); summary.put("paths",items);
-        return new SnapshotResult(null,"PASS",0,elapsed(started),Collections.<Diagnostic>emptyList(),Collections.<String,String>emptyMap(),withConfiguration(summary,cfg));
+        throw new IllegalArgumentException("Workbook snapshots are retired. Select a Native Case testcase.yaml.");
     }
     @Override public LoadResult load(LoadRequest request) throws Exception {
         long started=System.nanoTime();

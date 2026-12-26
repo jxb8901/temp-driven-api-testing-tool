@@ -64,8 +64,8 @@ public final class LoadScenarioBuilder {
                                                 Map<String, Object> workloadExecution,
                                                 List<String> testdata) {
         requireModel(model);
-        if (!("template".equals(targetType) || "flow".equals(targetType) || "tool".equals(targetType)))
-            throw new IllegalArgumentException("Quick Load target must be a Template, Flow, or Tool");
+        if (!("flow".equals(targetType) || "tool".equals(targetType)))
+            throw new IllegalArgumentException("Quick Load target must be a Flow or Tool");
         if (targetId == null || targetId.trim().isEmpty() || targetId.length() > 512)
             throw new IllegalArgumentException("Quick Load target ID is invalid");
 

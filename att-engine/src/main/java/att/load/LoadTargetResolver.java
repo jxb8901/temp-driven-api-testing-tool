@@ -4,7 +4,6 @@ import att.config.FrameworkConfig;
 import att.config.ToolConfig;
 import att.flow.FlowDefinition;
 import att.flow.FlowRegistry;
-import att.template.StageTemplateLoader;
 import att.template.DirectTool;
 import att.validation.DiagnosticCodes;
 import att.validation.DiagnosticException;
@@ -26,11 +25,6 @@ public final class LoadTargetResolver {
             FlowRegistry flows = new FlowRegistry(projectRoot, config.templatesRoot(), false);
             String type = scenario.targetType();
             String id = scenario.targetId();
-            if ("template".equals(type)) {
-                StageTemplateLoader templates = new StageTemplateLoader(projectRoot, config.templatesRoot(), false);
-                return new LoadTarget(type, id, templates.loadSelected(id), flows,
-                        config.templatesRoot(), scenario.source()).withScenario(scenario);
-            }
             if ("flow".equals(type)) {
                 FlowDefinition flow = flows.get(id);
                 if (flow == null) throw new IllegalArgumentException("Unknown Flow '" + id + "'");
@@ -44,7 +38,7 @@ public final class LoadTargetResolver {
                 DirectTool direct = new DirectTool(id, source, "loadTool", call(tool.key(), scenario.targetArguments()));
                 return new LoadTarget(type, id, direct, flows, config.templatesRoot(), scenario.source()).withScenario(scenario);
             }
-            throw new IllegalArgumentException("target.type must be template, flow, or tool");
+            throw new IllegalArgumentException("target.type must be flow or tool");
         } catch (DiagnosticException e) {
             throw e;
         } catch (Exception e) {

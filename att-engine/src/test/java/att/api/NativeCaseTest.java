@@ -158,6 +158,17 @@ class NativeCaseTest {
         }
     }
 
+    @Test void retiredTargetsCannotCreateOutput() throws Exception {
+        Path workbook = packageRoot.resolve("testcase/legacy.xlsx");
+        write(workbook, "must never be parsed");
+        assertEquals(2, service.run(new RunRequest(packageRoot, config, null, temp.resolve("out"), "old",
+                Collections.singletonList(workbook), null, null, null, null, false, false, false, false)).exitCode());
+        for (String type : Arrays.asList("template", "stage", "case"))
+            assertThrows(IllegalArgumentException.class, () -> service.debug(new DebugRequest(
+                    packageRoot, config, null, temp.resolve("out"), "old", type, "payment.transfer.v1", null, false)));
+        assertFalse(Files.exists(temp.resolve("out")));
+    }
+
     @Test void invalidBatchNeverStartsFirstCase() throws Exception {
         String first = ROWS+"    - {recordId: a, data: {payload: {retries: 2}}}\n";
         for(String yaml:Arrays.asList(first+"    - {recordId: A, data: {}}\n",

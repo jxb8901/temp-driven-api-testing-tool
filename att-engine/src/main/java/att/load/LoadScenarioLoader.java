@@ -397,8 +397,8 @@ public final class LoadScenarioLoader {
                                        Map<String, Object> inputs, Map<String, Object> vars,
                                        Map<String, Object> arguments, Map<String, Object> profile,
                                        att.core.ExecutionOptions options) {
-        if (!("template".equals(targetType) || "flow".equals(targetType) || "tool".equals(targetType)))
-            throw failure("target.type", "load --debug target must be Template, Flow, or Tool");
+        if (!("flow".equals(targetType) || "tool".equals(targetType)))
+            throw failure("target.type", "load --debug target must be Flow or Tool");
         Map<String, Object> root = new LinkedHashMap<String, Object>();
         root.put("schemaVersion", Version.LOAD_SCHEMA_CURRENT);
         if (profile != null) {
@@ -597,7 +597,7 @@ public final class LoadScenarioLoader {
                     Map<String, Object> mixArguments = mapOptional(mixTarget.get("arguments"), entryPrefix + "target.arguments");
                     Map<String, Object> mixInputs = mapOptional(entry.get("inputs"), entryPrefix + "inputs");
                     Map<String, Object> mixVars = mapOptional(entry.get("vars"), entryPrefix + "vars");
-                    if (("template".equals(mixType) || "flow".equals(mixType)) && !mixArguments.isEmpty())
+                    if (("flow".equals(mixType)) && !mixArguments.isEmpty())
                         throw failure(entryPrefix + "target.arguments", "target.arguments is supported only for Tool targets");
                     if ("tool".equals(mixType) && !mixVars.isEmpty())
                         throw failure(entryPrefix + "vars", "mix entry vars are supported only for Template and Flow targets");
@@ -635,7 +635,7 @@ public final class LoadScenarioLoader {
                 catch (IllegalArgumentException error) { throw failure(owner + ".selection", error.getMessage()); }
             }
         }
-        if (("template".equals(type) || "flow".equals(type)) && !arguments.isEmpty())
+        if (("flow".equals(type)) && !arguments.isEmpty())
             throw failure(prefix + "target.arguments", "target.arguments is supported only for Tool targets");
         if ("tool".equals(type))
             att.testdata.TestdataSyntax.rejectDirectReferences(arguments, prefix + "target.arguments");

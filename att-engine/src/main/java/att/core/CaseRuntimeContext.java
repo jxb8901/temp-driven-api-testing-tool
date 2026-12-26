@@ -114,10 +114,6 @@ public final class CaseRuntimeContext {
     private Map<String, Object> targetActions;
 
     public void beginTarget(StageCaseData input, att.template.ActionSource source) {
-        if (source instanceof att.template.StageTemplate) {
-            beginStage(input, source.name(), source.directory());
-            return;
-        }
         targetOutputPrefix = input == null ? "CASE" : input.key();
         if (input != null) applyActiveStageInput(input.values());
         targetActions = new LinkedHashMap<String, Object>();
@@ -126,10 +122,6 @@ public final class CaseRuntimeContext {
     }
 
     public void finishTarget(String status, long durationMs) {
-        if (targetOutputPrefix == null) {
-            finishStage(status, durationMs);
-            return;
-        }
         clearActiveStageInput();
         currentActions = null;
         targetOutputPrefix = null;

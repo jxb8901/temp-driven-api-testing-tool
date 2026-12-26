@@ -33,17 +33,16 @@ final class RunDefinition {
         if(value.has("target")) {
             JsonNode target=value.get("target");fields(target,"type","id");
             String type=text(target,"type"),id=text(target,"id");
-            if(!Set.of("case","template","flow","tool").contains(type))throw invalid("Unsupported RUN target type");
-            resource=!"case".equals(type);
-            if(resource)worker.set("target",target.deepCopy());
-            else worker.putArray("caseIds").add(id);
+            if(!Set.of("flow","tool").contains(type))throw invalid("Use Flow, Tool or a Native Case selection");
+            resource=true;
+            worker.set("target",target.deepCopy());
         } else {
             JsonNode selection=value.get("selection");
-            fields(selection,"suites","suiteDirectory","caseIds","tags","excludeTags","all","rerunFailed");
-            if(selection.isEmpty())throw invalid("selection must explicitly select cases");
-            if(selection.has("suites")&&selection.has("suiteDirectory"))throw invalid("suites and suiteDirectory are mutually exclusive");
-            boolean positive=false;
-            for(String name:new String[]{"suites","caseIds","tags","excludeTags"})if(selection.has(name)) {
+            fields(selection,"suites","caseIds");
+            JsonNode suites=selection.path("suites");
+            if(!suites.isArray() || suites.size()!=1 || !suites.get(0).asText().matches("(?:.*/)?testcase[.]yaml"))
+                throw invalid("Select one Native Case testcase.yaml");
+            for(String name:new String[]{"suites","caseIds"})if(selection.has(name)) {
                 JsonNode list=selection.get(name);
                 int maximum=retained&&"caseIds".equals(name)?10000:1000;
                 if(!list.isArray()||list.isEmpty()||list.size()>maximum)throw invalid(name+" must be a nonempty array of at most "+maximum+" strings");
@@ -52,14 +51,8 @@ final class RunDefinition {
                     if(!entry.isTextual()||entry.asText().isBlank()||entry.asText().length()>512||entry.asText().chars().anyMatch(Character::isISOControl))throw invalid(name+" contains an invalid value");
                     if(!unique.add(entry.asText()))throw invalid(name+" contains duplicate values");
                 }
-                worker.set(name,list.deepCopy());if(!"excludeTags".equals(name))positive=true;
+                worker.set(name,list.deepCopy());
             }
-            if(selection.has("suiteDirectory")){worker.put("suiteDirectory",text(selection,"suiteDirectory"));positive=true;}
-            for(String name:new String[]{"all","rerunFailed"})if(selection.has(name)) {
-                if(!selection.get(name).isBoolean())throw invalid(name+" must be boolean");
-                worker.set(name,selection.get(name));positive|=selection.get(name).booleanValue();
-            }
-            if(!positive)throw invalid("selection must include a positive selector");
         }
         JsonNode options=value.get("options");boolean debug=false;
         if(options!=null) {
@@ -71,7 +64,7 @@ final class RunDefinition {
                 worker.set("failFast",options.get("failFast"));
             }
         }
-        if(value.has("input")&&!resource)throw invalid("Case RUN uses Excel/sidecar bindings; input is only valid for Template, Flow or Tool");
+        if(value.has("input")&&!resource)throw invalid("Native Case bindings come from testcase.yaml");
         if(resource) {
             JsonNode input=value.get("input");
             if(input==null||!input.isObject())throw invalid("Resource RUN requires an input object");
