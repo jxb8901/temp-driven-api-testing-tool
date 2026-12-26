@@ -1,0 +1,7 @@
+schemaVersion: att-load/v1.9
+workloads:
+  - id: direct-flow-smoke
+    target: {type: flow, id: migration.direct.v1}
+    inputs: {label: bounded-load, count: 2, enabled: false, optional: null}
+    load: {users: 1, duration: 1s}
+    execution: {thinkTime: 100ms}

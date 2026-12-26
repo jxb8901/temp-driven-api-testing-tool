@@ -1,0 +1,26 @@
+schemaVersion: att-testcase/v1
+id: migration.hk
+name: 香港單 Stage 群組
+description: Manually mapped from Hong Kong; one fixed Flow per Definition.
+flow: migration.hk.v1
+dataSource:
+  type: excel
+  path: testcase/migration.xlsx
+  sheet: "Hong Kong"
+  headerRows: 1
+  caseId: Case ID
+  tags: Tags
+  dataColumns: 'caseName=Case Name, selector=Template(yaml), channel=Channel, caseChannelSource=CaseChannel, payload=Payload(yaml), casePayloadSource=CasePayload(yaml), expectedStatus=ExpectedCtStus, caseNumber=cinNo, expected=ExpectedResult(yaml), enabled=Enabled(yaml), scalarNull=ScalarNull(yaml), blankScalar=BlankScalar(yaml)'
+inputs:
+  caseName: {from: DATA.caseName}
+  selector: {from: DATA.selector}
+  channel: {from: DATA.channel}
+  caseChannelSource: {from: DATA.caseChannelSource}
+  payload: {from: DATA.payload}
+  casePayloadSource: {from: DATA.casePayloadSource}
+  expectedStatus: {from: DATA.expectedStatus}
+  caseNumber: {from: DATA.caseNumber}
+  expected: {from: DATA.expected}
+  enabled: {from: DATA.enabled}
+  scalarNull: {from: DATA.scalarNull}
+  blankScalar: {from: DATA.blankScalar}

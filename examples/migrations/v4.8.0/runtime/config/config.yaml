@@ -1,0 +1,7 @@
+schemaVersion: att-config/v2.13
+environment: SIT
+outputDirectory: output
+testcase: {root: testcase}
+templates: {root: templates}
+environments:
+  SIT: {}

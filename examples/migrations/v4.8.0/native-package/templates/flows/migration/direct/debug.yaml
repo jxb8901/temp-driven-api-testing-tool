@@ -1,0 +1,6 @@
+schemaVersion: att-debug/v1.2
+inputs:
+  label: run-debug-load-smoke
+  count: 3
+  enabled: true
+  optional: null

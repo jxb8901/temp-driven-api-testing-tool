@@ -1,0 +1,15 @@
+schemaVersion: att-sidecar/v2.2
+id: migrationConflict
+excel:
+  sheet: hk=Hong Kong
+  headerRows: 1
+  caseId: Case ID
+  tags: Tags
+  dataColumns: caseName=Case Name
+stages:
+  - key: main
+    template: Template
+    dataColumns: ExpectedResult=ExpectedResult(yaml)
+    required: true
+    onFailure: stop
+    runWhen: normal

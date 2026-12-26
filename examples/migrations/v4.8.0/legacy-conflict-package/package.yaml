@@ -1,0 +1,2 @@
+schemaVersion: att-package/v1
+metadata: {name: Manual migration conflict fixture, description: Deliberately invalid overlay example}

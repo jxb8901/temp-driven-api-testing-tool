@@ -1,0 +1,48 @@
+schemaVersion: att-flow/v3.6
+id: migration.hk.v1
+name: 香港付款流程
+description: Manual conversion of the matching single-Stage Template.
+actions:
+  readRequest:
+    type: assign
+    name: requestText
+    expression: "&{./request.yaml}"
+  readSql:
+    type: assign
+    name: sqlText
+    expression: "&{../../../../sql/lookup.sql}"
+  nestedInspection:
+    type: flow
+    use: migration.inspect.v1
+  recordEffect:
+    type: tool
+    call: "#{recordEffect(caseId=${META.SOURCE.caseId}, channel=${EXEC.INPUT.channel})}"
+    runWhen: "#{${EXEC.INPUT.enabled} == true}"
+  initializeOverlay:
+    type: assign
+    name: overlayValid
+    expression: "#{false}"
+  verifyOverlay:
+    type: set
+    name: overlayValid
+    expression: "#{${EXEC.INPUT.selector.ExpectedCtStus} == ${EXEC.INPUT.expectedStatus}}"
+    assert: "${output.result} == true"
+    retry: {maxAttempts: 2, intervalMs: 0, retryOn: [ASSERTION]}
+  cleanupEffect:
+    type: tool
+    call: "#{cleanupEffect()}"
+    runWhen: "#{${EXEC.INPUT.enabled} == true}"
+  summarize:
+    type: log
+    message: "Flow ${META.TARGET.id} / ${META.FLOW.id}: ${EXEC.INPUT.caseName}"
+    value:
+      request: "${EXEC.VARS.requestText}"
+      sql: "${EXEC.VARS.sqlText}"
+      selector: "${EXEC.INPUT.selector}"
+      caseChannelSource: "${EXEC.INPUT.caseChannelSource}"
+      casePayloadSource: "${EXEC.INPUT.casePayloadSource}"
+      effectiveChannel: "${EXEC.INPUT.channel}"
+      effectivePayload: "${EXEC.INPUT.payload}"
+      scalarNull: "${EXEC.INPUT.scalarNull}"
+      blankScalar: "${EXEC.INPUT.blankScalar}"
+      action: "${EXEC.ACTIONS.recordEffect.output.result?}"

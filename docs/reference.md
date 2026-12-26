@@ -3694,6 +3694,8 @@ Deterministic legacy aliases may remain readable with migration warnings. Aliase
 
 ## Appendix C — migration notes
 
+For the unreleased 4.8.0 candidate, see the [manual Template-to-Flow and single-Stage Excel/Sidecar-to-Native-Case guide](guides/migration-4.8.0.md) and [繁體中文版本](guides/migration-4.8.0.zh.md). Original-workbook result writing is deferred to 4.8.2.
+
 ### Independent Load evidence quotas
 
 Use `att-load/v1.7` for finite Load evidence quotas. Legacy scenarios with `maxSamples`, or with the shared `maxSuccessSamples` / `maxFailureSamples` pair, keep their existing semantics. Per-workload caps require the explicit `evidence.quotaScope: perWorkload` discriminator. In that mode configure `evidence.defaults` and optional cap-only `workloads[].evidence` overrides; do not add root `maxSamples`, `maxSuccessSamples` or `maxFailureSamples`. Each workload's caps are independent and no capacity is lent, borrowed, reclaimed or used to delete retained artifacts. See [Load](reference/execution-modes/load.md#independent-evidence-quotas) for limits, validation and reporting.

@@ -1,0 +1,9 @@
+schemaVersion: att-tool/v1
+id: recordEffect
+name: Record controlled fixture effect
+description: Write a per-Case receipt under ATT_CASE_OUTPUT_DIR.
+command: [./tools/record-effect.sh, "${input.caseId}", "${input.channel}"]
+stdoutFormat: yaml
+arguments:
+  caseId: {name: Case ID, description: Qualified fixture Case identity, required: true}
+  channel: {name: Channel, description: Controlled fixture channel, required: true}

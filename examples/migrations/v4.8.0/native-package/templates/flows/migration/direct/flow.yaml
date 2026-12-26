@@ -1,0 +1,13 @@
+schemaVersion: att-flow/v3.6
+id: migration.direct.v1
+name: Direct migration smoke
+description: Controlled no-resource Flow for direct RUN, DEBUG and bounded LOAD examples.
+actions:
+  summarize:
+    type: log
+    message: "Direct Flow ${EXEC.INPUT.label}"
+    value:
+      label: "${EXEC.INPUT.label}"
+      count: "${EXEC.INPUT.count}"
+      enabled: "${EXEC.INPUT.enabled}"
+      optional: "${EXEC.INPUT.optional}"

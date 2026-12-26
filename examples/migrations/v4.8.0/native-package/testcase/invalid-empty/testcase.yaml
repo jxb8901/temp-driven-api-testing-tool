@@ -1,0 +1,8 @@
+schemaVersion: att-testcase/v1
+id: migration.empty
+name: Empty source negative fixture
+description: Validation rejects an empty source before any Tool runs.
+flow: migration.hk.v1
+dataSource:
+  type: inline
+  records: []
