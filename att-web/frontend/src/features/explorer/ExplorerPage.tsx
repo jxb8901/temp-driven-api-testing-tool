@@ -52,10 +52,10 @@ function userError(error: unknown, action: string): string {
   return apiDiagnosticSummary(error, fallback);
 }
 function isRunnable(resource?: ResourceSummary | null): boolean {
-  return Boolean(resource && resource.state !== 'invalid' && ['template', 'flow', 'tool'].includes(resource.type));
+  return Boolean(resource && resource.state !== 'invalid' && ['flow', 'tool'].includes(resource.type));
 }
 function isResourceType(type: string): type is ResourceSummary['type'] {
-  return ['case', 'template', 'flow', 'tool'].includes(type);
+  return ['flow', 'tool'].includes(type);
 }
 function debugGroups(type?: string) {
   return type === 'tool'
@@ -110,7 +110,7 @@ function ExplorerReference({ reference, onOpen, onOpenFile, sourceIdentity }: {
     </details></li>;
   }
   const referenceType = reference.type;
-  const valid = Boolean(referenceType && ['case', 'template', 'flow', 'tool'].includes(referenceType) && reference.resourceId && reference.resolution !== 'unresolved');
+  const valid = Boolean(referenceType && ['flow', 'tool'].includes(referenceType) && reference.resourceId && reference.resolution !== 'unresolved');
   return <li>{valid ? <button type="button" onClick={() => onOpen({ type: referenceType!, resourceId: reference.resourceId!, tab: 'definition' })}>{label}</button> : <span>{label}</span>}
     <span>{reference.resolution === 'unresolved' ? 'Unresolved reference' : reference.type || reference.resolution || 'unresolved'}</span></li>;
 }
@@ -429,17 +429,6 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
     setFormValid(true); setResetKey(value => value + 1); updateDirty(false);
   };
 
-  const runCase = async () => {
-    if (!detail || detail.type !== 'case' || !detail.logicalId || !detail.provenance?.suite) return;
-    if (!window.confirm(`Run case ${detail.logicalId}?`)) return;
-    setDetailError(''); setDetailLoading(true);
-    try {
-      const accepted = await api.runCase({ packageId, suite: String(detail.provenance.suite), caseId: detail.logicalId, environment: environment || undefined, principal: principal.trim() || undefined });
-      updateDirty(false); onJobAccepted(accepted.jobId);
-    } catch (error) { setDetailError(userError(error, 'case run')); }
-    finally { setDetailLoading(false); }
-  };
-
   const changePrincipal = (next: string) => {
     setPrincipal(next); onPrincipalLabelChange?.(next);
   };
@@ -486,7 +475,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
             <label>Search resources <input type="search" value={query} maxLength={200} onChange={event => { resetListPosition(); setQuery(event.currentTarget.value); }} /></label>
             <div className="att-explorer-categories" role="tablist" aria-label="Resource categories">
               {([
-                ['all', 'All'], ['case', 'Test Cases'], ['template', 'Templates'], ['flow', 'Flows'], ['tool', 'Tools'],
+                ['all', 'All'], ['flow', 'Flows'], ['tool', 'Tools'],
               ] as Array<[ResourceSummary['type'] | 'all', string]>).map(([value, label]) =>
                 <button key={value} type="button" role="tab" aria-selected={typeFilter === value}
                   onClick={() => { resetListPosition(); setTypeFilter(value); }}>{label}</button>)}
@@ -529,7 +518,7 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
           </section>}
           <div className="att-explorer-detail-actions">
             {onRunTarget && detail?.state !== 'invalid' && <button className="button button-primary" type="button" onClick={() => onRunTarget({ type: identity.type, resourceId: identity.resourceId, logicalId: detail?.logicalId })}>Run</button>}
-            {onOpenQuickLoad && detail?.state !== 'invalid' && ['template','flow','tool'].includes(identity.type) && <button className="button button-quiet" type="button" onClick={() => onOpenQuickLoad({ packageId, type: identity.type, resourceId: identity.resourceId, logicalId: detail?.logicalId })}>Quick LOAD</button>}
+            {onOpenQuickLoad && detail?.state !== 'invalid' && ['flow','tool'].includes(identity.type) && <button className="button button-quiet" type="button" onClick={() => onOpenQuickLoad({ packageId, type: identity.type, resourceId: identity.resourceId, logicalId: detail?.logicalId })}>Quick LOAD</button>}
           </div>
           {detailLoading && <p role="status">Loading resource detail…</p>}
           {detailError && <p className="att-error" role="alert">{detailError}</p>}
@@ -576,7 +565,6 @@ export function ExplorerPage({ api, packageId, resourceRoute, environment,
             <div><dt>State</dt><dd>{selectedResource.state || 'ready'}</dd></div>
             <div><dt>Tags</dt><dd>{selectedResource.tags?.join(', ') || '—'}</dd></div></dl>
           <label>Anonymous job label (optional)<input value={principal} maxLength={120} onChange={event => changePrincipal(event.currentTarget.value)} /></label>
-          {selectedResource.type === 'case' && <button type="button" disabled={detailLoading || !detail?.provenance?.suite || !detail.logicalId} onClick={() => void runCase()}>Run selected case</button>}
           {debugEnabled && <button type="button" aria-expanded={debugOpen} onClick={() => setDebugOpen(value => !value)}>{debugOpen ? 'Close Run' : 'Run this target'}</button>}
           {onOpenQuickLoad && debugEnabled && identity && <button type="button" onClick={() => onOpenQuickLoad({ ...identity, logicalId: selectedResource.logicalId })}>Quick Load</button>}
           {debugOpen && <section className="att-debug-panel" aria-labelledby="att-debug-heading">

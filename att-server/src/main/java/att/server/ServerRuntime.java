@@ -222,6 +222,7 @@ final class ServerRuntime implements AutoCloseable {
             catch(InterruptedException stopped){Thread.currentThread().interrupt();}
             catch(Exception failed){if(!closing)java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).log(java.util.logging.Level.WARNING,"Historical target indexing will retry",failed);}
         },100,100,TimeUnit.MILLISECONDS);
+        store.pauseRetiredSchedules(clock.instant());
         if(config.scheduling.enabled) {
             store.recoverScheduleExecutions();
             if(!config.authenticationRequired&&config.authorization.allowAnonymousOperations)java.util.logging.Logger.getLogger(ServerRuntime.class.getName()).warning("ATT operations are enabled without authentication; anonymous clients share operational access");
@@ -1792,7 +1793,7 @@ final class ServerRuntime implements AutoCloseable {
         if(principal==null||principal.isBlank())throw new IllegalArgumentException("A server-resolved request identity is required");
         Path root=packageRoot(packageId);if(root==null)throw new NotFoundException();validatePackageRoot(root);
         if(!List.of("list","detail","source","source-file").contains(action))throw new IllegalArgumentException("Unsupported inspection action");
-        if(type!=null&&!List.of("case","template","flow","tool").contains(type))throw new IllegalArgumentException("Unsupported resource type");
+        if(type!=null&&!List.of("flow","tool").contains(type))throw new IllegalArgumentException("Unsupported resource type");
         String normalizedSort=sort==null||sort.isBlank()?"name":sort;
         String normalizedDirection=direction==null||direction.isBlank()?"asc":direction;
         if(!List.of("name","type","logicalId","state").contains(normalizedSort))throw new IllegalArgumentException("Unsupported resource sort field");
@@ -1979,7 +1980,7 @@ final class ServerRuntime implements AutoCloseable {
         String environment=(String)configuration.get("environment");
         JsonNode targetNode=input.get("target");requireObject(targetNode,"target must be a JSON object");requireOnlyFields(targetNode,"type","id");
         String type=required(targetNode,"type"),logicalId=required(targetNode,"id");
-        if(!List.of("template","flow","tool").contains(type)||logicalId.length()>512||containsControl(logicalId))
+        if(!List.of("flow","tool").contains(type)||logicalId.length()>512||containsControl(logicalId))
             throw new IllegalArgumentException("target is invalid");
         JsonNode inputNode=input.get("input");requireObject(inputNode,"input must be a JSON object");
         Map<String,Object> submitted=JSON.convertValue(inputNode,Map.class);
@@ -2018,7 +2019,7 @@ final class ServerRuntime implements AutoCloseable {
         String environment=(String)configuration.get("environment");
         JsonNode targetNode=input.get("target");requireObject(targetNode,"target must be a JSON object");requireOnlyFields(targetNode,"type","id");
         String type=required(targetNode,"type"),logicalId=required(targetNode,"id");
-        if(!List.of("template","flow","tool").contains(type)||logicalId.length()>512||containsControl(logicalId))
+        if(!List.of("flow","tool").contains(type)||logicalId.length()>512||containsControl(logicalId))
             throw new IllegalArgumentException("target is invalid");
         String model=required(input,"model");
         if(!List.of("virtualUsers","arrivalRate").contains(model))throw new IllegalArgumentException("model is invalid");
@@ -2596,11 +2597,11 @@ final class ServerRuntime implements AutoCloseable {
             return validateAllVNext();
         }
         String scope=targetKind==null?"config":targetKind;
-        if(!List.of("config","package","case","suite","template","flow","tool","load").contains(scope))
+        if(!List.of("config","package","suite","flow","tool","load").contains(scope))
             throw new IllegalArgumentException("Unsupported validation scope");
         if("config".equals(scope)&&target!=null)throw new IllegalArgumentException("validate config does not take a target");
         if(!"config".equals(scope)&&packageId==null)throw new IllegalArgumentException("Remote validation requires a registered -p/--package ID");
-        if(List.of("case","suite","template","flow","tool","load").contains(scope)&&(target==null||target.isBlank()))
+        if(List.of("suite","flow","tool","load").contains(scope)&&(target==null||target.isBlank()))
             throw new IllegalArgumentException("Selected validation requires a target");
         if("config".equals(scope)&&target!=null)throw new IllegalArgumentException("validate config does not take a target");
         Path root=null;
@@ -2617,7 +2618,7 @@ final class ServerRuntime implements AutoCloseable {
         request.validationAllowedEnvironments=null;
         if("suite".equals(scope)||"load".equals(scope))request.inspectionPath=safeRelative(target,scope);
         else if("case".equals(scope))request.inspectionResourceId=safeText(target,512,"target");
-        else if(List.of("template","flow","tool").contains(scope)){request.inspectionType=scope;request.inspectionResourceId=safeText(target,512,"target");}
+        else if(List.of("flow","tool").contains(scope)){request.inspectionType=scope;request.inspectionResourceId=safeText(target,512,"target");}
         if(input.has("caseIds")) {
             JsonNode ids=input.get("caseIds");
             if(!"suite".equals(scope)||!"testcase.yaml".equals(Path.of(request.inspectionPath).getFileName().toString())
@@ -3412,7 +3413,7 @@ final class ServerRuntime implements AutoCloseable {
                         Path root=packageRoot(key.packageId());
                         if(root==null)continue; // Missing packages never affect Server startup.
                         WorkerRequest request=inspectionRequest(key.packageId(),root,key.environment());
-                        request.inspectionAction="list";request.inspectionType="template";request.inspectionLimit=1;request.inspectionOffset=0;
+                        request.inspectionAction="list";request.inspectionType="flow";request.inspectionLimit=1;request.inspectionOffset=0;
                         Map<String,Object> response=worker.request(root,request);
                         if(!response.containsKey("errorCode"))worker.warmed.add(key);
                     } catch(Exception ignored) { /* No package contents or paths in background failure logs. */ }
@@ -4055,6 +4056,7 @@ final class ServerRuntime implements AutoCloseable {
 
     /** Returns an execution-only copy. Stored inputs and their original revision remain immutable. */
     private LoadSchedule prepareScheduledExecution(LoadSchedule original,String principal) throws Exception {
+        if(original.retiredTarget())throw new IllegalArgumentException("Retired schedule target. Create a new Flow or Tool schedule.");
         if("local".equals(config.authMode)) {
             if(!store.isActiveUser(principal))throw new IllegalArgumentException("Schedule owner is no longer authorized");
             String automaticPrincipal=original.executionPrincipal==null||original.executionPrincipal.isBlank()?original.createdBy:original.executionPrincipal;
@@ -4143,7 +4145,7 @@ final class ServerRuntime implements AutoCloseable {
 
     private String validateScheduledDebugInput(Path root,LoadSchedule schedule) throws Exception {
         if(!config.inspection.enabled)throw new NotFoundException();
-        if(schedule.inlineDebugInput==null||!List.of("template","flow","tool").contains(schedule.debugTargetType)
+        if(schedule.inlineDebugInput==null||!List.of("flow","tool").contains(schedule.debugTargetType)
                 ||schedule.debugTargetId==null||schedule.debugTargetId.isBlank()
                 ||schedule.debugResourceId==null||schedule.expectedRevisionDigest==null
                 ||!schedule.expectedRevisionDigest.matches("[a-f0-9]{64}"))
@@ -4269,6 +4271,7 @@ final class ServerRuntime implements AutoCloseable {
             if("run".equals(jobType)) {
                 RunDraft draft=runDraft(draftId,principal,s.packageId);
                 if(!java.util.Objects.equals(draftEnvironment,draft.workerInput.path("environment").isTextual()?draft.workerInput.path("environment").asText():null))throw new IllegalArgumentException("Schedule environment differs from the validated RUN draft");
+                if(draft.resourceDebugDraft==null)throw new IllegalArgumentException("Native Case scheduling is unsupported");
                 s.runInput=JSON.convertValue(draft.workerInput,Map.class);s.expectedRevisionDigest=draft.revision;
                 s.config=draft.workerInput.path("config").isTextual()?draft.workerInput.path("config").asText():null;
                 s.scenario=null;s.inlineScenario=null;s.load=new LinkedHashMap<>();

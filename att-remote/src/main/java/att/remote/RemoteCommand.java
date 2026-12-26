@@ -155,9 +155,9 @@ public final class RemoteCommand {
         }
         if(suites.isEmpty())body.remove("suites");if(caseIds.isEmpty())body.remove("caseIds");if(tags.isEmpty())body.remove("tags");if(exclude.isEmpty())body.remove("excludeTags");if(overrides.isEmpty())body.remove("overrides");if(load.isEmpty())body.remove("load");
         if("debug".equals(operation)) {
-            if(a.size()<4)throw new IllegalArgumentException("Usage: att remote debug <packageId> <template|flow|tool> <id>");
+            if(a.size()<4)throw new IllegalArgumentException("Usage: att remote debug <packageId> <flow|tool> <id>");
             debugType=a.get(2);debugId=a.get(3);
-            if(!"template".equals(debugType)&&!"flow".equals(debugType)&&!"tool".equals(debugType))throw new IllegalArgumentException("Debug target must be template, flow, or tool");
+            if(!"flow".equals(debugType)&&!"tool".equals(debugType))throw new IllegalArgumentException("Debug target must be flow or tool");
         }
         if(debugType!=null){ObjectNode target=body.putObject("target");target.put("type",debugType);target.put("id",debugId);}
         if("load".equals(operation)&&scenario==null&&a.size()>2&&!a.get(2).startsWith("-"))scenario=logicalPath(a.get(2),"scenario");
@@ -224,7 +224,7 @@ public final class RemoteCommand {
         if(plan.path("failFast").asBoolean(false))body.put("failFast",true);
         String targetKind=plan.path("targetKind").asText("");String target=plan.path("target").asText(null);
         if("run".equals(command)) {
-            if(java.util.Arrays.asList("template","flow","tool").contains(targetKind)) {
+            if(java.util.Arrays.asList("flow","tool").contains(targetKind)) {
                 ObjectNode value=body.putObject("target");value.put("type",targetKind);value.put("id",target);
                 copyLogicalPath(plan,body,"input","debugInput");
             } else if("case".equals(targetKind))body.withArray("caseIds").add(target);

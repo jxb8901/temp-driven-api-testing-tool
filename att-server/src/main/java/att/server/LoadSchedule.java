@@ -8,6 +8,21 @@ import java.util.Map;
 
 /** Persisted definition and public view of one package-backed scheduled job. */
 final class LoadSchedule {
+    boolean retiredTarget() {
+        if ("run".equals(jobType) || "debug".equals(jobType))
+            return !"flow".equals(debugTargetType) && !"tool".equals(debugTargetType);
+        return containsRetiredTarget(inlineScenario);
+    }
+
+    private static boolean containsRetiredTarget(Object node) {
+        if (node instanceof List<?> list) return list.stream().anyMatch(LoadSchedule::containsRetiredTarget);
+        if (!(node instanceof Map<?,?> map)) return false;
+        if (map.get("target") instanceof Map<?,?> target
+                && !"flow".equals(target.get("type")) && !"tool".equals(target.get("type"))) return true;
+        return containsRetiredTarget(map.get("workloads")) || containsRetiredTarget(map.get("mix"))
+                || containsRetiredTarget(map.get("entries"));
+    }
+
     public String schemaVersion="att-schedule/v2";
     public Map<String,Object> runInput;
     public String id;

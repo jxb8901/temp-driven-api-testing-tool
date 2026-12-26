@@ -324,6 +324,19 @@ final class JobStore implements AutoCloseable {
             p.setString(1,now.toString());try(ResultSet r=p.executeQuery()){while(r.next())out.add(ServerRuntime.JSON.readValue(r.getString(1),LoadSchedule.class));}
         }return out;
     }
+    synchronized void pauseRetiredSchedules(Instant now) throws Exception {
+        for (LoadSchedule schedule : schedules()) {
+            if (!schedule.enabled || !schedule.retiredTarget()) continue;
+            String previous = schedule.updatedAt;
+            schedule.enabled = false;
+            schedule.nextRunAt = null;
+            schedule.autoPausedAt = now.toString();
+            schedule.updatedAt = schedule.autoPausedAt;
+            schedule.autoPauseReason = "retired-target";
+            updateSchedule(schedule, previous);
+        }
+    }
+
     synchronized void saveSchedule(LoadSchedule schedule) throws Exception {
         String json=ServerRuntime.JSON.writeValueAsString(schedule);
         try(Connection c=connect();PreparedStatement p=c.prepareStatement("MERGE INTO load_schedules(schedule_id,schedule_json,enabled,next_run_at,updated_at) KEY(schedule_id) VALUES(?,?,?,?,?)")){

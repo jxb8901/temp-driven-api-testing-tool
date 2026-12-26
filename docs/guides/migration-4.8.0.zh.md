@@ -81,10 +81,10 @@ Native definition 將 workbook 保留為唯讀 Excel Data Source，並在 Case p
 
 `migration.hk.v1` 和 `migration.overseas.v1` 是已遷移的 Case Flow；其 `recordEffect` call 讀取 `META.SOURCE.caseId`。沒有 Native Case source identity 時，不可原樣直接執行這兩個 target 或放入 LOAD。本 Native Package 因此另加一個無 resource 的 `migration.direct.v1` smoke Flow，以及 typed input fixture `templates/flows/migration/direct/debug.yaml` 和 `load/migration-direct.yaml`。它只執行 log Action，所以 RUN、DEBUG 和 bounded one-user/one-second LOAD 都不會呼叫外部服務。
 
-`ATT_PACKAGE_ROOT` 指向 Native Package 副本，`--config` 指向外部 runtime config。Candidate 實際接受下列 selected validation identity（encoded resource ID；直接 RUN／DEBUG 使用 canonical Flow ID）：
+設定 ATT_PACKAGE_ROOT 和外部 --config 後，Validate、RUN、DEBUG 均使用 canonical Flow ID。Validate 仍接受原有 encoded resource ID。
 
 ```sh
-"$ATT_HOME/att.sh" validate flow flow.ZmxvdwptaWdyYXRpb24uZGlyZWN0LnYx \
+"$ATT_HOME/att.sh" validate flow migration.direct.v1 \
   --config "$RUNTIME_ROOT/config/config.yaml" --env SIT --format json
 ```
 

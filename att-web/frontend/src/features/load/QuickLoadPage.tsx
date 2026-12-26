@@ -57,7 +57,7 @@ function safeServerDiagnostics(value: unknown): ServerDiagnostic[] {
     }));
 }
 function asObject(value: unknown): JsonObject { return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {}; }
-function validTarget(type: string): type is LoadTargetType { return type === 'template' || type === 'flow' || type === 'tool'; }
+function validTarget(type: string): type is LoadTargetType { return type === 'flow' || type === 'tool'; }
 function jsonObject(raw: string, label: string): JsonObject {
   let parsed: unknown;
   try { parsed = JSON.parse(raw || '{}'); } catch { throw new Error(`${label} must be valid JSON.`); }
@@ -181,7 +181,7 @@ export function QuickLoadPage({ api, packageId, target, initialTemplateId = '', 
   useEffect(() => {
     if (target || !inlineLoadEnabled) return;
     const controller = new AbortController(); setTargetListState('loading');
-    Promise.all((['template', 'flow', 'tool'] as const).map(async type =>
+    Promise.all((['flow', 'tool'] as const).map(async type =>
       (await api.listTargets(packageId, type, controller.signal)).map(item => ({ ...item, type }))))
       .then(groups => { if (!controller.signal.aborted) { setTargetOptions(groups.flat()); setTargetListState('ready'); } })
       .catch(() => { if (!controller.signal.aborted) { setTargetOptions([]); setTargetListState('error'); } });
@@ -315,7 +315,8 @@ export function QuickLoadPage({ api, packageId, target, initialTemplateId = '', 
     let nextScenario: JsonObject;
     try {
       if (!logicalTargetId) throw new Error('Wait for the Server to resolve this resource before validating.');
-      nextScenario = makeScenario(policy || {}, model, logicalTargetId, targetType || 'template', users, tps, maxConcurrent, duration, timing, business, advanced);
+      if (!targetType) throw new Error('Select a Flow or Tool');
+      nextScenario = makeScenario(policy || {}, model, logicalTargetId, targetType, users, tps, maxConcurrent, duration, timing, business, advanced);
     }
     catch (reason) { setDraftState('error'); setError(reason instanceof Error ? reason.message : 'Correct the Quick Load fields.'); return; }
     const controller = new AbortController();

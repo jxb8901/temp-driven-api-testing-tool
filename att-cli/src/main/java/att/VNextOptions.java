@@ -173,6 +173,9 @@ public final class VNextOptions {
         }
         boolean nativeSuite = "suite".equals(b.targetKind) && b.target != null
                 && "testcase.yaml".equals(String.valueOf(Paths.get(b.target).getFileName()));
+        if ("case".equals(b.targetKind) || "cases".equals(b.targetKind) || "template".equals(b.targetKind)
+                || ("suite".equals(b.targetKind) && !nativeSuite))
+            throw invalid("Use a Flow, Tool or suite <path/to/testcase.yaml> with optional --case IDs");
         if (b.rerunFailed||b.dryRun||b.failFast||!"reject".equals(b.concurrencyMode)||b.outputDirectory!=null||b.runId!=null||!b.suites.isEmpty()||b.suiteDirectory!=null||(!nativeSuite&&!b.caseIds.isEmpty())||!b.tags.isEmpty()||!b.excludeTags.isEmpty()) {
             if (!run) throw invalid("RUN selection and execution options are valid only for run");
         }
@@ -186,7 +189,7 @@ public final class VNextOptions {
             if (b.users!=null&&b.arrivalRate!=null) throw invalid("--users and --arrival-rate are mutually exclusive");
         }
         if (run) {
-            if (!set("case","cases","suite","template","flow","tool").contains(b.targetKind)) throw invalid("run target must be case, cases, suite, template, flow, or tool");
+            if (!set("case","cases","suite","flow","tool").contains(b.targetKind)) throw invalid("run target must be case, cases, suite, flow or tool");
             if (b.dryRun&&isResource(b.targetKind))
                 throw invalid("run --dry-run is not available for Template, Flow, or Tool targets");
             if ("cases".equals(b.targetKind)) {
@@ -200,11 +203,11 @@ public final class VNextOptions {
             if ("case".equals(b.targetKind)&&(!b.suites.isEmpty()||b.suiteDirectory!=null||!b.caseIds.isEmpty()||!b.tags.isEmpty()||!b.excludeTags.isEmpty())) throw invalid("run case cannot be combined with additional Case, Suite, or tag selectors");
             if ("suite".equals(b.targetKind)&&(!b.suites.isEmpty()||b.suiteDirectory!=null||(!nativeSuite&&!b.caseIds.isEmpty())||!b.tags.isEmpty()||!b.excludeTags.isEmpty())) throw invalid("run suite cannot be combined with additional Case, Suite, or tag selectors");
         } else if (load) {
-            if (!set("scenario","template","flow","tool").contains(b.targetKind)) throw invalid("load target must be scenario, template, flow, or tool");
+            if (!set("scenario","flow","tool").contains(b.targetKind)) throw invalid("load target must be scenario, flow or tool");
             if (b.target==null||b.target.trim().isEmpty()) throw invalid("load "+b.targetKind+" requires a target ID or path");
         } else if (validate) {
-            if (!b.all&& !set("config","package","case","suite","template","flow","tool","load").contains(b.targetKind)) throw invalid("validate target must be config, package, case, suite, template, flow, tool, load, or --all");
-            if (set("case","suite","template","flow","tool","load").contains(b.targetKind)&&(b.target==null||b.target.trim().isEmpty())) throw invalid("validate "+b.targetKind+" requires a target ID or path");
+            if (!b.all&& !set("config","package","case","suite","flow","tool","load").contains(b.targetKind)) throw invalid("validate target must be config, package, suite, flow, tool, load, or --all");
+            if (set("case","suite","flow","tool","load").contains(b.targetKind)&&(b.target==null||b.target.trim().isEmpty())) throw invalid("validate "+b.targetKind+" requires a target ID or path");
             if (set("config","package").contains(b.targetKind)&&b.target!=null) throw invalid("validate "+b.targetKind+" does not take a target ID");
         }
         if (b.server!=null && (run||load||validate&&!("config".equals(b.targetKind)||b.all)) && b.packageId==null)
@@ -212,7 +215,7 @@ public final class VNextOptions {
         if (b.server!=null&&"validate".equals(b.command)&&b.all&&b.packageId!=null) throw invalid("Remote validate --all covers all registered Packages; omit -p/--package");
     }
 
-    private static boolean isResource(String target) { return "template".equals(target)||"flow".equals(target)||"tool".equals(target); }
+    private static boolean isResource(String target) { return "flow".equals(target)||"tool".equals(target); }
     private static String nextPositional(String[] args,int command) {
         for(int i=command+1;i<args.length;i++) { String a=args[i]; if(takesValue(a)&&i+1<args.length){i++;continue;} if(!a.startsWith("-"))return a; }
         return null;

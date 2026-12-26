@@ -255,7 +255,7 @@ describe('App Dashboard job refresh', () => {
 
   it('keeps a dirty Quick Load environment switch transactional across Cancel and Confirm', async () => {
     window.history.replaceState(null, '', window.location.pathname + window.location.search
-      + '#/quick-load/payments/template/checkout?environment=SIT');
+      + '#/quick-load/payments/flow/checkout?environment=SIT');
     vi.mocked(api.getVersion).mockResolvedValue({ apiVersion: '1', inlineLoadEnabled: true });
     vi.spyOn(api, 'getDeclaredConfiguration').mockResolvedValue({ environments: [
       { name: 'SIT', state: 'active' }, { name: 'UAT', state: 'active' },

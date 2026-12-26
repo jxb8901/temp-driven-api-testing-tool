@@ -52,7 +52,7 @@ describe('QuickLoadPage', () => {
     } as unknown as LoadJobsApi;
     const onEnvironmentChange = vi.fn();
     const renderPage = () => root.render(<QuickLoadPage api={api} packageId="payments"
-      target={{ type: 'template', resourceId: 'checkout' }} environment={environment}
+      target={{ type: 'flow', resourceId: 'checkout' }} environment={environment}
       environments={['SIT', 'UAT']} environmentState="ready" inlineLoadEnabled
       onEnvironmentChange={onEnvironmentChange} onJobAccepted={vi.fn()} onCancel={vi.fn()}
       registerUnsavedChanges={() => () => {}} />);
@@ -72,7 +72,7 @@ describe('QuickLoadPage', () => {
 
     expect(onEnvironmentChange).toHaveBeenCalledWith('UAT');
     expect(api.getLoadPolicy).toHaveBeenLastCalledWith('payments', 'virtualUsers', 'UAT', expect.any(AbortSignal), undefined);
-    expect(api.getTargetLoadForm).toHaveBeenLastCalledWith('payments', 'template', 'checkout', 'virtualUsers', 'UAT', expect.any(AbortSignal));
+    expect(api.getTargetLoadForm).toHaveBeenLastCalledWith('payments', 'flow', 'checkout', 'virtualUsers', 'UAT', expect.any(AbortSignal));
     expect(host.querySelector<HTMLInputElement>('input[placeholder="e.g. 30s or 5m"]')?.value).toBe('90s');
     expect(host.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('7');
     expect(host.querySelector<HTMLInputElement>('input[aria-label="Target input region"]')?.value).toBe('uat-region');
@@ -91,7 +91,7 @@ describe('QuickLoadPage', () => {
   it('shows server diagnostics and focuses the matching field from the review action', async () => {
     const api = {
       getLoadPolicy: vi.fn(async () => ({ model: 'virtualUsers' as const, policy: { schemaVersion: 'att-load/v1.6', load: { users: 1, duration: '30s' } } })),
-      getTargetLoadForm: vi.fn(async () => ({ target: { type: 'template' as const, id: 'checkout' }, model: 'virtualUsers' as const, input: { inputs: {}, vars: {} } })),
+      getTargetLoadForm: vi.fn(async () => ({ target: { type: 'flow' as const, id: 'checkout' }, model: 'virtualUsers' as const, input: { inputs: {}, vars: {} } })),
       createLoadDraft: vi.fn(async () => { throw new ApiError('Duration is not supported.', {
         status: 400, code: 'LOAD_VALIDATION_FAILED', requestId: 'req-quick-123',
         diagnostics: [{ severity: 'ERROR', code: 'DURATION_INVALID', path: 'scenario.load.duration', summary: 'Use a supported duration.',
@@ -101,7 +101,7 @@ describe('QuickLoadPage', () => {
       submitLoadDraft: vi.fn(async () => ({ jobId: 'JOB-QUICK' })),
     } as unknown as LoadJobsApi;
     await act(async () => root.render(<QuickLoadPage
-      api={api} packageId="payments" target={{ type: 'template', resourceId: 'checkout' }}
+      api={api} packageId="payments" target={{ type: 'flow', resourceId: 'checkout' }}
       environment="" environments={[]} environmentState="ready" inlineLoadEnabled
       onEnvironmentChange={vi.fn()} onJobAccepted={vi.fn()} onCancel={vi.fn()}
       registerUnsavedChanges={() => () => {}}
@@ -157,7 +157,7 @@ describe('QuickLoadPage', () => {
           : { schemaVersion: 'att-load/v1.6', load: { users: 1, duration: '30s' } },
         templates: [{ id: 'bundled:quick-smoke', name: 'Quick Smoke · 2 users · 10s', model: 'virtualUsers' as const, bundled: true }],
       })),
-      getTargetLoadForm: vi.fn(async () => ({ target: { type: 'template' as const, id: 'checkout' }, model: 'virtualUsers' as const, input: { inputs: { account: 'A-1' }, vars: {} } })),
+      getTargetLoadForm: vi.fn(async () => ({ target: { type: 'flow' as const, id: 'checkout' }, model: 'virtualUsers' as const, input: { inputs: { account: 'A-1' }, vars: {} } })),
       createLoadDraft: vi.fn(async () => ({
         draftId: 'L0123456789ABCDEF0123456789ABCDEF', packageId: 'payments', model: 'virtualUsers' as const,
         previewYaml: 'schemaVersion: att-load/v1.6\n', expiresAt,
@@ -167,7 +167,7 @@ describe('QuickLoadPage', () => {
     const onJobAccepted = vi.fn();
     const onSchedule = vi.fn();
     await act(async () => root.render(<QuickLoadPage
-      api={api} packageId="payments" target={{ type: 'template', resourceId: 'opaque:r_4f%2F' }}
+      api={api} packageId="payments" target={{ type: 'flow', resourceId: 'opaque:r_4f%2F' }}
       environment="" environments={['staging']} environmentState="ready" inlineLoadEnabled
       schedulingEnabled onSchedule={onSchedule} onEnvironmentChange={vi.fn()} onJobAccepted={onJobAccepted} onCancel={vi.fn()}
       registerUnsavedChanges={() => () => {}}
@@ -191,8 +191,8 @@ describe('QuickLoadPage', () => {
     const input = vi.mocked(api.createLoadDraft).mock.calls[0][0];
     const scenario = input.scenario as Record<string, unknown>;
     const workload = (scenario.workloads as Array<Record<string, unknown>>)[0];
-    expect(api.getTargetLoadForm).toHaveBeenCalledWith('payments', 'template', 'opaque:r_4f%2F', 'virtualUsers', undefined, expect.any(AbortSignal));
-    expect(workload.target).toEqual({ type: 'template', id: 'checkout' });
+    expect(api.getTargetLoadForm).toHaveBeenCalledWith('payments', 'flow', 'opaque:r_4f%2F', 'virtualUsers', undefined, expect.any(AbortSignal));
+    expect(workload.target).toEqual({ type: 'flow', id: 'checkout' });
     expect(workload.load).toEqual({ users: 2 });
     expect((scenario.load as Record<string, unknown>).duration).toBe('10s');
     await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Schedule…')!.click());
@@ -294,7 +294,7 @@ describe('QuickLoadPage', () => {
       submitLoadDraft: vi.fn(async () => ({ jobId: 'JOB-QUICK' })),
     } as unknown as LoadJobsApi;
     await act(async () => root.render(<QuickLoadPage
-      api={api} packageId="payments" target={{ type: 'template', resourceId: 'checkout' }}
+      api={api} packageId="payments" target={{ type: 'flow', resourceId: 'checkout' }}
       environment="" environments={[]} environmentState="ready" inlineLoadEnabled
       onEnvironmentChange={vi.fn()} onJobAccepted={vi.fn()} onCancel={vi.fn()}
       registerUnsavedChanges={() => () => {}}
@@ -448,7 +448,7 @@ describe('QuickLoadPage', () => {
 
   it('confirms before switching a package target after editing inputs', async () => {
     const api = {
-      listTargets: vi.fn(async (_packageId: string, type: LoadTargetType) => type === 'template'
+      listTargets: vi.fn(async (_packageId: string, type: LoadTargetType) => type === 'flow'
         ? [{ resourceId: 'opaque-one', logicalId: 'one', state: 'ready' }, { resourceId: 'opaque-two', logicalId: 'two', state: 'ready' }] : []),
       getLoadPolicy: vi.fn(async () => ({ model: 'virtualUsers' as const, policy: { schemaVersion: 'att-load/v1.6', load: { users: 1, duration: '30s' } } })),
       getTargetLoadForm: vi.fn(async (_packageId: string, type: LoadTargetType, resourceId: string) => ({ target: { type, id: resourceId }, model: 'virtualUsers' as const, input: { inputs: {}, vars: {} } })),
@@ -459,16 +459,16 @@ describe('QuickLoadPage', () => {
       registerUnsavedChanges={() => () => {}} />));
     await flush();
     const target = host.querySelector<HTMLSelectElement>('select[aria-label="Quick Load target"]')!;
-    await act(async () => { target.value = 'template:opaque-one'; target.dispatchEvent(new Event('change', { bubbles: true })); });
+    await act(async () => { target.value = 'flow:opaque-one'; target.dispatchEvent(new Event('change', { bubbles: true })); });
     await flush();
     const duration = host.querySelector<HTMLInputElement>('input[placeholder="e.g. 30s or 5m"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(duration, '2m');
       duration.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await act(async () => { target.value = 'template:opaque-two'; target.dispatchEvent(new Event('change', { bubbles: true })); });
+    await act(async () => { target.value = 'flow:opaque-two'; target.dispatchEvent(new Event('change', { bubbles: true })); });
     expect(confirm).toHaveBeenCalledOnce();
-    expect(target.value).toBe('template:opaque-one');
+    expect(target.value).toBe('flow:opaque-one');
     expect(duration.value).toBe('2m');
     confirm.mockRestore();
   });

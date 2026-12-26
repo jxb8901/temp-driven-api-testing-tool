@@ -158,7 +158,7 @@ public final class VNextCommand {
         combined.appendSections(report);
         AttValidationReport.Section checks;
         if("package".equals(scope)) {
-            checks=combined.addSection("Testcases / Templates / Flows / dependencies",null,"PASS");
+            checks=combined.addSection("Native Cases / Flows / dependencies",null,"PASS");
             OperationResult validation=new att.api.DefaultAttService().validate(new ValidateRequest(packageRoot,config,o.environment(),
                     Collections.<Path>emptyList(),null,Collections.<String>emptySet(),Collections.<String>emptySet(),
                     Collections.<String>emptySet(),false,"package"));
@@ -402,7 +402,7 @@ public final class VNextCommand {
             try {profiles=RuntimeConfigurationValidator.validationProfiles(packageConfig).profiles();}
             catch(Exception invalid) {
                 report.incomplete();
-                AttValidationReport.Section incomplete=pkg.child("Testcases / Templates / Flows / dependencies",null,"WARN");
+                AttValidationReport.Section incomplete=pkg.child("Native Cases / Flows / dependencies",null,"WARN");
                 incomplete.diagnostic(validationDiagnostic("ATT-VALIDATION-INCOMPLETE","ERROR","config/config.yaml","environments",
                         "Environment profiles could not be enumerated, so full Package inventory checks could not finish",null));
                 continue;
@@ -411,7 +411,7 @@ public final class VNextCommand {
             for(String profile:profiles) {
                 String profileLabel=profile==null?"default":profile;
                 if(registered&&serverResult!=null&&serverResult.allowedEnvironments()!=null&&!serverResult.allowedEnvironments().contains(profileLabel.toLowerCase(java.util.Locale.ROOT))) {
-                    AttValidationReport.Section skipped=pkg.child(profileLabel+" — Testcases / Templates / Flows / dependencies",null,"SKIP");
+                    AttValidationReport.Section skipped=pkg.child(profileLabel+" — Native Cases / Flows / dependencies",null,"SKIP");
                     skipped.diagnostic(validationDiagnostic("ATT-ENVIRONMENT-FORBIDDEN","INFO","att-server.yaml","environment",
                             "Environment is excluded by the active Server Package policy",null));
                     continue;
@@ -433,7 +433,7 @@ public final class VNextCommand {
     }
     static void validateInventory(AttValidationReport report,AttValidationReport.Section pkg,String packageId,
                                   String profileLabel,Path packageRoot,PackageInventoryValidator validator) {
-        String sectionName=profileLabel+" — Testcases / Templates / Flows / dependencies";
+        String sectionName=profileLabel+" — Native Cases / Flows / dependencies";
         try {
             OperationResult full=validator.validate();
             AttValidationReport.Section inventory=pkg.child(sectionName,null,full.exitCode()==0?"PASS":"FAIL");
@@ -529,7 +529,7 @@ public final class VNextCommand {
     private static String targetSource(String scope,VNextOptions options) { return "cases".equals(scope)?"case selection":options.target(); }
     private static String logical(String path,Path root) { try {Path value=Paths.get(path).toAbsolutePath().normalize();Path base=root.toAbsolutePath().normalize();return value.startsWith(base)?base.relativize(value).toString().replace('\\','/'):value.getFileName().toString();}catch(Exception ignored){return path;} }
     @SuppressWarnings("unchecked") private static Map<String,Object> castMap(Object value){return (Map<String,Object>)value;}
-    private static boolean isResource(String kind){return "template".equals(kind)||"flow".equals(kind)||"tool".equals(kind);}
+    private static boolean isResource(String kind){return "flow".equals(kind)||"tool".equals(kind);}
     private static Path attHome() {String home=System.getProperty("att.home");if(home==null||home.trim().isEmpty())home=System.getenv("ATT_HOME");return home==null||home.trim().isEmpty()?null:Paths.get(home).toAbsolutePath().normalize();}
 
     private static void printOperation(VNextOptions options,OperationResult result,Path root) {
@@ -586,5 +586,5 @@ public final class VNextCommand {
     }
     private static String safe(Exception error) {String message=error.getMessage();return message==null?error.getClass().getSimpleName():message.replaceAll("(?i)(password|authorization)\\s*[:=]\\s*[^ ,]+","$1=[REDACTED_SECRET]");}
     private static String safe(Throwable error) {String message=error.getMessage();return message==null?error.getClass().getSimpleName():message.replaceAll("(?i)(password|authorization)\\s*[:=]\\s*[^ ,]+","$1=[REDACTED_SECRET]");}
-    private static void help() {System.out.println("Usage: att [--local|--server <profile|url>] [options] <run|load|validate> <target-kind> [target-id/path]\nCommands: run, load, validate\nValidate scopes: config, package, case, suite, template, flow, tool, load, --all\nOptions: -p/--package <id>, -e/--env <profile>, --config <path> (local), --format human|json, --quiet, --verbose, --help, --version");}
+    private static void help() {System.out.println("Usage: att [--local|--server <profile|url>] [options] <run|load|validate> <target-kind> [target-id/path]\nCommands: run, load, validate\nValidate scopes: config, package, suite, flow, tool, load, --all\nOptions: -p/--package <id>, -e/--env <profile>, --config <path> (local), --format human|json, --quiet, --verbose, --help, --version");}
 }

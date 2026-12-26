@@ -195,7 +195,6 @@
       "properties": {
         "type": {
           "enum": [
-            "template",
             "flow",
             "tool"
           ]

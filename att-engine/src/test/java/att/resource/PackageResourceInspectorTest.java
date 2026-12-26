@@ -99,16 +99,17 @@ class PackageResourceInspectorTest {
         @SuppressWarnings("unchecked") List<Map<String,Object>> items=(List<Map<String,Object>>)page.get("items");
         assertFalse(items.isEmpty());
         List<String> types=items.stream().map(item->String.valueOf(item.get("type"))).distinct().collect(Collectors.toList());
-        assertTrue(types.contains("template"));
+        assertFalse(types.contains("template"));
+        assertFalse(types.contains("case"));
         assertTrue(types.contains("flow"));
         assertTrue(types.contains("tool"));
-        assertTrue(types.contains("case"));
-        Map<String,Object> testCase=items.stream().filter(item->"case".equals(item.get("type"))).findFirst().get();
-        @SuppressWarnings("unchecked") Map<String,Object> provenance=(Map<String,Object>)testCase.get("provenance");
-        assertNotNull(provenance.get("suite"));assertNotNull(provenance.get("groupId"));
-        assertNotNull(provenance.get("sheet"));assertTrue(provenance.get("rowNumber") instanceof Number);
-        @SuppressWarnings("unchecked") List<Map<String,Object>> references=(List<Map<String,Object>>)testCase.get("references");
-        assertFalse(references.isEmpty(),"Case stages should resolve to their referenced Templates");
+        Map<String,Object> flow=items.stream().filter(item->"flow".equals(item.get("type"))
+                && "ready".equals(item.get("state"))).findFirst().get();
+        String canonical=String.valueOf(flow.get("logicalId"));
+        String encoded=String.valueOf(flow.get("resourceId"));
+        PackageResourceInspector inspector=inspector();
+        assertEquals(inspector.validateSelectedResource("flow",encoded).get("resourceId"),
+                inspector.validateSelectedResource("flow",canonical).get("resourceId"));
         for(Map<String,Object> item:items) {
             assertTrue(String.valueOf(item.get("resourceId")).matches("[A-Za-z0-9._-]+"));
             assertFalse(item.toString().contains(Paths.get("").toAbsolutePath().toString()));

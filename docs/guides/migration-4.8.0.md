@@ -81,10 +81,10 @@ The Native definition keeps the workbook as a read-only Excel Data Source and re
 
 `migration.hk.v1` and `migration.overseas.v1` are migrated Case flows: their `recordEffect` call reads `META.SOURCE.caseId`. Do not call either unchanged as a standalone target or in LOAD, where there is no Native Case source identity. The Native Package therefore includes a separate no-resource `migration.direct.v1` smoke Flow with typed input fixture `templates/flows/migration/direct/debug.yaml` and `load/migration-direct.yaml`. It exercises only a log Action, so RUN, DEBUG and the bounded one-user/one-second LOAD make no external calls.
 
-With `ATT_PACKAGE_ROOT` set to the copied Native Package and `--config` set to the external runtime config, the candidate accepted this selected validation identity (an encoded resource ID; direct RUN/DEBUG use the canonical Flow ID):
+Set ATT_PACKAGE_ROOT and the external --config path. Validate, RUN and DEBUG use the canonical Flow ID. Validate also accepts the previous encoded resource ID.
 
 ```sh
-"$ATT_HOME/att.sh" validate flow flow.ZmxvdwptaWdyYXRpb24uZGlyZWN0LnYx \
+"$ATT_HOME/att.sh" validate flow migration.direct.v1 \
   --config "$RUNTIME_ROOT/config/config.yaml" --env SIT --format json
 ```
 
