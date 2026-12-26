@@ -4,7 +4,6 @@ package att.report;
 import att.Version;
 import att.config.FrameworkConfig;
 import att.config.DbHelperConfig;
-import att.config.SuiteConfigResolver;
 import att.config.ToolArgumentConfig;
 import att.config.ToolConfig;
 import att.core.CaseRuntimeContext;

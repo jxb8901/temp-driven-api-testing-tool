@@ -2,7 +2,6 @@
 package att.validation;
 
 import att.config.FrameworkConfig;
-import att.config.SuiteConfigResolver;
 import att.config.ToolArgumentConfig;
 import att.config.ToolConfig;
 import att.core.ExecutionOptions;
@@ -190,7 +189,6 @@ public final class PackageValidator {
         }
         addWindowsShellExecutableWarning(diagnostics);
         if ("package".equals(options.validationScope())) {
-            diagnostics.addAll(SchemaVersionDiagnostics.collect(projectRoot));
             removeRedundantHistoricalSchemaWarnings(diagnostics);
         }
         deduplicateMigrationDiagnostics(diagnostics);

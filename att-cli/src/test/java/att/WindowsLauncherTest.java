@@ -73,7 +73,7 @@ class WindowsLauncherTest {
         Files.createDirectories(targetDirectory);
         Path temp = Files.createTempDirectory(targetDirectory, "windows-launcher-smoke-" + UUID.randomUUID() + "-");
         Path templates = temp.resolve("templates");
-        Path simple = templates.resolve("SIMPLE");
+        Path simple = templates.resolve("flows/SIMPLE");
         Files.createDirectories(simple);
         Path config = temp.resolve("config.yaml");
         Files.write(config, ("schemaVersion: att-config/v2.13\nenvironment: SIT\noutputDirectory: output\n")
@@ -84,7 +84,7 @@ class WindowsLauncherTest {
                 + "command: [cmd.exe, /c, echo, launcher-smoke]\nstdoutFormat: text\narguments: {}\n")
                 .getBytes(StandardCharsets.UTF_8));
         writePackageManifest(temp);
-        Files.write(simple.resolve("template.yaml"), ("schemaVersion: att-template/v3.4\nname: SIMPLE\n"
+        Files.write(simple.resolve("flow.yaml"), ("schemaVersion: att-flow/v3.6\nid: launcher.simple.v1\nname: SIMPLE\n"
                 + "description: Windows source launcher smoke\nactions:\n  invoke:\n    type: tool\n    call: \"#{smoke()}\"\n")
                 .getBytes(StandardCharsets.UTF_8));
         Files.write(simple.resolve("debug.yaml"), "schemaVersion: att-debug/v1.2\ninputs: {}\n".getBytes(StandardCharsets.UTF_8));
@@ -94,7 +94,7 @@ class WindowsLauncherTest {
         Path snakeYaml = mavenRepository.resolve("org/yaml/snakeyaml/2.2/snakeyaml-2.2.jar");
         assertTrue(Files.isRegularFile(snakeYaml), "Maven did not populate the expected SnakeYAML artifact: " + snakeYaml);
         ProcessBuilder builder = new ProcessBuilder("cmd.exe", "/c", Paths.get("att.bat").toAbsolutePath().toString(),
-                "debug", "template", "SIMPLE", "--config", config.toString(), "--format", "json", "--quiet")
+                "debug", "flow", "launcher.simple.v1", "--config", config.toString(), "--format", "json", "--quiet")
                 .directory(Paths.get("").toAbsolutePath().toFile())
                 .redirectOutput(output.toFile()).redirectError(error.toFile());
         builder.environment().put("M2_REPO", mavenRepository.toString());
@@ -147,8 +147,8 @@ class WindowsLauncherTest {
                 Path debugFixture = createDebugFixture(fixturePath);
                 for (Path path : paths) {
                     ProcessResult result = invokeWindowsPackage(root, path, buildToolLog, debugFixture,
-                            "debug", "template", "SIMPLE", "--config", debugFixture.resolve("config.yaml").toString(),
-                            "--input", debugFixture.resolve("templates/SIMPLE/debug.yaml").toString(),
+                            "debug", "flow", "launcher.simple.v1", "--config", debugFixture.resolve("config.yaml").toString(),
+                            "--input", debugFixture.resolve("templates/flows/SIMPLE/debug.yaml").toString(),
                             "--format", "json", "--quiet");
                     assertEquals(0, result.exitCode, result.output);
                     assertTrue(result.output.contains("PASS"), result.output);
@@ -186,13 +186,13 @@ class WindowsLauncherTest {
     }
 
     private static Path createDebugFixture(Path fixture) throws Exception {
-        Path template = fixture.resolve("templates/SIMPLE");
+        Path template = fixture.resolve("templates/flows/SIMPLE");
         Files.createDirectories(template);
         copyTree(Paths.get("schemas"), fixture.resolve("schemas"));
         Files.write(fixture.resolve("config.yaml"), ("schemaVersion: att-config/v2.13\n"
                 + "environment: SIT\noutputDirectory: output\n").getBytes(StandardCharsets.UTF_8));
         writePackageManifest(fixture);
-        Files.write(template.resolve("template.yaml"), ("schemaVersion: att-template/v3.4\nname: SIMPLE\n"
+        Files.write(template.resolve("flow.yaml"), ("schemaVersion: att-flow/v3.6\nid: launcher.simple.v1\nname: SIMPLE\n"
                 + "description: Launcher Debug execution smoke\nactions:\n"
                 + "  record:\n    type: log\n    message: launcher-debug-smoke\n")
                 .getBytes(StandardCharsets.UTF_8));

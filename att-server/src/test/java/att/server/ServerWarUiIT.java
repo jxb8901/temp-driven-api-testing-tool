@@ -396,8 +396,8 @@ class ServerWarUiIT {
         new att.api.DefaultAttService().snapshot(new att.api.SnapshotRequest(pkg,home.resolve("config/config.yaml"),"SIT",List.of(pkg.resolve("testcase/archive.xlsx")),null,Set.of(),false));
         Files.writeString(pkg.resolve("load/archive.yaml"),
                 "schemaVersion: att-load/v1.6\nevidence:\n  mode: all\nworkloads:\n"
-                +"  - id: first\n    target: {type: template, id: SCHEDULED}\n    load: {users: 2, warmup: 0ms, rampUp: 10s, duration: 10s, rampDown: 10s}\n    execution: {thinkTime: 1s}\n"
-                +"  - id: second\n    target: {type: template, id: SCHEDULED}\n    load: {users: 2, warmup: 0ms, rampUp: 10s, duration: 10s, rampDown: 10s}\n    execution: {thinkTime: 1s}\n");
+                +"  - id: first\n    target: {type: flow, id: scheduled.run.v1}\n    load: {users: 2, warmup: 0ms, rampUp: 10s, duration: 10s, rampDown: 10s}\n    execution: {thinkTime: 1s}\n"
+                +"  - id: second\n    target: {type: flow, id: scheduled.run.v1}\n    load: {users: 2, warmup: 0ms, rampUp: 10s, duration: 10s, rampDown: 10s}\n    execution: {thinkTime: 1s}\n");
         Path config=Files.writeString(temp.resolve("server.yaml"),
                 "server:\n  runtimeConfigPath: "+yaml(home.resolve("config/config.yaml"))+"\n  dataDir: "+yaml(temp.resolve("data"))+"\n  authenticationRequired: true\n"
                 +"  liveOutput: {maxEntryChars: 16000, maxEntryLines: 100}\n"
@@ -1010,7 +1010,7 @@ class ServerWarUiIT {
             assertFalse(invalidDiagnostic.toString().contains("$EXTERNAL"), invalidDiagnostic.toString());
             assertEquals("payments", invalidDiagnostic.path("packageId").asText());
             assertEquals("SIT", invalidDiagnostic.path("environment").asText());
-            assertEquals("SCHEDULED", invalidDiagnostic.path("targets").path(0).path("id").asText());
+            assertEquals("scheduled.run.v1", invalidDiagnostic.path("targets").path(0).path("id").asText());
             assertTrue(invalidSchedule.path("requestId").isTextual());
             assertEquals(invalidSchedule.path("requestId").asText(),
                     invalidDiagnostic.path("requestId").asText());
@@ -1154,11 +1154,15 @@ class ServerWarUiIT {
                         + "  message:\n    type: log\n    message: scheduled Load integration\n");
         Path payload = Files.createDirectories(templates.resolve("payload"));
         Files.writeString(payload.resolve("request.txt"), "request: payload\npassword: template-secret\n");
+        Path scheduledFlow = Files.createDirectories(packageRoot.resolve("templates/flows/scheduled"));
+        Files.writeString(scheduledFlow.resolve("flow.yaml"),
+                "schemaVersion: att-flow/v3.6\nid: scheduled.run.v1\nname: Scheduled\ndescription: scheduled Load\n"
+                + "actions:\n  message: {type: log, message: scheduled Load integration}\n");
         Files.writeString(loads.resolve("scenario.yaml"),
-                "schemaVersion: att-load/v1.6\nworkloads:\n  - id: scheduled-long-run\n    target:\n      type: template\n      id: SCHEDULED\n"
+                "schemaVersion: att-load/v1.6\nworkloads:\n  - id: scheduled-long-run\n    target:\n      type: flow\n      id: scheduled.run.v1\n"
                         + "    load:\n      users: 1\n      duration: 30s\n    execution:\n      thinkTime: 1s\n");
         Files.writeString(loads.resolve("invalid.yaml"), "schemaVersion: att-load/invalid\nworkloads:\n"
-                + "  - id: invalid-snapshot\n    target:\n      type: template\n      id: SCHEDULED\n"
+                + "  - id: invalid-snapshot\n    target:\n      type: flow\n      id: scheduled.run.v1\n"
                 + "    load:\n      users: 1\n      duration: 1s\n");
     }
 

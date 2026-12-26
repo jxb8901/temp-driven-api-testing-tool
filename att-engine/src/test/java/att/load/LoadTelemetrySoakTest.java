@@ -96,9 +96,9 @@ class LoadTelemetrySoakTest {
 
     private RuntimeFixture runtimeFixture(Duration duration) throws Exception {
         TestSchemas.install(root);
-        Files.createDirectories(root.resolve("templates/SOAK"));
-        Files.write(root.resolve("templates/SOAK/template.yaml"), (
-                "schemaVersion: att-template/v3.6\nname: SOAK\ndescription: synthetic Load soak\nactions:\n"
+        Files.createDirectories(root.resolve("templates/flows/SOAK"));
+        Files.write(root.resolve("templates/flows/SOAK/flow.yaml"), (
+                "schemaVersion: att-flow/v3.6\nid: fixture.soak.v1\nname: SOAK\ndescription: synthetic Load soak\nactions:\n"
                 + "  noOp:\n    type: assign\n    name: soakIteration\n    expression: \"synthetic\"\n")
                 .getBytes(StandardCharsets.UTF_8));
 
@@ -111,7 +111,7 @@ class LoadTelemetrySoakTest {
                 Collections.<Path>emptyList(), Collections.singletonList(descriptor)),
                 Collections.<String, Object>emptyMap(), "default", "closed", Long.valueOf(42L), 1);
 
-        LoadWorkload workload = new LoadWorkload("default", "template", "SOAK",
+        LoadWorkload workload = new LoadWorkload("default", "flow", "fixture.soak.v1",
                 Collections.<String, Object>emptyMap(),
                 Collections.<String, Object>singletonMap("record", "@{soak}"),
                 Collections.<String, Object>emptyMap(), LoadScenario.Model.CLOSED, 1, 0.0, "",

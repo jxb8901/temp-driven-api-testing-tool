@@ -175,7 +175,7 @@ public final class CliOptions {
         if (args.length == 0 || "--help".equals(args[0]) || "help".equals(args[0])) return empty("help");
         String command = args[0].startsWith("--") ? "run" : args[0];
         int start = args[0].startsWith("--") ? 0 : 1;
-        if (!("run".equals(command) || "validate".equals(command) || "snapshot".equals(command) || "docs".equals(command) || "report".equals(command) || "build".equals(command) || "clean".equals(command) || "version".equals(command) || "debug".equals(command) || "load".equals(command))) {
+        if (!("run".equals(command) || "validate".equals(command) || "docs".equals(command) || "report".equals(command) || "build".equals(command) || "clean".equals(command) || "version".equals(command) || "debug".equals(command) || "load".equals(command))) {
             throw new IllegalArgumentException("Unknown command: " + command);
         }
         String debugTargetType = "";
@@ -273,7 +273,6 @@ public final class CliOptions {
             else if ("--rerun-failed".equals(arg)) rerun = true;
             else if ("--dry-run".equals(arg)) dry = true;
             else if ("--fail-fast".equals(arg)) failFast = true;
-            else if ("--update-snapshot".equals(arg)) updateSnapshot = true;
             else if ("--profile".equals(arg)) profile = true;
             else if ("--quiet".equals(arg)) quiet = true;
             else if ("--verbose".equals(arg)) { verbose = true; explicitVerbose = true; }
@@ -296,7 +295,6 @@ public final class CliOptions {
             else throw new IllegalArgumentException("Unsupported option: " + arg);
         }
         if ("validate".equals(command)) dry = true;
-        if ("snapshot".equals(command) && !all && suites.isEmpty() && suiteDir == null) all = true;
         if (packageScope && selectedScope) throw new IllegalArgumentException("--package and --selected are mutually exclusive");
         if ("debug".equals(command) && (packageScope || selectedScope)) throw new IllegalArgumentException("--package/--selected are not valid for debug");
         if ("load".equals(command) && loadScenario != null && debugInput != null) throw new IllegalArgumentException("--input is valid only for load --debug");
@@ -310,9 +308,6 @@ public final class CliOptions {
         String validationScope = "debug".equals(command) ? "debug" : packageScope || ("validate".equals(command) && !selectedScope) ? "package" : "selected";
         if ("run".equals(command) && !rerun && !all && suites.isEmpty() && suiteDir == null && caseIds.isEmpty() && tags.isEmpty()) {
             throw new IllegalArgumentException(command + " requires --all, --suite, --case, or --tag");
-        }
-        if ("snapshot".equals(command) && !all && suites.isEmpty() && suiteDir == null) {
-            throw new IllegalArgumentException("snapshot requires --all, --suite, or --suite-dir");
         }
         if ("validate".equals(command) && "selected".equals(validationScope) && !all && suites.isEmpty() && suiteDir == null && caseIds.isEmpty() && tags.isEmpty()) throw new IllegalArgumentException("validate --selected requires --all, --suite, --case, or --tag");
         if (!("human".equals(format) || "json".equals(format))) throw new IllegalArgumentException("--format must be human or json");
@@ -351,9 +346,8 @@ public final class CliOptions {
 
     private static void validateAllowed(String command, Set<String> seen) {
         Set<String> allowed = new LinkedHashSet<String>(java.util.Arrays.asList("--config", "--help"));
-        if ("run".equals(command)) allowed.addAll(java.util.Arrays.asList("--suite", "--suite-dir", "--case", "--case-id", "--tag", "--exclude-tag", "--run-id", "--output-dir", "--format", "--ci-output", "--queue", "--parallel", "--allow-parallel-runs", "--profile", "--all", "--rerun-failed", "--dry-run", "--fail-fast", "--quiet", "--verbose", "--update-snapshot", "--env", "--substitute-package-root", "--substitute-external-basename"));
+        if ("run".equals(command)) allowed.addAll(java.util.Arrays.asList("--suite", "--suite-dir", "--case", "--case-id", "--tag", "--exclude-tag", "--run-id", "--output-dir", "--format", "--ci-output", "--queue", "--parallel", "--allow-parallel-runs", "--profile", "--all", "--rerun-failed", "--dry-run", "--fail-fast", "--quiet", "--verbose", "--env", "--substitute-package-root", "--substitute-external-basename"));
         else if ("validate".equals(command)) allowed.addAll(java.util.Arrays.asList("--suite", "--suite-dir", "--case", "--case-id", "--tag", "--exclude-tag", "--format", "--all", "--package", "--selected", "--quiet", "--verbose", "--env", "--substitute-package-root", "--substitute-external-basename"));
-        else if ("snapshot".equals(command)) allowed.addAll(java.util.Arrays.asList("--suite", "--suite-dir", "--all", "--substitute-package-root", "--substitute-external-basename"));
         else if ("report".equals(command)) allowed.addAll(java.util.Arrays.asList("--run-id", "--output-dir"));
         else if ("build".equals(command)) allowed.add("--output-dir");
         else if ("debug".equals(command)) allowed.addAll(java.util.Arrays.asList("--input", "--set", "--debug-id", "--output-dir", "--profile", "--format", "--quiet", "--verbose", "--env", "--unsafe-failure-details", "--substitute-package-root", "--substitute-external-basename"));

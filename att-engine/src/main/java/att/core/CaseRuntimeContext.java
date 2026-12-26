@@ -231,7 +231,6 @@ public final class CaseRuntimeContext {
         caseNode.put("startedAt", startedAt);
         caseNode.put("VARS", varsNode);
         caseNode.put("DB", caseDbNode);
-        caseNode.put("STAGES", stagesNode);
         // TOOL is a reserved transient scope. Persisted tool results live below
         // ACTIONS.<actionId>; later actions must not depend on case-wide latest state.
         root.put("TOOL", new LinkedHashMap<String, Object>());
@@ -245,6 +244,7 @@ public final class CaseRuntimeContext {
     @SuppressWarnings("unchecked")
     public void beginStage(StageCaseData stage, String templateName, Path templatePath) {
         clearActiveStageInput();
+        caseNode.put("STAGES", stagesNode);
         currentStage = stage.key();
         // The current Stage caller/input values are adapted into the one
         // canonical EXEC.INPUT map.  Stage values win over Case-level values
@@ -652,6 +652,7 @@ public final class CaseRuntimeContext {
                 else throw new IllegalArgumentException("CASE.DB must be a map");
             } else putPath(caseDbNode, suffix(path, first), value);
         } else if ("STAGES".equals(first)) {
+            if (targetActions != null) throw new IllegalArgumentException("CASE.STAGES is retired");
             putPath(stagesNode, suffix(path, first), value);
         } else if ("outputDirectory".equals(path)) {
             throw new IllegalArgumentException("Framework-owned CASE.outputDirectory cannot be overwritten");
@@ -714,7 +715,7 @@ public final class CaseRuntimeContext {
         if (lifecycleNode.containsKey("errorDiagnostic")) result.put("errorDiagnostic", lifecycleNode.get("errorDiagnostic"));
         result.put("VARS", varsNode);
         result.put("DB", caseDbNode);
-        if (includeStageHistory) result.put("STAGES", stagesNode);
+        if (includeStageHistory && !stagesNode.isEmpty()) result.put("STAGES", stagesNode);
         return result;
     }
 
@@ -1444,54 +1445,12 @@ public final class CaseRuntimeContext {
         return result;
     }
 
-    private Map<String, Object> legacyEvidencePaths() {
-        Map<String, Object> result = new LinkedHashMap<String, Object>();
-        // Preserve rootless shorthand for the historical CASE.STAGES evidence
-        // view without making that history a canonical node or copying any of
-        // its mutable state.
-        result.put("CASE.STAGES", stagesNode);
-        collectLegacyStageShorthand(stagesNode, "CASE.STAGES", result,
-                new java.util.IdentityHashMap<Object, Boolean>());
-        return result;
-    }
-
     /** All paths available to rootless shorthand resolution, grouped by contract. */
     private Map<String, Object> readablePaths() {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.putAll(canonicalPaths());
         result.putAll(transientPaths());
         return result;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void collectLegacyStageShorthand(Object value, String prefix, Map<String, Object> output,
-                                                    java.util.IdentityHashMap<Object, Boolean> active) {
-        if (active.put(value, Boolean.TRUE) != null) return;
-        try {
-            if (!(value instanceof Map) && !(value instanceof java.util.List)) return;
-            if (value instanceof Map) {
-                for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
-                    String key = String.valueOf(entry.getKey());
-                    // Completed Action evidence is already canonical under
-                    // EXEC.ACTIONS. Keep the explicit CASE.STAGES history
-                    // path, but do not make the same Action look like a
-                    // second rootless shorthand candidate.
-                    if ("ACTIONS".equals(key) && prefix.endsWith(".TEMPLATE")) continue;
-                    String path = appendPath(prefix, Segment.key(key));
-                    output.put(path, entry.getValue());
-                    collectLegacyStageShorthand(entry.getValue(), path, output, active);
-                }
-            } else {
-                java.util.List<?> list = (java.util.List<?>) value;
-                for (int index = 0; index < list.size(); index++) {
-                    String path = appendPath(prefix, Segment.index(index));
-                    output.put(path, list.get(index));
-                    collectLegacyStageShorthand(list.get(index), path, output, active);
-                }
-            }
-        } finally {
-            active.remove(value);
-        }
     }
 
     @SuppressWarnings("unchecked")
