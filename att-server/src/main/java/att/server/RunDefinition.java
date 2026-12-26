@@ -16,10 +16,22 @@ final class RunDefinition {
         this.definition=definition;this.workerInput=workerInput;this.resourceTarget=resourceTarget;this.debug=debug;
     }
 
-    static RunDefinition parse(JsonNode value) {return parse(value,false);}
+    static RunDefinition parse(JsonNode value) {return parse(value,false,false);}
     /** Only server-retained selections may contain the full resolved 10000-case batch. */
-    static RunDefinition parseRetained(JsonNode value) {return parse(value,true);}
-    private static RunDefinition parse(JsonNode value,boolean retained) {
+    static RunDefinition parseRetained(JsonNode value) {return parse(value,true,false);}
+    /** Stored definitions are displayable even when no longer executable. */
+    static void validateHistory(JsonNode value) { parse(value,true,true); }
+
+    static boolean retired(JsonNode value) {
+        if (!"run".equals(value.path("executionType").asText())) return false;
+        if (value.has("target")) return !Set.of("flow","tool").contains(value.path("target").path("type").asText());
+        JsonNode selection=value.path("selection");
+        JsonNode suites=selection.path("suites");
+        return !suites.isArray() || suites.size()!=1 || !suites.get(0).asText().matches("(?:.*/)?testcase[.]yaml")
+                || selection.size()!=(selection.has("caseIds") ? 2 : 1);
+    }
+
+    private static RunDefinition parse(JsonNode value,boolean retained,boolean history) {
         fields(value,"schemaVersion","executionType","packageId","environment","config","target","selection","input","options");
         if(!VERSION.equals(text(value,"schemaVersion")))throw invalid("Unsupported execution schemaVersion");
         if(!"run".equals(text(value,"executionType")))throw invalid("executionType must be run");
@@ -29,20 +41,22 @@ final class RunDefinition {
             worker.set(name,value.get(name).deepCopy());
         }
         if(value.has("target")==value.has("selection"))throw invalid("Provide exactly one target or selection");
+        if (!history && retired(value)) throw invalid("Retired RUN target. Select a Flow, Tool or one Native Case testcase.yaml");
         boolean resource=false;
         if(value.has("target")) {
             JsonNode target=value.get("target");fields(target,"type","id");
             String type=text(target,"type"),id=text(target,"id");
-            if(!Set.of("flow","tool").contains(type))throw invalid("Use Flow, Tool or a Native Case selection");
-            resource=true;
-            worker.set("target",target.deepCopy());
+            if(!Set.of("case","template","flow","tool").contains(type))throw invalid("Unsupported RUN target type");
+            resource=!"case".equals(type);
+            if(resource)worker.set("target",target.deepCopy());
+            else worker.putArray("caseIds").add(id);
         } else {
             JsonNode selection=value.get("selection");
-            fields(selection,"suites","caseIds");
-            JsonNode suites=selection.path("suites");
-            if(!suites.isArray() || suites.size()!=1 || !suites.get(0).asText().matches("(?:.*/)?testcase[.]yaml"))
-                throw invalid("Select one Native Case testcase.yaml");
-            for(String name:new String[]{"suites","caseIds"})if(selection.has(name)) {
+            fields(selection,"suites","suiteDirectory","caseIds","tags","excludeTags","all","rerunFailed");
+            if(selection.isEmpty())throw invalid("selection must explicitly select cases");
+            if(selection.has("suites")&&selection.has("suiteDirectory"))throw invalid("suites and suiteDirectory are mutually exclusive");
+            boolean positive=false;
+            for(String name:new String[]{"suites","caseIds","tags","excludeTags"})if(selection.has(name)) {
                 JsonNode list=selection.get(name);
                 int maximum=retained&&"caseIds".equals(name)?10000:1000;
                 if(!list.isArray()||list.isEmpty()||list.size()>maximum)throw invalid(name+" must be a nonempty array of at most "+maximum+" strings");
@@ -51,8 +65,14 @@ final class RunDefinition {
                     if(!entry.isTextual()||entry.asText().isBlank()||entry.asText().length()>512||entry.asText().chars().anyMatch(Character::isISOControl))throw invalid(name+" contains an invalid value");
                     if(!unique.add(entry.asText()))throw invalid(name+" contains duplicate values");
                 }
-                worker.set(name,list.deepCopy());
+                worker.set(name,list.deepCopy());if(!"excludeTags".equals(name))positive=true;
             }
+            if(selection.has("suiteDirectory")){worker.put("suiteDirectory",text(selection,"suiteDirectory"));positive=true;}
+            for(String name:new String[]{"all","rerunFailed"})if(selection.has(name)) {
+                if(!selection.get(name).isBoolean())throw invalid(name+" must be boolean");
+                worker.set(name,selection.get(name));positive|=selection.get(name).booleanValue();
+            }
+            if(!positive)throw invalid("selection must include a positive selector");
         }
         JsonNode options=value.get("options");boolean debug=false;
         if(options!=null) {
@@ -64,7 +84,7 @@ final class RunDefinition {
                 worker.set("failFast",options.get("failFast"));
             }
         }
-        if(value.has("input")&&!resource)throw invalid("Native Case bindings come from testcase.yaml");
+        if(value.has("input")&&!resource)throw invalid("Native Case inputs come from testcase.yaml");
         if(resource) {
             JsonNode input=value.get("input");
             if(input==null||!input.isObject())throw invalid("Resource RUN requires an input object");

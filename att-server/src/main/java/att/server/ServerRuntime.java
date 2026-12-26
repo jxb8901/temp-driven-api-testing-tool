@@ -402,6 +402,10 @@ final class ServerRuntime implements AutoCloseable {
         if(record.get("spec")==null)view.put("reason",record.get("reason")==null?"Rerun unavailable for this historical job. Configure a new run from the current package.":record.get("reason"));
         else {
             JobExecutionSpec spec=JobExecutionSpec.parse(record.get("spec"));
+            if(RunDefinition.retired(spec.definition())) {
+                view.put("available",false);
+                view.put("reason","This target is retired. Create a new Flow, Tool or Native Case run.");
+            }
             if(spec.configuration()!=null)view.put("configuration",spec.configuration());
             view.put("definition",spec.definition());view.put("revisionPolicy","reject-package-changes");view.put("revision",spec.revision());
             if(spec.value.has("sourcePath"))view.put("sourcePath",spec.value.get("sourcePath").asText());
@@ -428,6 +432,7 @@ final class ServerRuntime implements AutoCloseable {
             Map<String,String> record=ownedExecutionSpec(id,principal);
             if(record.get("spec")==null)throw new ReplayInputMissingException("Rerun is unavailable because this Job has no safely retained execution definition. Re-enter the missing inputs in a new run.");
             JobExecutionSpec spec=JobExecutionSpec.parse(record.get("spec"));ObjectNode originalDefinition=spec.definition();
+            if(RunDefinition.retired(originalDefinition))throw new IllegalArgumentException("Retired RUN targets cannot be replayed");
             requireReplayReviewCapacity(principal);
             ObjectNode definition=JobReplayOverrides.apply(originalDefinition,request.get("overrides"));
             boolean packageDefaultEnvironment=spec.configuration()!=null&&"package".equals(spec.configuration().get("environmentOrigin"));
