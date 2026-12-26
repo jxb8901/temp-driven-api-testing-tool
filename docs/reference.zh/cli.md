@@ -1,5 +1,8 @@
 # CLI 參考
 
+> **4.8.0-rc.1 介面變更**　以下 4.2.11 說明只供舊版對照。請使用 Flow、Tool 或綁定 Flow 的 testcase.yaml。舊活頁簿、Snapshot、Template 不可執行。實際命令和驗證請參閱遷移指引。
+
+
 <!-- att-doc-status: current release=4.2.11 -->
 
 
@@ -19,11 +22,11 @@
 | `clean` | 刪除文檔化的 ATT 生成輸出 | 否 |
 | `remote` | 透過 ATT Server REST/SSE API 提交及管理工作 | ATT Server |
 
-上表列出 ATT 4.2.11 CLI command。獨立的 vNext proposal 尚未包含在此 release。
+上表列出 ATT 基準版本 4.2.11 CLI command。獨立的 vNext proposal 尚未包含在此 release。
 
-## ATT 4.2.11 的可用性
+## ATT 基準版本 4.2.11 的可用性
 
-本 Reference 說明 ATT 4.2.11 已發行的 CLI。vNext grammar 是獨立的[規劃中 proposal](../interfaces/cli/vnext-proposed.zh.md)，並非目前 command interface。本版本繼續支援 legacy command。
+本 Reference 說明 ATT 基準版本 4.2.11 已發行的 CLI。vNext grammar 是獨立的[規劃中 proposal](../interfaces/cli/vnext-proposed.zh.md)，並非目前 command interface。本版本繼續支援 legacy command。
 
 ## 編譯 source checkout
 

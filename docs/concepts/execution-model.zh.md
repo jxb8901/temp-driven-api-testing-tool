@@ -1,12 +1,15 @@
 # Execution model
 
+> **4.8.0-rc.1 介面變更**　以下 4.2.11 說明只供舊版對照。請使用 Flow、Tool 或綁定 Flow 的 testcase.yaml。舊活頁簿、Snapshot、Template 不可執行。實際命令和驗證請參閱遷移指引。
+
+
 ATT 將 functional execution、Load generation 及 read-only validation 分開。
 
 ## Functional RUN
 
 執行模型支援 Case、Template、Flow 或 Tool target，亦支援選取一批 Case。ATT Studio 及 Server 透過統一的 RUN draft 與 Job 提供這些功能。對支援的 Server target，Debug 是 RUN 的選用診斷模式。
 
-ATT 4.2.11 保留各 interface 的相容行為：Local CLI 的 run command 執行 workbook Case，standalone debug command 執行單一 Template、Flow 或 Tool。舊版 ATT Remote client 保留相應 Server command。這些 command 名稱不會定義不同的 Engine semantics。
+ATT 基準版本 4.2.11 保留各 interface 的相容行為：Local CLI 的 run command 執行 workbook Case，standalone debug command 執行單一 Template、Flow 或 Tool。舊版 ATT Remote client 保留相應 Server command。這些 command 名稱不會定義不同的 Engine semantics。
 
 ## LOAD
 

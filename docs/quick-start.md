@@ -1,4 +1,4 @@
-# ATT v4.2.11 quick start
+# ATT v4.8.0-rc.1 quick start
 
 Start at the repository root and set ATT_HOME to the unpacked Local candidate. This offline fixture writes results under its own output directory.
 

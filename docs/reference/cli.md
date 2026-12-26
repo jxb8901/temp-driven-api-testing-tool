@@ -1,5 +1,8 @@
 # CLI reference
 
+> **4.8.0-rc.1 interface changes**  The 4.2.11 behavior below is historical. Use Flow, Tool or a testcase.yaml bound to a Flow. Workbook execution, snapshots and Template targets are retired. See the migration guide for current commands and validation.
+
+
 <!-- att-doc-status: current release=4.2.11 -->
 
 
@@ -19,11 +22,11 @@
 | `clean` | Remove documented ATT-generated output | No |
 | `remote` | Submit and manage jobs through ATT Server's REST/SSE API | ATT Server |
 
-The commands in this table are the ATT 4.2.11 CLI. The separate vNext proposal is not part of this release.
+The commands in this table are the ATT baseline 4.2.11 CLI. The separate vNext proposal is not part of this release.
 
-## Availability in ATT 4.2.11
+## Availability in ATT baseline 4.2.11
 
-This Reference describes the CLI shipped with ATT 4.2.11. The vNext grammar is a separate [Planned proposal](../interfaces/cli/vnext-proposed.md); it is not a current command interface. Legacy commands remain supported in this release.
+This Reference describes the CLI shipped with ATT baseline 4.2.11. The vNext grammar is a separate [Planned proposal](../interfaces/cli/vnext-proposed.md); it is not a current command interface. Legacy commands remain supported in this release.
 
 ## Build a source checkout
 

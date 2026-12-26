@@ -86,8 +86,8 @@ def stale_claims(text, active, version):
                 if versions and found not in versions:
                     errors.append("stale %s v%s; active versions are %s" %
                                   (label, found, ", ".join("v" + value for value in sorted(versions))))
-        for found in re.findall(r"\bATT\s+[Vv]?([0-9]+(?:\.[0-9]+){2})\b|"
-                                r'["\x27]?attVersion["\x27]?\s*:\s*["\x27]([0-9.]+)', line):
+        for found in re.findall(r"\bATT\s+[Vv]?([0-9]+(?:\.[0-9]+){2}(?:-rc\.[0-9]+)?)\b|"
+                                r'["\x27]?attVersion["\x27]?\s*:\s*["\x27]([0-9.]+(?:-rc\.[0-9]+)?)', line):
             claimed = found[0] or found[1]
             if claimed != version:
                 errors.append("stale ATT version %s; project is %s" % (claimed, version))

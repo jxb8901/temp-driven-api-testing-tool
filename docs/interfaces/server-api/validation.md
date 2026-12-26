@@ -1,8 +1,11 @@
 <!-- att-doc-status: planned release=unreleased issue=287 -->
 
+> **4.8.0-rc.1 interface changes**  The 4.2.11 behavior below is historical. Use Flow, Tool or a testcase.yaml bound to a Flow. Workbook execution, snapshots and Template targets are retired. See the migration guide for current commands and validation.
+
+
 # Proposed Server Validation API
 
-> **Planned, not released.** This proposed route is not part of ATT 4.2.11. Use the current [REST API v1](v1.md) route `POST /api/v1/jobs/validate` for path-based validation; it submits an asynchronous Job.
+> **Planned, not released.** This proposed route is not part of ATT baseline 4.2.11. Use the current [REST API v1](v1.md) route `POST /api/v1/jobs/validate` for path-based validation; it submits an asynchronous Job.
 
 ## Endpoint
 
