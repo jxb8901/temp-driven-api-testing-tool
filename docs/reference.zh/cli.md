@@ -10,7 +10,6 @@
 | `help` | 顯示語法和選項；無命令時默認 | 否 |
 | `version` | 輸出 ATT 版本 | 否 |
 | `validate` | 校驗包或選中依賴閉包 | 否 |
-| `snapshot` | 生成同名規範 testcase XML | 否 |
 | `run` | 校驗並執行已選 Case | 是，dry-run 除外 |
 | `debug` | 使用 debug sidecar 執行一個 Template、Flow 或 Tool | 是 |
 | `load` | 執行已聲明的 scenario，或將 Debug sidecar promotion 為 Quick Load | 是 |
@@ -45,14 +44,7 @@ mvn -DskipTests -pl att-cli -am compile
 | `./att.sh` 或 `./att.sh help` | 顯示幫助 |
 | `./att.sh version` | 輸出版本 |
 
-### 產生 Workbook snapshot
-
-| 語法 | 說明 |
-|---|---|
-| `./att.sh snapshot` | 未指定 selector 時遞歸生成 `testcase.root` 下所有 Snapshot；等同於 `--all` |
-| `./att.sh snapshot --suite <xlsx>` | 生成一個同名 XML Snapshot |
-| `./att.sh snapshot --all` | 遞歸生成 `testcase.root` 下所有 Snapshot |
-| `./att.sh snapshot --suite-dir <dir>` | 在某目錄下遞歸生成 Snapshot |
+舊版 workbook、Sidecar 和 XML Snapshot只供遷移參考。請手動建立綁定 Flow 的 `testcase.yaml`，以唯讀方式載入 Excel 資料列。
 
 ### 驗證 package
 
@@ -62,7 +54,7 @@ mvn -DskipTests -pl att-cli -am compile
 | `./att.sh validate --selected <selection>` | 校驗選中依賴閉包 |
 | `./att.sh validate --package --format json` | 向 stdout 輸出單個校驗 JSON 文檔 |
 
-在 Windows 上，`att.bat snapshot`、`att.bat validate` 和 `att.bat docs` 不會調用已配置的 Testcase Tool。Validation 會檢查 `.sh` path 和文件是否存在，但不檢查 POSIX launch/executable compatibility；warning 會列出受影響的 Tool。Validation PASS 只確認這些腳本的配置，不能證明它們可在 Windows 執行。執行 `run` 前，請提供並測試 Windows-native equivalent。啟動器和 Tool 相容性見 [Windows launcher and Tool compatibility](appendices/limits-defaults.md)。
+在 Windows 上，`att.bat validate` 和 `att.bat docs` 不會調用已配置的 Testcase Tool。Validation 會檢查 `.sh` path 和文件是否存在，但不檢查 POSIX launch/executable compatibility；warning 會列出受影響的 Tool。Validation PASS 只確認這些腳本的配置，不能證明它們可在 Windows 執行。執行 `run` 前，請提供並測試 Windows-native equivalent。啟動器和 Tool 相容性見 [Windows launcher and Tool compatibility](appendices/limits-defaults.md)。
 
 ### 執行 Testcase
 
@@ -75,7 +67,6 @@ mvn -DskipTests -pl att-cli -am compile
 | `./att.sh run <selection> --tag <tag>` | 包含一個標簽 |
 | `./att.sh run <selection> --exclude-tag <tag>` | 排除一個標簽 |
 | `./att.sh run <selection> --dry-run` | 僅校驗/規劃，不執行 Tool |
-| `./att.sh run <selection> --update-snapshot` | 在校驗前顯式刷新已更改的完整 WorkbookSnapshot |
 | `./att.sh run <selection> --fail-fast` | 在首次 FAIL/ERROR 後停止調度 |
 | `./att.sh run <selection> --rerun-failed` | 重新選擇先前 FAIL/ERROR 的 Case |
 | `./att.sh run <selection> --run-id <id>` | 設置最終 run 目錄名 |
@@ -223,7 +214,7 @@ evidence: {mode: failures}
 ./att.sh load --debug flow common.payment --users 2 --duration 10s --set 'vars.reference=${EXEC.INPUT.reference}'
 ```
 
-完整 workload override 為 `--users`、`--arrival-rate`、`--ramp-up`、`--warmup`、`--duration`、`--ramp-down`、`--think-time`、`--max-concurrent` 和 `--overload-policy`；`--think-time` 只適用 closed-VU。其餘 selection/output 選項仍受各 command 約束：`--suite`、`--suite-dir`、`--case`/`--case-id`、`--tag`、`--exclude-tag`、`--all`、`--run-id`（Run/Load identity）、`--debug-id`（standalone Debug identity）、`--output-dir`、`--format`、`--quiet`、`--verbose`、`--ci-output`、`--dry-run`、`--fail-fast`、`--rerun-failed`、`--update-snapshot`、`--package`、`--selected`、`--input`、`--set`、`--queue`、`--parallel`、`--allow-parallel-runs`、`--profile`、`--config`、`--env` 和 `--help` 只在對應 command contract 允許時有效。
+完整 workload override 為 `--users`、`--arrival-rate`、`--ramp-up`、`--warmup`、`--duration`、`--ramp-down`、`--think-time`、`--max-concurrent` 和 `--overload-policy`；`--think-time` 只適用 closed-VU。其餘 selection/output 選項仍受各 command 約束：`--suite`、`--suite-dir`、`--case`/`--case-id`、`--tag`、`--exclude-tag`、`--all`、`--run-id`（Run/Load identity）、`--debug-id`（standalone Debug identity）、`--output-dir`、`--format`、`--quiet`、`--verbose`、`--ci-output`、`--dry-run`、`--fail-fast`、`--rerun-failed`、`--package`、`--selected`、`--input`、`--set`、`--queue`、`--parallel`、`--allow-parallel-runs`、`--profile`、`--config`、`--env` 和 `--help` 只在對應 command contract 允許時有效。
 
 ### 診斷信任邊界與必要機密保護
 

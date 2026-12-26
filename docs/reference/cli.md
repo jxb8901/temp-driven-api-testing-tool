@@ -10,7 +10,6 @@
 | `help` | Show syntax and options; default with no command | No |
 | `version` | Print ATT version | No |
 | `validate` | Validate package or selected dependency closure | No |
-| `snapshot` | Generate same-basename canonical testcase XML | No |
 | `run` | Validate and execute selected cases | Yes, except dry-run |
 | `debug` | Execute one Template, Flow, or Tool with a debug sidecar | Yes |
 | `load` | Execute a declared scenario or promote a Debug sidecar into a Quick Load | Yes |
@@ -45,14 +44,7 @@ Then run `./att.sh` on macOS/Linux or `att.bat` on Windows. If required classes 
 | `./att.sh` or `./att.sh help` | Show help |
 | `./att.sh version` | Print version |
 
-### Generate workbook snapshots
-
-| Syntax | Notes |
-|---|---|
-| `./att.sh snapshot` | Generate snapshots recursively below `testcase.root`; equivalent to `--all` when no selector is supplied |
-| `./att.sh snapshot --suite <xlsx>` | Generate one same-basename XML snapshot |
-| `./att.sh snapshot --all` | Generate snapshots recursively below `testcase.root` |
-| `./att.sh snapshot --suite-dir <dir>` | Generate snapshots recursively below a directory |
+Workbook, Sidecar and XML snapshot instructions are historical migration notes. Bind a Flow in `testcase.yaml` and read Excel rows without modifying the source.
 
 ### Validate a package
 
@@ -62,7 +54,7 @@ Then run `./att.sh` on macOS/Linux or `att.bat` on Windows. If required classes 
 | `./att.sh validate --selected <selection>` | Validate selected dependency closure |
 | `./att.sh validate --package --format json` | Emit one validation JSON document to stdout |
 
-On Windows, `att.bat snapshot`, `att.bat validate`, and `att.bat docs` do not invoke configured Testcase Tools. Validation checks `.sh` paths and file existence but skips POSIX launch and executable compatibility; it warns with the affected Tools. A validation PASS confirms configuration for those scripts, not that they can run on Windows. Provide and test Windows-native equivalents before `run`. See [Windows launcher and Tool compatibility](appendices/limits-defaults.md).
+On Windows, `att.bat validate`, and `att.bat docs` do not invoke configured Testcase Tools. Validation checks `.sh` paths and file existence but skips POSIX launch and executable compatibility; it warns with the affected Tools. A validation PASS confirms configuration for those scripts, not that they can run on Windows. Provide and test Windows-native equivalents before `run`. See [Windows launcher and Tool compatibility](appendices/limits-defaults.md).
 
 ### Run Testcases
 
@@ -75,7 +67,6 @@ On Windows, `att.bat snapshot`, `att.bat validate`, and `att.bat docs` do not in
 | `./att.sh run <selection> --tag <tag>` | Include a tag |
 | `./att.sh run <selection> --exclude-tag <tag>` | Exclude a tag |
 | `./att.sh run <selection> --dry-run` | Validate/plan without tool execution |
-| `./att.sh run <selection> --update-snapshot` | Explicitly refresh changed complete-workbook snapshots before validation |
 | `./att.sh run <selection> --fail-fast` | Stop scheduling after first FAIL/ERROR |
 | `./att.sh run <selection> --rerun-failed` | Select prior FAIL/ERROR cases |
 | `./att.sh run <selection> --run-id <id>` | Set final run directory name |
@@ -226,7 +217,7 @@ Repeatable `--set <input|arg|vars>.<path>=<yaml-value>` applies safe-YAML typed 
 ./att.sh load --debug flow common.payment --users 2 --duration 10s --set 'vars.reference=${EXEC.INPUT.reference}'
 ```
 
-The complete workload override set is `--users`, `--arrival-rate`, `--ramp-up`, `--warmup`, `--duration`, `--ramp-down`, `--think-time`, `--max-concurrent`, and `--overload-policy`. `--think-time` is closed-VU only. Common selection/output options remain command-specific: `--suite`, `--suite-dir`, `--case`/`--case-id`, `--tag`, `--exclude-tag`, `--all`, `--run-id` (outer Run/Load identity), `--debug-id` (standalone Debug identity), `--output-dir`, `--format`, `--quiet`, `--verbose`, `--ci-output`, `--dry-run`, `--fail-fast`, `--rerun-failed`, `--update-snapshot`, `--package`, `--selected`, `--input`, `--set`, `--queue`, `--parallel`, `--allow-parallel-runs`, `--profile`, `--config`, `--env`, and `--help` are accepted only where the command contract permits them. Both identity options are literal overrides.
+The complete workload override set is `--users`, `--arrival-rate`, `--ramp-up`, `--warmup`, `--duration`, `--ramp-down`, `--think-time`, `--max-concurrent`, and `--overload-policy`. `--think-time` is closed-VU only. Common selection/output options remain command-specific: `--suite`, `--suite-dir`, `--case`/`--case-id`, `--tag`, `--exclude-tag`, `--all`, `--run-id` (outer Run/Load identity), `--debug-id` (standalone Debug identity), `--output-dir`, `--format`, `--quiet`, `--verbose`, `--ci-output`, `--dry-run`, `--fail-fast`, `--rerun-failed`, `--package`, `--selected`, `--input`, `--set`, `--queue`, `--parallel`, `--allow-parallel-runs`, `--profile`, `--config`, `--env`, and `--help` are accepted only where the command contract permits them. Both identity options are literal overrides.
 
 ### Diagnostic trust boundaries and secret protection
 
